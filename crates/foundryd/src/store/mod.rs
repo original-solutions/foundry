@@ -154,6 +154,13 @@ const MIGRATIONS: &[&str] = &[
          only INTEGER PRIMARY KEY CHECK (only = 1),
          count INTEGER NOT NULL
      );",
+    "CREATE TABLE director_covered (
+         entry TEXT PRIMARY KEY NOT NULL
+     );
+     CREATE TABLE director_covers_read (
+         summary TEXT PRIMARY KEY NOT NULL,
+         version INTEGER NOT NULL
+     );",
 ];
 
 /// The session row with an id, by the records table's key.

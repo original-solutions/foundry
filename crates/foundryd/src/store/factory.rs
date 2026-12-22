@@ -12,12 +12,12 @@
 //! change to a kind name or an id layout in `foundry-proto` fails those tests rather than
 //! leaving a read empty.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::away::{AwayPost, Posted, ScheduleEvent};
 use foundry_proto::director_thread::{
-    DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
-    DirectorReply, DirectorSaved, DirectorSummary, in_thread_order, place_key,
+    DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorReply,
+    DirectorSaved, DirectorSummary, in_thread_order, place_key,
 };
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
@@ -523,7 +523,7 @@ impl Store {
         };
         let (stored, outcome) = self.db.write(touched, |tx| {
             let mut stored = Vec::new();
-            let mut listed = None;
+            let mut covered = Covered::default();
             let mut buf = Vec::with_capacity(512);
             let outcome: Result<(), StoreError> = (|| {
                 for (idx, arrived) in records.iter().enumerate() {
@@ -539,7 +539,7 @@ impl Store {
                         record,
                         arrived.arrived_as(),
                         &from_str,
-                        &mut listed,
+                        &mut covered,
                         &mut buf,
                     )? {
                         Applied::Stored => stored.push(idx),
@@ -551,7 +551,10 @@ impl Store {
             })();
             match outcome {
                 Err(error) if stored.is_empty() => Err(error),
-                outcome => Ok((stored, outcome)),
+                outcome => {
+                    covered.discard(tx)?;
+                    Ok((stored, outcome))
+                }
             }
         })?;
         for i in stored {
@@ -738,6 +741,19 @@ impl Store {
         }
         thread.sort_by(|(a, _), (b, _)| in_thread_order(a, b));
         Ok(thread.into_iter().map(|(_, body)| body).collect())
+    }
+
+    pub fn director_summary(&self, place: &Stamp) -> Result<Option<DirectorSummary>, StoreError> {
+        let id = place_key(place);
+        let mut query = self.db.read(
+            "SELECT record FROM factory_records WHERE kind = 'director_summary' AND id = ?1",
+        )?;
+        let json: Option<String> = query.query_row([&id], |row| row.get(0)).optional()?;
+        let body = json.and_then(|json| decode_row("director_summary", &id, &json).ok());
+        Ok(match body {
+            Some(FactoryBody::DirectorSummary(summary)) if summary.place == *place => Some(summary),
+            _ => None,
+        })
     }
 
     pub fn proposal_saved(&self, summary: &Stamp, proposal: u32) -> Result<bool, StoreError> {
@@ -2086,14 +2102,16 @@ fn write_own_in_tx(
         version,
         body,
     };
+    let mut covered = Covered::default();
     let applied = apply_factory_in_tx(
         tx,
         &record,
         None,
         &owner.to_string(),
-        &mut None,
+        &mut covered,
         &mut Vec::new(),
     )?;
+    covered.discard(tx)?;
     Ok((version, applied))
 }
 
@@ -2157,73 +2175,105 @@ fn highest_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
 }
 
 #[derive(Default)]
-struct Listed {
-    events: HashSet<Stamp>,
-    messages: HashSet<DirectorMessageId>,
+struct Covered {
+    read: bool,
+    discard: bool,
 }
 
-impl Listed {
-    fn read(tx: &Transaction<'_>) -> Result<Self, StoreError> {
-        let mut listed = Self::default();
-        let mut query = tx.prepare_cached(
-            "SELECT kind, id, record FROM factory_records WHERE kind = 'director_summary'",
-        )?;
-        for row in thread_rows(&mut query)? {
-            if let FactoryBody::DirectorSummary(summary) = row.body {
-                listed.events.extend(summary.covers);
-            }
+impl Covered {
+    fn names(&mut self, tx: &Transaction<'_>, body: &FactoryBody) -> Result<bool, StoreError> {
+        let (place, answers) = match body {
+            FactoryBody::DirectorEvent(event) => (&event.place, None),
+            FactoryBody::DirectorMessage(message) => (&message.place, None),
+            FactoryBody::DirectorReply(reply) => (&reply.place, Some(reply.message)),
+            _ => return Ok(false),
+        };
+        self.read_unread(tx)?;
+        if is_covered(tx, &place_key(place))? {
+            return Ok(true);
         }
-        if listed.events.is_empty() {
-            return Ok(listed);
+        answers.map_or(Ok(false), |message| is_covered(tx, &message.0.to_string()))
+    }
+
+    fn read_unread(&mut self, tx: &Transaction<'_>) -> Result<(), StoreError> {
+        if std::mem::replace(&mut self.read, true) {
+            return Ok(());
         }
-        let mut query = tx.prepare_cached(
-            "SELECT kind, id, record FROM factory_records WHERE kind = 'director_message'",
-        )?;
-        for row in thread_rows(&mut query)? {
-            if let FactoryBody::DirectorMessage(message) = row.body
-                && listed.events.contains(&message.place)
+        let unread = tx
+            .prepare_cached(
+                "SELECT id, version, record FROM factory_records AS held
+                 WHERE kind = 'director_summary' AND NOT EXISTS (
+                     SELECT 1 FROM director_covers_read
+                     WHERE summary = held.id AND version = held.version)",
+            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, version, json) in unread {
+            if let Ok(FactoryBody::DirectorSummary(summary)) =
+                decode_row("director_summary", &id, &json)
             {
-                listed.messages.insert(message.id);
+                self.add(tx, &id, version, &summary)?;
             }
         }
-        Ok(listed)
+        Ok(())
     }
 
-    fn names(&self, body: &FactoryBody) -> bool {
-        match body {
-            FactoryBody::DirectorEvent(event) => self.events.contains(&event.place),
-            FactoryBody::DirectorMessage(message) => self.events.contains(&message.place),
-            FactoryBody::DirectorReply(reply) => {
-                self.events.contains(&reply.place) || self.messages.contains(&reply.message)
+    fn add(
+        &mut self,
+        tx: &Transaction<'_>,
+        id: &str,
+        version: i64,
+        summary: &DirectorSummary,
+    ) -> Result<(), StoreError> {
+        for place in &summary.covers {
+            let entry = place_key(place);
+            cover(tx, &entry)?;
+            let message: Option<String> = tx
+                .prepare_cached(
+                    "SELECT record FROM factory_records WHERE kind = 'director_message' AND id = ?1",
+                )?
+                .query_row([&entry], |row| row.get(0))
+                .optional()?;
+            if let Some(json) = message
+                && let Ok(FactoryBody::DirectorMessage(message)) =
+                    decode_row("director_message", &entry, &json)
+            {
+                cover(tx, &message.id.0.to_string())?;
             }
-            _ => false,
         }
+        tx.prepare_cached(
+            "INSERT INTO director_covers_read (summary, version) VALUES (?1, ?2)
+             ON CONFLICT (summary) DO UPDATE SET version = excluded.version",
+        )?
+        .execute(params![id, version])?;
+        self.discard = true;
+        Ok(())
+    }
+
+    fn discard(self, tx: &Transaction<'_>) -> Result<(), StoreError> {
+        if self.discard {
+            discard_covered(tx)?;
+        }
+        Ok(())
     }
 }
 
-struct ThreadRow {
-    kind: String,
-    id: String,
-    body: FactoryBody,
+fn cover(tx: &Transaction<'_>, entry: &str) -> Result<(), StoreError> {
+    tx.prepare_cached("INSERT INTO director_covered (entry) VALUES (?1) ON CONFLICT DO NOTHING")?
+        .execute([entry])?;
+    Ok(())
 }
 
-fn thread_rows(query: &mut rusqlite::Statement<'_>) -> Result<Vec<ThreadRow>, StoreError> {
-    let rows = query
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(kind, id, json)| {
-            let body = decode_row(&kind, &id, &json).ok()?;
-            Some(ThreadRow { kind, id, body })
-        })
-        .collect())
+fn is_covered(tx: &Transaction<'_>, entry: &str) -> Result<bool, StoreError> {
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM director_covered WHERE entry = ?1")?
+        .exists([entry])?)
 }
 
 fn emptied(body: FactoryBody) -> FactoryBody {
@@ -2261,25 +2311,42 @@ fn is_emptied(body: &FactoryBody) -> bool {
     }
 }
 
-fn discard_listed(tx: &Transaction<'_>, listed: &Listed) -> Result<(), StoreError> {
-    let mut query = tx.prepare_cached(
-        "SELECT kind, id, record FROM factory_records
-         WHERE kind IN ('director_event', 'director_message', 'director_reply')",
-    )?;
-    for ThreadRow { kind, id, body } in thread_rows(&mut query)? {
-        if !listed.names(&body) {
+fn discard_covered(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let mut rows = tx
+        .prepare_cached(
+            "SELECT kind, id, owner, version, record,
+                    version = (SELECT MAX(version) FROM factory_records AS every
+                               WHERE every.owner = held.owner)
+             FROM factory_records AS held
+             WHERE kind IN ('director_event', 'director_message', 'director_reply')
+               AND (kind = 'director_reply' OR EXISTS (
+                   SELECT 1 FROM director_covered WHERE entry = held.id))",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, bool>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.sort_by_key(|(kind, ..)| kind != "director_message");
+    for (kind, id, owner, version, json, newest) in rows {
+        let Ok(body) = decode_row(&kind, &id, &json) else {
             continue;
+        };
+        match &body {
+            FactoryBody::DirectorMessage(message) => cover(tx, &message.id.0.to_string())?,
+            FactoryBody::DirectorReply(reply)
+                if !is_covered(tx, &id)? && !is_covered(tx, &reply.message.0.to_string())? =>
+            {
+                continue;
+            }
+            _ => {}
         }
-        let (owner, version, newest): (String, i64, bool) = tx
-            .prepare_cached(
-                "SELECT owner, version,
-                        version = (SELECT MAX(version) FROM factory_records AS every
-                                   WHERE every.owner = held.owner)
-                 FROM factory_records AS held WHERE kind = ?1 AND id = ?2",
-            )?
-            .query_row(params![kind, id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
         if !newest && !matches!(body, FactoryBody::DirectorMessage(_)) {
             tx.prepare_cached("DELETE FROM factory_records WHERE kind = ?1 AND id = ?2")?
                 .execute(params![kind, id])?;
@@ -2298,57 +2365,56 @@ fn discard_listed(tx: &Transaction<'_>, listed: &Listed) -> Result<(), StoreErro
     Ok(())
 }
 
-fn refuse_listed(
+fn keep_refused(
     tx: &Transaction<'_>,
     record: &FactoryRecord,
-    listed: &mut Option<Listed>,
-) -> Result<bool, StoreError> {
-    if !matches!(
-        record.body,
-        FactoryBody::DirectorEvent(_)
-            | FactoryBody::DirectorMessage(_)
-            | FactoryBody::DirectorReply(_)
-    ) {
-        return Ok(false);
-    }
-    let listed = match listed {
-        Some(listed) => listed,
-        None => listed.insert(Listed::read(tx)?),
+    held: bool,
+    covered: &mut Covered,
+) -> Result<(), StoreError> {
+    let owner = record.owner.to_string();
+    let version = to_sql("version", record.version)?;
+    let message = match &record.body {
+        FactoryBody::DirectorMessage(message) => {
+            cover(tx, &message.id.0.to_string())?;
+            true
+        }
+        _ => false,
     };
-    if !listed.names(&record.body) {
-        return Ok(false);
-    }
-    if let FactoryBody::DirectorMessage(message) = &record.body
-        && listed.messages.insert(message.id)
-    {
-        let key = record.key();
-        let kept = FactoryRecord {
-            owner: record.owner,
-            version: record.version,
-            body: emptied(record.body.clone()),
-        };
-        tx.prepare_cached(
-            "INSERT INTO factory_records (kind, id, owner, version, record)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (kind, id) DO NOTHING",
+    let newest: bool = tx
+        .prepare_cached(
+            "SELECT ?2 > COALESCE(MAX(version), 0) FROM factory_records WHERE owner = ?1",
         )?
-        .execute(params![
-            key.kind,
-            key.id,
-            record.owner.to_string(),
-            to_sql("version", record.version)?,
-            serde_json::to_string(&kept)?
-        ])?;
-        discard_listed(tx, listed)?;
+        .query_row(params![owner, version], |row| row.get(0))?;
+    if !(held || message || newest) {
+        return Ok(());
     }
-    Ok(true)
+    let key = record.key();
+    let kept = FactoryRecord {
+        owner: record.owner,
+        version: record.version,
+        body: emptied(record.body.clone()),
+    };
+    tx.prepare_cached(UPSERT)?.execute(params![
+        key.kind,
+        key.id,
+        owner,
+        version,
+        serde_json::to_string(&kept)?
+    ])?;
+    covered.discard = true;
+    Ok(())
 }
+
+const UPSERT: &str = "INSERT INTO factory_records (kind, id, owner, version, record)
+     VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT (kind, id) DO UPDATE SET version = excluded.version, record = excluded.record";
 
 fn apply_factory_in_tx(
     tx: &Transaction<'_>,
     record: &FactoryRecord,
     arrived_as: Option<&str>,
     owner: &str,
-    listed: &mut Option<Listed>,
+    covered: &mut Covered,
     buf: &mut Vec<u8>,
 ) -> Result<Applied, StoreError> {
     let version = to_sql("version", record.version)?;
@@ -2401,12 +2467,13 @@ fn apply_factory_in_tx(
             Ok((row.get(0)?, row.get(1)?))
         })
         .optional()?;
-    match held {
+    match &held {
         Some((held_owner, _)) if held_owner != owner => return Ok(Applied::NotOwner),
-        Some((_, held_version)) if version <= held_version => return Ok(Applied::Stale),
+        Some((_, held_version)) if version <= *held_version => return Ok(Applied::Stale),
         _ => {}
     }
-    if refuse_listed(tx, record, listed)? {
+    if covered.names(tx, &record.body)? {
+        keep_refused(tx, record, held.is_some(), covered)?;
         return Ok(Applied::Stale);
     }
     let json = match arrived_as {
@@ -2417,14 +2484,10 @@ fn apply_factory_in_tx(
             std::str::from_utf8(buf).expect("serde_json emits valid utf-8")
         }
     };
-    tx.prepare_cached(
-        "INSERT INTO factory_records (kind, id, owner, version, record)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (kind, id) DO UPDATE SET version = excluded.version, record = excluded.record",
-    )?
-    .execute(params![key.kind, key.id, owner, version, json])?;
-    if let FactoryBody::DirectorSummary(_) = record.body {
-        discard_listed(tx, listed.insert(Listed::read(tx)?))?;
+    tx.prepare_cached(UPSERT)?
+        .execute(params![key.kind, key.id, owner, version, json])?;
+    if let FactoryBody::DirectorSummary(summary) = &record.body {
+        covered.add(tx, &key.id, version, summary)?;
     }
     Ok(Applied::Stored)
 }
@@ -5692,6 +5755,121 @@ mod hand_off {
         put(&mut store, 1, 1, message(place(1, 1), 7));
         assert_eq!(places(&store), [place(4, 1)]);
         assert!(!stored_text(&store).contains("the secret of"));
+    }
+
+    fn left_by_an_older_build(store: &Store, by: u128, version: u64, body: FactoryBody) {
+        let record = FactoryRecord {
+            owner: machine(by),
+            version,
+            body,
+        };
+        let key = record.key();
+        store
+            .db
+            .conn()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (kind, id) DO UPDATE SET version = ?4, record = ?5",
+                rusqlite::params![
+                    key.kind,
+                    key.id,
+                    record.owner.to_string(),
+                    i64::try_from(version).unwrap(),
+                    serde_json::to_string(&record).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn refusing_a_machines_newest_records_keeps_the_version_its_hello_names_and_none_of_their_text()
+    {
+        let (_dir, mut store) = open();
+        put(
+            &mut store,
+            1,
+            1,
+            summary(
+                place(9, 1),
+                vec![place(1, 2), place(2, 2), place(3, 2), place(4, 2)],
+            ),
+        );
+        let refused = [
+            event(place(1, 2)),
+            event(place(2, 2)),
+            reply(place(3, 2), 7),
+            event(place(4, 2)),
+        ];
+        for (version, body) in (4..).zip(refused) {
+            assert_eq!(put(&mut store, 2, version, body), Applied::Stale);
+            assert_eq!(store.factory_versions().unwrap()[&machine(2)], version);
+            assert_eq!(rows(&store), 2);
+        }
+        assert_eq!(places(&store), [place(9, 1)]);
+        let text = stored_text(&store);
+        assert!(!text.contains("the secret of"), "{text}");
+
+        assert_eq!(put(&mut store, 2, 8, event(place(5, 2))), Applied::Stored);
+        assert_eq!(put(&mut store, 2, 7, event(place(4, 2))), Applied::Stale);
+        assert_eq!(places(&store), [place(5, 2), place(9, 1)]);
+    }
+
+    #[test]
+    fn a_refused_record_older_than_one_its_machine_already_has_here_leaves_no_row() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, summary(place(9, 1), vec![place(1, 2)]));
+        put(&mut store, 2, 5, event(place(2, 2)));
+        assert_eq!(put(&mut store, 2, 4, event(place(1, 2))), Applied::Stale);
+        assert_eq!(rows(&store), 2);
+        assert_eq!(store.factory_versions().unwrap()[&machine(2)], 5);
+    }
+
+    #[test]
+    fn what_a_summary_an_older_build_stored_lists_goes_at_the_next_thread_record() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, event(place(1, 1)));
+        put(&mut store, 1, 2, message(place(2, 1), 7));
+        put(&mut store, 1, 3, reply(place(3, 1), 7));
+        put(&mut store, 2, 1, reply(place(4, 2), 7));
+        let covers = vec![place(1, 1), place(2, 1), place(3, 1)];
+        left_by_an_older_build(&store, 1, 4, summary(place(5, 1), covers.clone()));
+
+        assert_eq!(put(&mut store, 3, 1, event(place(6, 3))), Applied::Stored);
+        assert_eq!(places(&store), [place(5, 1), place(6, 3)]);
+        assert_eq!(put(&mut store, 3, 2, reply(place(7, 3), 7)), Applied::Stale);
+
+        let more = [covers, vec![place(8, 3)]].concat();
+        left_by_an_older_build(&store, 1, 5, summary(place(5, 1), more));
+        assert_eq!(put(&mut store, 3, 3, event(place(8, 3))), Applied::Stale);
+        assert_eq!(places(&store), [place(5, 1), place(6, 3)]);
+    }
+
+    #[test]
+    fn a_listed_message_an_older_build_stored_goes_at_the_next_discard_with_its_replies() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, summary(place(5, 1), vec![place(1, 1)]));
+        left_by_an_older_build(&store, 1, 2, message(place(1, 1), 7));
+        put(&mut store, 2, 1, reply(place(2, 2), 7));
+        put(&mut store, 1, 3, summary(place(6, 1), vec![]));
+        assert_eq!(places(&store), [place(5, 1), place(6, 1)]);
+        assert!(!stored_text(&store).contains("the secret of"));
+    }
+
+    #[test]
+    fn a_summary_is_read_for_what_it_lists_once_and_not_again_at_each_thread_record() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, summary(place(1, 1), vec![place(2, 2)]));
+        store
+            .db
+            .conn()
+            .execute(
+                "UPDATE factory_records SET record = 'read again' WHERE kind = 'director_summary'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(put(&mut store, 2, 1, event(place(2, 2))), Applied::Stale);
+        assert_eq!(put(&mut store, 2, 2, event(place(3, 2))), Applied::Stored);
     }
 
     #[test]

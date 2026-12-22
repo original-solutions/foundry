@@ -2098,6 +2098,43 @@ mod tests {
             assert_eq!(held, [place(3), summary]);
             assert_eq!(store.factory_versions().unwrap()[&away], 3);
         }
+
+        #[tokio::test]
+        async fn a_machine_whose_every_record_is_listed_is_not_asked_for_them_again() {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let store = Store::open(data.path().join("foundry.db")).unwrap();
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            let (writer, away) = (MachineId::random(), MachineId::random());
+            let place = |seq| Stamp { seq, by: away };
+            let summary = FactoryRecord {
+                owner: writer,
+                version: 1,
+                body: FactoryBody::DirectorSummary(DirectorSummary {
+                    place: Stamp { seq: 9, by: writer },
+                    at: AT.into(),
+                    text: "Two drafts.".into(),
+                    learnings: vec![],
+                    covers: vec![place(1), place(2)],
+                }),
+            };
+            let drafts = (1..=2)
+                .map(|seq| FactoryRecord {
+                    owner: away,
+                    version: seq,
+                    body: draft(place(seq)),
+                })
+                .collect();
+            take(&peers.inner, writer, DIRECTOR_THREAD_SINCE, vec![summary])
+                .await
+                .unwrap();
+            take(&peers.inner, away, DIRECTOR_THREAD_SINCE, drafts)
+                .await
+                .unwrap();
+            let store = lock(&peers.inner.store);
+            assert_eq!(store.factory_versions().unwrap()[&away], 2);
+            assert_eq!(store.director_thread().unwrap().len(), 1);
+        }
     }
 
     mod director_thread {
