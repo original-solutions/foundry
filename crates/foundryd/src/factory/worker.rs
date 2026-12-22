@@ -4995,4 +4995,210 @@ mod tests {
             );
         }
     }
+
+    mod council_calls {
+        use foundry_proto::settings::CouncilLens;
+
+        use super::*;
+        use crate::factory::ledger::steps::CouncilSite;
+
+        const REFUSED: &str = "this worker runs no council seats";
+
+        fn start() -> CouncilReviewStart {
+            CouncilReviewStart {
+                project: ProjectId(id(1)),
+                repo: "rawphp/softfac".to_owned(),
+                pull_request: 12,
+                run: "8-1-a1".to_owned(),
+                review: 2,
+                base: "a".repeat(40),
+                head: "b".repeat(40),
+                issue_body: "Fix it.".to_owned(),
+                title: "fix: it".to_owned(),
+                pull_request_body: "Closes #8".to_owned(),
+                findings: vec![CouncilFindingHeld {
+                    id: "c2".to_owned(),
+                    site: Some(CouncilSite {
+                        path: "src/a.rs".to_owned(),
+                        line: 4,
+                    }),
+                    text: "the cap".to_owned(),
+                    state: CouncilFindingState::Open,
+                }],
+                next_free: 3,
+                seats: CouncilLens::ALL
+                    .into_iter()
+                    .map(|lens| CouncilSeatStart {
+                        lens,
+                        model: "opus".to_owned(),
+                        effort: "high".to_owned(),
+                    })
+                    .collect(),
+            }
+        }
+
+        fn refused<T: std::fmt::Debug>(answer: Result<T, WorkerError>) {
+            match answer {
+                Err(WorkerError::Failed(said)) => assert_eq!(said, REFUSED),
+                other => panic!("expected the refusal, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_worker_that_does_not_name_the_council_calls_refuses_each_of_them() {
+            let host = HostFake::default();
+            let ws = WorkspaceId(id(10));
+            refused(host.start_council(ws, start()));
+            refused(host.council_state(ws, &"b".repeat(40)));
+            refused(host.stop_council(ws));
+            assert!(host.worker.calls().is_empty());
+        }
+
+        #[test]
+        fn the_council_result_has_its_own_factory_file() {
+            assert_eq!(
+                FactoryFile::CouncilResult.path(),
+                ".factory/council-result.json"
+            );
+        }
+
+        #[test]
+        fn a_start_carries_no_token_and_reads_back_whole() {
+            let written = serde_json::to_string(&start()).unwrap();
+            assert!(!written.contains("token"));
+            let read: CouncilReviewStart = serde_json::from_str(&written).unwrap();
+            assert_eq!(read, start());
+            let extra = written.replacen('{', r#"{"token":"x","#, 1);
+            assert!(serde_json::from_str::<CouncilReviewStart>(&extra).is_err());
+        }
+
+        #[test]
+        fn each_council_state_reads_by_its_word_and_an_unknown_word_is_unknown() {
+            let read = |text: &str| serde_json::from_str::<CouncilReviewRead>(text).unwrap();
+            assert_eq!(read(r#"{"state":"running"}"#), CouncilReviewRead::Running);
+            assert_eq!(read(r#"{"state":"lost"}"#), CouncilReviewRead::Lost);
+            assert_eq!(
+                read(r#"{"state":"waits","reason":"at limit"}"#),
+                CouncilReviewRead::Waits {
+                    reason: "at limit".to_owned()
+                }
+            );
+            assert_eq!(
+                read(r#"{"state":"could_not_run","kind":"timed_out","reason":"turn 2","turn":2}"#),
+                CouncilReviewRead::CouldNotRun {
+                    kind: CouncilNoRun::TimedOut,
+                    reason: "turn 2".to_owned(),
+                    turn: Some(2),
+                }
+            );
+            assert_eq!(
+                read(r#"{"state":"could_not_run","kind":"melted","reason":"x"}"#),
+                CouncilReviewRead::CouldNotRun {
+                    kind: CouncilNoRun::Unknown,
+                    reason: "x".to_owned(),
+                    turn: None,
+                }
+            );
+            assert_eq!(read(r#"{"state":"pondering"}"#), CouncilReviewRead::Unknown);
+            for kind in [
+                (CouncilNoRun::NoVerdict, "no_verdict"),
+                (CouncilNoRun::Ended, "ended"),
+                (CouncilNoRun::TimedOut, "timed_out"),
+                (CouncilNoRun::Wrote, "wrote"),
+                (CouncilNoRun::ReadRefused, "read_refused"),
+                (CouncilNoRun::StartFailed, "start_failed"),
+                (CouncilNoRun::Unprepared, "unprepared"),
+            ] {
+                assert_eq!(serde_json::to_value(kind.0).unwrap(), kind.1);
+            }
+        }
+
+        #[test]
+        fn a_done_review_reads_back_whole_with_its_seats_and_facts() {
+            let done = CouncilReviewRead::Done(CouncilDone {
+                seats: vec![CouncilSeatDone {
+                    lens: CouncilLens::Intent,
+                    model: "opus".to_owned(),
+                    effort: "high".to_owned(),
+                    turn_one: "COUNCIL-READY: yes\nWIN: high\nRISK: low".to_owned(),
+                    turn_two: None,
+                    verdicts: vec![CouncilVerdict {
+                        ready: false,
+                        win: "high".to_owned(),
+                        risk: "low".to_owned(),
+                        findings: vec![CouncilFindingGiven {
+                            id: "c3".to_owned(),
+                            site: None,
+                            text: "gap".to_owned(),
+                        }],
+                        still_open: Some(vec!["c2".to_owned()]),
+                    }],
+                }],
+                clean_pass: false,
+                next_free: 4,
+                diff_facts: Some("3a00".to_owned()),
+                diff_facts_failed: String::new(),
+            });
+            let written = serde_json::to_string(&done).unwrap();
+            assert!(written.starts_with(r#"{"state":"done","#));
+            assert!(!written.contains("diff_facts_failed"));
+            assert!(!written.contains("turn_two"));
+            assert_eq!(
+                serde_json::from_str::<CouncilReviewRead>(&written).unwrap(),
+                done
+            );
+        }
+
+        #[test]
+        fn the_fake_records_each_council_call_and_answers_its_queued_state_then_running() {
+            let fake = FakeWorker::new();
+            let ws = WorkspaceId(id(5));
+            fake.on_council_state(Ok(CouncilReviewRead::Lost));
+            fake.start_council(ws, start()).unwrap();
+            assert_eq!(
+                fake.council_state(ws, "bb").unwrap(),
+                CouncilReviewRead::Lost
+            );
+            assert_eq!(
+                fake.council_state(ws, "bb").unwrap(),
+                CouncilReviewRead::Running
+            );
+            fake.stop_council(ws).unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    Call::StartCouncil {
+                        workspace: ws,
+                        run: "8-1-a1".to_owned(),
+                        head: "b".repeat(40),
+                    },
+                    Call::CouncilState {
+                        workspace: ws,
+                        head: "bb".to_owned(),
+                    },
+                    Call::CouncilState {
+                        workspace: ws,
+                        head: "bb".to_owned(),
+                    },
+                    Call::StopCouncil { workspace: ws },
+                ]
+            );
+        }
+
+        #[test]
+        fn a_routed_council_call_goes_to_the_owning_host_else_to_the_fleet() {
+            let (fleet, host) = (FakeWorker::new(), the_host());
+            let routed = Routed {
+                fleet: &fleet,
+                host: Some(&host),
+            };
+            let other = WorkspaceId(id(20));
+            routed.start_council(other, start()).unwrap();
+            routed.council_state(other, "bb").unwrap();
+            routed.stop_council(other).unwrap();
+            assert_eq!(fleet.calls().len(), 3);
+            refused(routed.start_council(WorkspaceId(id(10)), start()));
+            assert_eq!(fleet.calls().len(), 3);
+        }
+    }
 }

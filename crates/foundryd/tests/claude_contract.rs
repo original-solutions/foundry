@@ -6210,3 +6210,117 @@ mod vims_hub {
         );
     }
 }
+
+mod council_review_seats {
+    use foundry_proto::settings::CouncilLens;
+    use foundryd::factory::council::{
+        self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, SEAT_LINE,
+    };
+    use foundryd::sessions::factory::CouncilStart;
+
+    use super::*;
+
+    const SEATS_TURN: Duration = Duration::from_secs(600);
+    const SOURCE: &str = "pub fn half(n: u32) -> u32 {\n    n / 2\n}\n";
+    const PATCH: &str = "diff --git a/src/half.rs b/src/half.rs\nindex 1111111..2222222 100644\n--- a/src/half.rs\n+++ b/src/half.rs\n@@ -1,3 +1,3 @@\n pub fn half(n: u32) -> u32 {\n-    n / 2\n+    n >> 1\n }\n";
+
+    fn on() -> bool {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() == Ok("1") {
+            return true;
+        }
+        eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        false
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    async fn three_real_seats_review_one_small_pull_request_and_each_ends_with_a_verdict_block() {
+        if !on() {
+            return;
+        }
+        let h = Harness::start(&[], &[("src/half.rs", SOURCE)]).await;
+        std::fs::create_dir_all(h.worktree.join(".factory")).unwrap();
+        std::fs::write(h.worktree.join(COUNCIL_PATCH_PATH), PATCH).unwrap();
+        std::fs::write(
+            h.worktree.join(COUNCIL_BODY_PATH),
+            council::council_body(&BodyParts {
+                issue_body: "Halve with a shift, not a division, and change nothing else.",
+                title: "perf: half shifts right",
+                pull_request_body: "Closes #1",
+                notes: None,
+                findings: &[],
+            }),
+        )
+        .unwrap();
+        let from = h.posted.len();
+        let workspace = WorkspaceId::random();
+        let project = ProjectId::random();
+        let mut seats = Vec::new();
+        for lens in CouncilLens::ALL {
+            let id = h
+                .sessions
+                .start_council_session(
+                    workspace,
+                    &h.worktree,
+                    CouncilStart {
+                        project,
+                        lens,
+                        model: model(),
+                        effort: EFFORT.into(),
+                    },
+                    Message::new(SEAT_LINE.into(), council::brief(lens)),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("the {lens:?} seat did not start: {error}"));
+            seats.push((lens, id));
+        }
+        let until = Instant::now() + SEATS_TURN;
+        let replies = loop {
+            let mut replies: BTreeMap<String, String> = BTreeMap::new();
+            for hook in &h.posted.all()[from..] {
+                if hook["hook_event_name"] == "Stop" {
+                    let session = hook["session_id"].as_str().unwrap_or_default().to_owned();
+                    let reply = hook["last_assistant_message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    replies.entry(session).or_insert(reply);
+                }
+            }
+            if replies.len() == seats.len() {
+                break replies;
+            }
+            assert!(
+                Instant::now() < until,
+                "{} of {} seats answered within {SEATS_TURN:?}; hooks since: {:?}",
+                replies.len(),
+                seats.len(),
+                names(&h.posted.all()[from..])
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        report(&h.posted.all()[from..]);
+        for (_, id) in &seats {
+            assert_eq!(
+                h.sessions.seat_reads_refused(*id),
+                0,
+                "seat {id} tried to read outside its workspace"
+            );
+        }
+        for (_, id) in &seats {
+            h.sessions.end_factory_session(*id).await.unwrap();
+        }
+        for reply in replies.values() {
+            eprintln!("seat reply:\n{reply}\n");
+            let verdict = council::parse(reply, &Ids::of(&[], &[])).unwrap_or_else(|no| {
+                panic!("a seat gave no valid verdict block ({no:?}):\n{reply}")
+            });
+            eprintln!("verdict: {verdict:?}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(h.worktree.join("src/half.rs")).unwrap(),
+            SOURCE,
+            "a seat changed the worktree"
+        );
+    }
+}

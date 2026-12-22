@@ -9592,3 +9592,208 @@ mod refusal_log {
         assert!(lines[0].contains("410"), "{}", lines[0]);
     }
 }
+
+#[cfg(test)]
+mod council_review_routes {
+    use axum::http::StatusCode;
+
+    use super::arbiter::{HEAD, a_repo_in, answer, owned, state};
+    use super::*;
+
+    const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const RESULT: &str = ".factory/council-result.json";
+
+    fn council(change: impl FnOnce(&mut Value)) -> Bytes {
+        let mut body = serde_json::json!({
+            "project": uuid::Uuid::from_u128(5).to_string(),
+            "repo": "rawphp/softfac",
+            "pull_request": 12,
+            "run": "9-1-a1",
+            "review": 1,
+            "base": BASE,
+            "head": HEAD,
+            "issue_body": "Make the widget turn.",
+            "title": "feat: the widget turns",
+            "pull_request_body": "Closes #9",
+            "findings": [],
+            "next_free": 1,
+            "seats": [
+                {"lens": "correctness", "model": "opus", "effort": "high"},
+                {"lens": "shipping_risk", "model": "opus", "effort": "high"},
+                {"lens": "intent", "model": "sonnet", "effort": "medium"},
+            ],
+        });
+        change(&mut body);
+        Bytes::from(body.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_owned_workspace_is_202_and_begins_one_review_per_run_and_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+
+        let (status, said) = answer(&api, Worker::Council(id), council(|_| {})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.councils.has(id, "9-1-a1", HEAD));
+
+        let (status, said) = answer(&api, Worker::Council(id), council(|_| {})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.councils.has(id, "9-1-a1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_council_start_ends_no_factory_session_of_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let ended = api.sessions.factory_ends(id);
+
+        let (status, said) = answer(&api, Worker::Council(id), council(|_| {})).await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert_eq!(api.sessions.factory_ends(id), ended);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_this_machine_does_not_own_is_404_for_each_council_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _) = owned(dir.path());
+        let other = WorkspaceId::random();
+
+        let (status, said) = answer(&api, Worker::Council(other), council(|_| {})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        let (status, said) = answer(&api, Worker::CouncilStop(other), Bytes::new()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+        let (status, said) = answer(&api, Worker::CouncilState(other), state(HEAD)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
+    }
+
+    #[tokio::test]
+    async fn a_bad_head_base_run_seat_model_or_effort_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        type Change = Box<dyn Fn(&mut Value)>;
+        let bad: Vec<Change> = vec![
+            Box::new(|body| body["head"] = "abc123".into()),
+            Box::new(|body| body["base"] = "main".into()),
+            Box::new(|body| body["run"] = "9-1".into()),
+            Box::new(|body| body["run"] = "9-1-g1".into()),
+            Box::new(|body| body["seats"] = serde_json::json!([])),
+            Box::new(|body| {
+                body["seats"][2] =
+                    serde_json::json!({"lens": "correctness", "model": "opus", "effort": "high"})
+            }),
+            Box::new(|body| body["seats"][0]["effort"] = "two words".into()),
+            Box::new(|body| body["seats"][1]["model"] = "".into()),
+            Box::new(|body| body["next_free"] = 0.into()),
+        ];
+        for change in bad {
+            let (status, said) = answer(&api, Worker::Council(id), council(change)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        }
+        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+        let (status, _) = answer(
+            &api,
+            Worker::Council(id),
+            council(|body| body["token"] = "ghs_x".into()),
+        )
+        .await;
+        assert!(status.is_client_error());
+    }
+
+    #[tokio::test]
+    async fn the_state_with_no_review_is_lost_and_a_bad_commit_is_422() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (_, head) = a_repo_in(&api, id).await;
+
+        let (status, said) = answer(&api, Worker::CouncilState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&said).unwrap(),
+            serde_json::json!({"state": "lost"})
+        );
+        let (status, _) = answer(&api, Worker::CouncilState(id), state("HEAD")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn a_result_that_names_the_head_is_read_back_and_one_for_another_head_is_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+        let outcome = serde_json::json!({
+            "state": "could_not_run", "kind": "timed_out", "reason": "turn 1", "turn": 1
+        });
+        std::fs::write(
+            worktree.join(RESULT),
+            format!("head {head}\nrun 9-1-a1\n{outcome}\n"),
+        )
+        .unwrap();
+
+        let (status, said) = answer(&api, Worker::CouncilState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), outcome);
+
+        std::fs::write(
+            worktree.join(RESULT),
+            format!("head {BASE}\nrun 9-1-a1\n{outcome}\n"),
+        )
+        .unwrap();
+        let (_, said) = answer(&api, Worker::CouncilState(id), state(&head)).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&said).unwrap()["state"],
+            "lost"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_state_answer_hides_a_secret_in_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+        let outcome = serde_json::json!({
+            "state": "waits", "reason": "see https://bot:pw0123@github.com/a"
+        });
+        std::fs::write(
+            worktree.join(RESULT),
+            format!("head {head}\nrun 9-1-a1\n{outcome}\n"),
+        )
+        .unwrap();
+
+        let (status, said) = answer(&api, Worker::CouncilState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert!(!said.contains("pw0123"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_review_forgets_it_and_ends_no_factory_session_of_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        answer(&api, Worker::Council(id), council(|_| {})).await;
+        let ended = api.sessions.factory_ends(id);
+
+        let (status, said) = answer(&api, Worker::CouncilStop(id), Bytes::new()).await;
+
+        assert!(status.is_success(), "{status} {said}");
+        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+        assert_eq!(api.sessions.factory_ends(id), ended);
+    }
+
+    #[tokio::test]
+    async fn ending_the_workspace_stops_its_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        answer(&api, Worker::Council(id), council(|_| {})).await;
+        assert!(api.councils.has(id, "9-1-a1", HEAD));
+
+        let (status, said) = answer(&api, Worker::End(id), Bytes::new()).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+    }
+}

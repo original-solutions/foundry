@@ -1752,6 +1752,166 @@ mod tests {
         }
     }
 
+    mod council {
+        use super::*;
+        use crate::factory::worker::{
+            CouncilDone, CouncilFindingGiven, CouncilNoRun, CouncilReviewRead, CouncilReviewStart,
+            CouncilSeatDone, CouncilSeatStart, CouncilVerdict,
+        };
+        use foundry_proto::settings::CouncilLens;
+
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+        const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+        fn start() -> CouncilReviewStart {
+            CouncilReviewStart {
+                project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(5)),
+                repo: "rawphp/softfac".into(),
+                pull_request: 12,
+                run: "9-1-a1".into(),
+                review: 1,
+                base: BASE.into(),
+                head: HEAD.into(),
+                issue_body: "the issue".into(),
+                title: "the title".into(),
+                pull_request_body: "the pr body".into(),
+                findings: Vec::new(),
+                next_free: 1,
+                seats: CouncilLens::ALL
+                    .into_iter()
+                    .map(|lens| CouncilSeatStart {
+                        lens,
+                        model: "opus".into(),
+                        effort: "high".into(),
+                    })
+                    .collect(),
+            }
+        }
+
+        #[test]
+        fn a_council_start_is_the_council_route_with_the_whole_start() {
+            let id = uuid::Uuid::from_u128(0x57);
+            let request = council_start_request(WorkspaceId(id), &start());
+
+            assert_eq!(
+                request.path,
+                format!("/api/workspaces/{id}/factory/council")
+            );
+            let body = request.body.unwrap();
+            assert_eq!(body["run"], "9-1-a1");
+            assert_eq!(body["seats"].as_array().unwrap().len(), 3);
+            assert_eq!(
+                serde_json::from_value::<CouncilReviewStart>(body).unwrap(),
+                start()
+            );
+        }
+
+        #[test]
+        fn a_council_state_read_is_the_state_route_with_the_commit() {
+            let id = uuid::Uuid::from_u128(0x57);
+
+            assert_eq!(
+                council_state_request(WorkspaceId(id), HEAD),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/council/state"),
+                    body: Some(serde_json::json!({ "commit": HEAD })),
+                }
+            );
+        }
+
+        #[test]
+        fn a_council_stop_is_the_stop_route_with_no_body() {
+            let id = uuid::Uuid::from_u128(0x58);
+
+            assert_eq!(
+                council_stop_request(WorkspaceId(id)),
+                Request {
+                    path: format!("/api/workspaces/{id}/factory/council/stop"),
+                    body: None,
+                }
+            );
+        }
+
+        #[test]
+        fn a_started_or_stopped_council_is_a_2xx_and_any_other_answer_is_the_owners_words() {
+            assert_eq!(council_answered(&answer(202, "")), Ok(()));
+            assert_eq!(council_answered(&answer(204, "")), Ok(()));
+            assert_eq!(
+                council_answered(&answer(404, r#"{"error":"no workspace here"}"#)),
+                Err(WorkerError::Failed("no workspace here".into()))
+            );
+        }
+
+        #[test]
+        fn a_council_state_is_read_and_a_refused_or_unreadable_one_is_a_failure() {
+            assert_eq!(
+                council_state_read(&answer(200, r#"{"state":"running"}"#)),
+                Ok(CouncilReviewRead::Running)
+            );
+            assert_eq!(
+                council_state_read(&answer(
+                    200,
+                    r#"{"state":"could_not_run","kind":"wrote","reason":"HEAD moved"}"#
+                )),
+                Ok(CouncilReviewRead::CouldNotRun {
+                    kind: CouncilNoRun::Wrote,
+                    reason: "HEAD moved".into(),
+                    turn: None,
+                })
+            );
+            assert_eq!(
+                council_state_read(&answer(404, r#"{"error":"no workspace"}"#)),
+                Err(WorkerError::Failed("no workspace".into()))
+            );
+            assert!(matches!(
+                council_state_read(&answer(200, "not json")),
+                Err(WorkerError::Failed(_))
+            ));
+        }
+
+        #[test]
+        fn every_text_of_a_council_state_has_its_secrets_hidden() {
+            let secret = "https://bot:ghs_secret0123@github.com/a/b";
+            let waits = serde_json::json!({ "state": "waits", "reason": secret }).to_string();
+            let shown = format!("{:?}", council_state_read(&answer(200, &waits)).unwrap());
+            assert!(!shown.contains("ghs_secret0123"), "{shown}");
+            let failed = serde_json::json!({
+                "state": "could_not_run", "kind": "no_verdict", "reason": secret,
+            })
+            .to_string();
+            let shown = format!("{:?}", council_state_read(&answer(200, &failed)).unwrap());
+            assert!(!shown.contains("ghs_secret0123"), "{shown}");
+            let done = serde_json::to_string(&CouncilReviewRead::Done(CouncilDone {
+                seats: vec![CouncilSeatDone {
+                    lens: CouncilLens::Correctness,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                    turn_one: format!("COUNCIL-READY: no\n{secret}"),
+                    turn_two: Some(secret.into()),
+                    verdicts: vec![CouncilVerdict {
+                        ready: false,
+                        win: "high".into(),
+                        risk: "low".into(),
+                        findings: vec![CouncilFindingGiven {
+                            id: "c1".into(),
+                            site: None,
+                            text: secret.into(),
+                        }],
+                        still_open: None,
+                    }],
+                }],
+                clean_pass: false,
+                next_free: 2,
+                diff_facts: None,
+                diff_facts_failed: secret.into(),
+            }))
+            .unwrap();
+            let shown = format!("{:?}", council_state_read(&answer(200, &done)).unwrap());
+            assert!(!shown.contains("ghs_secret0123"), "{shown}");
+            assert!(shown.contains("c1"), "{shown}");
+        }
+    }
+
     mod director {
         use super::*;
         use crate::factory::worker::{
