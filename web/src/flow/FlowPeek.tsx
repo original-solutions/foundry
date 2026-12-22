@@ -19,7 +19,7 @@ import { usePeekEscape } from "../usePeekEscape";
 import { ArbiterPart } from "./ArbiterPart";
 import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
 import { useCopied } from "./CopyLink";
-import { directorTokenWait, Head, leadOf, liveOf, MergeActions, rowLook, titleOf } from "./FlowCard";
+import { directorTokenWait, Head, leadOf, liveOf, mergeable, MergeActions, rowLook, titleOf } from "./FlowCard";
 import {
   LucideArchive,
   LucideCircleStop,
@@ -39,12 +39,11 @@ import {
   LucideX,
 } from "./icons";
 import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
+import { MergeBrief } from "./MergeBrief";
 import { onThis, PeekTerminal } from "./PeekTerminal";
-import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
+import { type FlowCard as Placed, type FlowTerminal, relayed, stoppable } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
 import { StepsPart } from "./StepsPart";
-
-const relayed = (card: Placed, workspace: string) => card.terminals.some((t) => t.kind === "session" && t.relay === true && t.workspace === workspace);
 
 const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
 
@@ -161,10 +160,10 @@ function stagesOf(card: Placed, live: LiveRun): Stage[] {
 
 function StageTrack({ stages }: { stages: Stage[] }) {
   return (
-    <ol aria-label="Stages" className="flex items-center gap-1.5 text-[12px] leading-[normal]">
+    <ol aria-label="Stages" className="flex items-center gap-1.5 text-[12px] leading-[normal] max-md:gap-1">
       {stages.map((stage, i) => (
         <li key={stage.name} data-stage={stage.name} data-state={stage.state} className="contents">
-          {i > 0 && <span data-line aria-hidden className={`min-w-3 flex-1 ${stages[i - 1].state === "current" ? "h-0.5 border-t-2 border-dashed border-(--flow-warn)" : "h-px bg-(--flow-border)"}`} />}
+          {i > 0 && <span data-line aria-hidden className={`min-w-3 flex-1 max-md:min-w-1 ${stages[i - 1].state === "current" ? "h-0.5 border-t-2 border-dashed border-(--flow-warn)" : "h-px bg-(--flow-border)"}`} />}
           <span data-dot aria-hidden className={`size-2 shrink-0 rounded-full ${stage.state === "done" ? "bg-(--flow-ok)" : stage.state === "current" ? "bg-(--flow-warn)" : "outline-1 outline-offset-[-0.5px] outline-(--flow-dim) outline-solid"}`} />
           <span className={stage.state === "todo" ? "text-(--flow-dim)" : stage.state === "current" ? "font-semibold text-(--flow-text)" : "text-(--flow-text)"}>{stage.name}</span>
           {stage.time !== undefined && (
@@ -541,7 +540,8 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
         {card.column === "need" && <NeedPart card={card} edit={edit} />}
         {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
-        <MergeActions card={card} />
+        <MergeActions card={card} projects={projects} />
+        {mergeable(card) && <MergeBrief card={card} projects={projects} />}
         {stepsOf?.kind === "session" && !stepsOf.settled && (
           <StepsPart key={stepsOf.session} session={stepsOf.session} state={stepsOf.state} name={shownRows.filter((t) => t.kind === "session").length > 1 ? rowLook(stepsOf, card, 0).name : undefined} />
         )}

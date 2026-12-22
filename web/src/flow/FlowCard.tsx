@@ -15,6 +15,7 @@ import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, L
 import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
 import { pastUsual } from "./lanes";
+import { MergeCheck, UnlocksLine } from "./MergeBrief";
 import { longerThanClamp, RunMessage } from "./RunMessage";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
@@ -331,7 +332,12 @@ function ResolveConflicts({ run, url }: { run: string; url: string }) {
   );
 }
 
-export function MergeActions({ card }: { card: Placed }) {
+export const mergeable = (card: Placed): boolean => {
+  const live = liveOf(card);
+  return card.kind === "run" && card.column === "merge" && live !== undefined && inReview(live) && prNumber(live.pr_url ?? card.prUrl) !== undefined;
+};
+
+export function MergeActions({ card, projects }: { card: Placed; projects: Project[] }) {
   const [asking, setAsking] = useState(false);
   const client = useQueryClient();
   const live = liveOf(card);
@@ -345,7 +351,7 @@ export function MergeActions({ card }: { card: Placed }) {
   const failed = last?.status === "error" ? last.error : null;
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
-  if (card.kind !== "run" || card.column !== "merge" || !live || !inReview(live) || !url || pr === undefined) return null;
+  if (!mergeable(card) || !live || !url) return null;
   if (live.conflict === true) return <ResolveConflicts run={live.run} url={url} />;
   const title = titleOf(card);
   const confirm = () => {
@@ -378,7 +384,8 @@ export function MergeActions({ card }: { card: Placed }) {
           {failed.message}
         </p>
       )}
-      <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title}>
+      <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title} wide>
+        <MergeCheck card={card} projects={projects} />
         <div className="mt-3 flex justify-end gap-2">
           <button type="button" onClick={() => setAsking(false)} className={button}>
             Cancel
@@ -510,7 +517,8 @@ export function FlowCard({
           <DirectorLine card={card} />
           <Progress card={card} typical={typical} />
           {card.column === "need" && <NeedActions card={card} />}
-          <MergeActions card={card} />
+          {mergeable(card) && <UnlocksLine card={card} projects={projects} />}
+          <MergeActions card={card} projects={projects} />
           {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
           <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
         </article>

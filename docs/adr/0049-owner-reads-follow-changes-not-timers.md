@@ -12,6 +12,8 @@ A changes read runs git several times, and a fleet has dozens of workspaces. A s
 
 A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a workspace's shipping at most once in that time. `ShipChip` in the terminal header reads it the same way, with `retry: false` and `keepGone`, every `CHECKS_EVERY` only while its checks are pending, and again when the open terminal's glyph changes through `useRereadOnChange`, with no other timer.
 
+`Before you merge`, in the Flow board's peek and merge confirm, reads one run's shipping and changes when it opens, and the changes of the project's other runs that are ready to merge, to find files they share. Each stays fresh for `SHIPPING_STALE`. Only the shipping read repeats, every `CHECKS_EVERY` while its checks are pending. A card on the board makes none of these reads.
+
 `ChangesButton` reads nothing until the changes have been opened once.
 
 ## Code
@@ -27,3 +29,4 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a wo
 - `web/src/ShipLine.tsx`: `ShipLine`
 - `web/src/ShipLine.tsx`: `ShipChip`
 - `web/src/TerminalHeader.tsx`: `ChangesButton`
+- `web/src/flow/MergeBrief.tsx`: `MergeBrief`

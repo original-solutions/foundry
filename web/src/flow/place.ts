@@ -64,6 +64,8 @@ export interface FlowCard {
   blocked: boolean;
 }
 
+export const relayed = (card: FlowCard, workspace: string): boolean => card.terminals.some((t) => t.kind === "session" && t.relay === true && t.workspace === workspace);
+
 export const stoppable = (card: FlowCard): boolean =>
   card.kind === "run" && card.issue !== undefined && card.run !== undefined && card.run.held === undefined && atBuildingStep(card.run.item);
 
