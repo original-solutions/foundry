@@ -269,6 +269,7 @@ function NotifyWebhook({ machine, held, editable }: { machine: MachineView; held
           lock={editable && !reported ? <Older machine={machine} /> : undefined}
           stored="Stored. Only the acting coordinator posts."
         />
+        <p className="mt-1 text-xs text-neutral-400">Foundry posts nothing to it yet.</p>
       </div>
     </Sub>
   );
