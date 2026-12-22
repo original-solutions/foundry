@@ -42,6 +42,7 @@ import {
 import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
+import { StepsPart } from "./StepsPart";
 import type { MachineView } from "../fleet";
 
 const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
@@ -195,10 +196,8 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   );
 }
 
-function TerminalRows({ card, here, gating }: { card: Placed; here: string | undefined; gating: boolean }) {
+function TerminalRows({ card, here, gating, open, onOpen }: { card: Placed; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
   const now = useNow(30_000);
-  const [chosen, setOpen] = useState<string>();
-  const open = card.terminals.some((t) => t.terminal === chosen) ? chosen : leadOf(card);
   return (
     <ul aria-label="Terminals" className="flex w-full flex-col gap-2.5">
       {card.terminals.map((terminal) => {
@@ -207,7 +206,7 @@ function TerminalRows({ card, here, gating }: { card: Placed; here: string | und
         const local = terminal.kind !== "session" || terminal.relay !== true;
         return (
           <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
-            <button type="button" aria-expanded={expanded} onClick={() => setOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
+            <button type="button" aria-expanded={expanded} onClick={() => onOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
               <RowIcon terminal={terminal} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="flex items-center gap-2">
@@ -502,6 +501,9 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
   const first = card.workspaces[0];
   const shownRows = first ? card.terminals : card.terminals.filter((t) => t.kind === "session" && t.settled);
   const lead = leadOf(card);
+  const [chosen, setChosen] = useState<string>();
+  const open = shownRows.some((t) => t.terminal === chosen) ? chosen : lead;
+  const stepsOf = shownRows.find((t) => t.terminal === open);
 
   usePeekEscape(panel, close);
   const shown = useShownDraft(card);
@@ -554,6 +556,9 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         {card.column === "need" && <NeedPart card={card} edit={edit} />}
         {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
         <MergeActions card={card} />
+        {stepsOf?.kind === "session" && !stepsOf.settled && (
+          <StepsPart key={stepsOf.session} session={stepsOf.session} state={stepsOf.state} name={shownRows.filter((t) => t.kind === "session").length > 1 ? rowLook(stepsOf, card, 0).name : undefined} />
+        )}
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="text-[14px] font-semibold text-(--flow-text)">Workspace</h3>
@@ -578,13 +583,13 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         ) : shownRows.length === 0 ? (
           <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         ) : (
-          <TerminalRows card={first ? card : { ...card, terminals: shownRows }} here={here} gating={live?.gating === true} />
+          <TerminalRows card={first ? card : { ...card, terminals: shownRows }} here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
         )}
         {live?.activity === "waiting_for_director_token" && <p className="text-xs text-(--flow-warn)">{directorTokenWait(machines)}</p>}
         <Glance card={card} projects={projects} changes={first && onThis(first.machine, here) && !relayed(card, first.workspace.id) ? first.workspace.id : undefined} />
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
-      <div data-peek-foot className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
+      <div data-peek-foot className="sticky bottom-0 z-10 flex items-center gap-2 border-t border-(--flow-border) bg-(--flow-bg) px-5 py-3.5 leading-[normal]">
         {card.column === "need" && !editing && <DraftFoot card={card} edit={openEdit} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>

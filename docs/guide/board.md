@@ -101,6 +101,7 @@ Click a run's card or a workspace's card to select it and open its peek: a panel
 
 - **Head.** The project's face, **#N** and **PR #N**, the title and, for a factory run, its stages: **Claimed**, **Built**, **Gate** and **Merge**, each with the time it was reached. The current one is amber, and **Gate** reads `now` while the gate runs.
 - **Need you.** On a **Need you** card, the whole reason, with its links, and the buttons that answer it. On a factory run in **Ready for merge**, **Merge** and **Open PR**, as on the card.
+- **Steps.** What the open terminal's session has done, and when. The top line is the step it is on, how long ago it started and, for a command it has run before, which run this is, such as `run 3 of 3`. Under it are its reads, edits and runs along a line from its first step to now; the same command or file lights up everywhere it comes up, so a session that keeps running one failing test is easy to see. The gaps are the waits between turns. Move the pointer along the line, or drag a finger, to read any step, and click **Longest step** to go to the one that took the most time. A session that has taken no steps yet, or whose steps its machine no longer has, shows none.
 - **Workspace.** How many terminals, the machine and the branch, then `live` while the page is connected. For a workspace on the fleet, buttons for **Changes**, **New session**, **New shell**, **Clear N ended** and **Archive**, as the card's menu offers them. Below them, a row per terminal. The most urgent row starts open, with the terminal's live tail, **Attach**, which opens it, and its **Steps**, **Rename**, **End** or **Clear**. Click another row to open that one instead. While its run gates, the tail says `read-only while the gate runs`.
 - **Issue** and **Pull request.** Each link, with **Copy link**.
 - **Changes.** For a workspace on this machine, lines added and removed and how many files the workspace changed.
@@ -129,6 +130,8 @@ With a card selected and the keyboard not in a field, the palette or a dialog:
 - `J` and `K` move the selection down and up through the cards, column by column.
 
 With or without a card selected, `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing).
+
+With the keyboard on the steps in a peek (`Tab` reaches them), `←` and `→` go a step back and forward, `Home` goes to the first and `End` to the latest.
 
 While the [changes bar](#what-changed-since-you-looked) shows, with or without a card selected:
 

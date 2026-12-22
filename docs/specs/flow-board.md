@@ -309,7 +309,20 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - A run with no workspace on the fleet shows `No workspace on this fleet` and no rows. A workspace with no terminal shows `No terminals in this workspace` and no rows.
 5. **Links and changes**. Above `Changes`, the row `Issue` shows `#{issue}` in `flow-text` and the row `Pull request` shows `PR #{n}` in `flow-ok`, each when the card has one, whether or not `Changes` shows. Each is a link with the `external-link` icon that opens in a new tab, and a `Copy link` button with the `copy` icon at the right of the row, named `Copy link to #{issue}` or `Copy link to PR #{n}`. The button copies the link the way a card's does, then reads `Copied` in `flow-ok` or `Could not copy` in `flow-err` for 1.5 s. `Changes` reads `+{added} −{removed} · {files} files` (`1 file` for one), from today's changes read.
 6. **Phone**. Below `md`, the workspace actions and the terminal controls wrap onto more lines, and their buttons are 40 px tall.
-7. **Footer**. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+7. **Footer**. It stays at the bottom of the drawer while the body scrolls. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
+
+### Steps in the peek
+
+The peek of a session's card says what the session has been doing, and for how long, before its terminal shows what it is doing now. Region `Steps` sits after Need and merge and above `Workspace`.
+
+1. **Whose steps.** Those of the terminal row that is expanded, so opening another row changes them. With more than one session on the card the head names the session, such as `gate`. An open shell has none.
+2. **Where they come from.** The session's trail, `POST /api/sessions/{id}/trail`, the read the `Steps` panel makes: the newest 200 marks its machine keeps in memory. Only the open peek reads it. It reads again every 2 s while the session starts or works, and otherwise only when its state changes (ADR 0049). A session with no steps, one its run has settled, or one whose machine no longer has its steps shows no region. When a later read fails, the steps stay and `Could not read newer steps` shows.
+3. **Head.** `Steps`, then `{n} since {HH:MM}`, where the time is that of the oldest mark it has.
+4. **The step shown.** `Read`, `Edit`, `Run`, `Other` or `Prompt`, then the file, command or text. Under it, `Now · started {age} ago` for the step a working session is on, and otherwise its time and how long after it the next step came or the turn ended. The last step of a session that is not working reads `Last step`. A command or file that comes up more than once adds `run {n} of {m}` or `edit {n} of {m}`.
+5. **The lanes.** `Read` (reads, searches and web look-ups), `Edit`, `Run` (commands) and, when there are any, `Other`, each with its count and a mark per step at its time. The line runs from the first mark to now, or to the last thing a stopped session did. Each turn is a `flow-raised` band, so the time between turns is a gap, and a prompt is a thin line across the lanes. The step shown is in `flow-accent`, and so is every run of the same command or edit of the same file.
+6. **Moving along it.** The strip is a slider. The pointer shows the step nearest to it and goes back to the latest when it leaves; a finger drags along it. With the keyboard on it, the left and right arrows go a step back and forward, Home goes to the first and End to the latest.
+7. **Longest step.** `Longest step {time}: {text}` shows under the lanes from 5 minutes up. Pressing it shows that step. A step's time runs to the next one, so it holds Claude's own thinking too.
+8. **No verdict.** The region never says a session loops or hangs. It shows the times and the repeats.
 
 ## Slot by slot
 

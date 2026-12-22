@@ -1,0 +1,125 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Mark, SessionState } from "../api";
+import { fakeDaemon, json, renderApp, type Routes } from "../test-utils";
+import { StepsPart } from "./StepsPart";
+
+const MIN = 60_000;
+const start = Date.now() - 30 * MIN;
+const tool = (name: string, text: string, at: number): Mark => ({ kind: "tool", tool: name, text, at: start + at * MIN });
+const trail: Mark[] = [{ kind: "prompt", text: "Build issue #42", at: start }, tool("Read", "Read a.ts", 1), tool("Bash", "$ npm test", 4), tool("Edit", "Edit a.ts", 17), tool("Bash", "$ npm test", 28)];
+
+const clock = (ms: number) => {
+  const at = new Date(ms);
+  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+};
+
+const answers = (steps: Mark[]): Routes => ({ "POST /api/sessions/:id/trail": () => json(200, { steps }) });
+
+async function part(state: SessionState = "working", routes: Routes = answers(trail), name?: string) {
+  const daemon = fakeDaemon(routes);
+  const shown = await renderApp(<StepsPart session="s1" state={state} name={name} />);
+  return { ...shown, daemon };
+}
+
+const region = () => screen.findByRole("region", { name: "Steps" });
+const slider = () => screen.findByRole("slider", { name: "Steps, by time" });
+const readout = () => document.querySelector("[data-readout]")!.textContent;
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("the peek's steps", () => {
+  it("opens on the step a working session is on, how long ago it started and which run of it this is", async () => {
+    await part();
+    await slider();
+    expect(readout()).toContain("npm test");
+    expect(readout()).toContain("Now");
+    expect(readout()).toContain("started 2m ago");
+    expect(readout()).toContain("run 2 of 2");
+    expect((await region()).textContent).toContain(`4 since ${clock(start)}`);
+    for (const lane of ["Read 1", "Edit 1", "Run 2"]) expect(within(await region()).getByText((_, el) => el?.getAttribute("data-lane-name") !== null && el?.textContent === lane)).toBeDefined();
+  });
+
+  it("calls the last step of a session that stopped its last, at its time, and never now", async () => {
+    await part("idle", answers([...trail, { kind: "done", text: "", at: start + 29 * MIN }]));
+    await slider();
+    expect(readout()).toContain("Last step");
+    expect(readout()).toContain(clock(start + 28 * MIN));
+    expect(readout()).toContain("turn ended 1m 0s later");
+    expect(readout()).not.toContain("Now");
+  });
+
+  it("walks the steps with the arrow keys, and End goes back to the latest", async () => {
+    await part();
+    const strip = await slider();
+    expect(strip.getAttribute("aria-valuenow")).toBe("5");
+    act(() => strip.focus());
+    fireEvent.keyDown(strip, { key: "ArrowLeft" });
+    expect(readout()).toContain("a.ts");
+    expect(readout()).toContain("next step 11m 0s later");
+    expect(strip.getAttribute("aria-valuetext")).toContain("Edit a.ts");
+    fireEvent.keyDown(strip, { key: "Home" });
+    expect(readout()).toContain("Build issue #42");
+    fireEvent.keyDown(strip, { key: "ArrowLeft" });
+    expect(strip.getAttribute("aria-valuenow")).toBe("1");
+    fireEvent.keyDown(strip, { key: "End" });
+    expect(strip.getAttribute("aria-valuenow")).toBe("5");
+    fireEvent.keyDown(strip, { key: "Home" });
+    fireEvent.blur(strip);
+    expect(strip.getAttribute("aria-valuenow")).toBe("5");
+  });
+
+  it("follows the pointer along the strip and goes back to the latest when it leaves", async () => {
+    await part();
+    const strip = await slider();
+    strip.getBoundingClientRect = () => ({ left: 100, width: 300, top: 0, height: 40, right: 400, bottom: 40, x: 100, y: 0, toJSON: () => ({}) });
+    fireEvent.pointerMove(strip, { clientX: 140, pointerType: "mouse" });
+    expect(readout()).toContain("npm test");
+    expect(readout()).toContain("run 1 of 2");
+    fireEvent.pointerLeave(strip, { pointerType: "mouse" });
+    expect(readout()).toContain("run 2 of 2");
+  });
+
+  it("marks every run of the command shown", async () => {
+    await part();
+    await slider();
+    expect(document.querySelectorAll("[data-step][data-same]")).toHaveLength(2);
+  });
+
+  it("names the longest step, and a press goes to it", async () => {
+    await part();
+    fireEvent.click(await screen.findByRole("button", { name: "Longest step 13m 0s: npm test" }));
+    expect(readout()).toContain("run 1 of 2");
+    expect(document.activeElement).toBe(await slider());
+  });
+
+  it("shows nothing for a session with no steps, or whose machine no longer has them", async () => {
+    const { daemon, unmount } = await part("working", answers([]));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Steps" })).toBeNull());
+    expect(daemon.reads.filter((r) => r.url.endsWith("/trail"))).toHaveLength(1);
+    unmount();
+    await part("failed", { "POST /api/sessions/:id/trail": () => json(404, { error: "no such session" }) });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Steps" })).toBeNull());
+  });
+
+  it("holds its place while the first read is on its way", async () => {
+    await part("working", { "POST /api/sessions/:id/trail": () => new Promise<Response>(() => {}) });
+    expect((await region()).getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByRole("slider")).toBeNull();
+  });
+
+  it("keeps the steps it has when a later read fails, and says they are not the newest", async () => {
+    const { daemon, client } = await part("idle");
+    await slider();
+    daemon.answer("POST /api/sessions/:id/trail", () => json(503, { error: "rack-1 is offline" }));
+    await act(() => client.invalidateQueries({ queryKey: ["trail", "s1"] }));
+    expect(await screen.findByText("Could not read newer steps")).toBeDefined();
+    expect(readout()).toContain("npm test");
+  });
+
+  it("names the session when it is told to", async () => {
+    await part("working", answers(trail), "gate");
+    await slider();
+    expect((await region()).textContent).toContain("gate");
+  });
+});

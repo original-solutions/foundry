@@ -2,13 +2,13 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Changes, type HeldUp, type LiveRun, type Project, type SessionState, startShell, type TerminalState } from "../api";
+import { type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import type { MachineView, ShellView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
-import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import { fakeDaemon as daemonWith, json, renderApp, type Routes, withFleet } from "../test-utils";
 import type { RunRuling } from "../generated/wire";
 import { FlowCard } from "./FlowCard";
 import { FactoryContext } from "../factory";
@@ -23,6 +23,8 @@ vi.mock("../TerminalPane", () => ({
     return <div data-testid="pane" data-terminal={String(props.id)} data-look={String(props.look)} />;
   },
 }));
+
+const fakeDaemon = (routes: Routes, ...answers: (Response | Promise<Response>)[]) => daemonWith({ "POST /api/sessions/:id/trail": () => json(200, { steps: [] satisfies Mark[] }), ...routes }, ...answers);
 
 const MIN = 60_000;
 const CLAIMED = new Date(2026, 11, 12, 9, 5).getTime();
@@ -199,6 +201,45 @@ describe("flow peek header", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     document.body.removeEventListener("keydown", handled);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("flow peek foot", () => {
+  it("stays at the bottom of the drawer while the body scrolls under it", async () => {
+    await peek(placed());
+    const foot = document.querySelector("[data-peek-foot]") as HTMLElement;
+    for (const c of ["sticky", "bottom-0", "bg-(--flow-bg)"]) expect(foot.className.split(" ")).toContain(c);
+  });
+});
+
+describe("flow peek steps", () => {
+  const ran = (text: string): Mark => ({ kind: "tool", tool: "Bash", text: `$ ${text}`, at: Date.now() - MIN });
+  const trails: Routes = { "POST /api/sessions/:id/trail": (_, url) => json(200, { steps: [ran(url.includes("s1") ? "npm test" : "review-gate run")] }) };
+  const two = () => {
+    const lead = sessionRow("working");
+    return runCard({ step: "building" }, "building", { lead, terminals: [lead, sessionRow("idle", { terminal: "t9", session: "s9" }), shellRow("running")] });
+  };
+
+  it("shows the open terminal's steps above Workspace, and follows the row you open", async () => {
+    const daemon = fakeDaemon(trails);
+    const { drawer } = await peek(two());
+    const steps = await within(drawer).findByRole("region", { name: "Steps" });
+    expect(steps.compareDocumentPosition(within(drawer).getByRole("heading", { name: "Workspace" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await within(steps).findByText("npm test");
+    expect(daemon.reads.filter((r) => r.url.endsWith("/trail")).map((r) => r.url)).toEqual(["/api/sessions/s1/trail"]);
+    fireEvent.click(within(rows()[1]).getAllByRole("button")[0]);
+    await within(drawer).findByText("review-gate run");
+    expect(within(drawer).queryByText("npm test")).toBeNull();
+    fireEvent.click(within(rows()[2]).getAllByRole("button")[0]);
+    expect(within(drawer).queryByRole("region", { name: "Steps" })).toBeNull();
+  });
+
+  it("does not ask for the steps of a session its run has settled", async () => {
+    const daemon = fakeDaemon(trails);
+    const lead = sessionRow("finished", { settled: true });
+    await peek(runCard({ step: "building" }, "building", { lead, terminals: [lead] }));
+    expect(rows()).toHaveLength(1);
+    expect(daemon.reads.some((r) => r.url.endsWith("/trail"))).toBe(false);
   });
 });
 

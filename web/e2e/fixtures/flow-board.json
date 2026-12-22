@@ -2044,6 +2044,9 @@
     "GET /api/placements": {
       "requests": []
     },
+    "POST /api/sessions/5015d61e-f2c1-589e-b280-f024744750e6/trail": {
+      "steps": []
+    },
     "POST /api/workspaces/0aa535af-b664-50f5-9150-5758eb483e0c/changes": {
       "base": "main",
       "commits": [],
