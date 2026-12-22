@@ -29,9 +29,9 @@ use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
-use crate::factory::github::app::{Http, Method, Request};
 use crate::factory::messages::Message;
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
+use crate::github_http::{Http, Method, Request};
 use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
@@ -9165,7 +9165,7 @@ exec "$agent" "$@""#;
         use std::collections::VecDeque;
 
         use super::*;
-        use crate::factory::github::app::{Method, Reply, Request as Call};
+        use crate::github_http::{Method, Reply, Request as Call};
 
         pub const NAME: &str = "Mona Octocat";
         pub const EMAIL: &str = "583231+Factory-Bot@users.noreply.github.com";

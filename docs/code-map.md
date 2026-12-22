@@ -41,6 +41,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/file_stamp.rs` | A file's device, inode, length and change times, to tell when a cached read of it is stale. |
 | `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown, whether the pool is spent, and the gateway URL and key a session or a review round is given, or why a half-set gateway refuses. |
 | `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
+| `crates/foundryd/src/github_http.rs` | GitHub's REST API over HTTP: one request with a bearer and GitHub's headers, and its answer, behind the `Http` trait. The App token minter, the GitHub sign-in and a factory session's commit identity read GitHub through it. |
 | `crates/foundryd/src/github_sign_in.rs` | A GitHub sign-in on this machine: its private folder under `$FOUNDRY_HOME/github-sign-ins/`, the held `gh auth login` terminal, the token it stores under the login GitHub confirms, which projects' repos that account cannot push to, and the sweep of left folders at daemon start. `crates/foundryd/src/api/github_sign_in.rs` serves its routes. |
 | `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`, and the port the daemon listens on: `FOUNDRY_PORT`, else 7433. |
 | `crates/foundryd/src/join.rs` | One-time join codes and each machine's identity and keys. |

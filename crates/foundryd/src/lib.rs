@@ -15,6 +15,7 @@ pub mod factory;
 pub mod file_stamp;
 pub mod gateway;
 pub mod git_auth;
+pub mod github_http;
 pub mod github_sign_in;
 pub mod home;
 pub mod join;

@@ -36,6 +36,8 @@ const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "update"];
 
 const RAISE_REACHES: &[&str] = &[];
 
+const GITHUB_HTTP_REACHES: &[&str] = &[];
+
 const WALL_REACHES: &[&str] = &[];
 
 const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
@@ -304,6 +306,18 @@ fn the_wall_clock_reaches_no_other_module() {
     assert!(graph.contains_key("wall"), "wall is not a module");
     let found = graph.get("wall").cloned().unwrap_or_default();
     let listed: BTreeSet<String> = WALL_REACHES.iter().map(|m| m.to_string()).collect();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn githubs_rest_transport_reaches_no_other_module() {
+    let graph = production_graph();
+    assert!(
+        graph.contains_key("github_http"),
+        "github_http is not a module"
+    );
+    let found = graph.get("github_http").cloned().unwrap_or_default();
+    let listed: BTreeSet<String> = GITHUB_HTTP_REACHES.iter().map(|m| m.to_string()).collect();
     assert_eq!(found, listed);
 }
 

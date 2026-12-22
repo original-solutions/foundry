@@ -27,9 +27,9 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
-use crate::factory::github::app::{Http, UreqHttp};
 use crate::factory::status::Freshness;
 use crate::gateway;
+use crate::github_http::{Http, UreqHttp};
 use crate::home::{HomeError, make_home, port};
 use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
@@ -2317,7 +2317,7 @@ mod tests {
             .unwrap();
 
             let github = config.seams.github.expect("no way to reach GitHub");
-            assert_eq!(github.api(), crate::factory::github::app::API);
+            assert_eq!(github.api(), crate::github_http::API);
         }
 
         #[tokio::test]
