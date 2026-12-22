@@ -243,6 +243,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Resume(id) => resume(api, id, &body).await,
+        Worker::Resumed(id) => resumed(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
     };
     answered.unwrap_or_else(|error| refused(worker, error))
@@ -615,6 +616,24 @@ async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiE
     .await
     .map_err(SessionError::from)??;
     resume_answer(id, resumed)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskedRun {
+    run: RunId,
+}
+
+async fn resumed(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
+    let AskedRun { run } = read(body)?;
+    let sessions = api.sessions.clone();
+    let answer = tokio::spawn(async move { sessions.factory_resumed(id, run).await })
+        .await
+        .map_err(SessionError::from)??;
+    match answer {
+        Some(started) => resume_answer(id, started),
+        None => Ok(Json(serde_json::json!({ "started": false })).into_response()),
+    }
 }
 
 fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, ApiError> {

@@ -921,6 +921,17 @@ mod tests {
             }
         }
 
+        #[test]
+        fn asking_whether_a_resume_started_needs_resume_comments_since() {
+            assert_eq!(
+                needs(
+                    &format!("{}d", path()),
+                    br#"{"run":"rawphp__softfac__8__2"}"#
+                ),
+                RESUME_COMMENTS_SINCE
+            );
+        }
+
         #[tokio::test]
         async fn a_peer_below_resume_comments_since_is_older_and_never_dialled() {
             let (me, old) = (MachineId::random(), MachineId::random());

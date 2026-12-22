@@ -197,6 +197,10 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
     })
 }
 
+fn already_resumed_answer(_: Result<Answer, CallError>) -> Result<Option<Resumed>, ResumeRefused> {
+    Ok(None)
+}
+
 fn unanswered(answer: &Answer) -> bool {
     serde_json::from_slice::<Value>(&answer.body)
         .is_ok_and(|body| body["reason"].as_str() == Some(UNANSWERED))
@@ -369,6 +373,13 @@ fn resume_request(
         body["comment"] = comment.into();
     }
     request
+}
+
+fn resumed_request(session: SessionId, run: &foundry_proto::factory::RunId) -> Request {
+    Request {
+        path: format!("/api/sessions/{session}/factory/resumed"),
+        body: Some(serde_json::json!({ "run": run.to_string() })),
+    }
 }
 
 fn gate_start_request(workspace: WorkspaceId, start: &GateStart, first: &Message) -> Request {
@@ -802,6 +813,14 @@ impl Worker for FleetWorker {
         only_if_prompts: Option<u64>,
     ) -> Result<u64, SendRefused> {
         sent(self.call(send_request(session, &message, only_if_prompts)))
+    }
+
+    fn already_resumed(
+        &self,
+        session: SessionId,
+        run: &foundry_proto::factory::RunId,
+    ) -> Result<Option<Resumed>, ResumeRefused> {
+        already_resumed_answer(self.call(resumed_request(session, run)))
     }
 
     fn resume_session(
@@ -2428,6 +2447,62 @@ mod tests {
 
             let request = resume_request(session(), &start(), &first, Some(31));
             assert_eq!(request.body.unwrap()["comment"], 31);
+        }
+
+        #[test]
+        fn asking_whether_it_started_names_the_session_and_the_run_alone() {
+            let run = foundry_proto::factory::RunId::new("a/b", 7, 2).unwrap();
+            let request = resumed_request(session(), &run);
+            assert_eq!(
+                request.path,
+                format!("/api/sessions/{}/factory/resumed", session())
+            );
+            assert_eq!(
+                request.body.unwrap(),
+                serde_json::json!({ "run": run.to_string() })
+            );
+        }
+
+        #[test]
+        fn only_a_machine_that_says_so_has_started_nothing() {
+            let (s, t) = (uuid::Uuid::from_u128(0xa), uuid::Uuid::from_u128(0xb));
+            let ids = format!(r#"{{"session":"{s}","terminal":"{t}","comment":31}}"#);
+            assert_eq!(
+                already_resumed_answer(Ok(answer(200, r#"{"started":false}"#))).unwrap(),
+                None
+            );
+            assert_eq!(
+                already_resumed_answer(Ok(answer(200, &ids))).unwrap(),
+                Some(Resumed {
+                    session: SessionId(s),
+                    terminal: TerminalId(t),
+                    comment: Some(31)
+                })
+            );
+            for status in [409, 500, 503] {
+                assert!(
+                    matches!(
+                        already_resumed_answer(Ok(answer(status, r#"{"error":"x"}"#))),
+                        Err(ResumeRefused::Failed(_))
+                    ),
+                    "{status}"
+                );
+            }
+            assert!(matches!(
+                already_resumed_answer(Ok(answer(200, "{}"))),
+                Err(ResumeRefused::Failed(_))
+            ));
+            assert!(matches!(
+                already_resumed_answer(Err(CallError::Older("peer".into()))),
+                Err(ResumeRefused::Refused(_))
+            ));
+            assert!(matches!(
+                already_resumed_answer(Ok(answer(
+                    503,
+                    &format!(r#"{{"error":"x","reason":"{UNANSWERED}"}}"#)
+                ))),
+                Err(ResumeRefused::Unreachable(_))
+            ));
         }
 
         #[test]

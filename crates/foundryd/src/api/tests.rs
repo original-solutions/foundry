@@ -8899,6 +8899,56 @@ mod factory_resume_by_comment {
         );
     }
 
+    async fn whether_started(daemon: &Daemon, old: SessionId, run: &str) -> serde_json::Value {
+        let reply = carried(
+            daemon,
+            &format!("/api/sessions/{old}/factory/resumed"),
+            Some(serde_json::json!({ "run": run })),
+        )
+        .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.json()
+    }
+
+    #[tokio::test]
+    async fn asked_whether_a_resume_started_the_route_says_no_and_starts_nothing() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "stopped").await;
+        let old = stopped(&daemon, workspace, "acme__widgets__2056__1");
+        let answer = whether_started(&daemon, old, "acme__widgets__2056__2").await;
+        assert_eq!(answer, serde_json::json!({ "started": false }));
+        let sessions = daemon
+            .store
+            .lock()
+            .unwrap()
+            .sessions_of(daemon.me)
+            .unwrap()
+            .into_iter()
+            .map(|record| record.body.id)
+            .collect::<Vec<_>>();
+        assert_eq!(sessions, [old]);
+    }
+
+    #[tokio::test]
+    async fn asked_whether_a_resume_started_the_route_answers_as_the_start_did() {
+        let (daemon, answer, session) = resumed(Some(31)).await;
+        let old = daemon
+            .store
+            .lock()
+            .unwrap()
+            .session(session)
+            .unwrap()
+            .and_then(|record| record.body.resumed_from)
+            .unwrap();
+        let again = whether_started(&daemon, old, "acme__widgets__2056__2").await;
+        assert_eq!(again, answer);
+        assert_eq!(
+            whether_started(&daemon, old, "acme__widgets__2056__3").await,
+            serde_json::json!({ "started": false })
+        );
+    }
+
     #[tokio::test]
     async fn the_route_marks_nothing_for_a_resume_no_comment_asked_for() {
         let (daemon, answer, session) = resumed(None).await;

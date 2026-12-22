@@ -1575,6 +1575,16 @@ impl Worker for NoWorker {
     ) -> Result<worker::DirectorRead, worker::WorkerError> {
         Err(Self::refused())
     }
+    fn already_resumed(
+        &self,
+        _: foundry_proto::ids::SessionId,
+        _: &foundry_proto::factory::RunId,
+    ) -> Result<Option<worker::Resumed>, worker::ResumeRefused> {
+        Err(worker::ResumeRefused::Failed(
+            "the pass did not begin".into(),
+        ))
+    }
+
     fn resume_session(
         &self,
         _: foundry_proto::ids::SessionId,

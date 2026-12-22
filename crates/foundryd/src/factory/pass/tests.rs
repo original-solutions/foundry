@@ -195,6 +195,15 @@ impl Worker for Watched {
         self.note("send");
         self.inner.send(s, m, o)
     }
+    fn already_resumed(
+        &self,
+        s: SessionId,
+        r: &RunId,
+    ) -> Result<Option<crate::factory::worker::Resumed>, crate::factory::worker::ResumeRefused>
+    {
+        self.inner.already_resumed(s, r)
+    }
+
     fn resume_session(
         &self,
         s: SessionId,

@@ -755,6 +755,12 @@ pub trait Worker: Send + Sync {
         comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused>;
 
+    fn already_resumed(
+        &self,
+        session: SessionId,
+        run: &RunId,
+    ) -> Result<Option<Resumed>, ResumeRefused>;
+
     /// The final message and the waiting question of turn `n` of `session`. This is the only call
     /// that answers [`WorkerError::NotWritten`], when the owner says the turn will never be
     /// written; any other failure of the call is [`WorkerError::Failed`] or
@@ -1441,6 +1447,14 @@ impl Worker for Routed<'_> {
             .resume_session(session, start, first, comment)
     }
 
+    fn already_resumed(
+        &self,
+        session: SessionId,
+        run: &RunId,
+    ) -> Result<Option<Resumed>, ResumeRefused> {
+        self.of_session(session).already_resumed(session, run)
+    }
+
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
         self.of_session(session).turn(session, n)
     }
@@ -1706,6 +1720,10 @@ pub enum Call {
         message: Message,
         only_if_prompts: Option<u64>,
     },
+    AlreadyResumed {
+        session: SessionId,
+        run: RunId,
+    },
     ResumeSession {
         session: SessionId,
         project: ProjectId,
@@ -1774,6 +1792,7 @@ struct FakeState {
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     resume_session: VecDeque<Result<Resumed, ResumeRefused>>,
+    already_resumed: VecDeque<Result<Option<Resumed>, ResumeRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
     end_sessions: VecDeque<Result<(), WorkerError>>,
@@ -1894,6 +1913,11 @@ impl FakeWorker {
     /// Queues an answer for [`Worker::send`].
     pub fn on_send(&self, answer: Result<u64, SendRefused>) -> &Self {
         self.lock().send.push_back(answer);
+        self
+    }
+
+    pub fn on_already_resumed(&self, answer: Result<Option<Resumed>, ResumeRefused>) -> &Self {
+        self.lock().already_resumed.push_back(answer);
         self
     }
 
@@ -2305,6 +2329,19 @@ impl Worker for FakeWorker {
             }
         }
         answer
+    }
+
+    fn already_resumed(
+        &self,
+        session: SessionId,
+        run: &RunId,
+    ) -> Result<Option<Resumed>, ResumeRefused> {
+        let mut state = self.lock();
+        state.calls.push(Call::AlreadyResumed {
+            session,
+            run: run.clone(),
+        });
+        state.already_resumed.pop_front().unwrap_or(Ok(None))
     }
 
     fn resume_session(
@@ -4146,6 +4183,13 @@ mod tests {
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
+        fn already_resumed(
+            &self,
+            s: SessionId,
+            r: &RunId,
+        ) -> Result<Option<Resumed>, ResumeRefused> {
+            self.worker.already_resumed(s, r)
+        }
         fn resume_session(
             &self,
             s: SessionId,
@@ -4766,6 +4810,13 @@ mod tests {
             }
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
                 Err(SendRefused::NoSuchSession)
+            }
+            fn already_resumed(
+                &self,
+                _: SessionId,
+                _: &RunId,
+            ) -> Result<Option<Resumed>, ResumeRefused> {
+                Err(ResumeRefused::Failed("bare".into()))
             }
             fn resume_session(
                 &self,
@@ -5565,6 +5616,18 @@ mod tests {
                 &calls[0],
                 Call::ResumeSession { session: s, run: Some(_), first, comment: Some(11), .. }
                     if *s == session && first.line == "go"
+            ));
+        }
+
+        #[test]
+        fn a_routed_question_whether_one_started_is_asked_as_given() {
+            let fake = FakeWorker::default();
+            let session = SessionId(id(5));
+            let run = RunId::new("a/b", 7, 2).unwrap();
+            assert_eq!(fake.already_resumed(session, &run).unwrap(), None);
+            assert!(matches!(
+                &fake.calls()[0],
+                Call::AlreadyResumed { session: s, run: r } if *s == session && *r == run
             ));
         }
     }

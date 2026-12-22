@@ -169,6 +169,7 @@ pub(super) enum Worker {
     /// A read of a factory session's turn.
     Turn(SessionId),
     Resume(SessionId),
+    Resumed(SessionId),
     /// A read of a terminal's tail.
     Tail(TerminalId),
 }
@@ -572,8 +573,8 @@ pub(super) async fn worker_owner(
             .map(|record| (record.owner, record.deleted)),
         // A deleted session record names no owner, as it never did: the call is refused until
         // a live record names one, and is sent nowhere.
-        Worker::Message(id) | Worker::Turn(id) | Worker::Resume(id) => {
-            let resumes = matches!(worker, Worker::Resume(_));
+        Worker::Message(id) | Worker::Turn(id) | Worker::Resume(id) | Worker::Resumed(id) => {
+            let resumes = matches!(worker, Worker::Resume(_) | Worker::Resumed(_));
             on_store(&api.store, move |store| store.session(id))
                 .await?
                 .and_then(|record| session_owner(record.owner, record.deleted, resumes))
@@ -897,7 +898,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 18);
+        assert_eq!(WORKER_ROUTES.len(), 19);
     }
 
     #[test]
@@ -1075,12 +1076,25 @@ mod tests {
         fn the_resume_route_is_mounted_and_read_as_a_resume_of_the_session_it_names() {
             let id = uuid::Uuid::new_v4();
             assert!(WORKER_ROUTES.contains(&"/api/sessions/{id}/factory/resume"));
-            assert_eq!(WORKER_ROUTES.len(), 18);
+            assert_eq!(WORKER_ROUTES.len(), 19);
             let path = format!("/api/sessions/{id}/factory/resume");
             assert!(carries(&path));
             assert_eq!(worker(&path), Some(Worker::Resume(SessionId(id))));
             assert!(!carries("/api/sessions/not-an-id/factory/resume"));
             assert!(!carries(&format!("/api/sessions/{id}/factory/resume/more")));
+        }
+
+        #[test]
+        fn the_resumed_route_is_mounted_and_read_as_a_question_about_the_session_it_names() {
+            let id = uuid::Uuid::new_v4();
+            assert!(WORKER_ROUTES.contains(&"/api/sessions/{id}/factory/resumed"));
+            let path = format!("/api/sessions/{id}/factory/resumed");
+            assert!(carries(&path));
+            assert_eq!(worker(&path), Some(Worker::Resumed(SessionId(id))));
+            assert!(!carries("/api/sessions/not-an-id/factory/resumed"));
+            assert!(!carries(&format!(
+                "/api/sessions/{id}/factory/resumed/more"
+            )));
         }
 
         #[test]
@@ -2235,7 +2249,7 @@ mod tests {
         fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
-            assert_eq!(WORKER_ROUTES.len(), 18);
+            assert_eq!(WORKER_ROUTES.len(), 19);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/arbiter")),
@@ -2274,7 +2288,7 @@ mod tests {
             ] {
                 assert!(WORKER_ROUTES.contains(&route), "{route}");
             }
-            assert_eq!(WORKER_ROUTES.len(), 18);
+            assert_eq!(WORKER_ROUTES.len(), 19);
             let id = uuid::Uuid::new_v4();
             assert!(carries(&format!("/api/workspaces/{id}/factory/council")));
             assert_eq!(
@@ -2336,7 +2350,7 @@ mod tests {
         fn the_director_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director/state"));
-            assert_eq!(WORKER_ROUTES.len(), 18);
+            assert_eq!(WORKER_ROUTES.len(), 19);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/director")),

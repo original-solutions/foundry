@@ -211,6 +211,14 @@ impl Sessions {
         Ok(self.started(session, terminal).await?)
     }
 
+    pub async fn factory_resumed(
+        &self,
+        _: SessionId,
+        _: RunId,
+    ) -> Result<Option<FactoryResumed>, SessionError> {
+        Ok(None)
+    }
+
     async fn started(
         &self,
         session: SessionId,
@@ -1202,6 +1210,106 @@ mod forget {
             std::fs::write(&marker, serde_json::to_vec(&new).unwrap()).unwrap();
             assert!(held.sessions.inner.live(new.id).is_none());
             new
+        }
+
+        mod asked_whether_it_started {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_session_nothing_was_started_from_answers_none_and_is_left_as_it_was() {
+                let held = Held::new();
+                let id = held.put(held.me, false, stuck(&held));
+
+                let answer = held.sessions.factory_resumed(id, attempt(2)).await;
+
+                assert_eq!(answer.unwrap(), None);
+                assert!(!held.stored(id).deleted);
+            }
+
+            #[tokio::test]
+            async fn a_started_one_answers_the_same_session_terminal_and_comment() {
+                let held = Held::new();
+                let old = stuck(&held);
+                let id = held.put(held.me, false, old.clone());
+                let new = replacement(&held, &old, attempt(2));
+                let starts = AtomicUsize::new(0);
+                resumed(&held, id, attempt(2), &starts, new.clone())
+                    .await
+                    .unwrap();
+                let folder = factory::folder(&held.sessions.inner.dir, new.id);
+                std::fs::create_dir_all(&folder).unwrap();
+                factory::write_asking_comment(&folder, 31).unwrap();
+
+                let answer = held.sessions.factory_resumed(id, attempt(2)).await;
+
+                assert_eq!(
+                    answer.unwrap(),
+                    Some(FactoryResumed::Started {
+                        session: new.id,
+                        terminal: new.terminal,
+                        comment: Some(31),
+                    })
+                );
+                assert_eq!(starts.load(Ordering::SeqCst), 1);
+            }
+
+            #[tokio::test]
+            async fn one_started_as_another_attempt_answers_none() {
+                let held = Held::new();
+                let old = stuck(&held);
+                let id = held.put(held.me, false, old.clone());
+                let new = replacement(&held, &old, attempt(2));
+                resumed(&held, id, attempt(2), &AtomicUsize::new(0), new)
+                    .await
+                    .unwrap();
+
+                let answer = held.sessions.factory_resumed(id, attempt(3)).await;
+
+                assert_eq!(answer.unwrap(), None);
+            }
+
+            #[tokio::test]
+            async fn a_half_done_one_is_taken_up_and_answered() {
+                let held = Held::new();
+                let old = stuck(&held);
+                let id = held.put(held.me, false, old.clone());
+                let new = half_done_and_running(&held, &old, id).await;
+
+                let answer = held.sessions.factory_resumed(id, attempt(2)).await;
+
+                assert_eq!(
+                    answer.unwrap(),
+                    Some(FactoryResumed::Started {
+                        session: new.id,
+                        terminal: new.terminal,
+                        comment: None,
+                    })
+                );
+                assert!(held.sessions.inner.live(new.id).is_some());
+                assert!(held.stored(id).deleted);
+            }
+
+            #[tokio::test]
+            async fn one_being_started_is_waited_for() {
+                let held = Held::new();
+                let old = stuck(&held);
+                let id = held.put(held.me, false, old.clone());
+                let new = replacement(&held, &old, attempt(2));
+                let starting = Turn::take(&held.sessions.inner.unsettle, id);
+                let being_started = starting.held.lock().await;
+                let asking = held.sessions.factory_resumed(id, attempt(2));
+                tokio::pin!(asking);
+                let early =
+                    tokio::time::timeout(std::time::Duration::from_millis(200), &mut asking).await;
+                assert!(early.is_err(), "answered while one was being started");
+                held.put(held.me, false, new.clone());
+                drop(being_started);
+
+                assert!(matches!(
+                    asking.await.unwrap(),
+                    Some(FactoryResumed::Started { session, .. }) if session == new.id
+                ));
+            }
         }
 
         #[tokio::test]

@@ -189,6 +189,15 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             self.inner.send(session, message, only_if_prompts)
         }
 
+        fn already_resumed(
+            &self,
+            session: SessionId,
+            run: &RunId,
+        ) -> Result<Option<crate::factory::worker::Resumed>, crate::factory::worker::ResumeRefused>
+        {
+            self.inner.already_resumed(session, run)
+        }
+
         fn resume_session(
             &self,
             session: SessionId,

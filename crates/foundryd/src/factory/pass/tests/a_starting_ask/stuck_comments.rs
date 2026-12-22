@@ -934,7 +934,7 @@ mod an_instructors_comment {
 
     mod the_review_found {
         use super::*;
-        use crate::factory::worker::ResumeRefused;
+        use crate::factory::worker::{ResumeRefused, Resumed};
         use foundry_proto::messages::{FACTORY_RESUME_SINCE, RESUME_COMMENTS_SINCE};
 
         const APPROVAL: &str = "LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT";
@@ -1019,37 +1019,40 @@ mod an_instructors_comment {
             }
         }
 
+        fn unanswered_again(rig: &mut Rig, minutes: u64) {
+            rig.clock.advance(Duration::from_secs(minutes * 60));
+            rig.worker.inner.on_resume_session(Err(silent()));
+            clean(rig);
+        }
+
+        fn gave_up_unreachable(rig: &Rig, run: &RunId) -> bool {
+            matches!(
+                ask_state(rig, run),
+                Some(ResumeState::Failed {
+                    cause: ResumeFailure::Unreachable,
+                    ..
+                })
+            )
+        }
+
         #[test]
         fn a_pause_does_not_count_toward_the_fifteen_minutes_a_resume_may_go_unanswered() {
-            fn unanswered_after(rig: &mut Rig, minutes: u64) {
-                rig.clock.advance(Duration::from_secs(minutes * 60));
-                rig.worker
-                    .inner
-                    .on_resume_session(Err(ResumeRefused::Unreachable("no answer".into())));
-                clean(rig);
-            }
             let mut rig = Rig::new();
             let run = resumable(&mut rig);
             tom(&rig, "try again", FIRST);
             clean(&mut rig);
-            unanswered_after(&mut rig, 0);
+            unanswered_again(&mut rig, 0);
             rig.fleet_settings(|factory| factory.paused = true);
             clean(&mut rig);
             rig.clock.advance(Duration::from_secs(20 * 60));
             clean(&mut rig);
             rig.fleet_settings(|factory| factory.paused = false);
-            unanswered_after(&mut rig, 0);
-            unanswered_after(&mut rig, 14);
+            unanswered_again(&mut rig, 0);
+            unanswered_again(&mut rig, 14);
             assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
             assert_eq!(resume_calls(&rig).len(), 3);
-            unanswered_after(&mut rig, 1);
-            assert!(matches!(
-                ask_state(&rig, &run),
-                Some(ResumeState::Failed {
-                    cause: ResumeFailure::Unreachable,
-                    ..
-                })
-            ));
+            unanswered_again(&mut rig, 1);
+            assert!(gave_up_unreachable(&rig, &run));
         }
 
         #[test]
@@ -1076,26 +1079,22 @@ mod an_instructors_comment {
                 assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting), "{name}");
                 rig.clock.advance(Duration::from_secs(60));
                 unanswered_after(&mut rig, 36);
-                assert!(
-                    matches!(
-                        ask_state(&rig, &run),
-                        Some(ResumeState::Failed {
-                            cause: ResumeFailure::Unreachable,
-                            ..
-                        })
-                    ),
-                    "{name}"
-                );
+                assert!(gave_up_unreachable(&rig, &run), "{name}");
             }
         }
 
-        fn started_but_unanswered(rig: &mut Rig) -> (RunId, u64) {
+        fn asked_but_unanswered(rig: &mut Rig) -> (RunId, u64) {
             let run = resumable(rig);
             let id = tom(rig, "try again", FIRST);
             clean(rig);
             rig.worker.inner.on_resume_session(Err(silent()));
             clean(rig);
             assert_eq!(ask_state(rig, &run), Some(ResumeState::Starting));
+            (run, id)
+        }
+
+        fn started_but_unanswered(rig: &mut Rig) -> (RunId, u64) {
+            let (run, id) = asked_but_unanswered(rig);
             stored(
                 rig,
                 1,
@@ -1130,6 +1129,122 @@ mod an_instructors_comment {
         }
 
         #[test]
+        fn a_started_session_out_of_reach_through_a_pause_gets_the_fifteen_minutes_after_it() {
+            for (name, pause) in PAUSES {
+                let mut rig = Rig::new();
+                let (run, _) = started_but_unanswered(&mut rig);
+                pause(&mut rig, true);
+                unanswered_again(&mut rig, 10);
+                unanswered_again(&mut rig, 10);
+                assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting), "{name}");
+                pause(&mut rig, false);
+                unanswered_again(&mut rig, 0);
+                unanswered_again(&mut rig, 14);
+                assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting), "{name}");
+                assert_eq!(failures(&rig), Vec::<String>::new(), "{name}");
+                unanswered_again(&mut rig, 1);
+                assert!(gave_up_unreachable(&rig, &run), "{name}");
+            }
+        }
+
+        fn asked_whether_it_started(rig: &Rig) -> Vec<(SessionId, RunId)> {
+            rig.worker
+                .inner
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    crate::factory::worker::Call::AlreadyResumed { session, run } => {
+                        Some((session, run))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn one_no_longer_allowed_is_not_refused_while_its_machine_cannot_say_it_started_nothing() {
+            let unsure: [fn() -> ResumeRefused; 4] = [
+                silent,
+                gone,
+                || ResumeRefused::Failed("the store is locked".into()),
+                || ResumeRefused::Unknown("no session has that id".into()),
+            ];
+            for (change, why) in NO_LONGER_ALLOWED {
+                for answer in unsure {
+                    let mut rig = Rig::new();
+                    let (run, _) = asked_but_unanswered(&mut rig);
+                    change(&mut rig);
+                    rig.worker.inner.on_already_resumed(Err(answer()));
+                    clean(&mut rig);
+                    rig.clock.advance(Duration::from_secs(14 * 60));
+                    rig.worker.inner.on_already_resumed(Err(answer()));
+                    clean(&mut rig);
+                    assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting), "{why}");
+                    assert_eq!(failures(&rig), Vec::<String>::new(), "{why}");
+                    rig.clock.advance(Duration::from_secs(60));
+                    rig.worker.inner.on_already_resumed(Err(answer()));
+                    clean(&mut rig);
+                    assert!(gave_up_unreachable(&rig, &run), "{why}");
+                    assert_eq!(resume_calls(&rig).len(), 1, "{why}");
+                    let said = failures(&rig);
+                    assert_eq!(said.len(), 1, "{said:?}");
+                    assert!(!said[0].contains(why), "{said:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn one_no_longer_allowed_whose_machine_says_it_started_it_is_taken_over() {
+            for (change, why) in NO_LONGER_ALLOWED {
+                let mut rig = Rig::new();
+                let (run, id) = asked_but_unanswered(&mut rig);
+                change(&mut rig);
+                rig.worker
+                    .inner
+                    .on_already_resumed(resumed_for(Some(id)).map(Some));
+                clean(&mut rig);
+                assert_eq!(rig.hub.labels(7), ["factory:building"], "{why}");
+                assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1, "{why}");
+                assert_eq!(resume_calls(&rig).len(), 1, "{why}");
+                assert_eq!(failures(&rig), Vec::<String>::new(), "{why}");
+            }
+        }
+
+        #[test]
+        fn one_no_longer_allowed_whose_machine_says_it_started_nothing_is_refused_once() {
+            let never: [fn() -> Result<Option<Resumed>, ResumeRefused>; 2] = [
+                || Ok(None),
+                || Err(ResumeRefused::Refused("an older build".into())),
+            ];
+            for (change, why) in NO_LONGER_ALLOWED {
+                for answer in never {
+                    let mut rig = Rig::new();
+                    let (run, id) = asked_but_unanswered(&mut rig);
+                    change(&mut rig);
+                    rig.worker.inner.on_already_resumed(answer());
+                    refused_once(&mut rig, &run, id, why, 1);
+                    assert_eq!(
+                        asked_whether_it_started(&rig),
+                        [(build_session(), next_run(&run))],
+                        "{why}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn one_whose_author_is_named_in_another_case_still_starts() {
+            let mut rig = Rig::new();
+            resumable(&mut rig);
+            tom(&rig, "try again", FIRST);
+            clean(&mut rig);
+            instructors_become(&mut rig, "TOM");
+            resumes_on(&mut rig);
+            assert_eq!(rig.hub.labels(7), ["factory:building"]);
+            assert_eq!(failures(&rig), Vec::<String>::new());
+        }
+
+        #[test]
         fn a_session_the_machine_already_started_is_taken_over_once_its_author_is_no_instructor() {
             let mut rig = Rig::new();
             let (run, id) = started_but_unanswered(&mut rig);
@@ -1137,24 +1252,25 @@ mod an_instructors_comment {
             adopts(&mut rig, &run, id, "no longer an instructor");
         }
 
-        fn only_ann_instructs(rig: &mut Rig) {
+        fn instructors_become(rig: &mut Rig, login: &str) {
             let mut hub = rig.hub.lock();
-            hub.config = CONFIG.replace("instructors: [tom]", "instructors: [ann]");
+            hub.config = CONFIG.replace("instructors: [tom]", &format!("instructors: [{login}]"));
             hub.head = SHA2.into();
         }
 
-        struct Reworded {
-            hub: Arc<Hub>,
+        fn only_ann_instructs(rig: &mut Rig) {
+            instructors_become(rig, "ann");
         }
 
-        impl crate::factory::github::Gh for Reworded {
+        struct Edited {
+            hub: Arc<Hub>,
+            approval: String,
+        }
+
+        impl crate::factory::github::Gh for Edited {
             fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
                 if args.iter().any(|arg| arg.contains("userContentEdits")) {
-                    return Ok(crate::factory::runs::testing::approval_answer(
-                        LABELED_AT,
-                        "tom",
-                        &[("2031-05-06T07:10:30Z", "mallory")],
-                    ));
+                    return Ok(self.approval.clone());
                 }
                 self.hub.gh(args)
             }
@@ -1164,18 +1280,49 @@ mod an_instructors_comment {
             }
         }
 
-        fn a_stranger_rewords_it(rig: &mut Rig) {
+        fn approval_becomes(rig: &mut Rig, approval: String) {
             rig.tracker = Hiding::new(
-                Arc::new(Reworded {
+                Arc::new(Edited {
                     hub: rig.hub.clone(),
+                    approval,
                 }),
                 Arc::new(|text: &str| text.to_string()),
             );
         }
 
+        fn edited_since_by(login: &str) -> String {
+            crate::factory::runs::testing::approval_answer(
+                LABELED_AT,
+                "tom",
+                &[("2031-05-06T07:10:30Z", login)],
+            )
+        }
+
+        fn a_stranger_rewords_it(rig: &mut Rig) {
+            approval_becomes(rig, edited_since_by("mallory"));
+        }
+
+        fn its_edits_are_cut_off(rig: &mut Rig) {
+            let mut answer: serde_json::Value =
+                serde_json::from_str(&edited_since_by("tom")).unwrap();
+            answer["data"]["repository"]["issue"]["userContentEdits"]["totalCount"] = 500.into();
+            approval_becomes(rig, answer.to_string());
+        }
+
+        #[test]
+        fn one_whose_text_only_an_instructor_edited_still_starts() {
+            let mut rig = Rig::new();
+            resumable(&mut rig);
+            tom(&rig, "try again", FIRST);
+            clean(&mut rig);
+            approval_becomes(&mut rig, edited_since_by("tom"));
+            resumes_on(&mut rig);
+            assert_eq!(rig.hub.labels(7), ["factory:building"]);
+        }
+
         type Change = fn(&mut Rig);
 
-        const NO_LONGER_ALLOWED: [(Change, &str); 2] = [
+        const NO_LONGER_ALLOWED: [(Change, &str); 3] = [
             (
                 only_ann_instructs,
                 "tom is no longer an instructor of rawphp/softfac",
@@ -1184,9 +1331,13 @@ mod an_instructors_comment {
                 a_stranger_rewords_it,
                 "the text of issue 7 changed since it was approved",
             ),
+            (
+                its_edits_are_cut_off,
+                "the text of issue 7 changed since it was approved",
+            ),
         ];
 
-        fn refused_once(rig: &mut Rig, run: &RunId, id: u64, why: &str) {
+        fn refused_once(rig: &mut Rig, run: &RunId, id: u64, why: &str, calls: usize) {
             clean(rig);
             assert!(
                 matches!(
@@ -1198,7 +1349,7 @@ mod an_instructors_comment {
                 ),
                 "{why}"
             );
-            assert_eq!(resume_calls(rig), [], "{why}");
+            assert_eq!(resume_calls(rig).len(), calls, "{why}");
             assert_eq!(used(rig, run), [id], "{why}");
             assert_eq!(rig.hub.labels(7), ["factory:stuck"], "{why}");
             rig.memo = Memo::default();
@@ -1223,7 +1374,7 @@ mod an_instructors_comment {
                     clean(&mut rig);
                     assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting), "{why}");
                     pause(&mut rig, false);
-                    refused_once(&mut rig, &run, id, why);
+                    refused_once(&mut rig, &run, id, why, 0);
                 }
             }
         }
@@ -1236,7 +1387,7 @@ mod an_instructors_comment {
                 let id = tom(&rig, "try again", FIRST);
                 clean(&mut rig);
                 change(&mut rig);
-                refused_once(&mut rig, &run, id, why);
+                refused_once(&mut rig, &run, id, why, 0);
             }
         }
 
