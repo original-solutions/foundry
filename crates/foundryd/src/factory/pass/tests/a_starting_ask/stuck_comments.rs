@@ -387,6 +387,7 @@ mod an_instructors_comment {
                 "try the other approach"
             ))]
         );
+        assert_eq!(comments_handed_over(&rig), [Some(id)]);
         let next = next_run(&run);
         assert_eq!(
             events_named(&rig, &next, "comment_forwarded"),
@@ -396,6 +397,26 @@ mod an_instructors_comment {
         );
         assert_eq!(rig.hub.labels(7), ["factory:building"]);
         assert_eq!(failures(&rig), Vec::<String>::new());
+    }
+
+    fn comments_handed_over(rig: &Rig) -> Vec<Option<u64>> {
+        rig.worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::factory::worker::Call::ResumeSession { comment, .. } => Some(comment),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_resume_from_the_card_hands_no_comment_over() {
+        let mut rig = Rig::new();
+        started(&mut rig, Some("from the card"));
+        clean(&mut rig);
+        assert_eq!(comments_handed_over(&rig), [None]);
     }
 
     #[test]
@@ -918,6 +939,13 @@ mod an_instructors_comment {
 
         const APPROVAL: &str = "LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT";
 
+        type Pause = fn(&mut Rig, bool);
+
+        const PAUSES: [(&str, Pause); 2] = [
+            ("fleet", |rig, on| rig.fleet_settings(|f| f.paused = on)),
+            ("project", |rig, on| rig.project_settings(|p| p.paused = on)),
+        ];
+
         fn as_the_daemon_builds_it(rig: &mut Rig) {
             rig.ledger = Ledger::new(
                 rig.store.clone(),
@@ -955,12 +983,7 @@ mod an_instructors_comment {
 
         #[test]
         fn a_paused_factory_asks_nothing_until_it_is_unpaused() {
-            type Pause = fn(&mut Rig, bool);
-            let cases: [(&str, Pause); 2] = [
-                ("fleet", |rig, on| rig.fleet_settings(|f| f.paused = on)),
-                ("project", |rig, on| rig.project_settings(|p| p.paused = on)),
-            ];
-            for (name, pause) in cases {
+            for (name, pause) in PAUSES {
                 let mut rig = Rig::new();
                 let run = resumable(&mut rig);
                 pause(&mut rig, true);
@@ -973,6 +996,87 @@ mod an_instructors_comment {
                 pause(&mut rig, false);
                 clean(&mut rig);
                 assert_eq!(asker(&rig, &run), Some(id), "{name}");
+            }
+        }
+
+        #[test]
+        fn a_resume_asked_before_a_pause_is_launched_only_once_it_is_over() {
+            for (name, pause) in PAUSES {
+                let mut rig = Rig::new();
+                let run = resumable(&mut rig);
+                let id = tom(&rig, "try again", FIRST);
+                clean(&mut rig);
+                pause(&mut rig, true);
+                clean(&mut rig);
+                clean(&mut rig);
+                assert_eq!(resume_calls(&rig), [], "{name}");
+                assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting), "{name}");
+                assert_eq!(rig.hub.labels(7), ["factory:stuck"], "{name}");
+                pause(&mut rig, false);
+                resumes_on(&mut rig);
+                assert_eq!(comments_handed_over(&rig), [Some(id)], "{name}");
+                assert_eq!(rig.hub.labels(7), ["factory:building"], "{name}");
+            }
+        }
+
+        #[test]
+        fn a_pause_does_not_count_toward_the_fifteen_minutes_a_resume_may_go_unanswered() {
+            fn unanswered_after(rig: &mut Rig, minutes: u64) {
+                rig.clock.advance(Duration::from_secs(minutes * 60));
+                rig.worker
+                    .inner
+                    .on_resume_session(Err(ResumeRefused::Unreachable("no answer".into())));
+                clean(rig);
+            }
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            tom(&rig, "try again", FIRST);
+            clean(&mut rig);
+            unanswered_after(&mut rig, 0);
+            rig.fleet_settings(|factory| factory.paused = true);
+            clean(&mut rig);
+            rig.clock.advance(Duration::from_secs(20 * 60));
+            clean(&mut rig);
+            rig.fleet_settings(|factory| factory.paused = false);
+            unanswered_after(&mut rig, 0);
+            unanswered_after(&mut rig, 14);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            assert_eq!(resume_calls(&rig).len(), 3);
+            unanswered_after(&mut rig, 1);
+            assert!(matches!(
+                ask_state(&rig, &run),
+                Some(ResumeState::Failed {
+                    cause: ResumeFailure::Unreachable,
+                    ..
+                })
+            ));
+        }
+
+        #[test]
+        fn a_resume_from_the_card_is_launched_while_the_factory_is_paused() {
+            for (name, pause) in PAUSES {
+                let mut rig = Rig::new();
+                started(&mut rig, None);
+                pause(&mut rig, true);
+                clean(&mut rig);
+                assert_eq!(rig.hub.labels(7), ["factory:building"], "{name}");
+            }
+        }
+
+        #[test]
+        fn a_resume_whose_issue_leaves_stuck_while_paused_is_withdrawn() {
+            for (name, pause) in PAUSES {
+                let mut rig = Rig::new();
+                let run = resumable(&mut rig);
+                tom(&rig, "try again", FIRST);
+                clean(&mut rig);
+                pause(&mut rig, true);
+                rig.hub
+                    .edit(7, |issue| issue.labels = vec!["factory:needs-info".into()]);
+                clean(&mut rig);
+                assert_ne!(ask_state(&rig, &run), Some(ResumeState::Starting), "{name}");
+                assert_eq!(resume_calls(&rig), [], "{name}");
+                assert_eq!(failures(&rig).len(), 1, "{name}");
             }
         }
 
@@ -1110,6 +1214,21 @@ mod an_instructors_comment {
             rig.pass();
             assert_eq!(reads(&rig), 1);
             assert_eq!(ask_state(&rig, &run), None);
+            assert_eq!(rig.hub.late_writes(), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_lease_lost_while_a_refused_ask_was_checked_records_and_posts_nothing() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            tom(&rig, "try again", FIRST);
+            rig.hub.fail(APPROVAL, 9);
+            lost_after(&mut rig, APPROVAL);
+            rig.pass();
+            assert!(calls_with(&rig, APPROVAL) >= 1);
+            assert_eq!(used(&rig, &run), Vec::<u64>::new());
+            assert_eq!(ask_state(&rig, &run), None);
+            assert_eq!(failures(&rig), Vec::<String>::new());
             assert_eq!(rig.hub.late_writes(), Vec::<String>::new());
         }
 

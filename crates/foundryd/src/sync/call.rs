@@ -866,6 +866,54 @@ mod tests {
         assert!(lock(&dialed).is_empty(), "a resume call was sent");
     }
 
+    mod resume_by_comment {
+        use foundry_proto::messages::{FACTORY_RESUME_SINCE, RESUME_COMMENTS_SINCE};
+
+        use super::*;
+
+        fn path() -> String {
+            format!("/api/sessions/{}/factory/resume", uuid::Uuid::new_v4())
+        }
+
+        #[test]
+        fn only_a_resume_that_names_a_comment_needs_resume_comments_since() {
+            for (body, since) in [
+                (&br#"{"comment":31}"#[..], RESUME_COMMENTS_SINCE),
+                (&br#"{"comment":null}"#[..], FACTORY_RESUME_SINCE),
+                (
+                    &br#"{"run":"rawphp__softfac__8__2"}"#[..],
+                    FACTORY_RESUME_SINCE,
+                ),
+                (&b"not json"[..], FACTORY_RESUME_SINCE),
+            ] {
+                assert_eq!(
+                    needs(&path(), body),
+                    since,
+                    "{}",
+                    String::from_utf8_lossy(body)
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_peer_below_resume_comments_since_is_older_and_never_dialled() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, RESUME_COMMENTS_SINCE - 1, link);
+            let body = br#"{"comment":31}"#;
+            match peers
+                .call(old, &path(), Some("application/json"), body)
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "a resume call was sent");
+        }
+    }
+
     mod resume_route {
         use super::*;
 
