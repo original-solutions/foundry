@@ -458,6 +458,7 @@ export async function factoryOverview(): Promise<FactoryOverview> {
 export interface RunEvent {
   event: string;
   generation: number;
+  ms: number;
   data: Record<string, unknown>;
 }
 

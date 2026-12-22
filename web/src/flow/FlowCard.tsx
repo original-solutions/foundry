@@ -177,13 +177,15 @@ function Meta({ card, machines, reach }: { card: Placed; machines: MachineView[]
     const blockers = card.blocked ? (card.ready.blocked_by ?? []) : [];
     left = blockers.length > 0 ? `after ${blockers.map(blockerText).join(", ")} ${blockers.length === 1 ? "lands" : "land"}` : card.ready.high_priority ? "high priority" : "normal";
   } else if (live) {
-    const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : machineText(live.machine, machines, reach);
+    const built = machineText(live.machine, machines, reach);
+    const gate = card.column === "gate" && live.gate_machine !== undefined && live.gate_machine !== live.machine ? machineText(live.gate_machine, machines, reach) : "";
+    const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : gate || built;
     const wait = card.waitsForGateSlot ? "waiting for a gate slot" : card.feedbackWaiting ? "waiting for a feedback slot" : undefined;
     if (wait) {
       left = [where, wait].filter(Boolean).join(" · ");
     } else {
       const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
-      const text = [where, step].filter(Boolean).join(" · ");
+      const text = [where, step, gate !== "" && live.host === undefined && built !== "" && `built on ${built}`].filter(Boolean).join(" · ");
       left =
         card.column === "merge" && live.conflict === true ? (
           <>
@@ -200,7 +202,7 @@ function Meta({ card, machines, reach }: { card: Placed; machines: MachineView[]
   }
   return (
     <div data-meta className="flex items-center gap-2 text-[11px]">
-      {left !== null && left !== "" && <span className={`min-w-0 truncate ${dim}`}>{left}</span>}
+      {left !== null && left !== "" && <span title={typeof left === "string" ? left : undefined} className={`min-w-0 truncate ${dim}`}>{left}</span>}
       {failed}
       {(right !== null || card.dead) && (
         <span className="ml-auto flex items-center gap-1.5">

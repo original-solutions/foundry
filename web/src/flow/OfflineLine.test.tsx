@@ -108,7 +108,7 @@ describe("a machine that goes offline", () => {
     say({ type: "factory_status", protocol: 1, status: { ...status, runs: RUNS.map((r) => (r.gating ? { ...r, gate_machine: ME } : r)) } });
     expect(spins(card("issue 3"))).toBe(true);
     expect(card("issue 3").className).not.toContain("outline-dashed");
-    expect(within(card("issue 3")).getByText("rack-1 (offline) · attempt 1")).toBeDefined();
+    expect(within(card("issue 3")).getByText("studio · attempt 1 · built on rack-1 (offline)")).toBeDefined();
   });
 
   it("empties its slot bars in the strip and says how many slots it holds", async () => {

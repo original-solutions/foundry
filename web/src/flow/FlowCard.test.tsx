@@ -708,6 +708,15 @@ describe("flow card meta", () => {
     expect(within(m).getByText("foundry-studio · attempt 3")).toBeDefined();
   });
 
+  it.each([
+    ["the gate runs on another machine than the build", "rack", "rack-2 · attempt 1 · built on foundry-studio"],
+    ["the gate runs where the build did", ME, "foundry-studio · attempt 1"],
+    ["the gate's machine is unknown", "gone", "foundry-studio · attempt 1"],
+  ])("names where the gate runs, first, when %s", (_when, gate_machine, said) => {
+    const m = meta(show(runCard(liveRun({ gating: true, holds_gate: true, gate_machine }), "gate"), { machines: [studio, { ...studio, id: "rack", name: "rack-2" }] }));
+    expect(within(m).getByText(said)).toBeDefined();
+  });
+
   it("adds gate passed in Ready for merge", () => {
     expect(within(meta(show(runCard(liveRun({ step: "pr-open" }), "merge")))).getByText("foundry-studio · gate passed")).toBeDefined();
   });

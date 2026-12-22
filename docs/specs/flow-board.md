@@ -207,6 +207,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 
 6. **Meta** (left out on Need you cards).
    - Left: the machine's full name. A Vims run uses its host workspace name and, while it waits, `waits on {…}`. While gating this adds ` · attempt {n}`, and in Ready for merge ` · gate passed`. All in `flow-dim`. A run card in the Ready for merge column whose live run has `conflict: true` shows ` · conflicts` in `flow-err` after ` · gate passed`. A card without `conflict` keeps its meta as it is.
+   - When the gate runs on another machine than the build, the left names the gate's machine first and the build's last: `{gate machine} · attempt {n} · built on {machine}`.
    - While the run waits for a gate slot, the left reads the machine, or the Vims text, then ` · waiting for a gate slot`. While a feedback round waits for a slot it reads the same, then ` · waiting for a feedback slot`.
    - Right: `minutes_used` as an age. A dead run, one whose sessions have all failed or finished while it holds a slot, adds `dead` in `flow-err` before the time.
    - Ready entries are drawn as `## Up next queue` states: the Next card's meta is its rule 3.
@@ -326,9 +327,22 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
 6. **Phone**. Below `md`, the workspace actions and the terminal controls wrap onto more lines, and their buttons are 40 px tall.
 7. **Footer**. It stays at the bottom of the drawer while the body scrolls. `Open workspace` (primary), `Stop` (only for a live, unheld factory run at its building step, gating or not; today's stop with its confirm), and the hint `space peek · ↵ open · J/K next card`.
 
+### At the gate in the peek
+
+The peek of a run in Gate says where the run is in the gate, what has passed, what is left, and what a wait is for. Region `At the gate` sits after Need and merge and above `Steps`.
+
+1. **Where it comes from.** The run's own record, `GET /api/factory/runs/{run}`: the steps the factory wrote, in the order the daemon gives them. Only the open peek reads it, and it reads again when the run's activity changes, never on a timer (ADR 0049). A step the page does not know is passed over. A record with no gate step shows no region, unless the run waits for a gate machine.
+2. **Head.** `At the gate`, then `attempt {n} · {machine} · {commit}`, the machine the gate runs on and the first 7 characters of the commit it judges. A machine that cannot be reached reads `{machine} (offline)`, and the line under the head starts with `Last known:`.
+3. **The answer in one line.** `Waiting for {parts}`, which names every part in progress, such as `Waiting for GitHub checks and the review`. Otherwise `Waiting for a gate machine`, `The gate could not run, so the factory tries it again` with the reason and how many times it failed to run, `Attempt {n} failed at {part}`, or the card's activity words.
+4. **The parts.** One row for each part the attempt has come to: `Test suite`, `GitHub checks`, `Acceptance criteria`, `Review`, `Council review` and `Director's ruling`. Each has a mark for passed, failed, in progress, to be tried again or stopped, what it found (`3 criteria`, `3/5 · 2 blockers, 1 action`, the check that failed), how long it took or has taken so far, and a link to the checks or the review's comment.
+5. **What is left.** The parts in progress, then any part an earlier attempt of this run had and this one has not come to, then `Ready for merge`. The page does not know which parts a project's gate has before the factory asks for them, so it names no others.
+6. **A wait for a machine.** While the run waits for one, it says how many of the fleet's gate slots are taken and lists the runs that hold them, each with the gate's machine and how long it has been at the gate. Pressing one goes to its card. With a slot free, it says that the run waits for a machine with room. It says how many other runs wait too.
+7. **Earlier attempts.** The newest three, each with what ended it, what that part found and its link, then how many came before them.
+8. **Back in Building.** The peek of a run in Building that has been at the gate has the same region as `Last time at the gate`: what the last attempt failed on, and its parts.
+
 ### Steps in the peek
 
-The peek of a session's card says what the session has been doing, and for how long, before its terminal shows what it is doing now. Region `Steps` sits after Need and merge and above `Workspace`.
+The peek of a session's card says what the session has been doing, and for how long, before its terminal shows what it is doing now. Region `Steps` sits after Need and merge and `At the gate`, and above `Workspace`.
 
 1. **Whose steps.** Those of the terminal row that is expanded, so opening another row changes them. With more than one session on the card the head names the session, such as `gate`. An open shell has none.
 2. **Where they come from.** The session's trail, `POST /api/sessions/{id}/trail`, the read the `Steps` panel makes: the newest 200 marks its machine keeps in memory. Only the open peek reads it. It reads again every 2 s while the session starts or works, and otherwise only when its state changes (ADR 0049). A session with no steps, one its run has settled, or one whose machine no longer has its steps shows no region. When a later read fails, the steps stay and `Could not read newer steps` shows.
@@ -384,7 +398,7 @@ The peek of a factory run in Ready for merge says what a person should know befo
 The board never shows work it cannot see as work that goes on, and never takes a daemon that has just started for an empty fleet. It uses what the page already reads, so no daemon read is added.
 
 1. **Which machine counts.** For a factory run it is the machine that does the work now: the gate's machine at the gate when the run names one, and otherwise the run's own. For a held run and a card a person made it is their workspace's machine. Up next, Ready for merge and alert cards and runs on Vims have none.
-2. **On the card.** While that machine is offline the card has a dashed stroke and the line `{machine} is offline` in `flow-warn`. At its right is how long ago the page saw the machine go; a page opened after that leaves it out. The activity reads `Last known: {activity}`, with no loader and no age, and the progress bar is `flow-dim`. A run whose build machine is offline while its gate goes on elsewhere, or that waits for a merge, keeps its look, and its meta reads `{machine} (offline)`.
+2. **On the card.** While that machine is offline the card has a dashed stroke and the line `{machine} is offline` in `flow-warn`. At its right is how long ago the page saw the machine go; a page opened after that leaves it out. The activity reads `Last known: {activity}`, with no loader and no age, and the progress bar is `flow-dim`. A run whose build machine is offline while its gate goes on elsewhere, or that waits for a merge, keeps its look, and its meta names the build machine as `{machine} (offline)`.
 3. **In the headers.** Building and Gate add `{n} offline` in `flow-warn`. Pressing it goes to the next of those cards, also one behind the `More` row.
 4. **On the machine's alert.** The Need you card for an offline machine says how long it has been offline, when the page saw it go, and `{n} runs are out of reach on it`, with each run's number, which goes to its card.
 5. **After the daemon was away.** When the event stream returns, a machine that was online before may not have been heard from again, and a project's status may still be missing or come from a machine that does not hold its lease. Until each has answered, the board keeps what they said before the stream was lost, and the list of what needs you as it was. Such a machine's bars are outlines, its activities stand still and its progress bars are `flow-dim`; it does not read `offline`.
