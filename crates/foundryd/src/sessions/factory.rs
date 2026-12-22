@@ -43,6 +43,8 @@ const DIRECTOR_OWNER: &str = "director";
 pub(super) const WORKSPACE: &str = "workspace";
 pub(super) const GATE: &str = "gate";
 pub(super) const COUNCIL: &str = "council";
+const TRANSCRIPT: &str = "transcript";
+const DONE: &str = "done";
 pub(super) const ASKED_BY: &str = "asked-by-comment";
 pub(super) const SEAT_REFUSALS: &str = "council-refused";
 pub(super) const SEAT_REFUSAL: &str = "x\n";
@@ -1469,34 +1471,51 @@ impl Sessions {
 
     pub async fn end_thread_session(&self, session: SessionId) -> Result<(), SessionError> {
         self.end_factory_session(session).await?;
-        let mut state = lock(&self.inner.factory);
-        if state
+        let of_a_thread = lock(&self.inner.factory)
             .marks
             .get(&session)
-            .is_some_and(|mark| mark.project().is_none())
-        {
-            state.done_with.insert(session);
+            .is_some_and(|mark| mark.project().is_none());
+        if of_a_thread {
+            self.inner.be_done_with(vec![session]).await;
         }
         Ok(())
     }
 
     pub async fn end_threads_in(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
         self.end_factory(workspace).await?;
-        let mut state = lock(&self.inner.factory);
-        let over: Vec<SessionId> = state
-            .workspaces
-            .iter()
-            .filter(|(id, of)| {
-                **of == workspace
-                    && state
-                        .marks
-                        .get(id)
-                        .is_some_and(|mark| mark.project().is_none())
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        state.done_with.extend(over);
+        let over: Vec<SessionId> = {
+            let state = lock(&self.inner.factory);
+            state
+                .workspaces
+                .iter()
+                .filter(|(id, of)| {
+                    **of == workspace
+                        && state
+                            .marks
+                            .get(id)
+                            .is_some_and(|mark| mark.project().is_none())
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        self.inner.be_done_with(over).await;
         Ok(())
+    }
+
+    pub async fn holds_thread(&self, session: SessionId) -> Result<bool, SessionError> {
+        let marked = lock(&self.inner.factory)
+            .marks
+            .get(&session)
+            .map(|mark| mark.project().is_none());
+        if let Some(of_a_thread) = marked {
+            return Ok(of_a_thread);
+        }
+        let state = match self.inner.live(session) {
+            Some(live) if live.ended_on_purpose.load(Ordering::SeqCst) => return Ok(true),
+            Some(live) => Some(live.body.lock().await.state),
+            None => self.kept_state(session).await?,
+        };
+        Ok(state.is_none_or(SessionState::is_ended))
     }
 
     pub async fn thread_look(
@@ -1793,15 +1812,43 @@ impl Sessions {
 }
 
 impl Inner {
-    pub(super) fn keep_transcript(&self, id: SessionId, path: &str) {
-        let mut state = lock(&self.factory);
-        if state
-            .marks
-            .get(&id)
-            .is_some_and(|mark| mark.keeps_transcript())
+    pub(super) async fn keep_transcript(&self, id: SessionId, path: &str) {
         {
-            state.transcripts.insert(id, path.to_owned());
+            let mut state = lock(&self.factory);
+            let Some(mark) = state.marks.get(&id).copied() else {
+                return;
+            };
+            if !mark.keeps_transcript() {
+                return;
+            }
+            let before = state.transcripts.insert(id, path.to_owned());
+            if mark.project().is_some() || before.as_deref() == Some(path) {
+                return;
+            }
         }
+        let file = folder(&self.dir, id).join(TRANSCRIPT);
+        let text = path.to_owned();
+        let kept = blocking(move || turns::write_text(&file, &text)).await;
+        if let Err(error) = kept.and_then(|kept| kept) {
+            tracing::warn!(session = %id, %error, "the place of a session's transcript was not kept");
+        }
+    }
+
+    async fn be_done_with(&self, over: Vec<SessionId>) {
+        let over: Vec<SessionId> = {
+            let state = lock(&self.factory);
+            over.into_iter()
+                .filter(|id| !state.done_with.contains(id))
+                .collect()
+        };
+        for id in &over {
+            let file = folder(&self.dir, *id).join(DONE);
+            let kept = blocking(move || turns::write_text(&file, "")).await;
+            if let Err(error) = kept.and_then(|kept| kept) {
+                tracing::warn!(session = %id, %error, "that a session is done with was not kept");
+            }
+        }
+        lock(&self.factory).done_with.extend(over);
     }
 
     pub(super) fn seat_roots(&self, id: SessionId) -> Option<(PathBuf, PathBuf)> {
@@ -1824,7 +1871,7 @@ impl Inner {
             return;
         }
         if let Err(error) = note_refusal(&seat_refusals(&folder(&self.dir, id))) {
-            tracing::warn!(session = %id, %error, "a council seat's refused read was not noted");
+            tracing::warn!(session = %id, %error, "a session's refused read was not noted");
         }
     }
 
@@ -2161,7 +2208,20 @@ impl Inner {
                         let seat = std::fs::read(entry.path().join(COUNCIL))
                             .ok()
                             .map(|bytes| PathBuf::from(OsString::from_vec(bytes)));
-                        found.push((session, mark, workspace, gate, seat));
+                        let transcript = mark
+                            .project()
+                            .is_none()
+                            .then(|| std::fs::read_to_string(entry.path().join(TRANSCRIPT)).ok())
+                            .flatten();
+                        found.push(Adopted {
+                            session,
+                            mark,
+                            workspace,
+                            gate,
+                            seat,
+                            transcript,
+                            done: entry.path().join(DONE).is_file(),
+                        });
                     }
                     _ => tracing::warn!(
                         folder = %name,
@@ -2175,7 +2235,16 @@ impl Inner {
         .unwrap_or_default();
         let any = !found.is_empty();
         let mut state = lock(&self.factory);
-        for (session, mark, workspace, gate, seat) in found {
+        for Adopted {
+            session,
+            mark,
+            workspace,
+            gate,
+            seat,
+            transcript,
+            done,
+        } in found
+        {
             state.marks.insert(session, mark);
             if let Some(worktree) = seat {
                 state.seats.insert(session, Seat::new(worktree));
@@ -2186,9 +2255,25 @@ impl Inner {
             if let Some(workspace) = workspace {
                 state.workspaces.insert(session, workspace);
             }
+            if let Some(transcript) = transcript {
+                state.transcripts.insert(session, transcript);
+            }
+            if done {
+                state.done_with.insert(session);
+            }
         }
         any
     }
+}
+
+struct Adopted {
+    session: SessionId,
+    mark: Mark,
+    workspace: Option<WorkspaceId>,
+    gate: bool,
+    seat: Option<PathBuf>,
+    transcript: Option<String>,
+    done: bool,
 }
 
 /// The sweeper: looks every [`SWEEP_EVERY`], for as long as the sessions live. It also stores
@@ -8665,8 +8750,12 @@ exec "$agent" "$@""#;
             })
             .await;
 
-            assert!(f.record(ours).unwrap().body.director_thread);
-            assert!(!f.record(theirs).unwrap().body.director_thread);
+            let says_so = |id| {
+                let kept = f.store.lock().unwrap().session(id).unwrap();
+                kept.unwrap().body.director_thread
+            };
+            assert!(says_so(ours));
+            assert!(!says_so(theirs));
         }
 
         async fn look(f: &Fx, id: SessionId) -> ThreadLook {
@@ -8732,10 +8821,13 @@ exec "$agent" "$@""#;
         async fn a_live_sessions_last_turn_that_cannot_be_read_is_an_error_and_it_can_still_end() {
             let f = Fx::new(TURN).await;
             let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
-            until("the session to rest", || {
-                f.state(id) == Some(SessionState::Idle)
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while look(&f, id).await.turn == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
             })
-            .await;
+            .await
+            .unwrap();
             std::fs::remove_file(f.turn_file(id, 1)).unwrap();
 
             assert!(f.sessions.thread_look(id).await.is_err());

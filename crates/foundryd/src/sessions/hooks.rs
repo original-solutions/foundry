@@ -286,7 +286,7 @@ pub(super) fn seat_decision(
         "Grep" => search("glob", false),
         "Glob" => search("pattern", true),
         _ => Err(Refusal::counted(format!(
-            "A council seat reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
+            "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
         ))),
     }
 }
@@ -1316,7 +1316,7 @@ async fn apply(
     give_up_at: Instant,
 ) -> StatusCode {
     if let Some(path) = &said.transcript {
-        inner.keep_transcript(live.id, path);
+        inner.keep_transcript(live.id, path).await;
     }
     let mut backoff = Backoff::new();
     let mut prepared = false;

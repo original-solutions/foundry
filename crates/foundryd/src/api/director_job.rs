@@ -271,7 +271,9 @@ pub(super) async fn end(api: &Api, machine: MachineId, body: &Bytes) -> Result<R
     tokio::spawn(async move {
         let _turn = api.thread_turns.lock().await;
         if let Some(session) = session {
-            look(&api, session).await?;
+            if !api.sessions.holds_thread(session).await? {
+                return Err(no_threads(session));
+            }
             api.sessions.end_thread_session(session).await?;
         }
         match kind {
@@ -297,7 +299,11 @@ async fn look(api: &Api, session: SessionId) -> Result<ThreadLook, ApiError> {
     api.sessions
         .thread_look(session)
         .await?
-        .ok_or_else(|| ApiError::NotFound(format!("session {session} is no Director thread's")))
+        .ok_or_else(|| no_threads(session))
+}
+
+fn no_threads(session: SessionId) -> ApiError {
+    ApiError::NotFound(format!("session {session} is no Director thread's"))
 }
 
 fn elsewhere(api: &Api, machine: MachineId, session: MachineId) -> Option<Response> {

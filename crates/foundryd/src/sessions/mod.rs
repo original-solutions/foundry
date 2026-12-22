@@ -906,6 +906,7 @@ impl Inner {
                 account: bound,
                 run: factory.and_then(|f| f.run.clone()),
                 origin: None,
+                director_thread: factory.is_some_and(|f| f.mark.project().is_none()),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -2715,6 +2716,7 @@ mod adopt_tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         }));
         for record in &records {
@@ -3104,6 +3106,7 @@ mod adopt_tests {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             });
             store.apply(&session, me).unwrap();

@@ -3266,6 +3266,7 @@ mod field_lessons {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();
@@ -3859,6 +3860,7 @@ mod unsettle {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         }
     }
 
@@ -6061,6 +6063,7 @@ mod resume_on_its_account {
             account,
             run: None,
             origin: None,
+            director_thread: false,
         };
         let id = body.id;
         let mut store = f.store.lock().unwrap();

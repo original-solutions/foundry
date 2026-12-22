@@ -339,7 +339,7 @@ impl FactoryWork {
     }
 
     fn session(&self, session: &Session) -> bool {
-        self.sessions.contains(&session.id)
+        session.director_thread || self.sessions.contains(&session.id)
     }
 
     fn workspace(&self, workspace: WorkspaceId) -> bool {
@@ -2129,6 +2129,7 @@ mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -6071,6 +6072,7 @@ mod tests {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -6562,6 +6564,7 @@ mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         });
         {
@@ -6606,6 +6609,7 @@ mod tests {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         };
         let record = AnyRecord::Session(Record {
             owner: me,

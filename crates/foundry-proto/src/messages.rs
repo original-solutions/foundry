@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SANDBOX_SINCE;
+pub const PROTOCOL: u16 = DIRECTOR_CALLS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -94,6 +94,7 @@ pub const DIRECTOR_THREAD_SINCE: u16 = 45;
 pub const RESUME_COMMENTS_SINCE: u16 = 46;
 pub const STORAGE_SINCE: u16 = 47;
 pub const SANDBOX_SINCE: u16 = 48;
+pub const DIRECTOR_CALLS_SINCE: u16 = 49;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {

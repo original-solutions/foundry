@@ -1258,6 +1258,7 @@ mod director_thread {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         };
         assert_eq!(

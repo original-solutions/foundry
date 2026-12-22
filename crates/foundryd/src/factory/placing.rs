@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE,
+    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -699,7 +699,8 @@ fn not_held(
     if let Need::Thread { .. } = need {
         let why: Vec<String> = [
             below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"),
-            below(speaks, DIRECTOR_THREAD_SINCE, "DIRECTOR_THREAD_SINCE"),
+            below(speaks, DIRECTOR_THREAD_SINCE, "DIRECTOR_THREAD_SINCE")
+                .or_else(|| below(speaks, DIRECTOR_CALLS_SINCE, "DIRECTOR_CALLS_SINCE")),
         ]
         .into_iter()
         .flatten()
