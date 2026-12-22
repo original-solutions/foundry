@@ -30,11 +30,14 @@ use std::time::Duration;
 use axum::Router;
 use axum::routing::post;
 use bytes::Bytes;
-use foundry_proto::factory::IdentityKey;
+use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
+use foundry_proto::factory::{FactoryBody, IdentityKey};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Origin, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::OnLimit;
+use foundry_proto::settings::Schedule;
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::EpochMs;
 use futures::StreamExt as _;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -155,11 +158,25 @@ pub enum SessionError {
     ScheduledFactory,
 }
 
-pub(crate) fn refuse_scheduled_factory(
-    _origin: Option<Origin>,
-    _factory: Option<&FactoryLaunch>,
+fn refuse_scheduled_factory(
+    origin: Option<Origin>,
+    factory: Option<&FactoryLaunch>,
 ) -> Result<(), SessionError> {
-    Ok(())
+    match (origin, factory) {
+        (Some(Origin::Scheduled { .. }), Some(_)) => Err(SessionError::ScheduledFactory),
+        _ => Ok(()),
+    }
+}
+
+fn trail_state(state: SessionState) -> Option<TrailState> {
+    match state {
+        SessionState::Working => Some(TrailState::Working),
+        SessionState::Idle => Some(TrailState::Idle),
+        SessionState::WaitingForYou => Some(TrailState::WaitingForYou),
+        SessionState::Stuck => Some(TrailState::Stuck),
+        SessionState::Failed => Some(TrailState::Failed),
+        SessionState::Starting | SessionState::Finished | SessionState::Unreachable => None,
+    }
 }
 
 /// A first prompt's text: trimmed, and none when blank.
@@ -603,6 +620,7 @@ impl Inner {
             Kind::Resume(resume) => (None, false, Some(resume), &PLAIN),
             Kind::FactoryResume(launch, resume) => (Some(launch), false, Some(resume), &PLAIN),
         };
+        refuse_scheduled_factory(choice.origin, factory)?;
         // The key is read now, so one stored since the daemon started is used, and a start with
         // a URL and none, or with no login, stops before it writes anything.
         let gateway = self.gateway_now().await?;
@@ -800,7 +818,7 @@ impl Inner {
                 resumed_from: resume.map(|resume| resume.from),
                 account: bound,
                 run: factory.and_then(|f| f.run.clone()),
-                origin: None,
+                origin: choice.origin,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -891,7 +909,19 @@ impl Inner {
             self.abandon(id, body, Some(terminal)).await;
             return Err(error);
         }
+        let origin = body.origin;
         drop(body);
+        self.trail(
+            origin,
+            TrailEvent::Started {
+                session: id,
+                limit_minutes: choice
+                    .limit_minutes
+                    .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
+                on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
+            },
+        )
+        .await;
 
         let first = FirstPrompt::new(prompt.as_deref()).tied_to(live.first_pending.clone());
         self.run(&live, terminal, floor, first);
@@ -1430,13 +1460,70 @@ impl Inner {
             return Ok(body.state);
         }
         let kept = body.clone();
+        let first = self.no_first_prompt(body.origin).await;
         self.take_prompt(&mut body, conversation, transcript).await;
         let unwritten = *body != kept;
         let answer = self.apply(live, &mut body, event, unwritten).await;
         if answer.is_err() {
             *body = kept;
+        } else {
+            let event = if first {
+                TrailEvent::FirstPrompt {
+                    transcript: body.transcript.clone(),
+                }
+            } else {
+                TrailEvent::Prompted
+            };
+            self.trail(body.origin, event).await;
         }
         answer
+    }
+
+    async fn no_first_prompt(&self, origin: Option<Origin>) -> bool {
+        let Some(Origin::Scheduled { schedule, slot }) = origin else {
+            return false;
+        };
+        match self
+            .on_store(move |store| store.slot_events(schedule, slot))
+            .await
+        {
+            Ok(held) => !held
+                .iter()
+                .any(|held| matches!(held.body.event, TrailEvent::FirstPrompt { .. })),
+            Err(error) => {
+                tracing::warn!(%schedule, "sessions: the slot's trail could not be read: {error}");
+                false
+            }
+        }
+    }
+
+    async fn trail(&self, origin: Option<Origin>, event: TrailEvent) {
+        let Some(Origin::Scheduled { schedule, slot }) = origin else {
+            return;
+        };
+        let me = self.me;
+        let body = FactoryBody::ScheduleEvent(ScheduleEvent {
+            schedule,
+            slot,
+            at: EpochMs(crate::wall::system_ms()),
+            event,
+        });
+        if let Err(error) = self
+            .on_store(move |store| store.write_own_factory(me, body).map(|_| ()))
+            .await
+        {
+            tracing::warn!(%schedule, "sessions: a trail event could not be written: {error}");
+        }
+    }
+
+    fn waiting_for(live: &Live) -> Option<String> {
+        lock(&live.brief)
+            .trail
+            .iter()
+            .rev()
+            .take_while(|mark| mark.kind != brief::StepKind::Prompt)
+            .find(|mark| mark.kind == brief::StepKind::Tool)
+            .and_then(|mark| mark.tool.clone())
     }
 
     async fn take_prompt(&self, body: &mut Session, conversation: &str, transcript: Option<&str>) {
@@ -1508,7 +1595,21 @@ impl Inner {
                 ..body.clone()
             };
             self.write(changed.clone()).await?;
+            let moved = next != body.state;
             *body = changed;
+            if moved && let Some(to) = trail_state(next) {
+                let waiting_for = (next == SessionState::WaitingForYou)
+                    .then(|| Self::waiting_for(live))
+                    .flatten();
+                self.trail(body.origin, TrailEvent::State { to, waiting_for })
+                    .await;
+            }
+            if moved
+                && next.is_ended()
+                && let Event::Exited(code) = event
+            {
+                self.trail(body.origin, TrailEvent::Ended { code }).await;
+            }
         }
         if matches!(
             event,

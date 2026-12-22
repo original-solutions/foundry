@@ -7415,7 +7415,10 @@ mod scheduled {
         assert!(refuse_scheduled_factory(Some(origin()), None).is_ok());
         assert!(refuse_scheduled_factory(None, Some(&factory)).is_ok());
         let refused = refuse_scheduled_factory(Some(origin()), Some(&factory)).unwrap_err();
-        assert!(matches!(refused, SessionError::ScheduledFactory), "{refused}");
+        assert!(
+            matches!(refused, SessionError::ScheduledFactory),
+            "{refused}"
+        );
         assert_eq!(
             refused.to_string(),
             "a scheduled session never starts with factory options"
@@ -7430,13 +7433,17 @@ mod scheduled {
 
         let shown = Shown::until(&f, id, |s| s.text.contains("ARGS-DONE")).await;
         let args = shown.args();
-        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a == "--dangerously-skip-permissions"),
+            "{args:?}"
+        );
         assert!(!args.iter().any(|a| a == "--effort"), "{args:?}");
         assert!(args.iter().any(|a| a == "--settings"), "{args:?}");
 
         let settings_of = |id: SessionId| {
             let text = std::fs::read_to_string(f.settings_file(id)).unwrap();
             text.replace(&f.curl_file(id).display().to_string(), "CURL")
+                .replace(&id.to_string(), "ID")
         };
         assert_eq!(settings_of(id), settings_of(plain));
     }
@@ -7605,7 +7612,8 @@ mod scheduled {
             StatusCode::NO_CONTENT
         );
         until_trail(&f, "prompted", |t| {
-            t.iter().any(|e| matches!(e, TrailEvent::FirstPrompt { .. }))
+            t.iter()
+                .any(|e| matches!(e, TrailEvent::FirstPrompt { .. }))
         })
         .await;
 
@@ -7616,6 +7624,15 @@ mod scheduled {
         let held = f.store.lock().unwrap().since(f.me, 0).unwrap();
         for record in &held {
             other.lock().unwrap().apply(record, f.me).unwrap();
+        }
+        let factory = f
+            .store
+            .lock()
+            .unwrap()
+            .factory_since(f.me, 0, usize::MAX)
+            .unwrap();
+        for record in &factory {
+            other.lock().unwrap().apply_factory(record, f.me).unwrap();
         }
         settle().await;
 

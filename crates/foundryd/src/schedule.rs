@@ -62,9 +62,10 @@ use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use foundry_proto::away::ScheduleEvent;
-use foundry_proto::factory::{HubSkill, MachineHeld};
+use foundry_proto::away::{ScheduleEvent, TrailEvent};
+use foundry_proto::factory::{FactoryBody, HubSkill, MachineHeld};
 use foundry_proto::ids::{MachineId, ScheduleId};
+use foundry_proto::record::Origin;
 use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
 use foundry_proto::units::EpochMs;
 use futures::future::BoxFuture;
@@ -253,7 +254,19 @@ impl Here for Live {
         self.placements.wait(want, Vec::new());
     }
 
-    async fn trail(&self, _event: ScheduleEvent) {}
+    async fn trail(&self, event: ScheduleEvent) {
+        let me = self.me;
+        let (schedule, slot) = (event.schedule, event.slot);
+        let body = FactoryBody::ScheduleEvent(event);
+        if let Err(error) =
+            on_store(&self.store, move |store| store.write_own_factory(me, body)).await
+        {
+            tracing::warn!(
+                "schedule {schedule}: the trail of slot {} was not written: {error}",
+                slot.0
+            );
+        }
+    }
 }
 
 /// The hold ([`self`]): how long this machine has acted on every tick, and when the last tick
@@ -444,7 +457,17 @@ async fn fire_due(
             continue;
         };
         match here.fired(s.id, slot).await {
-            Ok(_) => {}
+            Ok(_) => {
+                here.trail(ScheduleEvent {
+                    schedule: s.id,
+                    slot: EpochMs(slot),
+                    at: EpochMs(now),
+                    event: TrailEvent::Fired {
+                        name: s.name.clone(),
+                    },
+                })
+                .await;
+            }
             // The edit may have been numbered all the same: the next tick then finds the slot
             // spent, and the run is lost, the at-most-once side of the trade.
             Err(error @ NotFired::Unanswered(_)) => {
@@ -483,9 +506,12 @@ async fn fire_due(
             model: s.model.clone(),
             prompt: Some(s.prompt.clone()),
             effort: s.effort.clone(),
-            origin: None,
-            limit_minutes: None,
-            on_limit: None,
+            origin: Some(Origin::Scheduled {
+                schedule: s.id,
+                slot: EpochMs(slot),
+            }),
+            limit_minutes: Some(s.limit_minutes()),
+            on_limit: Some(s.on_limit()),
         });
     }
 }

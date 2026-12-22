@@ -34,12 +34,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::away::TrailEvent;
-use foundry_proto::factory::MachineHeld;
+use foundry_proto::away::{ScheduleEvent, TrailEvent};
+use foundry_proto::factory::{FactoryBody, MachineHeld};
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::AWAY_SINCE;
 use foundry_proto::record::{AnyRecord, MachineSample, Origin, Record};
 use foundry_proto::settings::{Limits, OnLimit, SharedSettings};
+use foundry_proto::units::EpochMs;
 use futures::future::BoxFuture;
 use serde::Serialize;
 use tokio::task::JoinSet;
@@ -653,7 +654,10 @@ impl Queue {
             };
             drop(pending);
             lock(&self.benched).insert(machine, Bench { version, why });
-            picked = match self.choose(api, &tried, prompt.as_deref(), scheduled).await? {
+            picked = match self
+                .choose(api, &tried, prompt.as_deref(), scheduled)
+                .await?
+            {
                 Ok(picked) => picked,
                 Err(reasons) => return Ok(Err(reasons)),
             };
@@ -678,10 +682,18 @@ impl Queue {
         });
         let mut pending = lock(&self.pending);
         age(&mut pending, view);
+        let older: Vec<MachineId> = view
+            .samples
+            .iter()
+            .filter(|s| !benched.contains_key(&s.owner) && !tried.contains(&s.owner))
+            .filter(|s| scheduled && !speaks_away(view, s.owner))
+            .map(|s| s.owner)
+            .collect();
         let candidates: Vec<Record<MachineSample>> = view
             .samples
             .iter()
             .filter(|s| !benched.contains_key(&s.owner) && !tried.contains(&s.owner))
+            .filter(|s| !older.contains(&s.owner))
             .map(|s| {
                 let brought = pending.iter().filter(|p| p.machine == s.owner).count();
                 let mut s = s.clone();
@@ -724,9 +736,16 @@ impl Queue {
                 let benched = benched.iter().map(|(machine, bench)| {
                     format!("{}: {}", view.settings.machine_name(*machine), bench.why)
                 });
+                let older = older.iter().map(|machine| {
+                    format!(
+                        "{}: runs an older Foundry, which cannot take a scheduled session",
+                        view.settings.machine_name(*machine)
+                    )
+                });
                 Err(reasons
                     .iter()
                     .map(|reason| reason.text(&view.settings.machine_name(reason.machine)))
+                    .chain(older)
                     .chain(benched)
                     .collect())
             }
@@ -1043,16 +1062,50 @@ impl Queue {
                 let started = start(api, &want, machine, &name, answer).await;
                 self.settle(api, machine, pending, started.is_ok()).await;
                 match started {
-                    Ok(_) => {
+                    Ok(workspace) => {
                         tracing::info!("placement: {} is placed", want.name);
+                        self.trail(api, &want, TrailEvent::Placed { machine, workspace })
+                            .await;
                         Outcome::Placed
                     }
-                    Err(error) => Outcome::Failed(error),
+                    Err(error) => {
+                        let reason = error.clone();
+                        self.trail(api, &want, TrailEvent::PlaceFailed { reason })
+                            .await;
+                        Outcome::Failed(error)
+                    }
                 }
             }
         };
         self.finish(id, outcome);
     }
+
+    async fn trail(&self, api: &dyn Makes, want: &Want, event: TrailEvent) {
+        let Some(Origin::Scheduled { schedule, slot }) = want.origin else {
+            return;
+        };
+        let me = self.me;
+        let body = FactoryBody::ScheduleEvent(ScheduleEvent {
+            schedule,
+            slot,
+            at: EpochMs(crate::wall::system_ms()),
+            event,
+        });
+        if let Err(error) =
+            on_store(api.store(), move |store| store.write_own_factory(me, body)).await
+        {
+            tracing::warn!(
+                "placement: the trail of schedule {schedule} at slot {} was not written: {error}",
+                slot.0
+            );
+        }
+    }
+}
+
+fn speaks_away(view: &View, machine: MachineId) -> bool {
+    view.protocols
+        .get(&machine)
+        .is_some_and(|protocol| *protocol >= AWAY_SINCE)
 }
 
 /// Stops counting each kept create whose machine has sent a second sample since it was kept;
@@ -2277,7 +2330,9 @@ mod machine_pause {
             helds: BTreeMap::new(),
             protocols: BTreeMap::new(),
         };
-        let (picked, _kept) = queue.pick(&paused_a, &BTreeSet::new(), None, false).unwrap();
+        let (picked, _kept) = queue
+            .pick(&paused_a, &BTreeSet::new(), None, false)
+            .unwrap();
         assert_eq!(picked, b);
         let both = View {
             samples: vec![sample(a, 0, 0.0), sample(b, 0, 0.0)],
@@ -2574,7 +2629,12 @@ mod skill_placement {
             (w3, "foundry-w3", sample(w3, 0, 0.1), MachineHeld::default()),
         ]);
         let (picked, _kept) = queue
-            .pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop --rounds 25"), false)
+            .pick(
+                &shown,
+                &BTreeSet::new(),
+                Some("/bold-ux-loop --rounds 25"),
+                false,
+            )
             .unwrap();
         assert_eq!(picked, mac);
         for prompt in [
@@ -2596,7 +2656,8 @@ mod skill_placement {
             (mac, "mac", sample(mac, 4, 0.2), held(&[SKILL])),
             (w3, "foundry-w3", sample(w3, 0, 0.1), held(&["other"])),
         ]);
-        let Err(reasons) = queue.pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop"), false) else {
+        let Err(reasons) = queue.pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop"), false)
+        else {
             panic!("placed on a machine without the skill");
         };
         assert_eq!(
@@ -3040,7 +3101,7 @@ mod scheduled {
 
     #[tokio::test]
     async fn a_placed_scheduled_request_goes_to_a_machine_that_speaks_away_since_and_writes_placed()
-     {
+    {
         let data = tempfile::tempdir().unwrap();
         let [hub, mac, w3] = [
             MachineId::random(),
@@ -3101,7 +3162,8 @@ mod scheduled {
         let queue = Arc::new(Queue::new(hub));
         queue.wait(want("nightly", Some(origin())), Vec::new());
         round(&queue, &api).await;
-        let sentence = "nightly was made on mac, but its session did not start: the gateway is down";
+        let sentence =
+            "nightly was made on mac, but its session did not start: the gateway is down";
         let listed = queue.list();
         assert_eq!(listed[0].state, Phase::Failed);
         assert_eq!(listed[0].error.as_deref(), Some(sentence));
@@ -3135,7 +3197,8 @@ mod scheduled {
     }
 
     #[tokio::test]
-    async fn an_unscheduled_placement_writes_no_event_and_a_machine_holding_no_request_writes_none() {
+    async fn an_unscheduled_placement_writes_no_event_and_a_machine_holding_no_request_writes_none()
+    {
         let data = tempfile::tempdir().unwrap();
         let [hub, other, mac] = [
             MachineId::random(),
@@ -3153,9 +3216,7 @@ mod scheduled {
         queue.wait(want("fix", None), Vec::new());
         round(&queue, &api).await;
         assert_eq!(queue.list()[0].state, Phase::Failed);
-        let everything = lock(&api.store)
-            .schedule_events_since(EpochMs(0))
-            .unwrap();
+        let everything = lock(&api.store).schedule_events_since(EpochMs(0)).unwrap();
         assert!(everything.is_empty(), "{everything:?}");
     }
 }

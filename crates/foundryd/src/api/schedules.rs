@@ -40,7 +40,7 @@ use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
-use super::actions::check_effort;
+use super::actions::{check_effort, check_limit, read_on_limit};
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::schedule;
@@ -158,6 +158,8 @@ async fn create(
             create.zone
         )));
     }
+    check_limit(create.limit_minutes)?;
+    let on_limit = read_on_limit(create.on_limit.as_deref())?;
     let when = checked_when(create.when)?;
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
     if !settings.projects.iter().any(|p| p.id == create.project) {
@@ -190,8 +192,8 @@ async fn create(
         armed: EpochMs(SystemWall.now()),
         fired: None,
         effort,
-        limit_minutes: None,
-        on_limit: None,
+        limit_minutes: create.limit_minutes,
+        on_limit,
         limit_stamp: foundry_proto::settings::Stamp::NONE,
     };
     let id = asked.id;
@@ -266,6 +268,8 @@ async fn change(
 ) -> Result<Response, ApiError> {
     let id = known(&schedules, &id).await?;
     task(&change.model, &change.prompt)?;
+    check_limit(change.limit_minutes)?;
+    let on_limit = read_on_limit(change.on_limit.as_deref())?;
     if let Some(asked) = change.effort.as_deref().filter(|asked| !asked.is_empty()) {
         let settings = on_store(&schedules.store, |store| store.settings()).await?;
         let stored = settings
@@ -285,8 +289,8 @@ async fn change(
             prompt: change.prompt,
             when,
             effort: change.effort,
-            limit_minutes: None,
-            on_limit: None,
+            limit_minutes: change.limit_minutes,
+            on_limit,
         },
     )
     .await?;
@@ -1271,7 +1275,10 @@ mod tests {
             json["field"].clone()
         }
 
-        async fn holding(limit_minutes: Option<u32>, on_limit: Option<OnLimit>) -> (Served, ScheduleId) {
+        async fn holding(
+            limit_minutes: Option<u32>,
+            on_limit: Option<OnLimit>,
+        ) -> (Served, ScheduleId) {
             let p = project("foundry");
             let mut mine = held(p.id, "nightly", false);
             mine.limit_minutes = limit_minutes;
@@ -1389,12 +1396,16 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_change_with_a_limit_or_an_action_it_cannot_hold_is_422_and_keeps_the_stored_ones() {
+        async fn a_change_with_a_limit_or_an_action_it_cannot_hold_is_422_and_keeps_the_stored_ones()
+         {
             let (served, id) = holding(Some(90), Some(OnLimit::Notify)).await;
             let path = format!("/api/schedules/{id}/change");
             let cases = [
                 ("limit_minutes", change_with(Some(json!(0)), None)),
-                ("limit_minutes", change_with(Some(json!(1441)), Some(json!("stop")))),
+                (
+                    "limit_minutes",
+                    change_with(Some(json!(1441)), Some(json!("stop"))),
+                ),
                 ("on_limit", change_with(None, Some(json!("bogus")))),
             ];
             for (field, body) in cases {

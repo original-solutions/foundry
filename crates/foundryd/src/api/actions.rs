@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::Origin;
+use foundry_proto::settings::OnLimit;
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
@@ -527,14 +528,28 @@ pub(crate) async fn start_on(
     Ok(read_started(status, &answer))
 }
 
-fn chosen_here(effort: Option<&str>, _scheduling: Scheduling) -> StartChoice {
+fn chosen_here(effort: Option<&str>, scheduling: Scheduling) -> StartChoice {
     StartChoice {
         effort: effort.map(str::to_owned),
+        origin: scheduling.origin,
+        limit_minutes: scheduling.limit_minutes,
+        on_limit: scheduling.on_limit,
         ..StartChoice::default()
     }
 }
 
-fn scheduled_body(body: serde_json::Value, _scheduling: Scheduling) -> serde_json::Value {
+fn scheduled_body(mut body: serde_json::Value, scheduling: Scheduling) -> serde_json::Value {
+    if let Some(fields) = body.as_object_mut() {
+        if let Some(origin) = scheduling.origin {
+            fields.insert("origin".to_owned(), serde_json::json!(origin));
+        }
+        if let Some(limit_minutes) = scheduling.limit_minutes {
+            fields.insert("limit_minutes".to_owned(), serde_json::json!(limit_minutes));
+        }
+        if let Some(on_limit) = scheduling.on_limit {
+            fields.insert("on_limit".to_owned(), serde_json::json!(on_limit));
+        }
+    }
     body
 }
 
@@ -733,16 +748,54 @@ pub(super) fn check_effort(effort: Option<&str>) -> Result<(), ApiError> {
     Ok(())
 }
 
+const LIMIT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+
+pub(super) fn check_limit(limit_minutes: Option<u32>) -> Result<(), ApiError> {
+    match limit_minutes {
+        Some(minutes) if !LIMIT_MINUTES.contains(&minutes) => Err(unprocessable_field(
+            "a schedule's limit is 1 to 1440 minutes".to_owned(),
+            "limit_minutes",
+        )),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn read_on_limit(on_limit: Option<&str>) -> Result<Option<OnLimit>, ApiError> {
+    match on_limit {
+        None => Ok(None),
+        Some("stop") => Ok(Some(OnLimit::Stop)),
+        Some("notify") => Ok(Some(OnLimit::Notify)),
+        Some(other) => Err(unprocessable_field(
+            format!("on_limit {other:?} is not stop or notify"),
+            "on_limit",
+        )),
+    }
+}
+
 impl Start {
     fn choice(&self) -> Result<StartChoice, ApiError> {
         check_effort(self.effort.as_deref())?;
+        let unpaired = match (self.origin, self.limit_minutes, &self.on_limit) {
+            (Some(_), Some(_), Some(_)) | (None, None, None) => None,
+            (Some(_), None, _) | (None, Some(_), _) => Some("limit_minutes"),
+            (Some(_), Some(_), None) | (None, None, Some(_)) => Some("on_limit"),
+        };
+        if let Some(field) = unpaired {
+            return Err(unprocessable_field(
+                "a scheduled start carries its origin, limit_minutes and on_limit together"
+                    .to_owned(),
+                field,
+            ));
+        }
+        check_limit(self.limit_minutes)?;
+        let on_limit = read_on_limit(self.on_limit.as_deref())?;
         Ok(StartChoice {
             account: self.account.clone(),
             try_again: self.try_again,
             effort: self.effort.clone(),
-            origin: None,
-            limit_minutes: None,
-            on_limit: None,
+            origin: self.origin,
+            limit_minutes: self.limit_minutes,
+            on_limit,
         })
     }
 }
@@ -1440,7 +1493,8 @@ mod scheduled {
 
     use super::*;
 
-    const TOGETHER: &str = "a scheduled start carries its origin, limit_minutes and on_limit together";
+    const TOGETHER: &str =
+        "a scheduled start carries its origin, limit_minutes and on_limit together";
     const LIMIT: &str = "a schedule's limit is 1 to 1440 minutes";
 
     fn origin() -> Origin {
@@ -1496,7 +1550,10 @@ mod scheduled {
         let origin = origin();
         for (extra, field) in [
             (json!({"origin": origin}), "limit_minutes"),
-            (json!({"origin": origin, "on_limit": "stop"}), "limit_minutes"),
+            (
+                json!({"origin": origin, "on_limit": "stop"}),
+                "limit_minutes",
+            ),
             (json!({"origin": origin, "limit_minutes": 30}), "on_limit"),
         ] {
             let (status, message, named) = refusal(&ask(extra.clone()));
@@ -1532,21 +1589,26 @@ mod scheduled {
         for limit in [1, 1440] {
             let start =
                 ask(json!({"origin": origin(), "limit_minutes": limit, "on_limit": "stop"}));
-            assert_eq!(start.choice().ok().expect("chosen").limit_minutes, Some(limit));
+            assert_eq!(
+                start.choice().ok().expect("chosen").limit_minutes,
+                Some(limit)
+            );
         }
     }
 
     #[test]
     fn an_action_other_than_stop_or_notify_is_422_naming_on_limit() {
         for action in ["bogus", "Stop", ""] {
-            let start =
-                ask(json!({"origin": origin(), "limit_minutes": 30, "on_limit": action}));
+            let start = ask(json!({"origin": origin(), "limit_minutes": 30, "on_limit": action}));
             let (status, _, named) = refusal(&start);
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{action}");
             assert_eq!(named.as_deref(), Some("on_limit"), "{action}");
         }
         let start = ask(json!({"origin": origin(), "limit_minutes": 30, "on_limit": "stop"}));
-        assert_eq!(start.choice().ok().expect("chosen").on_limit, Some(OnLimit::Stop));
+        assert_eq!(
+            start.choice().ok().expect("chosen").on_limit,
+            Some(OnLimit::Stop)
+        );
     }
 
     #[test]
