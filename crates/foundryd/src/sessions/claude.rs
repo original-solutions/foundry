@@ -33,7 +33,7 @@ use crate::terminals::HELD;
 
 use super::factory::{COUNCIL, FactoryArgs, GATE, MARK, SEAT_REFUSALS, WORKSPACE};
 use super::state::Hook;
-use super::{GIVEN, SessionError};
+use super::{GIVEN, KEYCURL, SessionError};
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
 const EVENTS: [Hook; 8] = [
@@ -271,6 +271,7 @@ fn foundry_secrets() -> Vec<String> {
         "/secrets.json*".to_owned(),
         "/store.sqlite*".to_owned(),
         "/sessions/*.curl".to_owned(),
+        format!("/sessions/*{KEYCURL}*"),
         format!("/sessions/*{GIVEN}"),
         "/terminals/*.sock".to_owned(),
         "/terminals/*.lock".to_owned(),
@@ -3671,6 +3672,7 @@ mod tests {
                 "secrets.json*",
                 "store.sqlite*",
                 "sessions/*.curl",
+                "sessions/*.keycurl*",
                 "sessions/*.given",
                 "terminals/*.sock",
                 "terminals/*.lock",
