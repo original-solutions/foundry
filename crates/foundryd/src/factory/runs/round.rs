@@ -5,10 +5,14 @@ use foundry_proto::record::{Record, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde_json::Value;
 
+use super::building::{SANDBOX_WAIT, sandbox_waiting_since};
 use super::progress::{Seen, UNREACHABLE_FOR, step_text, text_stop};
 use super::start::{FIRST_PROMPT_COUNT, SETUP_FAILED};
 use super::{Progress, RunContext, RunError, Stop, StuckCode, StuckEnd, session_id, stuck};
-use crate::factory::ledger::events::{Cause, Event, ModelOption, OptionValue, ResumedFrom};
+use crate::factory::held::SANDBOX_REASON;
+use crate::factory::ledger::events::{
+    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom,
+};
 use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, LAUNCH_FAILED, Message, prepare_output_tail};
@@ -370,6 +374,7 @@ pub(super) fn carry_on(
         workspace,
         first,
         may_exist.as_deref(),
+        kind.cause_step(),
     )? {
         Ok(session) => launched.record(ctx, at, session),
         Err(stop) => Ok(RoundStep::Stuck {
@@ -562,6 +567,7 @@ pub(super) fn start_first(
     workspace: WorkspaceId,
     message: Message,
     may_exist: Option<&str>,
+    cause: CauseStep,
 ) -> Result<Result<SessionId, Stop>, RunError> {
     let start = FactoryStart {
         project: ctx.project.id,
@@ -586,6 +592,26 @@ pub(super) fn start_first(
                 detail: Some(note),
                 ..Stop::default()
             }))
+        }
+        Err(RunError::Worker(WorkerError::Held(what))) => {
+            match sandbox_waiting_since(&ctx.ledger.read(run)?) {
+                None => {
+                    ctx.held()?;
+                    ctx.write_step(
+                        run,
+                        &Step::SandboxWaiting,
+                        &Cause::new(cause, "sandbox-waiting"),
+                    )?;
+                }
+                Some(since)
+                    if u128::from(ctx.ledger.now_ms().saturating_sub(since))
+                        >= SANDBOX_WAIT.as_millis() =>
+                {
+                    return Ok(Err(Stop::new(SANDBOX_REASON)));
+                }
+                Some(_) => {}
+            }
+            Err(RunError::Worker(WorkerError::Held(what)))
         }
         Err(error) => Err(error),
     }

@@ -1895,6 +1895,48 @@ mod foundry {
         assert_eq!(start_calls(&rig).len(), 4);
     }
 
+    mod sandbox_wait {
+        use std::sync::atomic::Ordering;
+
+        use super::*;
+        use crate::factory::held::SANDBOX_REASON;
+
+        const LAST_WAIT: u64 = 15 * 60 * 1000;
+
+        fn clocked(rig: &mut Rig) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+            let cell = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
+            let read = cell.clone();
+            rig.ledger = rig.ledger.clone().with_wall(std::sync::Arc::new(move || {
+                read.load(std::sync::atomic::Ordering::SeqCst)
+            }));
+            cell
+        }
+
+        #[test]
+        fn a_resume_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
+            let (mut rig, run) = archived_and_waiting_for_a_machine();
+            resume_workspace_made(&mut rig, &run);
+            let cell = clocked(&mut rig);
+            let refuse = |rig: &Rig| {
+                rig.worker
+                    .on_start_session(Err(WorkerError::Held("a peer's words".into())));
+            };
+            for after in [0, LAST_WAIT - 1] {
+                cell.fetch_add(after, Ordering::SeqCst);
+                refuse(&rig);
+                assert!(advance(&rig.ctx(), &run).is_err());
+            }
+            cell.fetch_add(1, Ordering::SeqCst);
+            refuse(&rig);
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::Stuck {
+                    reason: SANDBOX_REASON.into()
+                }
+            );
+        }
+    }
+
     #[test]
     fn a_start_the_worker_refused_is_stuck() {
         let (mut rig, run) = archived_and_waiting_for_a_machine();

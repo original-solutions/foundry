@@ -1652,6 +1652,7 @@ impl Log {
             | Step::LaunchResuming { .. }
             | Step::LaunchResending { .. }
             | Step::LaunchEndingSessions
+            | Step::SandboxWaiting
             | Step::LaunchTaken { .. }
             | Step::LaunchResent { .. }
             | Step::WorkspaceRequested { .. }

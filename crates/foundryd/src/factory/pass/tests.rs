@@ -3338,6 +3338,50 @@ mod what_a_live_run_holds {
         }
     }
 
+    mod sandbox_wait {
+        use super::*;
+
+        #[test]
+        fn a_wait_for_the_sandbox_is_left_out_of_the_minutes_used() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - 60 * 60 * 1000));
+            let run = building_with_report(&mut rig);
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - 10 * 60 * 1000));
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: "sandbox-waiting".into(),
+                    },
+                    &Cause::new(CauseStep::Advance, "test"),
+                )
+                .unwrap();
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+                api_error: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            assert_eq!(runs.len(), 1, "{runs:?} {report:?}");
+            assert!(
+                (49..=51).contains(&runs[0].minutes_used),
+                "{}",
+                runs[0].minutes_used
+            );
+        }
+    }
+
     #[test]
     fn a_review_send_back_spends_no_gate_retry_in_the_live_run() {
         for (kind, used) in [("review", 0), ("command", 1)] {

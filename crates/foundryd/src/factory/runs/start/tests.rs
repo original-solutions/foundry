@@ -3351,6 +3351,62 @@ mod the_launch {
             assert_eq!(start_sessions(&rig).len(), 4);
         }
 
+        mod sandbox_wait {
+            use std::sync::atomic::Ordering;
+
+            use super::*;
+            use crate::factory::held::SANDBOX_REASON;
+
+            const LAST_WAIT: u64 = 15 * 60 * 1000;
+
+            fn clocked(rig: &mut Rig) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+                let cell =
+                    std::sync::Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
+                let read = cell.clone();
+                rig.ledger = rig.ledger.clone().with_wall(std::sync::Arc::new(move || {
+                    read.load(std::sync::atomic::Ordering::SeqCst)
+                }));
+                cell
+            }
+
+            #[test]
+            fn a_launch_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
+                let mut rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                let run = claim_run(&rig);
+                pass(&rig, &run);
+                show_workspace(&mut rig);
+                let cell = clocked(&mut rig);
+                let refuse = |rig: &Rig| {
+                    rig.worker
+                        .on_start_session(Err(WorkerError::Held("a peer's words".into())));
+                };
+                for after in [0, LAST_WAIT / 2, LAST_WAIT / 2 - 1] {
+                    cell.fetch_add(after, Ordering::SeqCst);
+                    refuse(&rig);
+                    assert!(advance(&rig.ctx(), &run).is_err());
+                    assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+                }
+                cell.fetch_add(1, Ordering::SeqCst);
+                refuse(&rig);
+                assert_eq!(
+                    pass(&rig, &run),
+                    StartStep::Stuck {
+                        reason: SANDBOX_REASON.into()
+                    }
+                );
+                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                let events = rig.events(&run);
+                let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+                assert_eq!(stuck.data["reason"], SANDBOX_REASON);
+                let waiting = events
+                    .iter()
+                    .filter(|e| e.data["step"] == "sandbox-waiting")
+                    .count();
+                assert_eq!(waiting, 1);
+            }
+        }
+
         mod the_live_location {
             use super::*;
 

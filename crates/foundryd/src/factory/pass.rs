@@ -2645,6 +2645,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         .map(|place| place.excused.clone())
                         .unwrap_or_default();
                     excused.extend(building::server_error_waits(&k.events, now_ms));
+                    excused.extend(building::sandbox_waits(&k.events, now_ms));
                     let host = kind.map(|kind| {
                         let place = place.clone();
                         RunOnHost {

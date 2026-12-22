@@ -5537,6 +5537,55 @@ mod tests {
             assert_eq!(world.starts().len(), 4);
         }
 
+        mod sandbox_wait {
+            use std::sync::atomic::Ordering;
+
+            use super::*;
+            use crate::factory::held::SANDBOX_REASON;
+
+            const LAST_WAIT: u64 = 15 * 60 * 1000;
+
+            fn clocked(rig: &mut Rig) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+                let cell =
+                    std::sync::Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
+                let read = cell.clone();
+                rig.ledger = rig.ledger.clone().with_wall(std::sync::Arc::new(move || {
+                    read.load(std::sync::atomic::Ordering::SeqCst)
+                }));
+                cell
+            }
+
+            #[test]
+            fn a_round_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
+                let mut world = World::reviewed();
+                world.rig.worker.on_create(Ok(fresh()));
+                assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+                assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+                world.rig.view = round_view();
+                let cell = clocked(&mut world.rig);
+                let refuse = |world: &World| {
+                    world
+                        .rig
+                        .worker
+                        .on_start_session(Err(WorkerError::Held("a peer's words".into())));
+                };
+                for after in [0, LAST_WAIT - 1] {
+                    cell.fetch_add(after, Ordering::SeqCst);
+                    refuse(&world);
+                    assert!(world.try_go().is_err());
+                }
+                cell.fetch_add(1, Ordering::SeqCst);
+                refuse(&world);
+                assert_eq!(
+                    world.go(),
+                    FeedbackStep::Stuck {
+                        reason: SANDBOX_REASON.into()
+                    }
+                );
+                assert_eq!(world.labels(), ["factory:stuck"]);
+            }
+        }
+
         #[test]
         fn a_refused_start_goes_stuck_without_saying_a_session_may_exist() {
             let mut world = World::reviewed();

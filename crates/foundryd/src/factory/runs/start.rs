@@ -2012,17 +2012,17 @@ fn start_session(
         workspace,
         message,
         may_exist.as_deref(),
+        CauseStep::Start,
     )? {
         Ok(session) => session,
         // The worker refused: stuck, with the detail in the ledger only. A machine that cannot
         // be reached is no refusal: the next pass starts again.
         Err(stop) => {
+            let reason = stop.reason.clone();
             let end = go_stuck(ctx, issue, at, StuckCode::LaunchFailed, stop, None)?;
             return Ok(stuck_step(
                 end,
-                StartStep::Stuck {
-                    reason: messages::LAUNCH_FAILED.into(),
-                },
+                StartStep::Stuck { reason },
                 StartStep::Abandoned,
                 StartStep::Ended,
             ));
