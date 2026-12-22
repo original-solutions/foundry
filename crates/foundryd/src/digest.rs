@@ -418,6 +418,7 @@ fn read_slot(
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod digest {
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -1190,11 +1191,10 @@ mod digest {
         let late = night.schedule(alpha, "weekly");
         let early = night.schedule(alpha, "nightly");
         let zeta = night.schedule(night.project("zeta"), "a first name");
-        let mut at = AFTER;
-        for (schedule, slot) in [(removed, 1), (zeta, 1), (late, 1), (early, 9), (early, 2)] {
+        let fired_in_turn = [(removed, 1), (zeta, 1), (late, 1), (early, 9), (early, 2)];
+        for (at, (schedule, slot)) in (AFTER..).zip(fired_in_turn) {
             night.trail(schedule, slot, at, fired("a name"));
             night.trail(schedule, slot, at, state(TrailState::Stuck, None));
-            at += 1;
         }
         let digest = night.digest(&[]);
         let expected = [(early, 9), (early, 2), (late, 1), (zeta, 1), (removed, 1)];
