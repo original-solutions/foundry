@@ -14,7 +14,7 @@ Status: accepted, 2026-12-23
 - **Older is told from the protocol, and only when the page holds one.** A machine whose protocol is not known yet is asked, and an error it answers shows as an error. Offline is checked first: an offline machine that also runs an older build reads as offline.
 - **The newest open terminal is a running one first, then the one with the highest record version.** An open terminal can have exited, and a running one is the better place to land. Record versions order records, never a clock.
 - **When Other is not known the sizes show and no bar is drawn.** The bar's length is the disk, and without Other it would be a false whole.
-- **Each part keeps one colour in both themes,** and is named with its size in text beside a swatch, so the bar is never the only way to read it.
+- **Each part but Free keeps one colour in both themes.** Free follows the theme's neutral, so it reads as empty in each. Every part is named with its size in text beside a swatch, so the bar is never the only way to read it.
 - **The card and the page share one cached answer.** The page opens with what the card holds, then reads its own.
 
 ## Code

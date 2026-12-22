@@ -27,7 +27,7 @@ If your browser loses its link to the daemon, a notice at the top says the numbe
 
 ## Storage
 
-**Storage** on a card opens that machine's own page, at `/machines/<id>/storage`. It shows what takes the space on its disk, why each workspace is still there, and every cleanup Foundry made. You delete nothing from this page. To remove a workspace, archive it on the Flow board.
+**Storage** on a card opens that machine's own page, at `/machines/<id>/storage`. It shows what takes the space on its disk, why each workspace is still there, and which workspaces' worktrees and build files Foundry deleted. You delete nothing from this page. To remove a workspace, archive it on the Flow board.
 
 - **Disk.** The same bar, sizes and age as the card. When Foundry could not open some folders, it says how many, such as `3 folders could not be read.`
 - **Workspaces.** The workspaces on this machine, largest first, each with its project, the size of its worktree, of its build files, and both together. A name opens the workspace's newest open terminal, and is plain text when it has none. **Large build files** marks a workspace in use with 20 GB or more of build files. A workspace made since the last measurement reads `Not measured yet`. **Why it is here** says why Foundry has not removed it:
@@ -35,9 +35,9 @@ If your browser loses its link to the daemon, a notice at the top says the numbe
   - `In use`: a terminal in it is busy.
   - `Kept:` and a reason, such as `Kept: pull request open` or `Kept: no merged pull request`: why the last cleanup left it.
   - `Quiet`: nothing is running in it, and no cleanup has looked at it yet.
-- **Unclaimed in worktrees.** What is in Foundry's worktrees folder that no workspace uses. Foundry removes a git worktree here only at a start, and only when it holds no work. It never deletes anything else here. The section is hidden when there is nothing in it.
+- **Unclaimed in worktrees.** What is in Foundry's worktrees folder that no workspace uses. Foundry removes a git worktree here only at a start, and only when it holds no work. That removal gets no row in the cleanup log. It never deletes anything else here. The section is hidden when there is nothing in it.
 - **Outside Foundry.** On Linux, the folders over 1 GB in the home of the user Foundry runs as. Foundry never deletes these. The section is hidden when there are none.
-- **Cleanup log.** How much space was freed in the last 7 days, then one row for each folder Foundry deleted or is deleting. Rows still being deleted, or that failed, come first. The rest follow, newest first, and **Show older** brings the next 100. A row stays for 90 days after its deletion ends.
+- **Cleanup log.** How much space was freed in the last 7 days, then one row for each workspace's worktree or build files that Foundry deleted or is deleting. Rows still being deleted, or that failed, come first. The rest follow, newest first, and **Show older** brings the next 100. A row stays for 90 days after its deletion ends.
 
 A log row gives the time, the project and workspace, what was deleted, why, and how it went. A row from another day has its date too:
 
@@ -45,7 +45,7 @@ A log row gives the time, the project and workspace, what was deleted, why, and 
 - `14:20 · foundry / fix-login · build files · quiet for 12 hours · deleting`
 - `14:20 · foundry / fix-login · worktree · archived by hand · failed 3 times: Permission denied · trying again`
 
-Foundry tries a failed folder again by itself. After three failed tries, **Cleanup failed** shows in [Need you](board.md), and its **Open Storage** opens this page. `size not known` means Foundry deleted the folder but could not size it first.
+Foundry tries a failed folder again by itself. After three failed tries, **Cleanup failed** shows in [Need you](board.md), and its **Open Storage** opens this page. `size not known` means the folder is gone, but Foundry could not size it first or did not see its deletion end, as after a restart.
 
 While the page is open it reads both the disk and the log again every 30 seconds, and keeps the older rows you have shown. An offline machine's page reads `studio is offline. Its storage shows when it is back.` One on an older Foundry reads `studio runs an older Foundry. Update it to see its storage.`
 
