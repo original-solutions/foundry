@@ -564,13 +564,19 @@ mod tests {
 
         #[test]
         fn a_passing_block_that_names_what_could_not_be_seen_is_accepted() {
-            let receipt = PASSING.replacen(
-                "result: pass\n",
-                "result: pass\nreason: not seen here: whether CI passes\n",
-                1,
-            );
-            assert_ne!(receipt, PASSING);
-            assert_eq!(Tree::new().check(ISSUE, &receipt), Verdict::Accepted);
+            let mut tree = Tree::new();
+            tree.blob(".github/workflows/check.yml");
+            let receipt = "criterion: The first thing works.\n\
+                test: verified .github/workflows/check.yml\n\
+                implementation: crates/a/src/lib.rs\n\
+                result: pass\n\
+                reason: not seen here: whether CI passes\n\
+                \n\
+                criterion: The second thing works.\n\
+                test: web/src/Second.test.tsx\n\
+                implementation: web/src/Second.tsx\n\
+                result: pass\n";
+            assert_eq!(tree.check(ISSUE, receipt), Verdict::Accepted);
         }
 
         #[test]

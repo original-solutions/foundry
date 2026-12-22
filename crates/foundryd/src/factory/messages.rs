@@ -1305,7 +1305,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\
-             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` only when something you can read at this commit shows the criterion is not met. A result you cannot see from here is not a failure: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the suite's result itself. Judge such a criterion by what the tree does show. When nothing there contradicts it, write `result: pass` and a line `reason: not seen here: <what you could not see>`."
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the suite's result itself. Judge every part of the criterion the tree can show. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one line `reason: not seen here: <what you could not see>`. That block still names files: `test:` is the test file when the criterion covers a test the suite runs, and otherwise `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is a file the change touched."
         ),
     )
 }
@@ -4261,7 +4261,7 @@ mod tests {
                      test: <path in the git tree at this commit>\n\
                      implementation: <path in the git tree at this commit>\n\
                      result: pass\n\n\
-                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` only when something you can read at this commit shows the criterion is not met. A result you cannot see from here is not a failure: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the suite's result itself. Judge such a criterion by what the tree does show. When nothing there contradicts it, write `result: pass` and a line `reason: not seen here: <what you could not see>`."
+                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the suite's result itself. Judge every part of the criterion the tree can show. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one line `reason: not seen here: <what you could not see>`. That block still names files: `test:` is the test file when the criterion covers a test the suite runs, and otherwise `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is a file the change touched."
                 )
             );
         }
@@ -4284,53 +4284,6 @@ mod tests {
             assert!(
                 body.contains(
                     "The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed."
-                ),
-                "{body}"
-            );
-        }
-    }
-
-    mod a_criterion_whose_proof_the_gate_session_cannot_see {
-        use super::*;
-
-        fn body() -> String {
-            gate_session_first(
-                ".factory/issue.md",
-                &["`npx vitest run` passes.".to_owned()],
-            )
-            .body
-            .unwrap()
-        }
-
-        #[test]
-        fn the_first_message_says_fail_is_only_for_what_this_commit_shows_is_not_met() {
-            let body = body();
-            assert!(
-                body.contains(
-                    "Write `result: fail` only when something you can read at this commit shows the criterion is not met."
-                ),
-                "{body}"
-            );
-        }
-
-        #[test]
-        fn the_first_message_says_a_result_that_cannot_be_seen_here_is_not_a_failure() {
-            let body = body();
-            assert!(
-                body.contains(
-                    "A result you cannot see from here is not a failure: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes."
-                ),
-                "{body}"
-            );
-        }
-
-        #[test]
-        fn the_first_message_says_to_judge_what_the_tree_shows_and_pass_with_the_unseen_part_named()
-        {
-            let body = body();
-            assert!(
-                body.contains(
-                    "Judge such a criterion by what the tree does show. When nothing there contradicts it, write `result: pass` and a line `reason: not seen here: <what you could not see>`."
                 ),
                 "{body}"
             );
