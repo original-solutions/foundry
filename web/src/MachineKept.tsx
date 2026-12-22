@@ -218,8 +218,8 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
 
 function sessionKeysText(keys: MachineHeld["session_keys"]) {
   if (!keys) return "unknown";
-  if (keys.refused) return `refused: ${keys.refused}`;
   if (keys.mode === "static") return "static key";
+  if (keys.refused) return `refused: ${keys.refused}`;
   return `${keys.mode === "issued" ? "issued by the gateway" : "issued or static"}, epoch ${keys.epoch ?? "unknown"}`;
 }
 
