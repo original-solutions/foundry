@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use nix::unistd::{Uid, User};
 
-use crate::daemon;
+use crate::home::make_home;
 use crate::update::{self, UpdateError};
 
 /// The launchd label, and so the plist's name.
@@ -449,7 +449,7 @@ fn placed_note(home: &Path, version: &str, refused: Option<&str>) -> String {
 /// Makes the data directory as `foundryd run` does (and refuses one other users can reach),
 /// then places this version. Returns the tag a go-back left refused.
 fn stage(home: &Path, exe: &Path, version: &str) -> Result<Option<String>, ServiceError> {
-    daemon::make_home(home).map_err(|error| ServiceError::Home(error.to_string()))?;
+    make_home(home).map_err(|error| ServiceError::Home(error.to_string()))?;
     Ok(place(home, exe, version)?)
 }
 
