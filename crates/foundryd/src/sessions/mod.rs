@@ -1193,15 +1193,17 @@ impl Inner {
     /// [`Inner::event`] writes the record and removes its files. A write the store does not
     /// take is tried again in a task of the session's own until it holds.
     async fn end(self: &Arc<Self>, session: Session, code: Option<i32>) {
-        let (_, curl, given) = self.files(session.id);
-        let (real, given) = blocking(move || {
+        let (settings, curl, given) = self.files(session.id);
+        let (real, given, helper) = blocking(move || {
             (
                 claude::curl_token(&curl),
                 claude::read_given(&given).unwrap_or_default(),
+                claude::helper_base_url(&settings),
             )
         })
         .await
         .unwrap_or_default();
+        self.track(session.id, helper);
         // The child is gone, so no hook can come: nobody holds this token.
         let live = self.adopted(
             session,
@@ -1228,18 +1230,21 @@ impl Inner {
         let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
         let keycurl = self.keycurl(id);
-        let token = blocking(move || {
-            let token = claude::curl_token(&curl)?;
-            if claude::names_key_helper(&settings)
+        let (helper, token) = blocking(move || {
+            let helper = claude::helper_base_url(&settings);
+            let Some(token) = claude::curl_token(&curl) else {
+                return (helper, None);
+            };
+            if helper.is_some()
                 && let Err(error) = claude::rewrite_key_curl(&keycurl, &format!("{url}/key"), &token)
             {
                 tracing::warn!(session = %id, %error, "the session's key curl config was not written again, so its key helper may not reach this daemon");
             }
-            Some((claude::rewrite_curl_config(&curl, &url, &token), token))
+            (helper, Some((claude::rewrite_curl_config(&curl, &url, &token), token)))
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or_default();
+        self.track(id, helper);
         if self.issued_mode() {
             self.count_static(id, given.clone()).await;
         }
@@ -1365,6 +1370,12 @@ impl Inner {
         end_keys(self.session_keys().map(|(_, keys)| keys), id).await;
     }
 
+    fn track(&self, id: SessionId, gateway: Option<String>) {
+        if let (Some((_, keys)), Some(gateway)) = (self.session_keys(), gateway) {
+            keys.track(&gateway, &id.to_string());
+        }
+    }
+
     fn inherited(&self, name: &str) -> Option<String> {
         #[cfg(test)]
         if let Some(vars) = self.inherited.get() {
@@ -1425,6 +1436,10 @@ impl Inner {
             Err(refused) => refused,
         };
         tracing::warn!(session = %id, %refused, "the gateway did not issue a session key");
+        tokio::spawn(blocking({
+            let (keys, session, why) = (keys.clone(), id.to_string(), refused.why.clone());
+            move || keys.start_failed(&session, &why)
+        }));
         let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
         let install = self.config.gateway_url.clone();
         let secrets = self.secrets.get().cloned();

@@ -7463,7 +7463,10 @@ pub(super) mod issued_keys {
         rebuild(f, config, secrets, mode).await
     }
 
-    async fn adopted_on_a_new_port(f: &mut Fixture, mode: KeysMode) -> Keyed {
+    async fn replaced_on_a_new_port(
+        f: &mut Fixture,
+        mode: KeysMode,
+    ) -> (Keyed, tokio::net::TcpListener) {
         f.server.abort();
         let _ = (&mut f.server).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -7484,9 +7487,19 @@ pub(super) mod issued_keys {
         .with_folders(crate::workspaces::folder_in)
         .with_session_keys(mode, keyed.keys.clone());
         drop(std::mem::replace(&mut f.sessions, new));
+        (keyed, listener)
+    }
+
+    async fn adopted_on(f: &mut Fixture, listener: tokio::net::TcpListener) {
+        let port = listener.local_addr().unwrap().port();
         f.sessions.adopt().await;
         f.port = port;
         serve_on(f, listener).await;
+    }
+
+    async fn adopted_on_a_new_port(f: &mut Fixture, mode: KeysMode) -> Keyed {
+        let (keyed, listener) = replaced_on_a_new_port(f, mode).await;
+        adopted_on(f, listener).await;
         keyed
     }
 
@@ -8201,5 +8214,140 @@ pub(super) mod issued_keys {
             );
         }
         assert_eq!(chosen.helper(), Some(GATEWAY_AT));
+    }
+
+    mod a_key_the_issuer_may_hold {
+        use super::*;
+
+        const NO_HELPER: &str = "
+- hook: {event: SessionStart}
+- print: STARTED
+- wait_input
+";
+
+        fn keycurls_left(f: &Fixture) -> Vec<PathBuf> {
+            files_under(&f.data.path().join("sessions"))
+                .into_iter()
+                .filter(|path| path.extension().is_some_and(|ext| ext == "keycurl"))
+                .collect()
+        }
+
+        fn terminal_ended(f: &Fixture, terminal: TerminalId) -> bool {
+            f.store
+                .lock()
+                .unwrap()
+                .terminal(terminal)
+                .unwrap()
+                .is_some_and(|t| has_ended(&t))
+        }
+
+        async fn revoked_once(keyed: &Keyed) {
+            until("the revoke", || keyed.issuer.revokes() >= 1).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(keyed.issuer.revokes(), 1, "{:?}", keyed.issuer.urls());
+        }
+
+        #[tokio::test]
+        async fn an_adopted_session_that_ends_before_its_helper_runs_sends_one_revoke() {
+            let mut f = Fixture::new(NO_HELPER).await;
+            let before = in_mode(&mut f, KeysMode::Issued).await;
+            let id = f.start().await;
+            seen(&f, id, |seen| seen.contains("STARTED")).await;
+            let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+
+            f.enter(id).await;
+
+            until("the session's files to go", || f.files_gone(id)).await;
+            revoked_once(&after).await;
+            assert_eq!(after.issuer.issues(), 0);
+            assert_eq!(before.issuer.revokes(), 0);
+        }
+
+        #[tokio::test]
+        async fn a_session_whose_terminal_exited_while_no_daemon_followed_it_sends_one_revoke_when_adopted()
+         {
+            let mut f = Fixture::new(NO_HELPER).await;
+            let before = in_mode(&mut f, KeysMode::Issued).await;
+            let id = f.start().await;
+            seen(&f, id, |seen| seen.contains("STARTED")).await;
+            let terminal = f.record(id).unwrap().body.terminal;
+            let (after, listener) = replaced_on_a_new_port(&mut f, KeysMode::Issued).await;
+            f.enter(id).await;
+            until("the terminal to end", || terminal_ended(&f, terminal)).await;
+
+            adopted_on(&mut f, listener).await;
+
+            until("the session's files to go", || f.files_gone(id)).await;
+            revoked_once(&after).await;
+            assert_eq!(after.issuer.issues(), 0);
+            assert_eq!(before.issuer.revokes(), 0);
+        }
+
+        #[tokio::test]
+        async fn a_start_the_gateway_answered_with_no_usable_key_sends_one_revoke_and_a_refused_one_none()
+         {
+            let mut f = Fixture::new(HELPED).await;
+            let keyed = in_mode(&mut f, KeysMode::Issued).await;
+            keyed.issuer.queue(500, r#"{"error":"upstream-broke"}"#);
+
+            assert_eq!(refused(&f).await, NOT_ISSUED);
+
+            revoked_once(&keyed).await;
+            keyed.clock.advance(Duration::from_secs(31));
+            keyed.issuer.queue(403, r#"{"error":"not-enrolled"}"#);
+            assert_eq!(refused(&f).await, NOT_ENROLLED);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(keyed.issuer.issues(), 2);
+            assert_eq!(keyed.issuer.revokes(), 1, "{:?}", keyed.issuer.urls());
+        }
+
+        #[tokio::test]
+        async fn an_issued_start_whose_command_cannot_start_revokes_its_key_and_leaves_no_keycurl()
+        {
+            let mut f = Fixture::new("- wait_input\n").await;
+            let config = Config {
+                claude: vec!["/nonexistent/claude".into()],
+                claude_json: f.claude_json(),
+                hook_port: f.port,
+                gateway_url: Some(GATEWAY_AT.into()),
+            };
+            let secrets = f.secrets.clone();
+            let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;
+
+            let error = f
+                .sessions
+                .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+                .await
+                .unwrap_err();
+
+            assert!(matches!(error, SessionError::Terminal(_)), "{error:?}");
+            assert_eq!(keyed.issuer.issues(), 1);
+            revoked_once(&keyed).await;
+            assert_eq!(keycurls_left(&f), Vec::<PathBuf>::new());
+            assert_eq!(session_records(&f.store, f.me), 0);
+        }
+
+        #[tokio::test]
+        async fn an_issued_start_with_an_unusable_claude_json_revokes_its_key_and_leaves_no_keycurl()
+         {
+            let mut f = Fixture::new("- wait_input\n").await;
+            let keyed = in_mode(&mut f, KeysMode::Issued).await;
+            std::fs::write(f.claude_json(), r#"{"oauthAccount": "x" nope"#).unwrap();
+
+            let error = f
+                .sessions
+                .start(WorkspaceId::random(), f.worktree.path(), MODEL)
+                .await
+                .unwrap_err();
+
+            assert!(
+                matches!(error, SessionError::ClaudeState { .. }),
+                "{error:?}"
+            );
+            assert_eq!(keyed.issuer.issues(), 1);
+            revoked_once(&keyed).await;
+            assert_eq!(keycurls_left(&f), Vec::<PathBuf>::new());
+            assert_eq!(session_records(&f.store, f.me), 0);
+        }
     }
 }

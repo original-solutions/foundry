@@ -573,6 +573,26 @@ impl SessionKeys {
         }
     }
 
+    pub fn track(&self, gateway: &str, session: &str) {
+        let mut state = lock(&self.state);
+        if state.ended.contains_key(session) {
+            return;
+        }
+        state
+            .asked
+            .entry(session.to_owned())
+            .or_default()
+            .insert(gateway.to_owned());
+    }
+
+    pub fn start_failed(&self, session: &str, why: &Refusal) {
+        if matches!(why, Refusal::TimedOut | Refusal::Failed { .. }) {
+            self.end(session);
+        } else {
+            lock(&self.state).asked.remove(session);
+        }
+    }
+
     fn wait<'a>(&self, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
         self.settled
             .wait(state)
@@ -2079,6 +2099,94 @@ mod tests {
         assert!(matches!(got, Err(Unreached::TimedOut)), "{:?}", got.err());
         assert!(waited >= Duration::from_millis(4500), "{waited:?}");
         assert!(waited < secs(10), "{waited:?}");
+    }
+
+    mod a_key_the_issuer_may_hold {
+        use super::*;
+
+        fn revoked_once(stub: &Stub, session: &str) {
+            let calls = stub.calls();
+            let revokes: Vec<_> = calls
+                .iter()
+                .filter(|call| call.url.ends_with("/v0/foundry/session-keys/revoke"))
+                .collect();
+            assert_eq!(revokes.len(), 1);
+            assert_eq!(
+                revokes[0].url,
+                format!("{GATEWAY}/v0/foundry/session-keys/revoke")
+            );
+            assert_eq!(
+                revokes[0].body,
+                format!(r#"{{"session":"{session}"}}"#).as_bytes()
+            );
+        }
+
+        #[test]
+        fn a_tracked_session_is_revoked_once_at_its_end_with_no_issue() {
+            let stub = Stub::answering(vec![answer(204, Vec::new())]);
+            let (keys, _) = cache(&stub);
+            keys.track(GATEWAY, "s-1");
+            keys.track(GATEWAY, "s-1");
+            assert_eq!(stub.count(), 0);
+            keys.end("s-1");
+            assert_eq!(stub.count(), 1);
+            revoked_once(&stub, "s-1");
+            keys.end("s-1");
+            assert_eq!(stub.count(), 1);
+        }
+
+        #[test]
+        fn a_session_tracked_after_its_end_is_not_revoked_again() {
+            let stub = Stub::answering(vec![]);
+            let (keys, _) = cache(&stub);
+            keys.end("s-1");
+            keys.track(GATEWAY, "s-1");
+            keys.end("s-1");
+            assert_eq!(stub.count(), 0);
+        }
+
+        #[test]
+        fn a_start_with_no_usable_answer_is_revoked_once_when_it_fails() {
+            for (answered, why) in [
+                (Err(Unreached::TimedOut), Refusal::TimedOut),
+                (Err(Unreached::Failed), Refusal::Failed { status: None }),
+                (refusal(500, "boom"), Refusal::Failed { status: Some(500) }),
+                (
+                    answer(200, b"{}".to_vec()),
+                    Refusal::Failed { status: Some(200) },
+                ),
+            ] {
+                let stub = Stub::answering(vec![answered, answer(204, Vec::new())]);
+                let (keys, _) = cache(&stub);
+                let refused = keys.start(GATEWAY, "s-1", None).unwrap_err();
+                assert_eq!(refused.why, why);
+                keys.start_failed("s-1", &refused.why);
+                assert_eq!(stub.count(), 2, "{why:?}");
+                revoked_once(&stub, "s-1");
+                keys.end("s-1");
+                assert_eq!(stub.count(), 2, "{why:?}");
+                assert_eq!(keys.key(GATEWAY, "s-1").unwrap_err(), NoValidKey);
+            }
+        }
+
+        #[test]
+        fn a_start_the_issuer_refused_outright_sends_no_revoke_then_or_at_its_end() {
+            for (answered, why) in [
+                (refusal(503, "unavailable"), Refusal::Unavailable),
+                (refusal(403, "not-enrolled"), Refusal::NotEnrolled),
+                (refusal(403, "revoked"), Refusal::Revoked),
+                (refusal(429, "slow-down"), Refusal::RateLimited),
+                (refusal(401, "bad-signature"), Refusal::BadSignature),
+            ] {
+                let stub = Stub::answering(vec![answered]);
+                let (keys, _) = cache(&stub);
+                let refused = keys.start(GATEWAY, "s-1", None).unwrap_err();
+                assert_eq!(refused.why, why);
+                keys.start_failed("s-1", &refused.why);
+                keys.end("s-1");
+                assert_eq!(stub.count(), 1, "{why:?}");
+            }
+        }
     }
 }
 

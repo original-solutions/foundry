@@ -1311,10 +1311,6 @@ pub fn issued_env(base_url: &str) -> [(String, String); 4] {
     ]
 }
 
-pub fn names_key_helper(settings: &Path) -> bool {
-    helper_base_url(settings).is_some()
-}
-
 pub fn helper_base_url(settings: &Path) -> Option<String> {
     let text = std::fs::read_to_string(settings).ok()?;
     let json: Value = serde_json::from_str(&text).ok()?;
