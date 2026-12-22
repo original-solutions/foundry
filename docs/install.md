@@ -7,6 +7,7 @@
 - Tailscale, signed in. The daemon listens on the Tailscale address and on localhost only.
 - `gh`, logged in to any GitHub account. `original-solutions/foundry` is public, and the daemon uses `gh` to find and download new releases.
 - Claude Code on the `PATH` of the user that runs the service.
+- On a Linux machine that takes factory runs: `bwrap`, `socat` and unprivileged user namespaces. See [Factory runs on Linux](#factory-runs-on-linux).
 
 ## Get the binary
 
@@ -103,6 +104,80 @@ sudo systemctl restart foundryd
 ```
 
 The unit runs as your user. Read the log with `journalctl -u foundryd`.
+
+### Factory runs on Linux
+
+A Linux machine that takes factory runs needs `bwrap`, `socat` and unprivileged user namespaces, which Claude Code's sandbox uses. On Debian and Ubuntu:
+
+```sh
+sudo apt install bubblewrap socat
+```
+
+The daemon runs without them, and the machine still takes manual sessions and tasks. It is held from factory work: it takes no factory build and no gate session. An issue waiting for a machine shows the reason as "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces", and `journalctl -u foundryd` says which check failed. The daemon checks every minute, so it needs no restart once they are there.
+
+A machine on a `foundryd` from before this check, a Mac included, takes no factory build and no gate session either. Its reason is "its foundryd does not say whether it can start the sandbox: update foundryd on it".
+
+To check a machine by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
+
+```sh
+bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc unshare -Ur true
+socat -V
+```
+
+A Mac needs nothing more and is not checked.
+
+#### Ubuntu
+
+This section covers Ubuntu 26.04 only. On stock Ubuntu 26.04 the first command above fails even with both packages installed: AppArmor's `bwrap-userns-restrict` profile denies every capability to what `bwrap` starts, so Claude Code's sandbox cannot make its nested user namespace. Two files allow it for what `bwrap` starts and leave `kernel.apparmor_restrict_unprivileged_userns` at 1.
+
+Ubuntu 24.04 also restricts unprivileged user namespaces by default, but it is not covered: its AppArmor 4.0 has no `abi/5.0`, which the first file names, so the file does not load there. No steps for it have been checked. Until the check above passes on it, a 24.04 machine takes no factory build or gate session.
+
+`/etc/apparmor.d/foundry_bwrap`:
+
+```text
+# Claude Code's sandbox makes a user namespace inside bwrap's. Ubuntu's unpriv_bwrap
+# denies every capability to bwrap's children, which stops it. This profile is
+# unpriv_bwrap with only the capabilities below allowed.
+# /etc/apparmor.d/local/bwrap-userns-restrict sends bwrap's children here.
+# Undo: delete both files, then
+#   apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+#   apparmor_parser -R on a copy of this file
+abi <abi/5.0>,
+
+include <tunables/global>
+
+profile foundry_bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+
+  allow pix /** -> &foundry_bwrap,
+
+  allow capability sys_admin,
+}
+```
+
+`/etc/apparmor.d/local/bwrap-userns-restrict`:
+
+```text
+priority=1 allow pix /** -> &bwrap//&foundry_bwrap,
+```
+
+Load them in this order, then run the check above again:
+
+```sh
+sudo apparmor_parser -r /etc/apparmor.d/foundry_bwrap
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
 
 ## Add a machine
 
@@ -209,7 +284,7 @@ Other branches are not held: a build session could push to any of them with the 
 
 ### Turn a project's factory on
 
-The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy`, `pr` or `merge`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30), `interruption_resumes` (2), and `stuck_rounds` (0, off) with `stuck_window_hours` (24) (`docs/specs/stuck-rounds.md`). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. `gate_in_ci: true` makes those checks the gate. A pull request into the default branch that changes nothing under `.github/` is gated on its GitHub Actions checks alone, with no gate workspace, and any other pull request runs the gate as before. It needs a non-empty `required_checks`, and `gate` stays required. [CI as the gate](specs/ci-gate.md) says why. `review` is `off`, `review-gate`, `council` or `shadow`, and wins over `review_gate`; any value but `off` runs a review-gate round after the gate, as [The factory](guide/factory.md) describes. `autonomy: merge` loads only beside `review: council`, with an optional `merge` block of `max_lines` (400 by default) and `protected`, a list of repo paths. Any other merge setting, or a `merge` block with a bad value, loads as `autonomy: pr` with a note, which `foundryd factory check` prints and the project's **In effect** block in Settings → Projects shows. A note is never a config error. The factory does not merge on its own yet: it reads these keys and nothing more. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
+The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy`, `pr` or `merge`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30), `interruption_resumes` (2), and `stuck_rounds` (0, off) with `stuck_window_hours` (24) (`docs/specs/stuck-rounds.md`). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. `gate_in_ci: true` makes those checks the gate. A pull request into the default branch that changes nothing under `.github/` is gated on its GitHub Actions checks alone, with no gate workspace, and any other pull request runs the gate as before. It needs a non-empty `required_checks`, and `gate` stays required. [CI as the gate](specs/ci-gate.md) says why. `review` is `off`, `review-gate`, `council` or `shadow`, and wins over `review_gate`; `review-gate` and `shadow` run a review-gate round after the gate and `council` runs a council review, as [The factory](guide/factory.md) describes. `autonomy: merge` loads only beside `review: council`, with an optional `merge` block of `max_lines` (400 by default) and `protected`, a list of repo paths. Any other merge setting, or a `merge` block with a bad value, loads as `autonomy: pr` with a note, which `foundryd factory check` prints and the project's **In effect** block in Settings → Projects shows. A note is never a config error. The factory does not merge on its own yet: it reads these keys and nothing more. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
 
 In the UI, click **Projects** in the task box, then click the project's **Factory off** switch, which then reads **Factory on**. To name GitHub logins, type them in the box beside the switch and click **Save logins**. Left blank, the project takes the acting coordinator's default login. Turning the switch off again pauses the project's claims. The [Factory view](guide/factory.md) shows what the factory does after that. A refusal shows under the project, for example when the repo URL is not on `https://github.com/`, or when no login is named and the coordinator has no default.
 

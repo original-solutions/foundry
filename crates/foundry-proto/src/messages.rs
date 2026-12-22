@@ -1345,6 +1345,7 @@ mod tests {
             machine,
             held: MachineHeld {
                 writes_lessons: false,
+                sandbox: None,
                 vims: None,
                 logins: vec!["os-factory".into()],
                 skill: true,
@@ -1355,6 +1356,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                notify_webhook: None,
                 session_keys: None,
                 claude: None,
                 hub: None,

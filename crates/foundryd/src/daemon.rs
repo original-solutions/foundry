@@ -28,6 +28,7 @@ use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::github::app::{Http, UreqHttp};
+use crate::factory::held::SandboxCheck;
 use crate::factory::status::Freshness;
 use crate::gateway;
 use crate::home::port;
@@ -37,6 +38,7 @@ use crate::machine;
 use crate::placement;
 use crate::secrets::{self, GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::sessions::{self, Sessions};
+use crate::storage;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::Stop;
@@ -60,6 +62,7 @@ use listen::{Tailscale, list_this_machine, serve_on};
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
 const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
+const POST_WITHIN: Duration = Duration::from_secs(10);
 
 const OPEN_FILES: u64 = 10240;
 
@@ -340,6 +343,7 @@ pub(crate) struct NodeConfig {
     pub gateway_url: Option<String>,
     pub gateway_keys: KeysMode,
     pub clock: Arc<dyn Clock>,
+    pub sandbox: Option<SandboxCheck>,
     pub seams: Seams,
 }
 
@@ -393,6 +397,7 @@ fn node_config(
         gateway_url,
         gateway_keys,
         clock: daemon_clock(),
+        sandbox: SandboxCheck::of_this_machine(),
         seams: Seams {
             tailscale: Some(tailscale_cli()),
             github: Some(Arc::new(UreqHttp::github())),
@@ -498,6 +503,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         gateway_url,
         gateway_keys,
         clock,
+        sandbox,
         seams,
     } = config;
     tracing::info!(
@@ -531,13 +537,16 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
+    let user_home: Option<PathBuf> = match &seams.user_home {
+        Some(home) => Some(home.clone()),
+        None => std::env::var_os("HOME").map(PathBuf::from),
+    };
     let workspaces = Workspaces::new(me, store.clone(), &home, terminals.clone())
         .with_secrets(secrets.clone())
         .with_gateway_url(gateway_url.clone())
-        .with_review_link(crate::factory::held::review_link(match &seams.user_home {
-            Some(home) => Some(home.clone().into()),
-            None => std::env::var_os("HOME"),
-        }))
+        .with_review_link(crate::factory::held::review_link(
+            user_home.clone().map(Into::into),
+        ))
         .with_clock(clock.clone());
     #[cfg(test)]
     let workspaces = match &seams.gh {
@@ -555,10 +564,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         None => {}
     }
     let lessons = crate::lessons::Queue::new();
-    let lessons_hub = crate::skills::hub::path(match &seams.user_home {
-        Some(home) => Some(home.clone().into()),
-        None => std::env::var_os("HOME"),
-    });
+    let lessons_hub = crate::skills::hub::path(user_home.clone().map(Into::into));
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let sessions = Sessions::new(
@@ -571,6 +577,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
+            sandbox: sandbox.clone(),
         },
     )
     .with_secrets(secrets.clone())
@@ -694,6 +701,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
+    let webhook = Arc::new(crate::digest::webhook::Failing::default());
     let attention = attention(
         me,
         &store,
@@ -712,9 +720,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         secrets.clone(),
         leases.clone(),
         session_keys.clone(),
+        webhook.clone(),
     );
     let placing = api.clone();
-    let attention_routes = api::attention::router(attention, peers.clone());
+    let attention_routes = api::attention::router(attention.clone(), peers.clone());
     let project_routes = api::projects::router(coordinator.clone(), store.clone()).merge(
         api::projects::config_router(
             coordinator.clone(),
@@ -753,6 +762,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
+    let away_routes = api::away_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
     let shares = api.shares();
     tokio::task::spawn_blocking({
@@ -801,6 +811,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             machine_priority: machine_priority_routes,
             director: director_routes,
             council: council_routes,
+            away: away_routes,
             accounts: account_routes,
             factory: factory_routes,
             sign_ins: sign_in_routes,
@@ -823,6 +834,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 gateway_url,
                 session_keys,
                 gateway_reader.clone(),
+                sandbox,
                 claude,
                 home.clone(),
             )),
@@ -837,6 +849,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             )),
         ),
         ("usage recording", Box::pin(usage::run(store.clone()))),
+        (
+            "disk measuring",
+            Box::pin(storage::run(
+                store.clone(),
+                workspaces.clone(),
+                storage::Places::new(home.clone(), user_home),
+            )),
+        ),
         ("peer sync", {
             let peers = peers.clone();
             Box::pin(async move { peers.run().await })
@@ -859,8 +879,28 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 store.clone(),
                 placing.placements.clone(),
-                wall,
+                wall.clone(),
             )),
+        ),
+        (
+            "the notify webhook",
+            Box::pin(
+                crate::digest::webhook::Poster::new(crate::digest::webhook::Parts {
+                    me,
+                    attention,
+                    store: store.clone(),
+                    peers: peers.clone(),
+                    coordinator: coordinator.clone(),
+                    secrets: secrets.clone(),
+                    wall,
+                    clock: clock.clone(),
+                    port,
+                    within: POST_WITHIN,
+                    statuses: crate::api::factory::believed_statuses,
+                    failing: webhook,
+                })
+                .run(),
+            ),
         ),
         (
             "the factory",
@@ -953,6 +993,7 @@ fn attention(
     secrets: Arc<dyn secrets::Secrets>,
     leases: Arc<crate::factory::Leases>,
     session_keys: Arc<crate::session_keys::SessionKeys>,
+    webhook: Arc<crate::digest::webhook::Failing>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
         me,
@@ -972,7 +1013,8 @@ fn attention(
             .with_source(Arc::new(gateway::SessionKeyItems::new(
                 session_keys,
                 gateway,
-            ))),
+            )))
+            .with_source(webhook),
     )
 }
 
@@ -1380,6 +1422,7 @@ mod tests {
         let placements = Arc::new(Queue::new(me));
         let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
+        let webhook = Arc::new(crate::digest::webhook::Failing::default());
         let attention = attention(
             me,
             &store,
@@ -1402,6 +1445,7 @@ mod tests {
                 Arc::new(crate::session_keys::Http),
                 Keys::open(Arc::new(crate::secrets::MemorySecrets::default())).unwrap(),
             )),
+            webhook.clone(),
         );
         placements.wait(
             Want {
@@ -1420,6 +1464,19 @@ mod tests {
             items.iter().any(|item| item.kind == Kind::PlacementWaiting),
             "{items:?}"
         );
+        webhook.stand(true);
+        let items = attention.items().await.unwrap();
+        assert!(
+            items.iter().any(|item| item.kind == Kind::WebhookFailing),
+            "{items:?}"
+        );
+    }
+
+    mod webhook {
+        #[test]
+        fn one_post_to_the_webhook_has_10_seconds() {
+            assert_eq!(super::POST_WITHIN, std::time::Duration::from_secs(10));
+        }
     }
 
     /// A retry reaches GitHub only as a login the store holds a usable token for, and a GitHub
@@ -1892,6 +1949,7 @@ mod tests {
                     gateway_url: Some(url.into()),
                     gateway_keys: keys,
                     clock: clock::system(),
+                    sandbox: None,
                     seams: Seams::default(),
                 })
                 .await
@@ -2216,8 +2274,24 @@ mod tests {
 
         const PORT: u16 = 17_433;
 
+        fn config(home: &Path) -> NodeConfig {
+            NodeConfig {
+                home: home.join("data"),
+                port: PORT,
+                secrets: shared_store(secrets::MemorySecrets::default()),
+                exe: home.join("foundryd"),
+                holder: home.join("foundry-holder"),
+                claude_json: home.join(".claude.json"),
+                gateway_url: None,
+                gateway_keys: KeysMode::Static,
+                clock: clock::system(),
+                sandbox: None,
+                seams: Seams::default(),
+            }
+        }
+
         async fn built(home: &Path) -> Node {
-            built_with(home, home.join("foundry-holder"), None, Seams::default()).await
+            build(config(home)).await.unwrap()
         }
 
         async fn built_with(
@@ -2227,16 +2301,10 @@ mod tests {
             seams: Seams,
         ) -> Node {
             build(NodeConfig {
-                home: home.join("data"),
-                port: PORT,
-                secrets: shared_store(secrets::MemorySecrets::default()),
-                exe: home.join("foundryd"),
                 holder,
-                claude_json: home.join(".claude.json"),
                 gateway_url,
-                gateway_keys: KeysMode::Static,
-                clock: clock::system(),
                 seams,
+                ..config(home)
             })
             .await
             .unwrap()
@@ -2348,6 +2416,7 @@ mod tests {
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
+                sandbox: None,
                 seams: Seams::default(),
             })
             .await
@@ -2392,6 +2461,7 @@ mod tests {
                 gateway_url: None,
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
+                sandbox: None,
                 seams: Seams {
                     github: Some(Arc::new(UreqHttp::at("http://127.0.0.1:9"))),
                     ..Seams::default()
@@ -2404,6 +2474,76 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             make_home(&dir.path().join("data")).unwrap();
             assert_eq!(built(dir.path()).await.sessions.github_wiring(), None);
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_sessions_hold_the_sandbox_check_it_was_given() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                sandbox: Some(SandboxCheck {
+                    bwrap: "given-bwrap".into(),
+                    socat: "given-socat".into(),
+                }),
+                ..config(dir.path())
+            })
+            .await
+            .unwrap();
+            let tools = node
+                .sessions
+                .sandbox()
+                .map(|check| (check.bwrap.clone(), check.socat.clone()));
+            assert_eq!(tools, Some(("given-bwrap".into(), "given-socat".into())));
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_held_record_says_what_the_sandbox_check_it_was_given_found() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                sandbox: Some(SandboxCheck {
+                    bwrap: dir.path().join("no-bwrap"),
+                    socat: dir.path().join("no-socat"),
+                }),
+                seams: Seams {
+                    claude: Some(vec!["false".into()]),
+                    ..Seams::default()
+                },
+                ..config(dir.path())
+            })
+            .await
+            .unwrap();
+            let (_, watch) = node
+                .services
+                .into_iter()
+                .find(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let watch = tokio::spawn(watch);
+            let mut held = None;
+            for _ in 0..600 {
+                held = node.store.lock().unwrap().held(node.me).unwrap();
+                if held.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            watch.abort();
+            assert_eq!(held.expect("a record").sandbox, Some(false));
+        }
+
+        #[test]
+        fn a_daemon_is_given_this_machines_sandbox_check() {
+            let config = node_config(
+                "/x".into(),
+                PORT,
+                shared_store(secrets::MemorySecrets::default()),
+                "/x/foundryd".into(),
+                |name| (name == "HOME").then(|| "/home/x".into()),
+            )
+            .unwrap();
+            let tools = config.sandbox.map(|check| (check.bwrap, check.socat));
+            let expected = cfg!(target_os = "linux").then(|| ("bwrap".into(), "socat".into()));
+            assert_eq!(tools, expected);
         }
 
         #[tokio::test]
@@ -2442,6 +2582,7 @@ mod tests {
                     "the logins and skill this machine holds",
                     "machine sampling",
                     "usage recording",
+                    "disk measuring",
                     "peer sync",
                     "the keys the machine list carries",
                     "updates",
@@ -2449,6 +2590,7 @@ mod tests {
                     "the Claude Code login check",
                     "placement",
                     "schedules",
+                    "the notify webhook",
                     "the factory",
                     "the relay",
                     "the cut-off",
@@ -2521,6 +2663,51 @@ mod tests {
                     std::env::var_os("HOME"),
                 )
             );
+        }
+
+        mod away {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_built_node_serves_the_away_save() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = node
+                    .app
+                    .clone()
+                    .into_make_service_with_connect_info::<SocketAddr>();
+                let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+                let body = serde_json::json!({
+                    "digest_at": "07:30",
+                    "zone": "Europe/London",
+                    "notify": ["session_stuck"],
+                })
+                .to_string();
+                let request = format!(
+                    "POST /api/away/settings HTTP/1.1\r\nHost: localhost:{PORT}\r\n\
+                     Connection: close\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut answer = String::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_string(&mut answer))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                server.abort();
+
+                assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+                let saved = node.store.lock().unwrap().settings().unwrap().away;
+                assert_eq!(saved.expect("nothing was saved").digest_at, "07:30");
+            }
         }
     }
 

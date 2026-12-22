@@ -4960,6 +4960,7 @@ mod tests {
             let held = foundry_proto::factory::MachineHeld {
                 logins: vec![LOGIN.into()],
                 skill: true,
+                sandbox: Some(true),
                 ..Default::default()
             };
             store
@@ -7832,6 +7833,7 @@ mod tests {
                     claude_json: data.join(".claude.json"),
                     hook_port: 9,
                     gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                    sandbox: None,
                 },
             ));
             let coordinator: Arc<dyn ActingCoordinator> = coordinator;

@@ -405,6 +405,7 @@ fn fleet() -> StoreView {
             MachineHeld {
                 logins: vec![LOGIN.into()],
                 skill: true,
+                sandbox: Some(true),
                 ..Default::default()
             },
         )
@@ -830,6 +831,7 @@ mod the_lease {
                     MachineHeld {
                         logins: vec![LOGIN.into()],
                         skill: true,
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )
@@ -1010,6 +1012,7 @@ mod claiming_new_issues {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -3115,6 +3118,7 @@ mod following_a_building_run {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -3350,6 +3354,50 @@ mod what_a_live_run_holds {
             assert_eq!(runs.len(), 1, "{runs:?} {report:?}");
             assert!(
                 (29..=31).contains(&runs[0].minutes_used),
+                "{}",
+                runs[0].minutes_used
+            );
+        }
+    }
+
+    mod sandbox_wait {
+        use super::*;
+
+        #[test]
+        fn a_wait_for_the_sandbox_is_left_out_of_the_minutes_used() {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:building"]);
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - 60 * 60 * 1000));
+            let run = building_with_report(&mut rig);
+            rig.ledger = rig
+                .ledger
+                .at(1)
+                .with_wall(Arc::new(|| system_ms() - 10 * 60 * 1000));
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: "sandbox-waiting".into(),
+                    },
+                    &Cause::new(CauseStep::Advance, "test"),
+                )
+                .unwrap();
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+            rig.worker.inner.on_turn(Ok(TurnText {
+                message: "Still at it.".into(),
+                question: None,
+                api_error: None,
+            }));
+            rig.worker.inner.on_send(Ok(2));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let runs = rig.status().runs;
+            assert_eq!(runs.len(), 1, "{runs:?} {report:?}");
+            assert!(
+                (49..=51).contains(&runs[0].minutes_used),
                 "{}",
                 runs[0].minutes_used
             );
@@ -7816,6 +7864,7 @@ mod sharing_the_fleet {
                 MachineHeld {
                     logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -7984,6 +8033,7 @@ mod sharing_the_fleet {
                 MachineHeld {
                     logins: vec![LOGIN.into(), RIVAL.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -8022,6 +8072,7 @@ mod sharing_the_fleet {
                 MachineHeld {
                     logins: vec![LOGIN.into(), RIVAL.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -8309,6 +8360,7 @@ mod sharing_the_fleet {
         let held_by = |logins: &[&str]| MachineHeld {
             logins: logins.iter().map(|l| (*l).to_owned()).collect(),
             skill: true,
+            sandbox: Some(true),
             ..Default::default()
         };
         x.view = StoreView::builder()
@@ -10443,6 +10495,7 @@ mod director {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             );
@@ -11392,6 +11445,7 @@ mod director {
                     MachineHeld {
                         logins: vec![LOGIN.into()],
                         skill: true,
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )
@@ -11516,6 +11570,7 @@ mod director {
                 let held = || MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 };
                 StoreView::builder()
@@ -11589,6 +11644,7 @@ mod director {
                         MachineHeld {
                             logins: vec![LOGIN.into()],
                             skill: true,
+                            sandbox: Some(true),
                             ..Default::default()
                         },
                     )
@@ -11597,6 +11653,7 @@ mod director {
                         MachineHeld {
                             logins: vec![LOGIN.into()],
                             skill: true,
+                            sandbox: Some(true),
                             ..Default::default()
                         },
                     )
@@ -11772,6 +11829,7 @@ mod director {
                     MachineHeld {
                         logins: vec![LOGIN.into()],
                         skill: true,
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )
@@ -17625,6 +17683,7 @@ mod feedback_and_the_fleets_slots {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             );
@@ -18131,6 +18190,7 @@ mod a_failed_claim_keeps_what_the_pass_reserved {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -18680,6 +18740,7 @@ mod one_machine_s_session_limit_across_projects {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             );
@@ -20196,6 +20257,7 @@ cat "$d/answer""#,
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             );
@@ -20696,6 +20758,7 @@ mod a_session_that_failed_at_launch {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -21127,6 +21190,7 @@ mod which_step_acts {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -21827,6 +21891,7 @@ mod a_gate_failure_owed_to_the_session {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -22009,6 +22074,7 @@ mod gate_queue {
             logins: vec![LOGIN.into()],
             skill: true,
             review,
+            sandbox: Some(true),
             ..Default::default()
         }
     }
@@ -22811,6 +22877,7 @@ mod gate_queue {
                     builder_machine(),
                     MachineHeld {
                         logins: vec!["someone-else".into()],
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )
@@ -22922,6 +22989,7 @@ mod gate_queue {
                     builder_machine(),
                     MachineHeld {
                         logins: vec!["someone-else".into()],
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )
@@ -22966,6 +23034,7 @@ mod gate_queue_across_projects {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -23038,6 +23107,7 @@ mod gate_queue_across_projects {
                     logins: vec![LOGIN.into()],
                     skill: true,
                     review: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -23464,6 +23534,7 @@ mod a_sent_back_run_whose_gate_session_is_still_open {
                     logins: vec![LOGIN.into()],
                     skill: true,
                     review: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -23613,6 +23684,7 @@ mod a_dispute_the_arbiter_rules_on {
                     logins: vec![LOGIN.into()],
                     skill: true,
                     review: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -24490,6 +24562,7 @@ mod pass_routing_recovery {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -25204,6 +25277,7 @@ mod a_host_project_s_resume {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -26000,6 +26074,7 @@ mod a_claim_placed_away_from_its_archived_workspace {
         MachineHeld {
             logins: vec![LOGIN.into()],
             skill: true,
+            sandbox: Some(true),
             ..Default::default()
         }
     }
@@ -26402,6 +26477,7 @@ mod overflow {
                 MachineHeld {
                     logins: vec![LOGIN.into(), OTHER.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -26439,6 +26515,7 @@ mod overflow {
                 MachineHeld {
                     logins: vec![LOGIN.into(), OTHER.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -26812,6 +26889,7 @@ mod why_a_ready_issue_waits_on_both_hosts {
                     MachineHeld {
                         logins: vec![LOGIN.into()],
                         skill: true,
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )
@@ -26820,6 +26898,7 @@ mod why_a_ready_issue_waits_on_both_hosts {
                     MachineHeld {
                         logins: vec![LOGIN.into()],
                         skill: true,
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )
@@ -27315,6 +27394,7 @@ mod feedback_relaunch_after_gate_send_back {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -27566,6 +27646,7 @@ mod a_starting_ask {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -28968,6 +29049,7 @@ mod a_starting_ask {
                     MachineHeld {
                         logins: vec![LOGIN.into()],
                         skill: true,
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )

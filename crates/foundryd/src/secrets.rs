@@ -188,6 +188,7 @@ pub const GATEWAY: &str = "gateway";
 pub const GATEWAY_MANAGEMENT: &str = "gateway-management";
 
 pub const GATEWAY_URL: &str = "gateway-url";
+pub const NOTIFY_WEBHOOK: &str = "notify-webhook";
 
 pub(crate) const KEYS_SECRET: &str = "machine-keys";
 
@@ -207,12 +208,11 @@ fn clearable(name: &str) -> bool {
     [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name)
 }
 
-/// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`,
-/// `gateway-url`, a host's token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
 fn storable(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
         || name == GATEWAY_URL
+        || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
 }
@@ -791,6 +791,7 @@ fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, Secrets
 fn is_hidden_name(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
+        || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
@@ -1158,8 +1159,8 @@ fn move_secrets(old: &dyn OldStore, new: &FileSecrets) -> Result<(), SecretsErro
 pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {GATEWAY_URL}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and \
-         {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
+         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
+         {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
     UnknownName,
@@ -1188,10 +1189,11 @@ pub enum SetError {
 /// sent, which may be a token pasted in the wrong place.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    /// The name is none of the four kinds that can be stored.
+    /// The name is none of those that can be stored.
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {GATEWAY_URL}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
+         {LOGIN_RULE}"
     )]
     UnknownName,
     /// The value is empty or only white space.
@@ -1205,6 +1207,8 @@ pub enum StoreError {
     Control,
     #[error("the gateway URL must be an http or https URL with a host, on one line")]
     NotUrl,
+    #[error("the notification webhook must be an http or https URL with a host, on one line")]
+    WebhookNotUrl,
     #[error("only {GATEWAY}, {GATEWAY_MANAGEMENT} and {GATEWAY_URL} can be cleared")]
     NotClearable,
     /// The store failed; the cause names the store, never the value.
@@ -1225,10 +1229,10 @@ fn check_value(value: &str) -> Result<(), StoreError> {
     }
 }
 
-/// Stores `value` as the secret `name`: one of `gateway`, `gateway-management`, a host's token
-/// ([`host_token`]) and `github:<login>`, with a login that [`is_login`]. A `value` that is blank, holds a line
-/// break or holds a control character is refused, and so is any other name, and nothing is
-/// stored. No refusal holds the name or the value.
+/// Stores `value` as the secret `name`, one that is [`storable`]. A `value` that is blank, or
+/// holds a line break or a control character, is refused, and so are a `gateway-url` or
+/// `notify-webhook` that is no web URL and any other name, and nothing is stored. No refusal
+/// holds the name or the value.
 pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<String, StoreError> {
     if !storable(name) {
         return Err(StoreError::UnknownName);
@@ -1236,6 +1240,9 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<Str
     check_value(value)?;
     if name == GATEWAY_URL && !is_web_url(value) {
         return Err(StoreError::NotUrl);
+    }
+    if name == NOTIFY_WEBHOOK && !is_web_url(value) {
+        return Err(StoreError::WebhookNotUrl);
     }
     let name = held_name(secrets, name)?;
     secrets.set(&name, value).map_err(StoreError::Store)?;
@@ -1416,10 +1423,10 @@ pub fn github_default_command(login: &str) -> ExitCode {
     }
 }
 
-/// Stores the first line of `input` as the secret `name`, without its line ending. Only the
-/// gateway secrets, the Vims token, `github:<login>` tokens and `github-app:<owner>` Apps can be
-/// set: the name is checked before `input` is read, so any other name leaves the store
-/// untouched, and the machine's own identity and key table stay out of reach.
+/// Stores the first line of `input` as the secret `name`, without its line ending. Only a
+/// [`storable`] name and a `github-app:<owner>` App can be set: the name is checked before
+/// `input` is read, so any other name leaves the store untouched, and the machine's own
+/// identity and key table stay out of reach.
 ///
 /// A `github-app:<owner>` App is read to the end of `input`: its first line is the App ID,
 /// digits only, and the lines after it are the App's PKCS#1 private key, PEM. One whose ID is
@@ -2881,6 +2888,14 @@ mod tests {
         let (_dir, secrets) = file();
         secrets.set(VIMS, "vims-key-3").unwrap();
         assert_eq!(hide_known("a vims-key-3 b", &secrets), "a *** b");
+    }
+
+    #[test]
+    fn hide_known_hides_the_notify_webhook() {
+        let (_dir, secrets) = file();
+        let url = "https://hooks.example/services/T0/hook-path-9";
+        secrets.set(NOTIFY_WEBHOOK, url).unwrap();
+        assert_eq!(hide_known(&format!("a {url} b"), &secrets), "a *** b");
     }
 
     #[test]
@@ -4696,3 +4711,7 @@ mod login_case;
 
 #[cfg(test)]
 mod login_underscore_tests;
+
+#[cfg(test)]
+#[path = "secrets/notify_webhook_tests.rs"]
+mod notify_webhook;

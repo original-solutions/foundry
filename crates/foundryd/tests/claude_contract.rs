@@ -969,6 +969,7 @@ impl Harness {
             claude_json,
             hook_port: port,
             gateway_url: Some(base_url),
+            sandbox: None,
         };
         let secrets = Arc::new(OneToken::new(
             LOGIN,
@@ -7061,5 +7062,276 @@ mod council_review_seats {
             SOURCE,
             "a seat changed the worktree"
         );
+    }
+}
+
+mod provider_keys {
+    use super::optional_gateway::contract;
+    use super::*;
+
+    const API_KEY: &str = "FOUNDRY_CONTRACT_API_KEY";
+    const SPENT_KEY: &str = "FOUNDRY_CONTRACT_SPENT_KEY";
+    const QUESTION: &str = "Do you want to use this API key";
+    const YES: [&[u8]; 2] = [b"\x1b[A", b"\r"];
+    const NOT_INHERITED: [&str; 4] = [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        API_KEY,
+        SPENT_KEY,
+    ];
+    const SHORTEST_PART: usize = 8;
+    const REMOVED: &str = "<removed>";
+
+    fn given(name: &str, value: Option<OsString>) -> Result<String, String> {
+        value
+            .and_then(|value| value.into_string().ok())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("{name} is not set: this test needs a key in it"))
+    }
+
+    fn key(name: &str) -> String {
+        given(name, std::env::var_os(name)).unwrap_or_else(|missing| panic!("{missing}"))
+    }
+
+    fn without_key(text: &str, key: &str) -> String {
+        let (text, key): (Vec<char>, Vec<char>) = (text.chars().collect(), key.chars().collect());
+        let shortest = SHORTEST_PART.min(key.len());
+        let mut out = String::new();
+        let mut at = 0;
+        while at < text.len() {
+            let part = (0..key.len())
+                .map(|from| {
+                    key[from..]
+                        .iter()
+                        .zip(&text[at..])
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            if part > 0 && part >= shortest {
+                out.push_str(REMOVED);
+                at += part;
+            } else {
+                out.push(text[at]);
+                at += 1;
+            }
+        }
+        out
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Opened {
+        Asked,
+        Started,
+    }
+
+    struct KeyFolder {
+        runtime: tokio::runtime::Runtime,
+        data: tempfile::TempDir,
+        config: PathBuf,
+        key: String,
+    }
+
+    struct KeySession<'a> {
+        folder: &'a KeyFolder,
+        posted: Posted,
+        session: Session,
+        _worktree: tempfile::TempDir,
+    }
+
+    impl KeyFolder {
+        fn new(key: String) -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let config = data.path().join("account");
+            std::fs::create_dir(&config).unwrap();
+            std::fs::write(
+                config.join(".claude.json"),
+                r#"{"hasCompletedOnboarding":true}"#,
+            )
+            .unwrap();
+            Self {
+                runtime: tokio::runtime::Runtime::new().unwrap(),
+                data,
+                config,
+                key,
+            }
+        }
+
+        fn open(&self, name: &str) -> KeySession<'_> {
+            let token = format!("{}", uuid::Uuid::new_v4().simple());
+            let posted = Posted::default();
+            let port = self.runtime.block_on(posted.serve(token.clone()));
+            let worktree = tempfile::tempdir().unwrap();
+            let folder = worktree.path().canonicalize().unwrap();
+            let curl = self.data.path().join(format!("{name}.curl"));
+            let settings = self.data.path().join(format!("{name}.json"));
+            let url = format!("http://127.0.0.1:{port}/hooks/contract");
+            claude::write_curl_config(&curl, &url, &token).unwrap();
+            claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
+            claude::mark_trusted(&self.config.join(".claude.json"), &folder).unwrap();
+            let environment = [
+                (
+                    "CLAUDE_CONFIG_DIR",
+                    self.config.to_string_lossy().into_owned(),
+                ),
+                ("ANTHROPIC_API_KEY", self.key.clone()),
+                ("CLAUDE_CODE_MAX_RETRIES", "0".to_owned()),
+            ]
+            .map(|(name, value)| (name.to_owned(), value));
+            KeySession {
+                folder: self,
+                posted,
+                session: Session::start_without(&folder, &settings, &environment, &NOT_INHERITED),
+                _worktree: worktree,
+            }
+        }
+    }
+
+    impl KeySession<'_> {
+        fn printable(&self, text: &str) -> String {
+            without_key(text, &self.folder.key)
+        }
+
+        fn fail(&self, what: &str) -> ! {
+            panic!(
+                "{what}; hooks: {:?}\nscreen:\n{}",
+                names(&self.posted.all()),
+                self.printable(&self.session.tail())
+            )
+        }
+
+        fn opened(&self) -> Opened {
+            let until = Instant::now() + STARTUP;
+            loop {
+                if shows(&self.session.screen(), QUESTION) {
+                    return Opened::Asked;
+                }
+                if self.posted.find(0, "SessionStart").is_some() {
+                    return Opened::Started;
+                }
+                if Instant::now() >= until {
+                    self.fail("neither the question about the key nor SessionStart came");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        fn approve(&self) {
+            for keys in YES {
+                self.session.answer(keys);
+            }
+            let until = Instant::now() + STARTUP;
+            while self.posted.find(0, "SessionStart").is_none() {
+                if Instant::now() >= until {
+                    self.fail("no SessionStart after the key was approved");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            self.session.quiet();
+        }
+
+        fn turn(&self) -> Value {
+            let from = self.posted.len();
+            self.session.prompt("Say the word ready. Do nothing else.");
+            let until = Instant::now() + TURN;
+            loop {
+                let ended = ["Stop", "StopFailure"]
+                    .into_iter()
+                    .find_map(|name| self.posted.find(from, name));
+                if let Some(at) = ended {
+                    let payload = self.posted.all()[at].clone();
+                    eprintln!("{}", self.printable(&payload.to_string()));
+                    return payload;
+                }
+                if Instant::now() >= until {
+                    self.fail("the turn ended with neither Stop nor StopFailure");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1, FOUNDRY_CONTRACT_API_KEY and --ignored"]
+    fn a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there() {
+        if !contract() {
+            return;
+        }
+        let folder = KeyFolder::new(key(API_KEY));
+        let first = folder.open("first");
+        assert_eq!(
+            first.opened(),
+            Opened::Asked,
+            "a new config folder did not ask about the key, so this run proves nothing"
+        );
+        first.approve();
+        drop(first);
+
+        let second = folder.open("second");
+        if second.opened() == Opened::Asked {
+            second.fail("the approved key was asked about again");
+        }
+        let ended = second.turn();
+        if shows(&second.session.screen(), QUESTION) {
+            second.fail("the approved key was asked about again after the session started");
+        }
+        if ended["hook_event_name"] != "Stop" {
+            second.fail("the approved key did not pay for a turn");
+        }
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1, FOUNDRY_CONTRACT_SPENT_KEY and --ignored"]
+    fn a_key_at_its_spending_limit_returns_billing_error_or_rate_limit() {
+        if !contract() {
+            return;
+        }
+        let folder = KeyFolder::new(key(SPENT_KEY));
+        let session = folder.open("spent");
+        if session.opened() == Opened::Asked {
+            session.approve();
+        }
+        let ended = session.turn();
+        if ended["hook_event_name"] != "StopFailure" {
+            session.fail("the turn completed, so the key is not at its spending limit");
+        }
+        let error = ended["error"].as_str().unwrap_or("(none)");
+        eprintln!("a key at its spending limit returns: {error}");
+        if !["billing_error", "rate_limit"].contains(&error) {
+            session.fail(&format!(
+                "the error is {error}, not billing_error or rate_limit"
+            ));
+        }
+    }
+
+    #[test]
+    fn a_missing_key_is_named_and_never_shown() {
+        let missing = Err(format!(
+            "{SPENT_KEY} is not set: this test needs a key in it"
+        ));
+        assert_eq!(given(SPENT_KEY, None), missing);
+        assert_eq!(given(SPENT_KEY, Some("  ".into())), missing);
+        assert_eq!(given(SPENT_KEY, Some("k-1\n".into())), Ok("k-1".into()));
+    }
+
+    #[test]
+    fn a_key_and_the_part_of_it_the_question_shows_are_not_printed() {
+        let key = "sk-ant-api03-0123456789abcdefghijklmnop";
+        assert_eq!(
+            without_key(&format!("a {key} b"), key),
+            format!("a {REMOVED} b")
+        );
+        assert_eq!(
+            without_key("ANTHROPIC_API_KEY: sk-ant-...6789abcdefghijklmnop?", key),
+            format!("ANTHROPIC_API_KEY: sk-ant-...{REMOVED}?")
+        );
+        assert_eq!(
+            without_key("API error 400: abc 0123", key),
+            "API error 400: abc 0123"
+        );
+        assert_eq!(without_key("short k-1", "k-1"), format!("short {REMOVED}"));
+        assert_eq!(without_key("no key", ""), "no key");
     }
 }

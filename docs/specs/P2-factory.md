@@ -4,8 +4,6 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved 2026-11-22, after six revisions the same day from reviews against P1's code on `main` (v0.2.0). See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (approved) CN8 makes `autonomy` accept `merge`; see its Amends.
-
 ## Why
 
 The Paradev runner (`original-solutions/factory-on-paradev`) builds every factory issue today, Foundry's own included. It depends on Paradev's CLI and app state, which is the dependency Foundry exists to remove. P1 gave Foundry its own machines, workspaces, sessions, placement and sync. P2 puts the factory on top of them, so the runner can be turned off.
@@ -136,7 +134,7 @@ A fleet in the middle of an update has machines on both protocols. The factory r
 
 ### Repo config
 
-The coordinator reads `.dw/config.yml` from the project's default branch through `gh api`, as the runner does, and reads it again only when the branch's head moves. It needs no clone. The keys and rules are the runner's: `factory.instructors`, `base`, `provision`, `gate`, `required_checks`, `autonomy` (only `pr`), and `limits` with `minutes`, `gate_retries`, `checks_minutes`, `interruption_resumes`, `review_rounds`, and `stuck_rounds` with `stuck_window_hours` (`docs/specs/stuck-rounds.md`). Foundry adds `gate_in_ci`, false when absent: with it, `required_checks` must be non-empty, and a pull request into the default branch that changes nothing under `.github/`, so not the workflows CI runs, is gated on its GitHub Actions checks alone (`docs/specs/ci-gate.md`). Foundry also adds `review_gate`, false when absent: with it, a passing gate is reviewed by review-gate before the pull request is ready (`docs/specs/P2b-review-stage.md`). A file that does not load leaves the project idle with an attention item.
+The coordinator reads `.dw/config.yml` from the project's default branch through `gh api`, as the runner does, and reads it again only when the branch's head moves. It needs no clone. The keys and rules are the runner's: `factory.instructors`, `base`, `provision`, `gate`, `required_checks`, `autonomy` (`pr` or `merge`; `merge` without `review: council` loads as `pr` with a note, [council.md](council.md), CN8), `merge` with `max_lines` (default 400) and `protected` (council.md, CN8, CN10), and `limits` with `minutes`, `gate_retries`, `checks_minutes`, `interruption_resumes`, `review_rounds`, and `stuck_rounds` with `stuck_window_hours` (`docs/specs/stuck-rounds.md`). Foundry adds `gate_in_ci`, false when absent: with it, `required_checks` must be non-empty, and a pull request into the default branch that changes nothing under `.github/`, so not the workflows CI runs, is gated on its GitHub Actions checks alone (`docs/specs/ci-gate.md`). Foundry also adds `review_gate`, false when absent: with it, a passing gate is reviewed by review-gate before the pull request is ready (`docs/specs/P2b-review-stage.md`). It adds `review` too: one of `off`, `review-gate`, `council` and `shadow`, which wins over `review_gate` (council.md, CN11). A file that does not load leaves the project idle with an attention item.
 
 ### Shared settings
 

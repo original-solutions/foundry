@@ -129,17 +129,31 @@ pub fn load_per_core(load: &LoadAvg, logical_cores: usize) -> f64 {
 
 /// Bytes free to an unprivileged writer on the volume holding `path`.
 pub fn free_disk(path: &Path) -> Result<u64, MachineError> {
+    Ok(volume(path)?.free)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Volume {
+    pub size: u64,
+    pub free: u64,
+}
+
+pub fn volume(path: &Path) -> Result<Volume, MachineError> {
     let stat = statvfs(path).map_err(|source| MachineError::Disk {
         path: path.to_path_buf(),
         source,
     })?;
     // The field types differ by platform: u32 or u64 on macOS, u64 on Linux.
     #[allow(clippy::useless_conversion)]
-    let (blocks, block_size) = (
+    let (size, free, block_size) = (
+        u64::from(stat.blocks()),
         u64::from(stat.blocks_available()),
         u64::from(stat.fragment_size()),
     );
-    Ok(blocks.saturating_mul(block_size))
+    Ok(Volume {
+        size: size.saturating_mul(block_size),
+        free: free.saturating_mul(block_size),
+    })
 }
 
 /// Reads this machine's load, memory and the free disk for `data_dir`, with `sessions`.
@@ -446,6 +460,28 @@ mod tests {
             ours.abs_diff(df) < 512 * 1024 * 1024,
             "free_disk {ours} and df {df} disagree"
         );
+    }
+
+    #[test]
+    fn a_volume_has_its_whole_size_with_the_blocks_kept_for_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = volume(dir.path()).unwrap();
+
+        let stat = statvfs(dir.path()).unwrap();
+        #[allow(clippy::useless_conversion)]
+        let (blocks, unit, usable) = (
+            u64::from(stat.blocks()),
+            u64::from(stat.fragment_size()),
+            u64::from(stat.blocks_available()),
+        );
+        assert_eq!(ours.size, blocks * unit);
+        assert!(
+            ours.free.abs_diff(usable * unit) < 512 * 1024 * 1024,
+            "{} and {} disagree",
+            ours.free,
+            usable * unit
+        );
+        assert!(volume(&dir.path().join("missing")).is_err());
     }
 
     #[test]

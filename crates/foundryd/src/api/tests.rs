@@ -248,6 +248,7 @@ impl Daemon {
             gateway_url: gateway_url.map(str::to_owned),
             gateway_keys: foundry_proto::factory::KeysMode::Static,
             clock: crate::clock::system(),
+            sandbox: None,
             seams: crate::daemon::Seams {
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
@@ -912,6 +913,7 @@ fn write_held(daemon: &Daemon, held: &foundry_proto::factory::MachineHeld) {
 fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
         writes_lessons: false,
+        sandbox: Some(true),
         vims: None,
         logins: vec![login.into()],
         skill: true,
@@ -922,6 +924,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
             url: foundry_proto::factory::GatewayUrlSource::None,
         }),
         review: false,
+        notify_webhook: None,
         session_keys: None,
         claude: None,
         hub: None,
@@ -9059,5 +9062,50 @@ mod skill_placement {
             serde_json::json!(["studio: no bold-ux-loop skill", "peer: offline"])
         );
         assert!(daemon.workspace_named("looped").is_none());
+    }
+}
+
+mod notify_webhook {
+    use super::*;
+
+    const URL: &str = "https://hooks.example.test/unique-hook-mark";
+
+    #[tokio::test]
+    async fn the_secrets_route_stores_it_and_answers_with_no_body() {
+        let daemon = Daemon::new(TURN).await;
+        let reply = daemon
+            .settings(
+                &daemon.store_path("secrets"),
+                &secret("notify-webhook", URL),
+                false,
+            )
+            .await;
+        assert_eq!((reply.status, reply.body.as_str()), (204, ""));
+        assert_eq!(daemon.held("notify-webhook").as_deref(), Some(URL));
+    }
+
+    #[tokio::test]
+    async fn a_value_that_is_no_web_url_is_400_with_no_part_of_it_and_stores_nothing() {
+        let daemon = Daemon::new(TURN).await;
+        for value in [
+            "hooks.example.test/unique-hook-mark",
+            "ftp://unique-hook-mark",
+            TOKEN,
+        ] {
+            let reply = daemon
+                .settings(
+                    &daemon.store_path("secrets"),
+                    &secret("notify-webhook", value),
+                    false,
+                )
+                .await;
+            assert_eq!(reply.status, 400, "{value}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                "the notification webhook must be an http or https URL with a host, on one line",
+                "{value}"
+            );
+            assert_eq!(daemon.held("notify-webhook"), None, "{value}");
+        }
     }
 }
