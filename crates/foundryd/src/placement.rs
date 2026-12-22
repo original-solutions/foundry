@@ -686,7 +686,7 @@ impl Queue {
             .samples
             .iter()
             .filter(|s| !benched.contains_key(&s.owner) && !tried.contains(&s.owner))
-            .filter(|s| scheduled && view.online.contains(&s.owner) && !speaks_away(view, s.owner))
+            .filter(|s| scheduled && !speaks_away(view, s.owner))
             .map(|s| s.owner)
             .collect();
         let candidates: Vec<Record<MachineSample>> = view
@@ -3198,7 +3198,7 @@ mod scheduled {
     }
 
     #[tokio::test]
-    async fn an_offline_machine_is_named_offline_not_older_for_a_scheduled_request() {
+    async fn an_offline_machine_below_away_gets_the_older_reason_for_a_scheduled_request() {
         let data = tempfile::tempdir().unwrap();
         let [hub, mac, w3] = [
             MachineId::random(),
@@ -3223,7 +3223,7 @@ mod scheduled {
         assert_eq!(listed[0].state, Phase::Waiting);
         assert_eq!(
             listed[0].reasons,
-            ["mac: offline".to_owned(), format!("foundry-w3: {OLDER}")]
+            [format!("mac: {OLDER}"), format!("foundry-w3: {OLDER}")]
         );
     }
 
