@@ -1180,6 +1180,205 @@ pub(crate) mod test_hosts {
 }
 
 #[cfg(test)]
+pub(crate) mod review_base_fetch {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+    use foundry_proto::settings::Project;
+
+    use super::*;
+    use crate::workspaces::{Checkout, FactoryTag, Setup};
+
+    pub(crate) const MISSING: &str = "0badc0de0badc0de0badc0de0badc0de0badc0de";
+
+    pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    pub(crate) struct Gate {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) project: ProjectId,
+        pub(crate) workspaces: Arc<Workspaces>,
+        pub(crate) sessions: Arc<Sessions>,
+        pub(crate) workspace: WorkspaceId,
+        pub(crate) worktree: PathBuf,
+    }
+
+    impl Gate {
+        pub(crate) async fn new() -> Gate {
+            let dir = tempfile::Builder::new()
+                .prefix("fb")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            git(&root, &["init", "-q", "--bare", "remote.git"]);
+            git(&root, &["clone", "-q", "remote.git", "src"]);
+            let src = root.join("src");
+            std::fs::write(src.join("a.rs"), "fn a() {}\n").unwrap();
+            git(&src, &["add", "."]);
+            git(&src, &["commit", "-q", "-m", "first"]);
+            git(&src, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+            let me = MachineId::random();
+            let project = ProjectId::random();
+            let store = Arc::new(Mutex::new(
+                crate::store::Store::open(root.join("foundry.db")).unwrap(),
+            ));
+            {
+                let mut store = store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.projects.push(Project {
+                    id: project,
+                    name: "demo".into(),
+                    repo: root.join("remote.git").to_string_lossy().into_owned(),
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let link = root.join("rg").join("a").join("b");
+            std::fs::create_dir_all(&link).unwrap();
+            std::fs::create_dir_all(root.join("rg").join("review_gate")).unwrap();
+            std::fs::write(root.join("rg").join("review_gate").join("__main__.py"), "").unwrap();
+            let data = root.join("data");
+            let terminals = Arc::new(crate::terminals::Terminals::new(
+                me,
+                store.clone(),
+                &data,
+                root.join("no-holder"),
+            ));
+            let workspaces = Workspaces::new(me, store.clone(), &data, terminals.clone())
+                .with_review_link(Some(link));
+            let workspaces = Arc::new(workspaces);
+            let sessions = Arc::new(Sessions::new(
+                me,
+                store,
+                terminals,
+                &data,
+                crate::sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: root.join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: None,
+                },
+            ));
+            let workspace = workspaces
+                .create_with(
+                    project,
+                    "g3",
+                    Checkout::NewBranch {
+                        base: "main".into(),
+                        branch: None,
+                    },
+                    Setup::None,
+                    Some(FactoryTag {
+                        project,
+                        run: "acme/repo__1__1".into(),
+                    }),
+                )
+                .await
+                .unwrap();
+            let worktree = workspaces.worktree(workspace).await.unwrap();
+            Gate {
+                dir,
+                project,
+                workspaces,
+                sessions,
+                workspace,
+                worktree,
+            }
+        }
+
+        pub(crate) fn root(&self) -> PathBuf {
+            std::fs::canonicalize(self.dir.path()).unwrap()
+        }
+
+        pub(crate) fn moved_main(&self) -> String {
+            let src = self.root().join("src");
+            std::fs::write(src.join("a.rs"), "fn a() { b() }\nfn b() {}\n").unwrap();
+            git(&src, &["commit", "-q", "-am", "moved"]);
+            git(&src, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+            git(&src, &["rev-parse", "HEAD"])
+        }
+
+        pub(crate) fn holds(&self, sha: &str) -> bool {
+            std::process::Command::new("git")
+                .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
+                .current_dir(&self.worktree)
+                .status()
+                .unwrap()
+                .success()
+        }
+
+        fn files(&self, base: &str) -> Files {
+            Files {
+                run: "9-1-a1".into(),
+                base: base.into(),
+                head: git(&self.worktree, &["rev-parse", "HEAD"]),
+                issue_body: "an issue".into(),
+                title: "a title".into(),
+                pull_request_body: "a body".into(),
+                findings: Vec::new(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_base_that_landed_after_the_workspace_was_made_is_fetched_before_the_copy() {
+        let gate = Gate::new().await;
+        let base = gate.moved_main();
+        assert!(!gate.holds(&base));
+        let council = LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone());
+
+        let prepared = council.prepare(gate.workspace, gate.files(&base)).await;
+
+        assert!(
+            matches!(prepared, Ok((_, Prepared::Ready { .. }))),
+            "{prepared:?}"
+        );
+        assert!(gate.holds(&base));
+    }
+
+    #[tokio::test]
+    async fn a_base_the_remote_does_not_hold_warns_and_the_copy_fails_as_before() {
+        let gate = Gate::new().await;
+        let council = LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone());
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+
+        let prepared = council.prepare(gate.workspace, gate.files(MISSING)).await;
+
+        let Err(unprepared) = prepared else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(unprepared.why, "the copy's git fetch failed");
+        let warnings = logged.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("base") && w.contains(MISSING)),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::test_hosts::Unfound;
     use std::collections::HashSet;
