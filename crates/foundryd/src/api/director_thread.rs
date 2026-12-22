@@ -1,0 +1,660 @@
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use foundry_proto::ids::MachineId;
+
+use crate::secrets::Secrets;
+use crate::store::Store;
+
+pub fn router(_: Arc<Mutex<Store>>, _: MachineId, _: Arc<dyn Secrets>) -> Router {
+    Router::new()
+}
+
+#[cfg(test)]
+mod tests {
+    mod director_thread {
+        use std::path::{Path, PathBuf};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use foundry_proto::director_thread::{
+            DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+            DirectorQuote, DirectorReply, DirectorSaved, DirectorSummary, DirectorWork,
+            ProposedLearning,
+        };
+        use foundry_proto::factory::{FactoryBody, FactoryRecord, RunId};
+        use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+        use foundry_proto::record::{AnyRecord, Record, Workspace};
+        use foundry_proto::settings::{Project, Stamp};
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use uuid::Uuid;
+
+        use super::super::router;
+        use crate::secrets::{MemorySecrets, Secrets};
+        use crate::store::Store;
+
+        const AT: &str = "2026-12-22T09:00:00.000Z";
+        const TOKEN: &str = "ghp_director0thread0token0value012345";
+
+        struct Served {
+            dir: tempfile::TempDir,
+            store: Arc<Mutex<Store>>,
+            me: MachineId,
+            addr: std::net::SocketAddr,
+            server: tokio::task::JoinHandle<()>,
+        }
+
+        impl Drop for Served {
+            fn drop(&mut self) {
+                self.server.abort();
+            }
+        }
+
+        impl Served {
+            async fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let me = machine(1);
+                let store = Store::open(dir.path().join("foundry.db")).unwrap();
+                let store = Arc::new(Mutex::new(store));
+                let secrets = MemorySecrets::default();
+                secrets.set("github:octocat", TOKEN).unwrap();
+                let app = router(store.clone(), me, Arc::new(secrets));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, app).await.unwrap();
+                });
+                Self {
+                    dir,
+                    store,
+                    me,
+                    addr,
+                    server,
+                }
+            }
+
+            fn project(&self, id: ProjectId, name: &str) {
+                let mut store = self.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.projects.push(Project {
+                    id,
+                    name: name.into(),
+                    repo: format!("acme/{name}"),
+                });
+                store.apply_settings(held).unwrap();
+            }
+
+            fn own(&self, body: FactoryBody) {
+                self.store
+                    .lock()
+                    .unwrap()
+                    .write_own_factory(self.me, body)
+                    .unwrap();
+            }
+
+            fn from(&self, peer: MachineId, version: u64, body: FactoryBody) {
+                let record = FactoryRecord {
+                    owner: peer,
+                    version,
+                    body,
+                };
+                self.store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(&record, peer)
+                    .unwrap();
+            }
+
+            fn transcript(&self, lines: &[Value]) -> PathBuf {
+                let path = self.dir.path().join("session.jsonl");
+                let mut text = String::new();
+                for line in lines {
+                    text.push_str(&line.to_string());
+                    text.push('\n');
+                }
+                std::fs::write(&path, text).unwrap();
+                path
+            }
+
+            async fn send(&self, method: &str, path: &str, body: &str) -> (u16, Value) {
+                let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+                let request = format!(
+                    "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                     Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    self.addr,
+                    body.len()
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                (
+                    head.split(' ').nth(1).unwrap().parse().unwrap(),
+                    serde_json::from_str(body).unwrap_or(Value::String(body.to_owned())),
+                )
+            }
+
+            async fn entries(&self) -> Vec<Value> {
+                let (status, answer) = self.send("GET", "/api/director/thread", "").await;
+                assert_eq!(status, 200, "{answer}");
+                answer["entries"].as_array().unwrap().clone()
+            }
+
+            async fn work(&self, stamp: Stamp) -> (u16, Value) {
+                let path = format!("/api/machines/{}/director/work", self.me);
+                self.send("POST", &path, &json!({ "stamp": stamp }).to_string())
+                    .await
+            }
+
+            async fn steps(&self, stamp: Stamp) -> Value {
+                let (status, answer) = self.work(stamp).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(answer["state"], "kept", "{answer}");
+                answer["steps"].clone()
+            }
+        }
+
+        fn machine(id: u128) -> MachineId {
+            MachineId(Uuid::from_u128(id))
+        }
+
+        fn message_id(id: u128) -> DirectorMessageId {
+            DirectorMessageId(Uuid::from_u128(id))
+        }
+
+        fn plain(place: Stamp, text: &str) -> DirectorEvent {
+            DirectorEvent {
+                place,
+                at: AT.into(),
+                project: None,
+                issue: None,
+                run: None,
+                event: DirectorEventKind::DraftMade,
+                text: text.into(),
+                work: None,
+            }
+        }
+
+        fn worked(
+            place: Stamp,
+            on: MachineId,
+            path: &Path,
+            turn: Option<DirectorMessageId>,
+        ) -> FactoryBody {
+            FactoryBody::DirectorEvent(DirectorEvent {
+                work: Some(DirectorWork {
+                    machine: on,
+                    transcript: path.to_str().unwrap().into(),
+                    turn,
+                }),
+                ..plain(place, "Draft made")
+            })
+        }
+
+        fn typed(text: &str) -> Value {
+            json!({
+                "type": "user",
+                "message": { "role": "user", "content": text },
+            })
+        }
+
+        fn assistant(block: Value) -> Value {
+            json!({
+                "type": "assistant",
+                "message": { "role": "assistant", "content": [block] },
+            })
+        }
+
+        fn wrote(text: &str) -> Value {
+            assistant(json!({ "type": "text", "text": text }))
+        }
+
+        fn called(name: &str, input: Value) -> Value {
+            assistant(json!({ "type": "tool_use", "id": "t1", "name": name, "input": input }))
+        }
+
+        fn result(text: &str) -> Value {
+            json!({
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": text }],
+                },
+            })
+        }
+
+        fn said(text: &str) -> Value {
+            json!({ "kind": "said", "text": text })
+        }
+
+        fn call(line: &str) -> Value {
+            json!({ "kind": "call", "line": line })
+        }
+
+        #[tokio::test]
+        async fn the_entries_of_two_machines_are_answered_in_thread_order() {
+            let served = Served::new().await;
+            let (me, peer) = (served.me, machine(2));
+            let project = ProjectId(Uuid::from_u128(7));
+            served.project(project, "foundry");
+            let run = RunId::new("acme/foundry", 12, 1).unwrap();
+            served.from(
+                peer,
+                1,
+                FactoryBody::DirectorEvent(plain(Stamp { seq: 2, by: peer }, "third")),
+            );
+            served.own(FactoryBody::DirectorEvent(plain(
+                Stamp { seq: 2, by: me },
+                "second",
+            )));
+            served.from(
+                peer,
+                2,
+                FactoryBody::DirectorEvent(DirectorEvent {
+                    project: Some(project),
+                    issue: Some(12),
+                    run: Some(run.clone()),
+                    ..plain(Stamp { seq: 1, by: peer }, "first")
+                }),
+            );
+            served.own(worked(
+                Stamp { seq: 10, by: me },
+                peer,
+                Path::new("/home/a/session.jsonl"),
+                None,
+            ));
+
+            let entries = served.entries().await;
+            assert_eq!(
+                entries[..3],
+                [
+                    json!({
+                        "kind": "event",
+                        "stamp": { "seq": 1, "by": peer },
+                        "at": AT,
+                        "project": project,
+                        "project_name": "foundry",
+                        "issue": 12,
+                        "run": run,
+                        "event": { "kind": "draft_made" },
+                        "text": "first",
+                    }),
+                    json!({
+                        "kind": "event",
+                        "stamp": { "seq": 2, "by": me },
+                        "at": AT,
+                        "event": { "kind": "draft_made" },
+                        "text": "second",
+                    }),
+                    json!({
+                        "kind": "event",
+                        "stamp": { "seq": 2, "by": peer },
+                        "at": AT,
+                        "event": { "kind": "draft_made" },
+                        "text": "third",
+                    }),
+                ]
+            );
+            assert_eq!(entries.len(), 4);
+            assert_eq!(entries[3]["work"], json!(peer));
+            assert!(!entries[3].to_string().contains("session.jsonl"));
+        }
+
+        #[tokio::test]
+        async fn a_reply_is_held_back_until_the_message_it_names_arrives() {
+            let served = Served::new().await;
+            let (me, peer) = (served.me, machine(2));
+            served.own(FactoryBody::DirectorReply(DirectorReply {
+                message: message_id(5),
+                place: Stamp { seq: 9, by: me },
+                at: AT.into(),
+                answer: DirectorAnswer::Answered {
+                    text: "Because it was unclear.".into(),
+                },
+            }));
+            assert_eq!(served.entries().await, Vec::<Value>::new());
+
+            served.from(
+                peer,
+                1,
+                FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message_id(5),
+                    place: Stamp { seq: 8, by: peer },
+                    at: AT.into(),
+                    text: "Why did you ask?".into(),
+                }),
+            );
+            assert_eq!(
+                served.entries().await,
+                [
+                    json!({
+                        "kind": "message",
+                        "stamp": { "seq": 8, "by": peer },
+                        "at": AT,
+                        "id": message_id(5),
+                        "text": "Why did you ask?",
+                    }),
+                    json!({
+                        "kind": "reply",
+                        "stamp": { "seq": 9, "by": me },
+                        "at": AT,
+                        "message": message_id(5),
+                        "asked": "Why did you ask?",
+                        "state": "answered",
+                        "text": "Because it was unclear.",
+                    }),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_summary_answers_its_learnings_with_what_was_saved() {
+            let served = Served::new().await;
+            let me = served.me;
+            let known = ProjectId(Uuid::from_u128(7));
+            let gone = ProjectId(Uuid::from_u128(8));
+            served.project(known, "foundry");
+            let place = Stamp { seq: 42, by: me };
+            let covers = Stamp { seq: 41, by: me };
+            let learning = |project, text: &str| ProposedLearning {
+                project,
+                text: text.into(),
+                quotes: vec![DirectorQuote {
+                    event: covers,
+                    text: "The short text of an event it rests on".into(),
+                }],
+            };
+            served.own(FactoryBody::DirectorSummary(DirectorSummary {
+                place,
+                at: AT.into(),
+                text: "The summary's text".into(),
+                learnings: vec![learning(known, "The first"), learning(gone, "The second")],
+                covers: vec![covers],
+            }));
+            served.own(FactoryBody::DirectorSaved(DirectorSaved {
+                summary: place,
+                proposal: 1,
+            }));
+            served.own(FactoryBody::DirectorSaved(DirectorSaved {
+                summary: Stamp { seq: 43, by: me },
+                proposal: 0,
+            }));
+            served.own(FactoryBody::DirectorSummary(DirectorSummary {
+                place: Stamp { seq: 44, by: me },
+                at: AT.into(),
+                text: "Nothing to learn".into(),
+                learnings: Vec::new(),
+                covers: vec![covers],
+            }));
+
+            let entries = served.entries().await;
+            assert_eq!(
+                entries[0],
+                json!({
+                    "kind": "summary",
+                    "stamp": { "seq": 42, "by": me },
+                    "at": AT,
+                    "text": "The summary's text",
+                    "learnings": [
+                        {
+                            "project": known,
+                            "project_name": "foundry",
+                            "text": "The first",
+                            "events": ["The short text of an event it rests on"],
+                            "saved": false,
+                        },
+                        {
+                            "project": gone,
+                            "project_name": "a removed project",
+                            "text": "The second",
+                            "events": ["The short text of an event it rests on"],
+                            "saved": true,
+                        },
+                    ],
+                })
+            );
+            assert_eq!(entries[1]["learnings"], json!([]));
+        }
+
+        #[tokio::test]
+        async fn a_conversation_turn_shows_only_its_own_work() {
+            let served = Served::new().await;
+            let me = served.me;
+            let prompt = |id: u128, text: &str| typed(&format!("{}\n{text}", message_id(id).0));
+            let path = served.transcript(&[
+                prompt(1, "one"),
+                wrote("Answer one"),
+                prompt(2, "two"),
+                called("Read", json!({ "file_path": "/w/two.md" })),
+                result(&format!("quotes {} here", message_id(3).0)),
+                wrote("Answer two"),
+                typed("typed by hand"),
+                wrote("Answer to the typed turn"),
+                prompt(3, "three"),
+                wrote("Answer three"),
+            ]);
+            for (seq, turn) in [(1, 1), (2, 2), (3, 3), (4, 4)] {
+                served.own(worked(
+                    Stamp { seq, by: me },
+                    me,
+                    &path,
+                    Some(message_id(turn)),
+                ));
+            }
+            assert_eq!(
+                served.steps(Stamp { seq: 1, by: me }).await,
+                json!([said("Answer one")])
+            );
+            assert_eq!(
+                served.steps(Stamp { seq: 2, by: me }).await,
+                json!([call("Read /w/two.md"), said("Answer two")])
+            );
+            assert_eq!(
+                served.steps(Stamp { seq: 3, by: me }).await,
+                json!([said("Answer three")])
+            );
+            assert_eq!(
+                served.work(Stamp { seq: 4, by: me }).await,
+                (200, json!({ "state": "gone" }))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_session_with_no_turn_shows_what_it_wrote_and_a_line_for_each_call() {
+            let served = Served::new().await;
+            let place = Stamp {
+                seq: 1,
+                by: served.me,
+            };
+            let mut aside = wrote("a side chain");
+            aside["isSidechain"] = json!(true);
+            let path = served.transcript(&[
+                json!({ "type": "file-history-snapshot" }),
+                typed("Draft an answer"),
+                assistant(json!({ "type": "thinking", "thinking": "", "signature": "abc" })),
+                assistant(json!({ "type": "thinking", "thinking": "unseen", "signature": "a" })),
+                wrote("Looking first"),
+                called("Grep", json!({ "pattern": "fn a\nfn b", "path": "/w" })),
+                called("Glob", json!({ "pattern": "**/*.rs" })),
+                called("Bash", json!({ "command": "secret-looking command" })),
+                result("the tool's result"),
+                aside,
+                wrote("   "),
+                wrote("Done"),
+            ]);
+            served.own(worked(place, served.me, &path, None));
+            assert_eq!(
+                served.steps(place).await,
+                json!([
+                    said("Looking first"),
+                    call("Grep fn a fn b"),
+                    call("Glob **/*.rs"),
+                    call("Bash"),
+                    said("Done"),
+                ])
+            );
+        }
+
+        #[tokio::test]
+        async fn a_compaction_summary_is_never_shown_and_never_ends_a_turn() {
+            let served = Served::new().await;
+            let place = Stamp {
+                seq: 1,
+                by: served.me,
+            };
+            let id = message_id(1).0;
+            let mut summary = typed(&format!("The session so far, with {id}"));
+            summary["isCompactSummary"] = json!(true);
+            let mut written = wrote("The session so far, again");
+            written["isCompactSummary"] = json!(true);
+            let mut meta = typed("a reminder");
+            meta["isMeta"] = json!(true);
+            let path = served.transcript(&[
+                summary.clone(),
+                wrote("Before the turn"),
+                typed(&format!("{id} why?")),
+                wrote("Before the compaction"),
+                json!({ "type": "system", "subtype": "compact_boundary" }),
+                summary,
+                written,
+                meta,
+                wrote("After the compaction"),
+            ]);
+            served.own(worked(place, served.me, &path, Some(message_id(1))));
+            assert_eq!(
+                served.steps(place).await,
+                json!([said("Before the compaction"), said("After the compaction")])
+            );
+        }
+
+        #[tokio::test]
+        async fn a_line_that_cannot_be_read_is_passed_over() {
+            let served = Served::new().await;
+            let place = Stamp {
+                seq: 1,
+                by: served.me,
+            };
+            let path = served.dir.path().join("torn.jsonl");
+            let mut bytes = b"{\"type\":\"assist\n\xff\xfe\n".to_vec();
+            bytes.extend_from_slice(wrote("Kept").to_string().as_bytes());
+            std::fs::write(&path, bytes).unwrap();
+            served.own(worked(place, served.me, &path, None));
+            assert_eq!(served.steps(place).await, json!([said("Kept")]));
+        }
+
+        #[tokio::test]
+        async fn a_missing_file_is_no_longer_kept() {
+            let served = Served::new().await;
+            let me = served.me;
+            let gone = served.dir.path().join("gone.jsonl");
+            let (first, second) = (Stamp { seq: 1, by: me }, Stamp { seq: 2, by: me });
+            served.own(worked(first, me, &gone, None));
+            served.own(worked(second, me, served.dir.path(), None));
+            for place in [first, second] {
+                assert_eq!(served.work(place).await, (200, json!({ "state": "gone" })));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_stamp_not_held_or_of_another_machine_is_not_found() {
+            let served = Served::new().await;
+            let (me, peer) = (served.me, machine(2));
+            let path = served.transcript(&[wrote("Not to be served")]);
+            served.own(worked(Stamp { seq: 1, by: me }, peer, &path, None));
+            served.own(FactoryBody::DirectorEvent(plain(
+                Stamp { seq: 2, by: me },
+                "no work",
+            )));
+            for stamp in [
+                Stamp { seq: 1, by: me },
+                Stamp { seq: 1, by: peer },
+                Stamp { seq: 2, by: me },
+                Stamp { seq: 3, by: me },
+            ] {
+                let (status, answer) = served.work(stamp).await;
+                assert_eq!(status, 404, "{answer}");
+                let said = answer["error"].as_str().unwrap();
+                assert!(!said.contains("session.jsonl"), "{said}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_call_for_another_machine_or_with_no_stamp_is_refused() {
+            let served = Served::new().await;
+            let me = served.me;
+            let path = served.transcript(&[wrote("Not to be served")]);
+            let place = Stamp { seq: 1, by: me };
+            served.own(worked(place, me, &path, None));
+            let body = json!({ "stamp": place }).to_string();
+            let other = format!("/api/machines/{}/director/work", machine(2));
+            assert_eq!(served.send("POST", &other, &body).await.0, 404);
+            let own = format!("/api/machines/{me}/director/work");
+            for body in [
+                "{}".to_owned(),
+                String::new(),
+                json!({ "transcript": path }).to_string(),
+            ] {
+                let (status, answer) = served.send("POST", &own, &body).await;
+                assert_eq!(status, 400, "{answer}");
+                assert_eq!(answer["reason"], "bad_stamp");
+                assert!(answer["error"].is_string());
+            }
+        }
+
+        #[tokio::test]
+        async fn the_work_is_served_after_the_sessions_workspace_is_archived() {
+            let served = Served::new().await;
+            let me = served.me;
+            let place = Stamp { seq: 1, by: me };
+            let path = served.transcript(&[wrote("Still here")]);
+            served.own(worked(place, me, &path, None));
+            let id = WorkspaceId::random();
+            for deleted in [false, true] {
+                served
+                    .store
+                    .lock()
+                    .unwrap()
+                    .write_own(|version| {
+                        AnyRecord::Workspace(Record {
+                            owner: me,
+                            version,
+                            deleted,
+                            body: Workspace {
+                                id,
+                                project: ProjectId(Uuid::from_u128(7)),
+                                name: "director".into(),
+                                branch: "director".into(),
+                                base: "main".into(),
+                                setup: None,
+                            },
+                        })
+                    })
+                    .unwrap();
+                assert_eq!(served.steps(place).await, json!([said("Still here")]));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_known_secret_in_the_transcript_is_hidden() {
+            let served = Served::new().await;
+            let place = Stamp {
+                seq: 1,
+                by: served.me,
+            };
+            let path = served.transcript(&[
+                wrote(&format!("The token is {TOKEN}.")),
+                called("Grep", json!({ "pattern": TOKEN })),
+            ]);
+            served.own(worked(place, served.me, &path, None));
+            let steps = served.steps(place).await;
+            assert!(!steps.to_string().contains(TOKEN), "{steps}");
+            assert_eq!(steps, json!([said("The token is ***."), call("Grep ***")]));
+        }
+    }
+}

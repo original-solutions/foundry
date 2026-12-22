@@ -830,6 +830,21 @@ mod tests {
         }
     }
 
+    mod director_thread {
+        use foundry_proto::messages::DIRECTOR_THREAD_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn an_entrys_work_needs_director_thread_since() {
+            let id = uuid::Uuid::new_v4();
+            let work = format!("/api/machines/{id}/director/work");
+            assert_eq!(needs(&work, b"{}"), DIRECTOR_THREAD_SINCE);
+            let usage = format!("/api/machines/{id}/usage");
+            assert_eq!(needs(&usage, b"{}"), MIN_PROTOCOL);
+        }
+    }
+
     mod settle_from_foundry {
         use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 

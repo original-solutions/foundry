@@ -893,6 +893,28 @@ mod tests {
         }
     }
 
+    mod director_thread {
+        use super::*;
+
+        #[test]
+        fn an_entrys_work_is_carried_to_the_machine_it_names() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{id}/director/work");
+            assert!(carries(&path));
+            assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+            assert!(worker(&path).is_none());
+            assert_eq!(body_limit(&path), BODY_LIMIT);
+            for other in [
+                "/api/machines/not-an-id/director/work".to_owned(),
+                format!("/api/machines/{id}/director/work/more"),
+                format!("/api/machines/{id}/director"),
+                "/api/director/thread".to_owned(),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
     #[test]
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));

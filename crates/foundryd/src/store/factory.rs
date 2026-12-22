@@ -697,6 +697,10 @@ impl Store {
         Ok(thread.into_iter().map(|(_, body)| body).collect())
     }
 
+    pub fn director_saved(&self) -> Result<Vec<DirectorSaved>, StoreError> {
+        Ok(Vec::new())
+    }
+
     pub fn write_own_council_settles(
         &mut self,
         owner: MachineId,
@@ -4543,6 +4547,51 @@ mod director_thread {
             .conn()
             .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn the_learnings_saved_are_read_apart_from_the_thread() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        let summary = Stamp { seq: 4, by: peer };
+        let saved = |proposal| DirectorSaved { summary, proposal };
+        assert_eq!(store.director_saved().unwrap(), []);
+        store
+            .write_thread_entry(me, |place| event(place, "one"))
+            .unwrap();
+        store
+            .write_own_factory(me, FactoryBody::DirectorSaved(saved(1)))
+            .unwrap();
+        store
+            .apply_factory(&record(peer, 1, FactoryBody::DirectorSaved(saved(0))), peer)
+            .unwrap();
+        let mut held = store.director_saved().unwrap();
+        held.sort_by_key(|saved| saved.proposal);
+        assert_eq!(held, [saved(0), saved(1)]);
+        assert_eq!(places(&store).len(), 1);
+    }
+
+    #[test]
+    fn a_saved_learning_this_build_cannot_read_is_left_out() {
+        let (_dir, mut store) = open();
+        let me = machine(1);
+        let saved = DirectorSaved {
+            summary: Stamp { seq: 4, by: me },
+            proposal: 0,
+        };
+        store
+            .write_own_factory(me, FactoryBody::DirectorSaved(saved))
+            .unwrap();
+        store
+            .db
+            .conn()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('director_saved', 'x', ?1, 9, '{\"kind\":\"director_saved\"}')",
+                [me.to_string()],
+            )
+            .unwrap();
+        assert_eq!(store.director_saved().unwrap(), [saved]);
     }
 
     #[test]
