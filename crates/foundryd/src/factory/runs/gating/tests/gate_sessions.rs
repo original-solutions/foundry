@@ -293,7 +293,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             view,
             online,
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::COUNCIL_REVIEW_SINCE,
         )
     }
 

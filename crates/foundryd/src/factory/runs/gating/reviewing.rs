@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::WorkspaceId;
-use foundry_proto::messages::REVIEW_SESSION_SINCE;
+use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE};
 use foundry_proto::settings::CouncilLens;
 
 use crate::factory::config;
@@ -363,10 +363,21 @@ impl Gate<'_, '_> {
         Ok(wrote)
     }
 
-    fn speaks_below_review_session(&self, machine: &str) -> Option<u16> {
+    fn speaks_below(&self, machine: &str, since: u16) -> Option<u16> {
         parse_machine(machine)
             .and_then(|machine| self.ctx.view.protocol(Target::Machine(machine)))
-            .filter(|speaks| *speaks < REVIEW_SESSION_SINCE)
+            .filter(|speaks| *speaks < since)
+    }
+
+    fn speaks_below_review_session(&self, machine: &str) -> Option<u16> {
+        self.speaks_below(machine, REVIEW_SESSION_SINCE)
+    }
+
+    fn below_council_review(&self, machine: &str) -> Option<String> {
+        self.speaks_below(machine, COUNCIL_REVIEW_SINCE)
+            .map(|speaks| {
+                format!("the gate's machine speaks protocol {speaks}, below COUNCIL_REVIEW_SINCE")
+            })
     }
 
     fn review_in_session(
@@ -648,6 +659,9 @@ impl Gate<'_, '_> {
         let ctx = self.ctx;
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
+        if let Some(reason) = self.below_council_review(&req.machine) {
+            return could_not(&reason);
+        }
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
@@ -714,6 +728,9 @@ impl Gate<'_, '_> {
     ) -> Result<GateStep, RunError> {
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
+        if let Some(reason) = self.below_council_review(&req.machine) {
+            return could_not(&reason);
+        }
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }

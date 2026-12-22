@@ -600,9 +600,10 @@ mod start {
     #[test]
     fn a_council_on_a_gate_machine_below_the_council_review_protocol_could_not_run() {
         let below = foundry_proto::messages::COUNCIL_REVIEW_SINCE - 1;
-        let mut flow = begin_speaking(Review::Council, below);
+        let mut flow = begin(Review::Council);
         flow.requested();
         flow.gate_is(SessionState::Finished);
+        flow.rig.view = std::mem::take(&mut flow.rig.view).speaking(machine(), below);
         flow.go();
         assert_eq!(
             flow.could_not(),
