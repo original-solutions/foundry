@@ -128,7 +128,7 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 
 1. The council passed the commit cleanly, on its first turn.
 2. Every seat gave `WIN: high` and `RISK: low`.
-3. The run was gated in CI (`gate_in_ci: true` in the same file), and every required check is green and comes from this pull request's own workflow runs. A run built on Vims is not gated in CI, so the factory never merges it.
+3. The run was gated in CI (`gate_in_ci: true` in the same file), and every required check is green and comes from this pull request's own workflow runs, on its own branch. No check counts when the pull request's base was changed after it was opened, or when another pull request has the same head branch. A run built on Vims is not gated in CI, so the factory never merges it.
 4. No finding on the pull request, in any run, was settled by a person or a ruling.
 5. The change touches no protected path.
 6. The change is at most `merge.max_lines` lines, added plus deleted (400 by default), and changes no binary file.
@@ -139,6 +139,8 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
 
 **Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails.
+
+The factory also merges nothing while the issue is closed, or while an instructor's comment, a failed round or a conflict is still to be answered by the builder. The card gives no reason for these.
 
 The protected paths are `.github/`, `.dw/`, `.claude/`, `.review.md`, `CLAUDE.md`, `AGENTS.md` and `.gitmodules`, at any depth, and every symlink and submodule. Add your own as path prefixes under `merge.protected`:
 
@@ -153,18 +155,19 @@ A prefix matches whole path segments, without regard to case: `src/auth` covers 
 While the factory has not merged a run, its card says why, above **Merge**:
 
 - `Not merged by the factory: ` and the reason, such as `a seat rated the risk medium.` The factory will not merge that commit. **Merge** stays for you.
-- `The factory will merge this once <wait> clears.`, while a required check is still running, GitHub is still working out whether the pull request can be merged, or something is paused. The factory looks again on its next pass.
+- `The factory will merge this once <wait> clears.`, while a required check is still running, GitHub is still working out whether the pull request can be merged, or something is paused. The factory keeps looking until it does.
 
 The merge is a squash of the commit the council reviewed. The factory then comments on the pull request with the squash commit and the command that undoes it, `git revert <sha>`.
 
 ### Before you turn it on
 
 - Every machine runs a build that has the council merge. Nothing checks this for you, so check each machine's version on the **Machines** page.
-- The repository has a ruleset on the default branch that requires status checks, with branches up to date before merging, and gives no bypass to the factory's login or its App. The factory reads rulesets only, because classic branch protection cannot be read without admin rights. A branch with classic protection alone never merges.
+- The repository has a ruleset on the default branch that requires status checks, with branches up to date before merging, and every active ruleset on that branch, not only this one, gives no bypass to the factory's login or its App. One ruleset it can bypass holds every pull request. The factory reads rulesets only, because classic branch protection cannot be read without admin rights. A branch with classic protection alone never merges.
 
 ### Risks
 
 - A build session holds `GH_TOKEN`, so it could merge its own pull request, and the Flow board's merge route checks the run, not who calls it. The factory's checks cover only the merges the coordinator sends. Give the build session's login no bypass on the ruleset either.
+- The factory does not look at the **Needs a person before merge** list in the gate results comment. A pull request with acceptance criteria nobody has checked can still merge.
 - After each merge, every other open pull request is behind its base. Each must be updated, which makes a new commit that is gated and reviewed again.
 
 ## Which GitHub credential a project uses

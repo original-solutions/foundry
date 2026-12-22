@@ -14,6 +14,8 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 - It merges per project, and only after CN11's shadow evidence. Tom turns it on. No issue sets it.
 - It merges through `PUT /repos/{owner}/{repo}/pulls/{n}/merge` with `merge_method: squash` and `sha` set to the reviewed head, after a `merge-sent` ledger step. It never passes an admin override and never enables auto-merge or a merge queue (CN9).
 - Missing evidence never merges. A condition that fails is final for that head, and the card says which one.
+- A check counts only from a workflow run of the pull request's own branch and repository. None counts when the pull request was retargeted or shares its head branch with another, because GitHub's list of a run's pull requests is by head and is not a record of what the run tested.
+- Work the builder still owes, an instructor's comment nobody has acted on, or a closed issue stops the send. The pause settings are read from the store again right before it.
 - One merge is sent for a head at most. After a restart or a lost answer the coordinator reads the pull request and records what it finds. It never sends a second merge.
 - A person's merge from the Flow board is unchanged.
 
@@ -22,5 +24,7 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 - `crates/foundryd/src/factory/council.rs`: `MergeFacts`, `conditions`, `decide`, `Decision`, `NOT_MERGED`, `MERGE_LOST`, `merged_marker`
 - `crates/foundryd/src/factory/config.rs`: `Autonomy`, `MergeConfig`, `MergeNote`, `read_merge`, `protected_prefix`
 - `crates/foundryd/src/factory/github/write.rs`: `SquashMerge`, `squash_merge`, `squash_message`
+- `crates/foundryd/src/factory/github/read.rs`: `PullHead`, `pull_head`
 - `crates/foundryd/src/factory/ledger/steps.rs`: `MergeSent`, `MergeHeld`, `MergeRecorded`, `MergeCommented`
+- `crates/foundryd/src/factory/runs/feedback.rs`: `BeforeMerge`, `before_a_merge`
 - `crates/foundryd/src/factory/runs/merging.rs`: `advance`, `send`, `recover`, `merged_by_the_factory`

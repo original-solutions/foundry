@@ -120,7 +120,7 @@ Designed in `~/Documents/foundry-board.pen`, page **Director**.
 
 ## Risks
 
-- **An invented requirement.** A `needs-info` stop often means the issue is under-specified. D6 sends those to a person, and every text answer is sent by a person. The pull request is still gated and still merged by a person.
+- **An invented requirement.** A `needs-info` stop often means the issue is under-specified. D6 sends those to a person, and every text answer is sent by a person. The pull request is still gated, and a person merges it except under [council.md](council.md) CN8.
 - **A loop.** The director answers, the run stops again. `answers_per_issue` bounds it for both kinds, and `stuck_rounds` for a retry.
 - **A retry for the wrong reason.** A session can end itself for one reason while `main` is red for another. D2 keeps review stops out, a wrong retry costs one run, `draft` puts a person in front of each one, and the trial reports how many retried runs stopped again.
 - **A stale answer.** Half of all stops are cleared within an hour. D9b's read before posting drops a draft he has already overtaken.
