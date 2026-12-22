@@ -703,6 +703,7 @@ describe("MachineKept", () => {
     const row = () => screen.getByRole("group", { name: "Notification webhook" });
     const older = "Changing this from here needs a newer Foundry on laptop.";
     const unreported = "laptop has not reported what it keeps yet.";
+    const unsaid = "laptop did not report whether it holds a webhook.";
     const url = "https://hooks.example.test/unique-hook-mark";
 
     it("reads Set with Replace, and Not set with Set, from held.notify_webhook", async () => {
@@ -717,12 +718,30 @@ describe("MachineKept", () => {
       expect(within(row()).queryByText(older)).toBeNull();
     });
 
-    it("reads unknown with no input and the older line while another machine's record has no webhook flag", async () => {
-      await show({ capabilities: on, held: held() });
+    it.each([
+      ["its names were read", on, held({ vims: false })],
+      ["it holds a Vims token", on, held({ vims: true })],
+      ["it is too old to report a Vims token", { [OTHER]: speaking(7) }, held()],
+    ])("reads unknown with no input and the older line while another machine's record has no webhook flag and %s", async (_, capabilities, record) => {
+      await show({ capabilities, held: record });
       expect(within(row()).getByText("unknown")).toBeTruthy();
       expect(within(row()).getByText(older)).toBeTruthy();
       expect(screen.queryByLabelText("New notification webhook")).toBeNull();
       expect(within(row()).queryByRole("button")).toBeNull();
+    });
+
+    it("says another machine did not report whether it holds one, and not that it is older, while its names could not be read", async () => {
+      const { unmount } = await show({ capabilities: on, held: held() });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(within(row()).getByText(unsaid)).toBeTruthy();
+      expect(within(row()).queryByText(older)).toBeNull();
+      expect(within(row()).queryByText(unreported)).toBeNull();
+      expect(screen.queryByLabelText("New notification webhook")).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      unmount();
+      await show({ capabilities: {}, held: held() });
+      expect(within(row()).queryByText(unsaid)).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("laptop is offline");
     });
 
     it.each([
