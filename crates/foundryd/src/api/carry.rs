@@ -2388,4 +2388,30 @@ mod tests {
             }
         }
     }
+    mod hand_off {
+        use super::*;
+
+        #[test]
+        fn a_save_of_a_proposed_learning_is_a_view_target() {
+            let by = uuid::Uuid::new_v4();
+            let path = format!("/api/director/summaries/42/{by}/learnings/2/save");
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::View)), "{path}");
+            assert!(worker(&path).is_none(), "{path}");
+        }
+
+        #[test]
+        fn a_bad_count_a_bad_machine_a_bad_number_or_an_extra_segment_is_not() {
+            let by = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/director/summaries/last/{by}/learnings/2/save"),
+                "/api/director/summaries/42/not-an-id/learnings/2/save".to_owned(),
+                format!("/api/director/summaries/42/{by}/learnings/two/save"),
+                format!("/api/director/summaries/42/{by}/learnings/2/save/more"),
+                format!("/api/director/summaries/42/{by}/learnings/2"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
 }

@@ -745,7 +745,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
-    let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
+    let director_routes = api::director_settings::router(coordinator.clone(), store.clone()).merge(
+        api::director_save::router(coordinator.clone(), store.clone(), peers.clone()),
+    );
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
     let away_routes = api::away_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());

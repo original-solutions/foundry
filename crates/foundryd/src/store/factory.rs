@@ -701,6 +701,10 @@ impl Store {
         Ok(thread.into_iter().map(|(_, body)| body).collect())
     }
 
+    pub fn proposal_saved(&self, _: &Stamp, _: u32) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
     pub fn write_own_council_settles(
         &mut self,
         owner: MachineId,
@@ -5030,7 +5034,7 @@ mod settle_from_foundry {
 mod hand_off {
     use foundry_proto::director_thread::{
         DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
-        DirectorReply, DirectorSummary, DirectorWork,
+        DirectorReply, DirectorSaved, DirectorSummary, DirectorWork,
     };
     use foundry_proto::factory::{FactoryBody, FactoryRecord};
     use foundry_proto::ids::MachineId;
@@ -5354,5 +5358,24 @@ mod hand_off {
         put(&mut store, 1, 1, summary(place(1, 1), vec![]));
         put(&mut store, 1, 2, summary(place(2, 1), vec![place(1, 1)]));
         assert_eq!(places(&store), [place(1, 1), place(2, 1)]);
+    }
+
+    #[test]
+    fn a_saved_proposal_is_found_by_its_summary_and_its_number() {
+        let (_dir, mut store) = open();
+        let summary = place(3, 1);
+        put(
+            &mut store,
+            2,
+            1,
+            FactoryBody::DirectorSaved(DirectorSaved {
+                summary,
+                proposal: 1,
+            }),
+        );
+        assert!(store.proposal_saved(&summary, 1).unwrap());
+        assert!(!store.proposal_saved(&summary, 0).unwrap());
+        assert!(!store.proposal_saved(&summary, 10).unwrap());
+        assert!(!store.proposal_saved(&place(3, 2), 1).unwrap());
     }
 }
