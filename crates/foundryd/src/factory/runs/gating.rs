@@ -898,6 +898,7 @@ struct Req {
     retired: Vec<String>,
     receipt: Option<bool>,
     criteria: Vec<String>,
+    needs_person: Vec<receipt::NeedsPerson>,
     council: Option<CouncilReq>,
 }
 
@@ -1490,6 +1491,11 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.session_stuck.insert(k, verdict);
+            }
+            Step::GateReceiptNeedsPerson { k, items } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.needs_person = items;
+                }
             }
             Step::GateReceiptPassed { k } => {
                 if let Some(req) = self.req(Some(k)) {
@@ -4233,6 +4239,19 @@ impl Gate<'_, '_> {
             ),
             None => comment,
         };
+        let needs = log
+            .gates
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| {
+                req.attempt == pass.attempt
+                    && req.sha.eq_ignore_ascii_case(&pass.sha)
+                    && req.receipt == Some(true)
+            })
+            .map(|req| messages::needs_person_section(&pass.sha, &req.needs_person))
+            .unwrap_or_default();
+        let comment = format!("{comment}{needs}");
         apply_actions(
             self.ctx,
             self.issue,

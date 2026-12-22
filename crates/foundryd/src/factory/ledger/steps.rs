@@ -10,6 +10,7 @@ use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
 
 use crate::factory::council::{Risk, Win};
+use crate::factory::receipt::NeedsPerson;
 use crate::factory::text::is_commit_id;
 use crate::secrets::is_login;
 
@@ -181,6 +182,12 @@ fn council_pr(text: &str) -> Option<u64> {
     canonical::<u64>(text).filter(|pr| *pr > 0)
 }
 
+fn needs_person(text: &str) -> Option<Vec<NeedsPerson>> {
+    let items: Vec<NeedsPerson> = serde_json::from_str(text).ok()?;
+    let printed = serde_json::to_string(&items).ok()?;
+    (!items.is_empty() && printed == text).then_some(items)
+}
+
 fn council_found(text: &str) -> Option<CouncilFound> {
     let found: CouncilFound = serde_json::from_str(text).ok()?;
     let site_ok = found
@@ -250,6 +257,10 @@ pub enum Step {
     GateSessionStarted {
         k: u32,
         session: String,
+    },
+    GateReceiptNeedsPerson {
+        k: u32,
+        items: Vec<NeedsPerson>,
     },
     GateReceiptPassed {
         k: u32,
@@ -987,6 +998,13 @@ fn parse_gate(text: &str) -> Option<Step> {
                 session: session.to_owned(),
             })
         }
+        ("gate-receipt-needs-person", Some(rest)) => {
+            let (k, json) = rest.split_once(' ')?;
+            Some(Step::GateReceiptNeedsPerson {
+                k: canonical(k)?,
+                items: needs_person(json)?,
+            })
+        }
         ("gate-receipt-passed", Some(rest)) => Some(Step::GateReceiptPassed { k: lenient(rest)? }),
         ("gate-receipt-failed", Some(rest)) => Some(Step::GateReceiptFailed { k: lenient(rest)? }),
         ("gate-sending", Some(rest)) => {
@@ -1598,6 +1616,10 @@ impl fmt::Display for Step {
             }
             Step::GateSessionStarted { k, session } => {
                 write!(f, "gate-session-started {k} {session}")
+            }
+            Step::GateReceiptNeedsPerson { k, items } => {
+                let json = serde_json::to_string(items).map_err(|_| fmt::Error)?;
+                write!(f, "gate-receipt-needs-person {k} {json}")
             }
             Step::GateReceiptPassed { k } => write!(f, "gate-receipt-passed {k}"),
             Step::GateReceiptFailed { k } => write!(f, "gate-receipt-failed {k}"),

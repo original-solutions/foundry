@@ -229,6 +229,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ChecksWaiting { .. }
         | Step::ChecksRereading { .. }
         | Step::ChecksSpent { .. }
+        | Step::GateReceiptNeedsPerson { .. }
         | Step::GateReceiptPassed { .. } => Some(RunActivity::Checks),
         Step::ReviewRequested { .. }
         | Step::ReviewSaved { .. }

@@ -959,13 +959,14 @@ impl Gate<'_, '_> {
             .as_deref()
             .map(|output| receipt::not_executed(text, output))
             .unwrap_or_default();
-        let verdict = receipt::check(&receipt::Attempt {
+        let attempt = receipt::Attempt {
             issue_body: &body,
             receipt: text,
             blobs: &read.blobs,
             test_texts: &read.texts,
             not_executed: &not_executed,
-        });
+        };
+        let verdict = receipt::check(&attempt);
         match verdict {
             Verdict::Absent => {
                 if let Some(step) = self.drop_session(gated.attempt, &self.fresh()?.1)? {
@@ -978,6 +979,14 @@ impl Gate<'_, '_> {
                 self.reject(req, pull, turn, &text).map(Some)
             }
             Verdict::Accepted => {
+                let items = receipt::needs_a_person(&attempt);
+                if !items.is_empty() {
+                    self.write(
+                        &Step::GateReceiptNeedsPerson { k: req.k, items },
+                        "gate-receipt-needs-person",
+                        Some(req.attempt),
+                    )?;
+                }
                 self.write(
                     &Step::GateReceiptPassed { k: req.k },
                     "gate-receipt-passed",

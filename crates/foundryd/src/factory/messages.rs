@@ -25,7 +25,7 @@
 use super::arbiter::{Finding, REASON_LIMIT, Ruling, Verdict};
 use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
-use super::receipt::{Reason, Rejection};
+use super::receipt::{NeedsPerson, Reason, Rejection};
 use super::review::Saved;
 use super::text::{command_line, sanitize, short_sha, tail};
 use super::worker::Target;
@@ -1267,6 +1267,38 @@ pub fn checks_failure_text(sha: &str, failed: &[FailedCheck]) -> String {
         entry
     });
     list_then_more(&mut text, entries, failed.len());
+    text
+}
+
+const MAX_NEEDS_PERSON: usize = 10;
+
+fn needs_person_field(text: &str) -> String {
+    check_field(text)
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace('<', "&lt;")
+        .replace('@', "@\u{200b}")
+        .replace("://", ":\u{200b}//")
+}
+
+pub fn needs_person_section(sha: &str, items: &[NeedsPerson]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut text = format!(
+        "\n\n**Needs a person before merge**\n\nThe factory did not check these on `{}`:\n",
+        short_sha(sha)
+    );
+    let entries = items.iter().take(MAX_NEEDS_PERSON).map(|item| {
+        let mut entry = format!("\n- [ ] {}", needs_person_field(&item.criterion));
+        let what = needs_person_field(&item.what);
+        if !what.trim().is_empty() {
+            entry.push_str(&format!(": {what}"));
+        }
+        entry
+    });
+    list_then_more(&mut text, entries, items.len());
     text
 }
 
