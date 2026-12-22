@@ -429,6 +429,9 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
+        notify_webhook: names
+            .as_ref()
+            .map(|names| names.iter().any(|name| name == secrets::NOTIFY_WEBHOOK)),
         session_keys,
         claude,
     };
@@ -839,6 +842,7 @@ mod tests {
                 }),
                 hub: None,
                 skipped: Vec::new(),
+                notify_webhook: Some(false),
             })
         );
     }

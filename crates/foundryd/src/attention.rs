@@ -81,12 +81,13 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
-use foundry_proto::record::{AnyRecord, Session, Terminal};
+use foundry_proto::record::{AnyRecord, Origin, Session, Terminal};
 use foundry_proto::settings::{
     AwaySettings, CouncilLens, CouncilSettings, Day, DirectorSettings, Edit, Project, SettingKey,
     SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::EpochMs;
 
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
@@ -420,6 +421,25 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 };
                 let mut item = fleet.item(kind, session.id, r.owner, what, todo.to_owned());
                 item.terminal = Some(session.terminal);
+                item.raised_at = session.since.map(EpochMs);
+                item.sentence = session.origin.as_ref().map(|origin| {
+                    let schedule = match origin {
+                        Origin::Scheduled { schedule, .. } => {
+                            fleet.settings.schedules.get(schedule)
+                        }
+                        Origin::Unknown => None,
+                    };
+                    format!(
+                        "The scheduled session of {} on {} {}",
+                        schedule.map_or("a removed schedule", |schedule| schedule.name.as_str()),
+                        fleet.name(r.owner),
+                        match kind {
+                            Kind::SessionWaiting => "is waiting for you",
+                            Kind::SessionStuck => "is stuck",
+                            _ => "failed",
+                        }
+                    )
+                });
                 items.push(item);
             }
             AnyRecord::Workspace(r) if !r.deleted && !work.workspace(r.body.id) => {
@@ -780,6 +800,16 @@ fn factory_items(
                 .session
                 .and_then(|id| sessions.get(&id).copied())
                 .filter(|&terminal| !closed(terminal));
+            item.raised_at = held.held_since.map(EpochMs);
+            item.sentence = Some(format!(
+                "The factory's run of {} in {} {}",
+                issue(&held.run),
+                project.name,
+                match held.kind {
+                    HeldUpKind::Stuck => "is stuck",
+                    HeldUpKind::NeedsInfo => "asked questions",
+                }
+            ));
             items.push(item);
         }
         for run in &status.unreadable {

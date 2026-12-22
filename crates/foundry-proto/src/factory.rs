@@ -1909,6 +1909,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub notify_webhook: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -2937,6 +2940,7 @@ pub(crate) mod tests {
                 url: GatewayUrlSource::Stored,
             }),
             review: true,
+            notify_webhook: None,
             session_keys: None,
             claude: None,
             hub: None,
@@ -3679,6 +3683,7 @@ pub(crate) mod tests {
                 default: None,
                 gateway: None,
                 review: false,
+                notify_webhook: None,
                 session_keys: None,
                 claude: None,
                 hub: None,

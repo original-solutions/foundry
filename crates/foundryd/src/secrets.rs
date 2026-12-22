@@ -188,6 +188,7 @@ pub const GATEWAY: &str = "gateway";
 pub const GATEWAY_MANAGEMENT: &str = "gateway-management";
 
 pub const GATEWAY_URL: &str = "gateway-url";
+pub const NOTIFY_WEBHOOK: &str = "notify-webhook";
 
 pub(crate) const KEYS_SECRET: &str = "machine-keys";
 
@@ -207,12 +208,11 @@ fn clearable(name: &str) -> bool {
     [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name)
 }
 
-/// Whether `name` is a secret this machine stores: `gateway`, `gateway-management`,
-/// `gateway-url`, a host's token ([`host_token`]) or `github:<login>` with a login that [`is_login`].
 fn storable(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
         || name == GATEWAY_URL
+        || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
 }
@@ -791,6 +791,7 @@ fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, Secrets
 fn is_hidden_name(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
+        || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
@@ -1158,8 +1159,8 @@ fn move_secrets(old: &dyn OldStore, new: &FileSecrets) -> Result<(), SecretsErro
 pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {GATEWAY_URL}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and \
-         {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
+         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
+         {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
     UnknownName,
@@ -1191,7 +1192,8 @@ pub enum StoreError {
     /// The name is none of the four kinds that can be stored.
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {GATEWAY_URL}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}"
+         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
+         {LOGIN_RULE}"
     )]
     UnknownName,
     /// The value is empty or only white space.

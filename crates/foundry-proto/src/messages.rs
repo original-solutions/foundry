@@ -1299,6 +1299,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                notify_webhook: None,
                 session_keys: None,
                 claude: None,
                 hub: None,

@@ -4,6 +4,7 @@ use std::fmt;
 use foundry_proto::ids::{MachineId, ProjectId, TerminalId};
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::SharedSettings;
+use foundry_proto::units::EpochMs;
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -39,6 +40,29 @@ impl fmt::Display for Kind {
     }
 }
 
+pub fn title(kind: Kind) -> &'static str {
+    match kind {
+        Kind::MachineOffline => "Machine offline",
+        Kind::SessionStuck => "Session stuck",
+        Kind::SessionWaiting => "Session waiting for you",
+        Kind::SessionFailed => "Session failed",
+        Kind::SetupFailed => "Setup failed",
+        Kind::GatewayUnhealthy => "Gateway unhealthy",
+        Kind::DiskLow => "Disk low",
+        Kind::PlacementWaiting => "Waiting for a machine",
+        Kind::SettingOverwritten => "Setting overwritten",
+        Kind::UpdateRefused => "Update rolled back",
+        Kind::RunStuck => "Run stuck",
+        Kind::RunNeedsInfo => "Run needs info",
+        Kind::FactoryIdle => "Factory idle",
+        Kind::ForeignClaim => "Claimed outside Foundry",
+        Kind::GateInfra => "Gate could not run",
+        Kind::ClaudeLoggedOut => "Claude Code logged out",
+        Kind::KeyboardHeld => "Keyboard held",
+        Kind::DirectorTokenMissing => "Director's token is missing",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AttentionItem"))]
 pub struct Item {
@@ -61,6 +85,10 @@ pub struct Item {
     pub retryable: bool,
     #[serde(skip)]
     pub approved_at: Option<String>,
+    #[serde(skip)]
+    pub raised_at: Option<EpochMs>,
+    #[serde(skip)]
+    pub sentence: Option<String>,
 }
 
 pub struct Fleet {
@@ -98,6 +126,8 @@ impl Fleet {
             pr_url: None,
             retryable: false,
             approved_at: None,
+            raised_at: None,
+            sentence: None,
         }
     }
 
@@ -125,8 +155,6 @@ pub trait Source: Send + Sync {
 
 #[cfg(test)]
 mod notify_webhook {
-    use foundry_proto::units::EpochMs;
-
     use super::*;
 
     const TITLES: [(Kind, &str); 18] = [
