@@ -1833,7 +1833,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         use super::super::gate_session_in_ci::{gate_machine, gsession};
         use super::*;
         use crate::factory::worker::ReviewRead;
-        use foundry_proto::messages::REVIEW_SESSION_SINCE;
+        use foundry_proto::messages::{REVIEW_SESSION_SINCE, SANDBOX_SINCE};
 
         pub(super) fn fleet(flow: &Flow, gone: Option<Duration>, speaks: u16) -> FleetViewBuilder {
             let k = flow.gate;
@@ -1842,7 +1842,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 .sample(sample(builder(), 0))
                 .sample(sample(machine(), 0))
                 .held(builder(), gate_machine())
-                .speaks(builder(), REVIEW_SESSION_SINCE)
+                .speaks(builder(), foundry_proto::messages::SANDBOX_SINCE)
                 .held(machine(), gate_machine())
                 .speaks(machine(), speaks);
             let view = match gone {
@@ -1885,8 +1885,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         pub(super) fn gate_machine_gone(flow: &mut Flow) {
-            flow.rig.view =
-                fleet(flow, Some(gate::MACHINE_GONE_AFTER), REVIEW_SESSION_SINCE).build();
+            flow.rig.view = fleet(flow, Some(gate::MACHINE_GONE_AFTER), SANDBOX_SINCE).build();
         }
 
         fn review_ws(k: u32) -> WorkspaceId {
@@ -2036,7 +2035,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 "{events:?}"
             );
             for _ in 0..8 {
-                flow.rig.view = fleet(&flow, None, REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, None, SANDBOX_SINCE).build();
                 flow.go();
                 if !flow.rig.worker.review_starts().is_empty() {
                     break;
@@ -2103,14 +2102,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             );
             flow.rig
                 .step(&flow.run, &format!("gate-created 2 {}", review_ws(2).0));
-            flow.rig.view = with_review(
-                fleet(&flow, None, REVIEW_SESSION_SINCE),
-                &flow,
-                machine(),
-                2,
-                None,
-            )
-            .build();
+            flow.rig.view =
+                with_review(fleet(&flow, None, SANDBOX_SINCE), &flow, machine(), 2, None).build();
             flow.go();
             assert_eq!(
                 steps_like(&flow, "review-could-not-run ").len(),
@@ -2120,7 +2113,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             );
             assert!(!has_step(&flow.rig, &flow.run, "gate-unseen 2"));
             for _ in 0..8 {
-                flow.rig.view = fleet(&flow, None, REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, None, SANDBOX_SINCE).build();
                 flow.go();
                 if has_step(&flow.rig, &flow.run, "review-session-requested ") {
                     break;
@@ -2155,7 +2148,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             flow.accepted();
             let short = gate::MACHINE_GONE_AFTER - Duration::from_secs(1);
             for _ in 0..4 {
-                flow.rig.view = fleet(&flow, Some(short), REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, Some(short), SANDBOX_SINCE).build();
                 flow.go();
                 if has_step(&flow.rig, &flow.run, "review-session-requested") {
                     break;
@@ -2282,7 +2275,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         pub(super) fn back(flow: &mut Flow) {
-            flow.rig.view = fleet(flow, None, REVIEW_SESSION_SINCE).build();
+            flow.rig.view = fleet(flow, None, SANDBOX_SINCE).build();
         }
 
         #[test]
@@ -2444,7 +2437,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             left_gone(&mut flow);
             let before = ends(&flow.rig, 1);
             for span in [Duration::ZERO, Duration::from_secs(60), Duration::ZERO] {
-                flow.rig.view = fleet(&flow, Some(span), REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, Some(span), SANDBOX_SINCE).build();
                 flow.go();
             }
             let events = flow.rig.events(&flow.run);
@@ -2542,7 +2535,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 "{events:?}"
             );
             for _ in 0..4 {
-                flow.rig.view = fleet(&flow, None, REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, None, SANDBOX_SINCE).build();
                 flow.go();
                 if flow.rig.worker.review_starts().len() == 2 {
                     break;
@@ -2757,15 +2750,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
     mod review_start_held_by_a_left_round {
         use super::review_session_gaps::{back, fleet, left_gone};
         use super::*;
-        use foundry_proto::messages::REVIEW_SESSION_SINCE;
+        use foundry_proto::messages::SANDBOX_SINCE;
 
         fn short_of_gone(flow: &mut Flow) {
-            flow.rig.view = fleet(
-                flow,
-                Some(gate::MACHINE_GONE_AFTER / 5),
-                REVIEW_SESSION_SINCE,
-            )
-            .build();
+            flow.rig.view = fleet(flow, Some(gate::MACHINE_GONE_AFTER / 5), SANDBOX_SINCE).build();
         }
 
         #[test]
@@ -3966,7 +3954,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 use crate::factory::runs::ruling::{self, Asked, Ruling};
                 use crate::factory::worker::{RulingRead, RulingState};
                 use crate::sessions::turns::TurnText;
-                use foundry_proto::messages::{REVIEW_SESSION_SINCE, RULING_RESEND_SINCE};
+                use foundry_proto::messages::{RULING_RESEND_SINCE, SANDBOX_SINCE};
                 use foundry_proto::settings::DisputedFindingMode;
 
                 const ARB: &str = "softfac-arbiter";
@@ -4035,7 +4023,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         gone,
                         load,
                         builder_away,
-                        RULING_RESEND_SINCE,
+                        SANDBOX_SINCE,
                     );
                 }
 
@@ -4059,7 +4047,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         .sample(sample(builder(), 0))
                         .sample(sample(machine(), 0).with(|s| s.load_per_core = load))
                         .held(builder(), held.clone())
-                        .speaks(builder(), REVIEW_SESSION_SINCE)
+                        .speaks(builder(), foundry_proto::messages::REVIEW_SESSION_SINCE)
                         .held(machine(), held)
                         .speaks(machine(), arbiter_speaks);
                     let mut view = match gone {
@@ -5499,8 +5487,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         .online(machine())
                         .sample(sample(builder(), 0))
                         .sample(sample(machine(), 0))
-                        .speaks(builder(), REVIEW_SESSION_SINCE)
-                        .speaks(machine(), REVIEW_SESSION_SINCE)
+                        .speaks(builder(), foundry_proto::messages::SANDBOX_SINCE)
+                        .speaks(machine(), foundry_proto::messages::SANDBOX_SINCE)
                         .session(session_record(
                             builder(),
                             session(),
@@ -6165,9 +6153,9 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             super::super::super::super::super::gate_session_in_ci::gate_machine();
                         view = view
                             .held(builder(), held.clone())
-                            .speaks(builder(), REVIEW_SESSION_SINCE)
+                            .speaks(builder(), foundry_proto::messages::REVIEW_SESSION_SINCE)
                             .held(machine(), held)
-                            .speaks(machine(), RULING_RESEND_SINCE)
+                            .speaks(machine(), foundry_proto::messages::SANDBOX_SINCE)
                             .session(session_record(
                                 builder(),
                                 session(),
@@ -6356,9 +6344,9 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 .sample(sample(builder(), 0))
                                 .sample(sample(machine(), 0))
                                 .held(builder(), held.clone())
-                                .speaks(builder(), REVIEW_SESSION_SINCE)
+                                .speaks(builder(), foundry_proto::messages::REVIEW_SESSION_SINCE)
                                 .held(machine(), held)
-                                .speaks(machine(), RULING_RESEND_SINCE)
+                                .speaks(machine(), foundry_proto::messages::SANDBOX_SINCE)
                                 .session(session_record(
                                     builder(),
                                     session(),
@@ -7564,13 +7552,17 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     use super::*;
                     use crate::factory::arbiter::RULING_STOPPED;
                     use crate::sessions::result_line::SAID_STUCK;
-                    use foundry_proto::messages::RULING_STOP_SINCE;
+                    use foundry_proto::messages::SANDBOX_SINCE;
 
                     const PAUSED: &str = "the Director was paused";
                     const TURNED_OFF: &str = "Disputed finding was turned off";
                     const STANDS: &str = "ruling F1 stands: the case is not covered";
 
                     fn speaking(flow: &mut Flow, gone: Option<Duration>) {
+                        speaking_since(flow, gone, SANDBOX_SINCE);
+                    }
+
+                    fn speaking_since(flow: &mut Flow, gone: Option<Duration>, protocol: u16) {
                         fleet_speaking(
                             flow,
                             Some(2),
@@ -7579,8 +7571,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             gone,
                             0.0,
                             None,
-                            RULING_STOP_SINCE,
+                            protocol,
                         );
+                    }
+
+                    fn placed_before_the_stop_protocol(flow: &mut Flow) {
+                        placed(flow);
+                        speaking_since(flow, None, RULING_RESEND_SINCE);
                     }
 
                     fn running(flow: &mut Flow) {
@@ -7735,7 +7732,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_worker_before_the_stop_protocol_has_its_sessions_ended_and_its_ruling_read()
                      {
                         let mut flow = arbitrated();
-                        placed(&mut flow);
+                        placed_before_the_stop_protocol(&mut flow);
                         paused(&mut flow);
                         ruled(&flow, STANDS);
                         assert_eq!(stop_calls(&flow), 0);
@@ -7749,7 +7746,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_worker_before_the_stop_protocol_whose_ruling_was_lost_sticks_naming_the_pause()
                      {
                         let mut flow = arbitrated();
-                        placed(&mut flow);
+                        placed_before_the_stop_protocol(&mut flow);
                         paused(&mut flow);
                         flow.arbiter
                             .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
@@ -7874,7 +7871,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             gone,
                             0.0,
                             None,
-                            RULING_STOP_SINCE,
+                            SANDBOX_SINCE,
                         );
                     }
 
@@ -8154,7 +8151,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_worker_before_the_stop_protocol_whose_end_fails_still_has_its_ruling_read()
                     {
                         let mut flow = arbitrated();
-                        placed(&mut flow);
+                        placed_before_the_stop_protocol(&mut flow);
                         paused(&mut flow);
                         flow.rig
                             .worker
@@ -8561,7 +8558,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 None,
                                 0.0,
                                 None,
-                                RULING_STOP_SINCE,
+                                SANDBOX_SINCE,
                             );
                             paused(&mut flow);
                             stops_with(&flow, Ok(RulingStop::BeforePost));
@@ -8622,7 +8619,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         fn a_pause_on_a_worker_before_the_stop_protocol_ends_the_ruling_with_no_answer()
                          {
                             let mut flow = arbitrated();
-                            placed(&mut flow);
+                            placed_before_the_stop_protocol(&mut flow);
                             paused(&mut flow);
                             flow.arbiter
                                 .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
@@ -8688,7 +8685,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 None,
                                 0.0,
                                 None,
-                                RULING_STOP_SINCE,
+                                SANDBOX_SINCE,
                             );
                             finishes(flow);
                             assert_eq!(pass(flow), step, "{cut}");

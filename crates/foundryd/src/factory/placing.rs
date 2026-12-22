@@ -28,7 +28,7 @@ use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_SINCE, GATE_SESSION_SINCE,
-    REVIEW_SESSION_SINCE,
+    REVIEW_SESSION_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -647,6 +647,9 @@ fn not_held(
     let mut why = Vec::new();
     if !held.logins.iter().any(|held| held == login) {
         why.push(format!("no token for {login}"));
+    }
+    if need != Need::Gate {
+        why.extend(below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"));
     }
     match need {
         Need::Run | Need::Gate if !held.skill => {
@@ -1829,7 +1832,7 @@ mod tests {
     mod gate_session {
         use super::*;
         use foundry_proto::messages::{
-            CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE,
+            CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE,
         };
 
         fn reviewing() -> MachineHeld {
@@ -1849,8 +1852,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, REVIEW_SESSION_SINCE)
-                .speaks(vps, REVIEW_SESSION_SINCE)
+                .speaks(mac, SANDBOX_SINCE)
+                .speaks(vps, SANDBOX_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&view, &settings, LOGIN, true),
@@ -1869,7 +1872,7 @@ mod tests {
                 .sample(sample(mac, 4, 0.1))
                 .held(mac, reviewing())
                 .online(mac)
-                .speaks(mac, REVIEW_SESSION_SINCE)
+                .speaks(mac, SANDBOX_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&full, &settings, LOGIN, true),
@@ -1879,7 +1882,7 @@ mod tests {
                 .sample(sample(mac, 3, 0.1))
                 .held(mac, reviewing())
                 .online(mac)
-                .speaks(mac, REVIEW_SESSION_SINCE)
+                .speaks(mac, SANDBOX_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&free, &settings, LOGIN, true),
@@ -1904,7 +1907,7 @@ mod tests {
                     .online(vps);
                 match speaks {
                     Some(speaks) => view.speaks(vps, speaks),
-                    None => view,
+                    None => view.protocol_unknown(vps),
                 }
                 .build()
             };
@@ -1912,19 +1915,19 @@ mod tests {
                 place_gate(&view(Some(GATE_SESSION_SINCE - 1)), &settings, LOGIN, true)
                     .map_err(|r| r.reasons),
                 Err(vec![format!(
-                    "vps: speaks protocol {}, below GATE_SESSION_SINCE",
+                    "vps: speaks protocol {0}, below SANDBOX_SINCE, speaks protocol {0}, below GATE_SESSION_SINCE",
                     GATE_SESSION_SINCE - 1
                 )])
             );
             assert_eq!(
                 place_gate(&view(None), &settings, LOGIN, true).map_err(|r| r.reasons),
                 Err(vec![
-                    "vps: its protocol is not known, so it may be below GATE_SESSION_SINCE"
+                    "vps: its protocol is not known, so it may be below SANDBOX_SINCE, its protocol is not known, so it may be below GATE_SESSION_SINCE"
                         .to_owned()
                 ])
             );
             assert_eq!(
-                place_gate(&view(Some(REVIEW_SESSION_SINCE)), &settings, LOGIN, true),
+                place_gate(&view(Some(SANDBOX_SINCE)), &settings, LOGIN, true),
                 Ok(Target::Machine(vps))
             );
         }
@@ -1941,7 +1944,7 @@ mod tests {
             assert_eq!(
                 place_gate(&view, &settings, LOGIN, true).map_err(|r| r.reasons),
                 Err(vec![format!(
-                    "vps: speaks protocol {}, below CREATE_LOGIN_SINCE",
+                    "vps: speaks protocol {0}, below SANDBOX_SINCE, speaks protocol {0}, below CREATE_LOGIN_SINCE",
                     CREATE_LOGIN_SINCE - 1
                 )])
             );
@@ -1959,7 +1962,7 @@ mod tests {
             assert_eq!(
                 place_gate(&view, &settings, LOGIN, true).map_err(|r| r.reasons),
                 Err(vec![format!(
-                    "vps: speaks protocol {}, below REVIEW_SESSION_SINCE",
+                    "vps: speaks protocol {0}, below SANDBOX_SINCE, speaks protocol {0}, below REVIEW_SESSION_SINCE",
                     REVIEW_SESSION_SINCE - 1
                 )])
             );
@@ -1975,8 +1978,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, REVIEW_SESSION_SINCE)
-                .speaks(vps, REVIEW_SESSION_SINCE)
+                .speaks(mac, SANDBOX_SINCE)
+                .speaks(vps, SANDBOX_SINCE)
                 .build();
             assert_eq!(
                 place_gate(&view, &settings, LOGIN, true).map_err(|r| r.reasons),
@@ -1990,7 +1993,7 @@ mod tests {
 
     mod busy_refusals {
         use super::*;
-        use foundry_proto::messages::{CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
+        use foundry_proto::messages::SANDBOX_SINCE;
 
         fn reviewing() -> MachineHeld {
             MachineHeld {
@@ -2014,7 +2017,7 @@ mod tests {
             let view = StoreView::builder()
                 .sample(sample)
                 .held(owner, held)
-                .speaks(owner, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE));
+                .speaks(owner, SANDBOX_SINCE);
             let view = if online { view.online(owner) } else { view };
             (view.build(), settings(&[(owner, "vps")]))
         }
@@ -2125,8 +2128,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
-                .speaks(vps, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(mac, SANDBOX_SINCE)
+                .speaks(vps, SANDBOX_SINCE)
                 .build();
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
             assert!(refused.busy);
@@ -2145,8 +2148,8 @@ mod tests {
                 .held(mac, reviewing())
                 .held(vps, reviewing())
                 .online(vps)
-                .speaks(mac, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
-                .speaks(vps, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(mac, SANDBOX_SINCE)
+                .speaks(vps, SANDBOX_SINCE)
                 .build();
             assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
         }
@@ -2161,8 +2164,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
-                .speaks(vps, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(mac, SANDBOX_SINCE)
+                .speaks(vps, SANDBOX_SINCE)
                 .build();
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
             assert!(refused.busy);
@@ -2192,8 +2195,8 @@ mod tests {
                 .held(vps, reviewing())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
-                .speaks(vps, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(mac, SANDBOX_SINCE)
+                .speaks(vps, SANDBOX_SINCE)
                 .build();
             assert!(place_gate(&view, &settings, LOGIN, true).unwrap_err().busy);
         }
@@ -2201,7 +2204,7 @@ mod tests {
 
     mod gate_session_session_limit_deadlock {
         use super::*;
-        use foundry_proto::messages::{CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
+        use foundry_proto::messages::SANDBOX_SINCE;
 
         fn reviewing() -> MachineHeld {
             MachineHeld {
@@ -2211,7 +2214,7 @@ mod tests {
         }
 
         fn speaking() -> u16 {
-            REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE)
+            SANDBOX_SINCE
         }
 
         fn one_session_at_most(machine: MachineId) -> SharedSettings {
@@ -2337,12 +2340,7 @@ mod tests {
                     "vps: no review-gate",
                 ),
                 (
-                    view(
-                        sample(vps, 1, 0.1),
-                        reviewing(),
-                        REVIEW_SESSION_SINCE - 1,
-                        true,
-                    ),
+                    view(sample(vps, 1, 0.1), reviewing(), SANDBOX_SINCE - 1, true),
                     "vps: speaks protocol",
                 ),
                 (
@@ -2833,7 +2831,7 @@ mod tests {
 
     mod arbiter {
         use super::*;
-        use foundry_proto::messages::{ARBITER_SINCE, REVIEW_SESSION_SINCE};
+        use foundry_proto::messages::{ARBITER_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE};
 
         fn plain() -> MachineHeld {
             holds(&[LOGIN], false)
@@ -2862,7 +2860,7 @@ mod tests {
         #[test]
         fn a_refused_placement_names_the_machine_without_the_token() {
             let (mac, _, settings) = two();
-            let view = one(mac, 0, holds(&["someone-else"], true), ARBITER_SINCE);
+            let view = one(mac, 0, holds(&["someone-else"], true), SANDBOX_SINCE);
             assert_eq!(
                 arbiter(&view, &settings).map_err(|r| r.reasons),
                 Err(vec!["mac: no token for rawphp".to_owned()])
@@ -2872,7 +2870,7 @@ mod tests {
         #[test]
         fn it_ignores_max_sessions_unless_the_machine_is_paused_as_a_gate_session_does() {
             let (mac, _, settings) = two();
-            let full = one(mac, 4, plain(), ARBITER_SINCE);
+            let full = one(mac, 4, plain(), SANDBOX_SINCE);
             assert_eq!(arbiter(&full, &settings), Ok(mac));
             assert_eq!(
                 place_check(
@@ -2886,7 +2884,7 @@ mod tests {
                 Ok(mac)
             );
             assert!(arbiter(&full, &paused(settings.clone(), mac)).is_err());
-            let building = one(mac, 4, holds(&[LOGIN], true), ARBITER_SINCE);
+            let building = one(mac, 4, holds(&[LOGIN], true), SANDBOX_SINCE);
             assert_eq!(
                 place_run(&building, &settings, LOGIN, &mut Reserved::default()),
                 Err(vec!["mac: sessions 4 at limit 4".to_owned()])
@@ -2903,8 +2901,8 @@ mod tests {
                 .held(vps, plain())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, ARBITER_SINCE)
-                .speaks(vps, ARBITER_SINCE)
+                .speaks(mac, SANDBOX_SINCE)
+                .speaks(vps, SANDBOX_SINCE)
                 .build();
             assert_eq!(arbiter(&view, &settings), Ok(vps));
         }
@@ -2914,7 +2912,7 @@ mod tests {
             let (mac, _, settings) = two();
             let held = plain();
             assert!(!held.review && !held.skill);
-            let view = one(mac, 0, held, ARBITER_SINCE);
+            let view = one(mac, 0, held, SANDBOX_SINCE);
             assert_eq!(arbiter(&view, &settings), Ok(mac));
             assert_eq!(
                 could_take(&view, &BTreeSet::new(), LOGIN, Need::Arbiter),
@@ -2925,9 +2923,9 @@ mod tests {
         #[test]
         fn it_needs_the_project_logins_token_and_returns_a_fleet_machine() {
             let (mac, _, settings) = two();
-            let view = one(mac, 0, holds(&["someone-else"], false), ARBITER_SINCE);
+            let view = one(mac, 0, holds(&["someone-else"], false), SANDBOX_SINCE);
             assert!(arbiter(&view, &settings).is_err());
-            let view = one(mac, 0, plain(), ARBITER_SINCE);
+            let view = one(mac, 0, plain(), SANDBOX_SINCE);
             assert_eq!(arbiter(&view, &settings), Ok(mac));
         }
 
@@ -2940,18 +2938,19 @@ mod tests {
             assert_eq!(
                 arbiter(&view, &settings).map_err(|r| r.reasons),
                 Err(vec![format!(
-                    "mac: speaks protocol {old}, below ARBITER_SINCE"
+                    "mac: speaks protocol {old}, below SANDBOX_SINCE, speaks protocol {old}, below ARBITER_SINCE"
                 )])
             );
             let unknown = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
                 .held(mac, plain())
                 .online(mac)
+                .protocol_unknown(mac)
                 .build();
             assert_eq!(
                 arbiter(&unknown, &settings).map_err(|r| r.reasons),
                 Err(vec![
-                    "mac: its protocol is not known, so it may be below ARBITER_SINCE".to_owned()
+                    "mac: its protocol is not known, so it may be below SANDBOX_SINCE, its protocol is not known, so it may be below ARBITER_SINCE".to_owned()
                 ])
             );
             assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Arbiter).is_empty());
@@ -2963,7 +2962,7 @@ mod tests {
         use crate::sessions::claude::OLDEST_PASSING;
         use foundry_proto::factory::ClaudeCode;
         use foundry_proto::messages::{
-            COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, PROTOCOL,
+            COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, PROTOCOL, SANDBOX_SINCE,
         };
 
         fn plain() -> MachineHeld {
@@ -3086,7 +3085,7 @@ mod tests {
             assert_eq!(
                 seat(&view, &settings).map_err(|r| r.reasons),
                 Err(vec![format!(
-                    "mac: speaks protocol {}, below GATE_SESSION_SINCE",
+                    "mac: speaks protocol {0}, below SANDBOX_SINCE, speaks protocol {0}, below GATE_SESSION_SINCE",
                     GATE_SESSION_SINCE - 1
                 )])
             );
@@ -3094,7 +3093,7 @@ mod tests {
             assert_eq!(
                 seat(&view, &settings).map_err(|r| r.reasons),
                 Err(vec![format!(
-                    "mac: speaks protocol {}, below CREATE_LOGIN_SINCE",
+                    "mac: speaks protocol {0}, below SANDBOX_SINCE, speaks protocol {0}, below CREATE_LOGIN_SINCE",
                     CREATE_LOGIN_SINCE - 1
                 )])
             );
@@ -3107,12 +3106,12 @@ mod tests {
             assert_eq!(
                 seat(&view, &settings).map_err(|r| r.reasons),
                 Err(vec![format!(
-                    "mac: speaks protocol {}, below COUNCIL_REVIEW_SINCE",
+                    "mac: speaks protocol {0}, below SANDBOX_SINCE, speaks protocol {0}, below COUNCIL_REVIEW_SINCE",
                     COUNCIL_REVIEW_SINCE - 1
                 )])
             );
             assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Council).is_empty());
-            let view = one(mac, 0, plain(), COUNCIL_REVIEW_SINCE);
+            let view = one(mac, 0, plain(), SANDBOX_SINCE);
             assert_eq!(seat(&view, &settings), Ok(mac));
         }
 
@@ -3138,12 +3137,89 @@ mod tests {
         }
     }
 
+    mod sandbox_since {
+        use super::*;
+        use foundry_proto::messages::{PROTOCOL, SANDBOX_SINCE};
+
+        const NEEDS: [Need; 6] = [
+            Need::Run,
+            Need::Gate,
+            Need::GateSession,
+            Need::Council,
+            Need::Arbiter,
+            Need::Director,
+        ];
+
+        fn able() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        #[test]
+        fn a_machine_below_it_is_refused_every_need_but_a_gate_terminal() {
+            for need in NEEDS {
+                let refused = not_held(Some(&able()), Some(SANDBOX_SINCE - 1), LOGIN, need);
+                if need == Need::Gate {
+                    assert_eq!(refused, None);
+                    continue;
+                }
+                let why = refused.unwrap_or_else(|| panic!("{need:?} was let through"));
+                assert!(why.contains("SANDBOX_SINCE"), "{need:?}: {why}");
+                assert_eq!(
+                    not_held(Some(&able()), Some(SANDBOX_SINCE), LOGIN, need),
+                    None,
+                    "{need:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_machine_whose_protocol_is_not_known_is_refused_a_build_too() {
+            let why = not_held(Some(&able()), None, LOGIN, Need::Run).unwrap();
+            assert!(why.contains("SANDBOX_SINCE"), "{why}");
+            assert_eq!(not_held(Some(&able()), None, LOGIN, Need::Gate), None);
+        }
+
+        #[test]
+        fn the_login_reason_comes_first() {
+            let why = not_held(Some(&able()), Some(SANDBOX_SINCE - 1), "other", Need::Run).unwrap();
+            assert!(why.starts_with("no token for other, "), "{why}");
+            assert!(why.contains("SANDBOX_SINCE"), "{why}");
+        }
+
+        #[test]
+        fn a_build_is_placed_on_the_machine_that_speaks_it() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 3, 0.9))
+                .held(mac, able())
+                .held(vps, able())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, SANDBOX_SINCE - 1)
+                .speaks(vps, PROTOCOL)
+                .build();
+            let placed = place_check(
+                &view,
+                &settings,
+                LOGIN,
+                Need::Run,
+                &|_| 0,
+                &ForGates::default(),
+            );
+            assert_eq!(placed, Ok(vps));
+        }
+    }
+
     mod director {
         use super::*;
         use crate::factory::worker::{HostSource, HostedView};
         use foundry_proto::factory::HostKind;
         use foundry_proto::ids::{ProjectId, TerminalId};
-        use foundry_proto::messages::{ARBITER_SINCE, DIRECTOR_SINCE};
+        use foundry_proto::messages::{ARBITER_SINCE, DIRECTOR_SINCE, SANDBOX_SINCE};
         use foundry_proto::record::Workspace;
         use foundry_proto::state::TerminalState;
         use std::time::Duration;
@@ -3203,28 +3279,32 @@ mod tests {
                     Need::Arbiter,
                     &|_| 0,
                     &ForGates::default()
-                ),
-                Ok(mac)
+                )
+                .map_err(|r| r.reasons),
+                Err(vec![format!(
+                    "mac: speaks protocol {old}, below SANDBOX_SINCE"
+                )])
             );
             assert_eq!(
                 director(&view, &settings).map_err(|r| r.reasons),
                 Err(vec![format!(
-                    "mac: speaks protocol {old}, below DIRECTOR_SINCE"
+                    "mac: speaks protocol {old}, below SANDBOX_SINCE, speaks protocol {old}, below DIRECTOR_SINCE"
                 )])
             );
             let unknown = StoreView::builder()
                 .sample(sample(mac, 0, 0.1))
                 .held(mac, plain())
                 .online(mac)
+                .protocol_unknown(mac)
                 .build();
             assert_eq!(
                 director(&unknown, &settings).map_err(|r| r.reasons),
                 Err(vec![
-                    "mac: its protocol is not known, so it may be below DIRECTOR_SINCE".to_owned()
+                    "mac: its protocol is not known, so it may be below SANDBOX_SINCE, its protocol is not known, so it may be below DIRECTOR_SINCE".to_owned()
                 ])
             );
             assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Director).is_empty());
-            let current = one(mac, 0, plain(), DIRECTOR_SINCE);
+            let current = one(mac, 0, plain(), SANDBOX_SINCE);
             assert_eq!(director(&current, &settings), Ok(mac));
             assert_eq!(
                 could_take(&current, &BTreeSet::new(), LOGIN, Need::Director),
@@ -3236,7 +3316,7 @@ mod tests {
         fn max_sessions_0_refuses_it_and_1_with_a_session_running_does_not() {
             let (mac, _, mut settings) = two();
             settings.limits.get_mut(&mac).unwrap().max_sessions = 1;
-            let running = one(mac, 1, plain(), DIRECTOR_SINCE);
+            let running = one(mac, 1, plain(), SANDBOX_SINCE);
             assert_eq!(director(&running, &settings), Ok(mac));
             assert_eq!(
                 place_check(
@@ -3249,11 +3329,11 @@ mod tests {
                 ),
                 Ok(mac)
             );
-            let full = one(mac, 4, plain(), DIRECTOR_SINCE);
+            let full = one(mac, 4, plain(), SANDBOX_SINCE);
             assert_eq!(director(&full, &settings), Ok(mac));
             let paused = paused(settings, mac);
             assert!(director(&running, &paused).is_err());
-            assert!(director(&one(mac, 0, plain(), DIRECTOR_SINCE), &paused).is_err());
+            assert!(director(&one(mac, 0, plain(), SANDBOX_SINCE), &paused).is_err());
         }
 
         #[test]
@@ -3266,11 +3346,11 @@ mod tests {
                 .held(vps, plain())
                 .online(mac)
                 .online(vps)
-                .speaks(mac, DIRECTOR_SINCE)
-                .speaks(vps, DIRECTOR_SINCE)
+                .speaks(mac, SANDBOX_SINCE)
+                .speaks(vps, SANDBOX_SINCE)
                 .build();
             assert_eq!(director(&view, &settings), Ok(vps));
-            let tokenless = one(mac, 0, holds(&["someone-else"], true), DIRECTOR_SINCE);
+            let tokenless = one(mac, 0, holds(&["someone-else"], true), SANDBOX_SINCE);
             assert_eq!(
                 director(&tokenless, &settings).map_err(|r| r.reasons),
                 Err(vec!["mac: no token for rawphp".to_owned()])
@@ -3282,7 +3362,7 @@ mod tests {
             let (mac, _, settings) = two();
             let held = plain();
             assert!(!held.review && !held.skill);
-            let view = one(mac, 0, held, DIRECTOR_SINCE);
+            let view = one(mac, 0, held, SANDBOX_SINCE);
             assert_eq!(director(&view, &settings), Ok(mac));
         }
 
@@ -3298,7 +3378,7 @@ mod tests {
             assert!(hosted.online(Target::Host(HostKind::Vims)));
             assert!(director(&hosted, &settings).is_err());
             assert!(could_take(&hosted, &BTreeSet::new(), LOGIN, Need::Director).is_empty());
-            let fleet = one(mac, 0, plain(), DIRECTOR_SINCE);
+            let fleet = one(mac, 0, plain(), SANDBOX_SINCE);
             let hosted = HostedView {
                 fleet: &fleet,
                 host: Some((HostKind::Vims, &host)),

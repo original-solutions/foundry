@@ -222,7 +222,7 @@ mod a_gate_that_waits_on_its_host {
 mod a_busy_fleet_makes_the_gate_wait {
     use super::gate_session_in_ci::{gate_machine, gsession, on};
     use super::*;
-    use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
+    use foundry_proto::messages::SANDBOX_SINCE;
 
     fn fleet(
         held: MachineHeld,
@@ -238,7 +238,7 @@ mod a_busy_fleet_makes_the_gate_wait {
                 s.free_data_volume = Bytes(free_disk);
             }))
             .held(machine(), held)
-            .speaks(machine(), COUNCIL_REVIEW_SINCE)
+            .speaks(machine(), SANDBOX_SINCE)
             .session(session_record(
                 builder(),
                 session(),
@@ -358,7 +358,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true)
             .sample(sample(builder(), 0))
             .held(builder(), without_review_gate())
-            .speaks(builder(), CREATE_LOGIN_SINCE)
+            .speaks(builder(), SANDBOX_SINCE)
             .build();
         let reason = waits(go(&rig, &run), "no machine can take the gate: ");
         assert!(reason.contains("no review-gate"), "{reason}");
@@ -373,7 +373,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true)
             .sample(sample(away, 0))
             .held(away, gate_machine())
-            .speaks(away, CREATE_LOGIN_SINCE)
+            .speaks(away, SANDBOX_SINCE)
             .build();
         let mut settings = shared();
         settings
@@ -676,7 +676,7 @@ mod a_busy_fleet_makes_the_gate_wait {
             rig.view = fleet(gate_machine(), 4, 1.5, ROOM, true)
                 .sample(sample(away, 0))
                 .held(away, gate_machine())
-                .speaks(away, REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+                .speaks(away, SANDBOX_SINCE)
                 .online(away)
                 .build();
             let mut settings = shared();
