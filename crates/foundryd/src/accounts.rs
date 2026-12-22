@@ -869,6 +869,8 @@ fn marked_folder(dir: &Path) -> io::Result<()> {
     })
 }
 
+pub(crate) const GITHUB_SIGN_INS: &str = "github-sign-ins";
+
 pub(crate) fn private_folder(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     if let Some(parent) = dir.parent() {

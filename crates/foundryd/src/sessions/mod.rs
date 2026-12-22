@@ -216,6 +216,7 @@ struct Inner {
     #[cfg(test)]
     inherited: OnceLock<Vec<(String, String)>>,
     folders: OnceLock<FolderOf>,
+    tailscale: OnceLock<PathBuf>,
     wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
@@ -295,6 +296,7 @@ impl Sessions {
                 #[cfg(test)]
                 inherited: OnceLock::new(),
                 folders: OnceLock::new(),
+                tailscale: OnceLock::new(),
                 wall: OnceLock::new(),
                 factory: Mutex::default(),
                 identities: factory::Identities::default(),
@@ -333,6 +335,11 @@ impl Sessions {
 
     pub fn with_lessons(self, sender: crate::lessons::Sender) -> Self {
         let _ = self.inner.lessons.set(sender);
+        self
+    }
+
+    pub fn with_tailscale(self, cli: PathBuf) -> Self {
+        let _ = self.inner.tailscale.set(cli);
         self
     }
 
@@ -617,7 +624,7 @@ impl Inner {
                     (Some(chosen.account), chosen.config_dir)
                 }),
         };
-        let id = SessionId::random();
+        let id = factory.map_or_else(SessionId::random, |f| f.id);
         let (prompt, prompt_body) = match prompt {
             Some(text) if factory.is_none() => {
                 let (line, body) = self.typed_first(id, text).await?;
@@ -631,6 +638,23 @@ impl Inner {
                 self.discard(id).await;
                 return Err(error);
             }
+        };
+        let accounts = match factory {
+            Some(_) => self.login.config_dirs().await,
+            None => Ok(Vec::new()),
+        };
+        let accounts = match accounts {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        let names = match factory {
+            Some(f) if f.args == factory::FactoryArgs::Local => {
+                self.fleet_names(&shared.machines).await
+            }
+            _ => Vec::new(),
         };
         let token = new_token();
         let (settings, curl, given) = self.files(id);
@@ -656,6 +680,9 @@ impl Inner {
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
             let council = factory.is_some_and(|f| f.args == factory::FactoryArgs::Council);
+            let sandboxed = factory
+                .filter(|f| f.args == factory::FactoryArgs::Local)
+                .map(|f| crate::workspaces::clone_path(&self.data, f.project));
             let refusals = factory::seat_refusals(&factory::folder(&self.dir, id));
             let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
@@ -671,22 +698,52 @@ impl Inner {
             });
             blocking(move || {
                 claude::write_curl_config(&curl, &url, &token)?;
-                let mut json = if council {
-                    claude::council_settings_json(&curl, &refusals)
-                } else if marked.is_some() {
-                    claude::factory_settings_json(&curl)
-                } else {
-                    claude::settings_json(&curl)
+                let credentials = match &marked {
+                    Some(_) => {
+                        let home = crate::skills::hub::service_home(hub_home.clone()).ok_or_else(|| {
+                            SessionError::Refused(
+                                "this user has no home folder, so the credentials a factory session must not read cannot be told.".into(),
+                            )
+                        })?;
+                        claude::credential_paths(&home, &accounts)
+                    }
+                    None => Vec::new(),
                 };
-                if let Some((path, _)) = &prompt_body {
-                    claude::allow_read(&mut json, path);
-                }
                 let seen = if sees_hub {
                     let listed = listed.or_else(|| crate::skills::hub::find(hub_home));
                     claude::hub_seen(&data, listed)?
                 } else {
                     None
                 };
+                let sandbox = match (&sandboxed, &marked) {
+                    (Some(clone), Some((folder, ..))) => Some(claude::sandbox(&claude::Bounds {
+                        worktree: &worktree,
+                        folder,
+                        data: &data,
+                        clone,
+                        credentials: &credentials,
+                        seen: seen.as_ref(),
+                        machines: &shared.machines,
+                        names: &names,
+                    })?),
+                    _ => None,
+                };
+                let mut json = if council {
+                    claude::council_settings_json(&curl, &refusals)
+                } else if marked.is_some() {
+                    claude::factory_settings_json(&curl, sandbox.as_ref())
+                } else {
+                    claude::settings_json(&curl)
+                };
+                for path in &credentials {
+                    claude::deny_read(&mut json, path, &worktree);
+                }
+                if marked.is_some() {
+                    claude::deny_foundry(&mut json, &data);
+                }
+                if let Some((path, _)) = &prompt_body {
+                    claude::allow_read(&mut json, path);
+                }
                 let mut lessons_prompt = None;
                 if let Some(seen) = &seen {
                     claude::hub_permissions(&mut json, seen, &worktree);
@@ -1375,6 +1432,9 @@ impl Inner {
         if let Some(stage) = skill_stage {
             argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
         }
+        if factory.is_some_and(|f| f.args == factory::FactoryArgs::Local) {
+            argv = claude::without_agents(argv);
+        }
         let terminal = self
             .terminals
             .start(workspace, worktree, &argv, &env)
@@ -1593,11 +1653,25 @@ impl Inner {
         self.discard(id).await;
     }
 
+    async fn fleet_names(&self, machines: &[foundry_proto::settings::Machine]) -> Vec<String> {
+        let Some(cli) = self.tailscale.get().filter(|_| !machines.is_empty()) else {
+            return Vec::new();
+        };
+        let addresses: Vec<&str> = machines.iter().map(|m| m.address.as_str()).collect();
+        match crate::tailscale::fleet_names(cli, &addresses).await {
+            Ok(names) => names,
+            Err(error) => {
+                tracing::warn!(%error, "Tailscale did not name the fleet's machines, so the sandbox denies the machine list's names alone");
+                Vec::new()
+            }
+        }
+    }
+
     async fn discard(&self, id: SessionId) {
         self.end_skills(id).await;
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
-        let _ = blocking(move || std::fs::remove_dir_all(folder)).await;
+        let _ = blocking(move || factory::remove_folder(&folder)).await;
     }
 
     fn harvest(
