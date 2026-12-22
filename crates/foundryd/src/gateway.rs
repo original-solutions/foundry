@@ -1312,6 +1312,215 @@ mod tests {
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
+    mod removed_machine {
+        use foundry_proto::settings::{Machine as Member, SettingKey, Stamp, StampKey};
+
+        use super::*;
+        use crate::clock::FakeClock;
+
+        const TITLE: &str = "Removed machine not revoked at the gateway";
+
+        struct Rig {
+            reader: Reader,
+            clock: Arc<FakeClock>,
+            me: MachineId,
+            kept: MachineId,
+            removed: MachineId,
+            machine: Machine,
+        }
+
+        impl Rig {
+            fn new() -> Self {
+                let machine = Machine::new(Some(KEY));
+                let clock = Arc::new(FakeClock::new());
+                let reader =
+                    Reader::new(Some(refusing()), machine.secrets.clone()).with_clock(clock.clone());
+                Self {
+                    reader,
+                    clock,
+                    me: machine.me,
+                    kept: MachineId::random(),
+                    removed: MachineId::random(),
+                    machine,
+                }
+            }
+
+            fn fleet(&self, coordinator: bool) -> Fleet {
+                let member = |id: MachineId, name: &str| Member {
+                    id,
+                    name: name.to_owned(),
+                    address: "100.64.0.1".to_owned(),
+                    key: Default::default(),
+                };
+                let mut settings = SharedSettings {
+                    machines: vec![member(self.me, "here"), member(self.kept, "there")],
+                    priority: if coordinator {
+                        vec![self.me, self.kept]
+                    } else {
+                        vec![self.kept, self.me]
+                    },
+                    ..SharedSettings::default()
+                };
+                for id in [self.me, self.kept, self.removed] {
+                    settings.stamps.insert(
+                        StampKey::Setting(SettingKey::Machine(id)),
+                        Stamp { seq: 1, by: self.me },
+                    );
+                }
+                assert_eq!(settings.removed().collect::<Vec<_>>(), vec![self.removed]);
+                Fleet {
+                    me: self.me,
+                    records: Vec::new(),
+                    settings,
+                    online: BTreeSet::from([self.me, self.kept]),
+                }
+            }
+
+            fn enrolled(&self, machines: &[MachineId]) {
+                *self.reader.pool_reading.lock().unwrap() = Some(PoolReading {
+                    keys_epoch: 7,
+                    enrolled_machines: machines.iter().map(ToString::to_string).collect(),
+                });
+            }
+
+            fn health(&self, health: Option<Health>, at: Duration) {
+                *self.reader.health.lock().unwrap() = health.map(|health| (health, at));
+            }
+
+            fn raised(&self, coordinator: bool) -> Vec<Item> {
+                self.reader
+                    .items(&self.fleet(coordinator))
+                    .into_iter()
+                    .filter(|item| item.kind == Kind::RemovedMachineNotRevoked)
+                    .collect()
+            }
+        }
+
+        #[test]
+        fn a_removed_machine_the_pool_lists_raises_the_item_on_this_machine_coordinator_or_not() {
+            let rig = Rig::new();
+            rig.health(Some(Health::Healthy), rig.clock.now());
+            rig.enrolled(&[rig.me, rig.kept, rig.removed]);
+            for coordinator in [true, false] {
+                let items = rig.raised(coordinator);
+                assert_eq!(items.len(), 1, "{items:?}");
+                let item = &items[0];
+                assert_eq!(
+                    item.id,
+                    format!("removed_machine_not_revoked:{}", rig.removed)
+                );
+                assert_eq!(item.machine, rig.me);
+                assert_eq!(item.title.as_deref(), Some(TITLE));
+                let removed = rig.removed.to_string();
+                assert!(item.what.starts_with(TITLE), "{}", item.what);
+                assert!(item.what.contains(&removed), "{}", item.what);
+                assert!(item.todo.contains(&removed), "{}", item.todo);
+                assert!(item.todo.contains("Revoke"), "{}", item.todo);
+                assert!(item.todo.contains("gateway"), "{}", item.todo);
+            }
+        }
+
+        #[test]
+        fn the_id_the_gateway_wrote_in_capitals_still_names_the_removed_machine() {
+            let rig = Rig::new();
+            rig.health(Some(Health::Healthy), rig.clock.now());
+            *rig.reader.pool_reading.lock().unwrap() = Some(PoolReading {
+                keys_epoch: 7,
+                enrolled_machines: vec![rig.removed.to_string().to_uppercase()],
+            });
+            assert_eq!(rig.raised(true).len(), 1);
+        }
+
+        #[test]
+        fn the_first_fresh_parsed_reading_without_the_machine_clears_it() {
+            let rig = Rig::new();
+            rig.health(Some(Health::Healthy), rig.clock.now());
+            rig.enrolled(&[rig.me, rig.removed]);
+            assert_eq!(rig.raised(true).len(), 1);
+            rig.enrolled(&[rig.me]);
+            assert!(rig.raised(true).is_empty());
+            assert!(rig.raised(false).is_empty());
+        }
+
+        #[test]
+        fn no_reading_yet_an_unanswered_one_and_a_stale_one_leave_it_raised() {
+            let rig = Rig::new();
+            rig.enrolled(&[rig.removed]);
+            rig.health(None, Duration::ZERO);
+            assert_eq!(rig.raised(true).len(), 1);
+            for why in ["it answered 401", "the body is not JSON", "version 2"] {
+                rig.health(Some(Health::Unanswered(why.to_owned())), rig.clock.now());
+                assert_eq!(rig.raised(true).len(), 1, "{why}");
+                assert_eq!(rig.reader.items(&rig.fleet(true)).len(), 2, "{why}");
+            }
+            rig.health(Some(Health::Healthy), rig.clock.now());
+            rig.clock.advance(STALE_AFTER + Duration::from_secs(1));
+            assert_eq!(rig.raised(true).len(), 1);
+            for health in [
+                Health::NotSet,
+                Health::KeyUnreadable,
+                Health::KeyRefused,
+                Health::KeyReadStuck,
+                Health::UrlUnreadable,
+                Health::NoAccounts,
+                Health::CoolingDown {
+                    accounts: 1,
+                    free_in: None,
+                },
+            ] {
+                rig.health(Some(health.clone()), rig.clock.now());
+                assert_eq!(rig.raised(true).len(), 1, "{health:?}");
+            }
+        }
+
+        #[test]
+        fn a_removed_machine_the_pool_never_lists_raises_nothing() {
+            let rig = Rig::new();
+            rig.health(Some(Health::Healthy), rig.clock.now());
+            rig.enrolled(&[rig.me, rig.kept]);
+            assert!(rig.raised(true).is_empty());
+            assert!(rig.raised(false).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_reads_no_pool_never_raises_it_and_sends_the_gateway_no_revoke() {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let heard = asked.clone();
+            let app = Router::new().fallback(move |request: axum::extract::Request| {
+                heard
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", request.method(), request.uri().path()));
+                async move {
+                    axum::Json(serde_json::json!({
+                        "observed_at": "now",
+                        "files": [account(serde_json::json!([]))]
+                    }))
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let rig = Rig::new();
+            let reader = Arc::new(
+                Reader::new(Some(format!("http://{addr}")), rig.machine.secrets.clone())
+                    .with_clock(rig.clock.clone()),
+            );
+            reader.read_once().await;
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::Healthy));
+            assert_eq!(reader.pool_reading(), None);
+            assert!(reader.items(&rig.fleet(true)).is_empty());
+            assert!(reader.items(&rig.fleet(false)).is_empty());
+            let asked = asked.lock().unwrap().clone();
+            assert!(!asked.is_empty());
+            for request in &asked {
+                assert_eq!(request, "GET /v0/management/auth-files", "{asked:?}");
+            }
+        }
+    }
+
     mod pool_reading {
         use super::*;
         use crate::clock::FakeClock;
