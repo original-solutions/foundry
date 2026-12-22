@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef } from "react";
-import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type PoolLine, type PoolMode, type PoolState, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
-import { leaseHolder, projectLine } from "./factory";
+import type { AnyRecord, FactoryOverview, PoolLine, PoolMode, ToRemove as ToRemoveItem } from "./api";
+import { leaseHolder } from "./factory";
+import { poolLine, readFactory, type Shown, type Standing, type Todo } from "./factoryReadout";
 import { liveMachines, machineName, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
-import { projectSpot, readProject, useLanding } from "./landing";
+import { projectSpot, readStatusSpot, STATUS_SPOT, useLanding } from "./landing";
 import { Section } from "./SettingsRow";
 
 export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 | 6 }) {
@@ -19,41 +20,8 @@ export function List({ label, children, quiet = false, cards = false, level = 3 
   );
 }
 
-const pad = (n: number) => String(n).padStart(2, "0");
-
-const POOL_STATES: readonly PoolState[] = ["free", "spent", "no_accounts", "unknown"];
-
-export const poolState = (pool: PoolLine): PoolState => (POOL_STATES.includes(pool.state) ? pool.state : "unknown");
-
-export function poolWords(state: PoolState, pool: PoolLine): string {
-  if (state === "free") return "free";
-  if (state === "spent") {
-    const at = pool.horizon ? new Date(pool.horizon) : undefined;
-    return at && !Number.isNaN(at.getTime()) ? `spent · capacity expected around ${pad(at.getHours())}:${pad(at.getMinutes())}` : "spent · capacity time unknown";
-  }
-  if (state === "no_accounts") return "no enabled accounts";
-  return pool.reason ? `unknown (${pool.reason})` : "unknown";
-}
-
-export function poolSuffix(state: PoolState, mode: PoolMode): string {
-  if (mode !== "defer_bulk") return " · not held back (Settings → Factory)";
-  if (state === "spent" || state === "no_accounts") return " · issues without priority:high wait";
-  if (state === "free") return "";
-  return " · claims as usual";
-}
-
-export function poolLine(pool: PoolLine, mode: PoolMode): string {
-  const state = poolState(pool);
-  return `Model pool: ${poolWords(state, pool)}${poolSuffix(state, mode)}`;
-}
-
 export function PoolStatus({ pool, mode }: { pool: PoolLine; mode: PoolMode }) {
   return <p className="mt-2 text-sm text-neutral-300">{poolLine(pool, mode)}</p>;
-}
-
-export function credentialWords(credential: ActingAs | null | undefined): string {
-  if (!credential) return "none";
-  return credential.text ?? (credential.kind === "app" ? `app ${credential.slug}` : `login ${credential.login}`);
 }
 
 export function ToRemove({ items, level }: { items: ToRemoveItem[]; level?: 3 | 6 }) {
@@ -71,8 +39,6 @@ export function ToRemove({ items, level }: { items: ToRemoveItem[]; level?: 3 | 
   );
 }
 
-export const OWNER_IGNORED = "This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.";
-
 interface Refusal {
   key: string;
   line: string;
@@ -89,114 +55,6 @@ function refusals(live: LiveMachine[], records: AnyRecord[], name: (id: string) 
       line: `${workspaceName(machine.id, refused.workspace)} on ${name(machine.id)}: ${refused.reason}`,
     })),
   );
-}
-
-export const hostOn = (settings: SharedSettings, id: string) => settings.project_host?.[id]?.on === true;
-
-export function claimsPaused(settings: SharedSettings, id: string, own: { on: boolean; paused: boolean } | undefined): boolean {
-  if (own?.on) return own.paused;
-  return hostOn(settings, id) && settings.project_host?.[id]?.paused === true;
-}
-
-export function effectiveFactory(entry: FactoryOverview["projects"][number], settings: SharedSettings) {
-  return { ...entry.factory, on: entry.factory.on || hostOn(settings, entry.id), paused: claimsPaused(settings, entry.id, entry.factory) };
-}
-
-type Entry = FactoryOverview["projects"][number];
-
-type Standing = "attention" | "running" | "off";
-
-interface Shown {
-  entry: Entry;
-  status: FactoryStatus | undefined;
-  factory: ReturnType<typeof effectiveFactory>;
-  standing: Standing;
-  facts: Readout;
-}
-
-function sharedPool(statuses: (FactoryStatus | undefined)[], mode: PoolMode): { line: string; pool: PoolLine } | undefined {
-  const pools = statuses.flatMap((status) => (status?.pool ? [status.pool] : []));
-  const lines = new Set(pools.map((pool) => poolLine(pool, mode)));
-  if (pools.length < 2 || lines.size !== 1) return undefined;
-  return { line: [...lines][0], pool: pools[0] };
-}
-
-function standing(on: boolean, status: FactoryStatus | undefined, poolShared: boolean): Standing {
-  const leftovers = !!status && (status.owner_ignored || (status.to_remove ?? []).length > 0 || status.foreign.length > 0);
-  if (!on) return leftovers ? "attention" : "off";
-  if (!status || leftovers || !status.holds || status.idle) return "attention";
-  if (status.credential?.kind !== "app") return "attention";
-  if (!poolShared && status.pool && poolState(status.pool) !== "free") return "attention";
-  return "running";
-}
-
-type Part = string | { code: string } | { machine: string };
-
-interface Todo {
-  act: boolean;
-  parts: Part[];
-}
-
-const act = (...parts: Part[]): Todo => ({ act: true, parts });
-const wait = (...parts: Part[]): Todo => ({ act: false, parts });
-
-interface Problem {
-  key: string;
-  line?: string;
-  list?: "to_remove" | "foreign";
-  todo: Todo;
-}
-
-interface Readout {
-  problems: Problem[];
-  routine: string[];
-  todo: number;
-}
-
-const GITHUB_SPENT = " is spent until ";
-
-function idleTodo(reason: string): Todo {
-  if (reason.includes(GITHUB_SPENT)) return wait("Nothing to do: the factory starts again on its first pass after GitHub's limit resets.");
-  return act("Fix what it names; the factory starts again on its next pass.");
-}
-
-export function poolTodo(state: PoolState, mode: PoolMode): Todo | undefined {
-  if (state === "free") return undefined;
-  if (state === "no_accounts") return act("Enable an account on the gateway of the machine holding the lease.");
-  if (state === "unknown") return wait("Nothing to do here: a gateway that cannot be read raises Gateway unhealthy.");
-  if (mode === "defer_bulk") return wait("Nothing to do: issues without priority:high are claimed again once capacity returns.");
-  return wait("Nothing to do; it frees up on its own. To hold back issues without priority:high meanwhile, set When the model pool is spent above.");
-}
-
-function leaseTodo(entry: Entry, status: FactoryStatus | undefined, first: boolean): Todo | undefined {
-  if (!status) return wait("Wait for the factory's first pass. If this stays, check that a machine that coordinates is on.");
-  if (status.holds) return first ? undefined : idleTodo(status.idle ?? "");
-  const why = status.not_holding;
-  if (why?.kind === "no_token") return act("Run ", { code: `foundryd secret set github:${why.login}` }, " on ", entry.writer ? { machine: entry.writer } : "the machine that coordinates", ".");
-  if (why?.kind === "held_by") return wait("Nothing to do here while ", { machine: why.machine }, " runs it. If its runs stall, check that it is on and can reach GitHub.");
-  if (status.idle) return idleTodo(status.idle);
-  return act("Check that the machine holding the lease is on and can reach GitHub.");
-}
-
-function credentialTodo(status: FactoryStatus | undefined): Todo | undefined {
-  const credential = status?.credential;
-  if (credential?.kind === "app") return undefined;
-  if (credential?.kind === "login") return act(`Install the GitHub App on the repo so the factory acts as its bot, not as ${credential.login}.`);
-  if (!status?.holds) return undefined;
-  return act("Install the GitHub App on the repo, or store a token for one of the project's logins.");
-}
-
-function readout({ entry, status, factory }: Pick<Shown, "entry" | "status" | "factory">, mode: PoolMode, poolShared: boolean, name: (id: string) => string): Readout {
-  const problems: Problem[] = [];
-  const routine: string[] = [];
-  const note = (line: string, todo: Todo | undefined) => (todo ? problems.push({ key: line, line, todo }) : routine.push(line));
-  projectLine({ ...entry, factory }, status, name).forEach((line, i) => note(line, factory.on ? leaseTodo(entry, status, i === 0) : undefined));
-  if (status?.owner_ignored) note(OWNER_IGNORED, act("Delete factory.owner from the repo's .dw/config.yml."));
-  if (factory.on) note(`GitHub credential: ${credentialWords(status?.credential)}`, credentialTodo(status));
-  if (!poolShared && status?.pool) note(poolLine(status.pool, mode), factory.on ? poolTodo(poolState(status.pool), mode) : undefined);
-  if ((status?.to_remove ?? []).length > 0) problems.push({ key: "to_remove", list: "to_remove", todo: wait("Nothing to do: the factory tries to remove them again on each pass.") });
-  if ((status?.foreign ?? []).length > 0) problems.push({ key: "foreign", list: "foreign", todo: act("Foundry leaves these alone: let whatever claimed each one finish, or move it out of its factory label.") });
-  return { problems, routine, todo: problems.filter((p) => p.todo.act).length };
 }
 
 function TodoLine({ todo, name, known }: { todo: Todo; name: (id: string) => string; known: (id: string) => boolean }) {
@@ -345,16 +203,9 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
   const known = (id: string) => name(id) !== id;
   const projects = overview?.projects ?? [];
   const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);
-  const mode = overview?.settings.pool ?? "ignore";
   const root = useRef<HTMLDivElement>(null);
-  useLanding(root, "factory-status", readProject);
-  const statuses = projects.map((entry) => state.factory?.[entry.id] ?? entry.status ?? undefined);
-  const pool = sharedPool(statuses, mode);
-  const shown: Shown[] = projects.map((entry, i) => {
-    const factory = effectiveFactory(entry, state.settings);
-    const status = statuses[i];
-    return { entry, status, factory, standing: standing(factory.on, status, !!pool), facts: readout({ entry, status, factory }, mode, !!pool, name) };
-  });
+  useLanding(root, "factory-status", readStatusSpot);
+  const { shown, pool, mode } = readFactory(overview, state.factory, state.settings, name);
   const of = (standing: Standing) => shown.filter((s) => s.standing === standing);
   const attention = of("attention").sort((a, b) => Number(b.facts.todo > 0) - Number(a.facts.todo > 0));
   const running = of("running");
@@ -365,9 +216,9 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
   };
   return (
     <div ref={root}>
-      <Section title="Status" className="mt-8 pb-8">
+      <Section title="Status" land={STATUS_SPOT} className="mt-8 pb-8">
         {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
-        {pool && <Fleet line={pool.line} todo={poolTodo(poolState(pool.pool), mode)} name={name} known={known} />}
+        {pool && <Fleet line={pool.line} todo={pool.todo} name={name} known={known} />}
         {attention.length > 0 && (
           <Group label={`Needs a look · ${attention.length}`} plain>
             {attention.map((s) => (

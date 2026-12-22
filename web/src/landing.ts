@@ -26,6 +26,10 @@ export function readProject(hash: string): Spot | undefined {
   return at.startsWith(project) && at.length > project.length ? { mark: at, kept: false } : undefined;
 }
 
+export const STATUS_SPOT = "status";
+
+export const readStatusSpot = (hash: string): Spot | undefined => readProject(hash) ?? (hash.replace(/^#/, "") === STATUS_SPOT ? { mark: STATUS_SPOT, kept: false } : undefined);
+
 export function readSpot(hash: string): Spot | undefined {
   const at = hash.startsWith("#") ? hash.slice(1) : hash;
   if (at.startsWith(github)) {

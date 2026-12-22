@@ -1,6 +1,7 @@
 import { useParams } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { useFactoryOverview } from "./factory";
+import { glance, readFactory } from "./factoryReadout";
 import { useLanding } from "./landing";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAppearance } from "./SettingsAppearance";
@@ -44,6 +45,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
     accountSettings: state.settings.accounts,
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
     theme,
+    factoryTodo: glance(readFactory(overview, state.factory, state.settings, (id) => id)).todo,
   });
   const props: PageProps = { state, machines, here, notify, onSchedule };
   const where = { category, machine, integration };

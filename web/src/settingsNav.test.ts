@@ -122,6 +122,13 @@ describe("navEntries", () => {
     expect(entry("factory", { factory: undefined }).summary).toBeUndefined();
   });
 
+  it("flags the Factory entry with what is left to do in its Status, and nothing when there is none", () => {
+    expect(entry("factory", { factoryTodo: 2 }).alert).toBe("2 to do");
+    expect(entry("factory", { factoryTodo: 0 }).alert).toBeUndefined();
+    expect(entry("factory").alert).toBeUndefined();
+    expect(entry("factory", { factoryTodo: 2 }).summary).toBe(settingsLine(factory));
+  });
+
   it("summarises Projects as how many, and on how many the factory is on", () => {
     expect(entry("projects").summary).toBe("3 projects · factory on 2");
     expect(entry("projects", { projects: projects.slice(0, 1), projectFactory: { a: off } }).summary).toBe("1 project · factory on 0");

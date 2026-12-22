@@ -4,7 +4,8 @@ import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, PoolLi
 import { emptyState, fleet } from "./fleet";
 import type { ArchiveRefused } from "./generated/wire";
 import { FleetViewProvider, useFleetView } from "./FleetView";
-import { claimsPaused, effectiveFactory, SettingsFactoryStatus } from "./SettingsFactoryStatus";
+import { claimsPaused, effectiveFactory } from "./factoryReadout";
+import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
 import { FakeSocket, json, renderApp } from "./test-utils";
 
@@ -87,6 +88,17 @@ describe("SettingsFactoryStatus", () => {
       const demo = await project(region, "demo");
       await waitFor(() => expect(document.activeElement).toBe(demo));
       expect(scrolled.mock.contexts).toEqual([demo]);
+    } finally {
+      Element.prototype.scrollIntoView = scrollIntoView;
+    }
+  });
+
+  it("lands on the Status section itself when a link names #status", async () => {
+    const scrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = vi.fn();
+    try {
+      const region = await show(overview({ name: "foundry" }), [], shared, undefined, "/settings/factory#status");
+      await waitFor(() => expect(document.activeElement).toBe(region));
     } finally {
       Element.prototype.scrollIntoView = scrollIntoView;
     }
