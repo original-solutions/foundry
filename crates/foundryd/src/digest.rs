@@ -341,9 +341,9 @@ fn slots_changed(
     let mut changed = BTreeSet::new();
     let mut after = Some(String::new());
     while let Some(last) = after {
-        let (slots, more) = store.read(|store| store.slots_changed(&last, from, TRAIL_PAGE))?;
-        changed.extend(slots);
-        after = more;
+        let page = store.read(|store| store.slots_changed(&last, from, TRAIL_PAGE))?;
+        changed.extend(page.slots);
+        after = page.next;
     }
     Ok(changed)
 }

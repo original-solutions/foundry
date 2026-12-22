@@ -69,6 +69,12 @@ pub struct StoredScheduleEvent {
     pub body: ScheduleEvent,
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub struct ChangedSlots {
+    pub slots: Vec<(ScheduleId, EpochMs)>,
+    pub next: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredDirector {
     pub owner: MachineId,
@@ -1235,7 +1241,7 @@ impl Store {
         after: &str,
         from: EpochMs,
         page: u32,
-    ) -> Result<(Vec<(ScheduleId, EpochMs)>, Option<String>), StoreError> {
+    ) -> Result<ChangedSlots, StoreError> {
         let mut bound = self.db.read(
             "SELECT COUNT(*), MAX(id) FROM (SELECT id FROM factory_records
              WHERE kind = 'schedule_event' AND id > ?1 LIMIT ?2)",
@@ -1244,7 +1250,7 @@ impl Store {
             Ok((row.get::<_, u32>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
         let Some(last) = last else {
-            return Ok((Vec::new(), None));
+            return Ok(ChangedSlots::default());
         };
         let mut query = self.db.read(
             "SELECT id FROM factory_records
@@ -1265,7 +1271,10 @@ impl Store {
                 }
             }
         }
-        Ok((slots, (read == page).then_some(last)))
+        Ok(ChangedSlots {
+            slots,
+            next: (read == page).then_some(last),
+        })
     }
 
     pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
@@ -2638,6 +2647,7 @@ mod run_read_tests {
 
         use super::*;
         use crate::store::StoreError;
+        use crate::store::factory::ChangedSlots;
 
         const NAMED: [&str; 2] = ["stuck", "finished"];
 
@@ -2674,12 +2684,13 @@ mod run_read_tests {
             put_trail(&mut store, 2, nightly, 7, 101);
             put_trail(&mut store, 3, nightly, 7, 102);
             put_trail(&mut store, 4, nightly, 8, 100);
-            let (changed, more) = store.slots_changed("", EpochMs(100), 9).unwrap();
-            assert_eq!(BTreeSet::from_iter(changed), [(nightly, EpochMs(7))].into());
-            assert_eq!(more, None);
+            let changed = store.slots_changed("", EpochMs(100), 9).unwrap();
+            let slots = BTreeSet::from_iter(changed.slots);
+            assert_eq!(slots, [(nightly, EpochMs(7))].into());
+            assert_eq!(changed.next, None);
             for from in [102, u64::MAX] {
                 let held = store.slots_changed("", EpochMs(from), 9).unwrap();
-                assert_eq!(held, (Vec::new(), None), "{from}");
+                assert_eq!(held, ChangedSlots::default(), "{from}");
             }
         }
 
@@ -2690,7 +2701,7 @@ mod run_read_tests {
                 let nightly = ScheduleId::random();
                 put_trail(&mut store, 1, nightly, 8, 100);
                 put_raw_trail(&dir, &format!("{nightly}/7/someone/1"), record);
-                let (changed, _) = store.slots_changed("", EpochMs(100), 9).unwrap();
+                let changed = store.slots_changed("", EpochMs(100), 9).unwrap().slots;
                 assert_eq!(changed, [(nightly, EpochMs(7))], "{record}");
             }
         }
@@ -2702,7 +2713,7 @@ mod run_read_tests {
             put_trail(&mut store, 1, nightly, 7, 101);
             put_raw_trail(&dir, "nightly/7/someone/1", "{}");
             put_raw_trail(&dir, &format!("{nightly}/soon/someone/1"), "{}");
-            let (changed, _) = store.slots_changed("", EpochMs(100), 9).unwrap();
+            let changed = store.slots_changed("", EpochMs(100), 9).unwrap().slots;
             assert_eq!(changed, [(nightly, EpochMs(7))]);
         }
 
@@ -2722,12 +2733,12 @@ mod run_read_tests {
                 let mut after = String::new();
                 let mut pages = 1;
                 loop {
-                    let (changed, more) = store.slots_changed(&after, EpochMs(100), page).unwrap();
-                    assert!(changed.len() <= page as usize);
-                    found.extend(changed);
-                    let Some(more) = more else { break };
-                    assert!(more > after);
-                    after = more;
+                    let changed = store.slots_changed(&after, EpochMs(100), page).unwrap();
+                    assert!(changed.slots.len() <= page as usize);
+                    found.extend(changed.slots);
+                    let Some(next) = changed.next else { break };
+                    assert!(next > after);
+                    after = next;
                     pages += 1;
                 }
                 assert_eq!(found, expected, "{page}");
