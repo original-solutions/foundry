@@ -2891,8 +2891,16 @@ fn the_factory_queries_order_only_by_a_generation_a_version_or_an_owner() {
     assert!(runs_changed.contains("$.BODY.MS"));
     assert!(!runs_changed.contains("ORDER BY"));
     assert!(!before.contains("$.BODY.MS") && !after.contains("$.BODY.MS"));
+    let (before, rest) = source
+        .split_once("CONST PAGE_OF_SLOTS: &STR = \"")
+        .expect("one query pages by the key, as #2171 asks");
+    let (page_of_slots, after) = rest.split_once('"').unwrap();
+    assert_eq!(page_of_slots.matches("ORDER BY").count(), 1);
+    assert!(
+        page_of_slots.ends_with("WHERE KIND = 'SCHEDULE_EVENT' AND ID > ?1 ORDER BY ID LIMIT ?2)")
+    );
+    let source = format!("{before}{after}");
     let mut found = 0;
-    let mut pages = 0;
     for (at, _) in source.match_indices("ORDER BY") {
         found += 1;
         let rest = &source[at + "ORDER BY".len()..];
@@ -2904,18 +2912,11 @@ fn the_factory_queries_order_only_by_a_generation_a_version_or_an_owner() {
         let clause = clause.replace("JSON_EXTRACT(RECORD, '$.BODY.GENERATION')", "GENERATION");
         for term in clause.split(',') {
             let term = term.trim();
-            if term == "ID" {
-                let query = source[..at].trim_end();
-                assert!(query.ends_with("WHERE KIND = 'SCHEDULE_EVENT' AND ID > ?1"));
-                pages += 1;
-                continue;
-            }
             let allowed = ["VERSION", "OWNER", "GENERATION"];
             assert!(allowed.contains(&term), "orders by {term:?}");
         }
     }
     assert!(found > 0, "run_events orders its result");
-    assert_eq!(pages, 1, "slots_changed pages by the key");
 }
 
 /// Every session's turn by the P1 owner rule, in one read; same answers as `session_turn`.
