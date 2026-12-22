@@ -2857,12 +2857,19 @@ impl<'a, 'w> Pass<'a, 'w> {
                     if kind == HeldUpKind::NeedsInfo && progress.is_some() {
                         visited.insert(done.run.run.clone());
                     }
-                    if let (Some(retrier), Some(seen)) = (retrier, &progress) {
+                    let resuming = self
+                        .ledger
+                        .live_resume_ask(&done.run.run)
+                        .map_err(|_| Ended::Lost)?
+                        .is_some_and(|ask| ask.starting());
+                    if let (false, Some(retrier), Some(seen)) = (resuming, retrier, &progress) {
                         retrier
                             .retry(&done.run.run, seen)
                             .map_err(|_| Ended::Lost)?;
                     }
-                    if let (true, Some(events)) = (kind == HeldUpKind::Stuck, &events) {
+                    if let (true, false, Some(events)) =
+                        (kind == HeldUpKind::Stuck, resuming, &events)
+                    {
                         desk.send_held(&done.run.run, events, self.config.gate_in_ci)
                             .map_err(|_| Ended::Lost)?;
                     }
@@ -2917,8 +2924,19 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .map_err(|_| Ended::Lost)?;
             }
             if let Some(retrier) = retrier {
+                let mut idle = Vec::with_capacity(left_waiting.len());
+                for record in &left_waiting {
+                    let resuming = self
+                        .ledger
+                        .live_resume_ask(&record.run)
+                        .map_err(|_| Ended::Lost)?
+                        .is_some_and(|ask| ask.starting());
+                    if !resuming {
+                        idle.push(record.clone());
+                    }
+                }
                 retrier
-                    .sweep_retries(&left_waiting, &labelled, &newest)
+                    .sweep_retries(&idle, &labelled, &newest)
                     .map_err(|_| Ended::Lost)?;
             }
             drafter
