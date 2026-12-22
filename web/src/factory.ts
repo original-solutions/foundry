@@ -109,11 +109,15 @@ export function prNumber(url: string | null | undefined): number | undefined {
   return number === undefined ? undefined : Number(number);
 }
 
+export function leaseHolder(entry: FactoryOverview["projects"][number], status: FactoryStatus): string | null {
+  return status.holds && entry.status?.holds && entry.status.generation === status.generation ? entry.writer : null;
+}
+
 export function projectLine(entry: FactoryOverview["projects"][number], status: FactoryStatus | undefined, name: (machine: string) => string): string[] {
   if (!entry.factory.on) return ["Factory off"];
   if (!status) return ["No status yet"];
   if (status.holds) {
-    const known = entry.status?.holds && entry.status.generation === status.generation ? entry.writer : null;
+    const known = leaseHolder(entry, status);
     const lines = [`Holds the lease at generation ${status.generation}${known ? `, on ${name(known)}` : ""}`];
     if (status.idle) lines.push(`Idle: ${localTimes(status.idle)}`);
     return lines;

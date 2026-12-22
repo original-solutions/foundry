@@ -8,8 +8,8 @@ The overview's `writer` is the machine that holds the lease only when the overvi
 
 ## Decision
 
-`projectLine` names the holder only then.
+`leaseHolder` returns the holder only then, and `projectLine` and the Status list's running rows name it through it.
 
 ## Code
 
-- `web/src/factory.ts`: `projectLine`
+- `web/src/factory.ts`: `leaseHolder`, `projectLine`

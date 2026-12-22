@@ -46,6 +46,8 @@ function status(extra: Partial<FactoryStatus> = {}): FactoryStatus {
   };
 }
 
+const APP = { kind: "app" as const, slug: "foundry-app" };
+
 type Entry = { id?: string; name?: string; factory?: ProjectFactory; status?: FactoryStatus | null; writer?: string | null };
 
 function overview(...entries: Entry[]): FactoryOverview {
@@ -100,15 +102,18 @@ describe("SettingsFactoryStatus", () => {
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
   });
 
-  it("nests its headings under the page's: Status h3, each project h4, a project's lists h5, the refusal list h4", async () => {
+  it("nests its headings under the page's: Status h3, each group h4, each project h5, a project's lists h6, the refusal list h4", async () => {
     const records = [workspace(ME, "w1", "fix login"), refusing(ME, 3, [{ workspace: "w1", reason: "it has 2 unpushed commits" }])];
     const kept = status({ foreign: [{ issue: 33, title: "Taken elsewhere", state: "claimed" }], to_remove: [{ kind: "vims", run: "acme__foundry__1__1", name: "fac-1-1" }] });
-    const region = await show(overview({ name: "foundry", status: kept }), records);
+    const region = await show(overview({ name: "foundry", status: kept }, { name: "quiet", status: status({ credential: APP }) }), records);
     const level = (name: string) => within(region).getByRole("heading", { name }).tagName;
     expect(level("Status")).toBe("H3");
-    expect(level("foundry")).toBe("H4");
-    expect(level("Foreign claims")).toBe("H5");
-    expect(level("Workspaces still to be removed")).toBe("H5");
+    expect(level("Needs a look · 1")).toBe("H4");
+    expect(level("Running · 1")).toBe("H4");
+    expect(level("foundry")).toBe("H5");
+    expect(level("quiet")).toBe("H5");
+    expect(level("Foreign claims")).toBe("H6");
+    expect(level("Workspaces still to be removed")).toBe("H6");
     expect(level("Workspaces the tidy will not archive")).toBe("H4");
   });
 
@@ -118,13 +123,25 @@ describe("SettingsFactoryStatus", () => {
     expect(within(region).queryByRole("list", { name: "Workspaces the tidy will not archive" })).toBeNull();
   });
 
-  it("gives each project its own region, in the overview's order", async () => {
-    const region = await show(overview({ id: "p2", name: "demo", factory: OFF, status: null }, { id: "p1", name: "foundry" }));
+  it("gives each project its own region: those needing a look first, then those running, then those off, each in the overview's order", async () => {
+    const region = await show(
+      overview(
+        { id: "p2", name: "demo", factory: OFF, status: null },
+        { id: "p1", name: "foundry", status: status({ credential: APP }) },
+        { id: "p3", name: "docs", status: status({ idle: "no config" }) },
+        { id: "p4", name: "shop", status: status({ credential: APP }) },
+        { id: "p5", name: "blog", status: null },
+      ),
+    );
     await project(region, "demo");
     const names = within(region)
       .getAllByRole("region")
       .map((r) => r.getAttribute("aria-label"));
-    expect(names).toEqual(["demo", "foundry"]);
+    expect(names).toEqual(["docs", "blog", "foundry", "shop", "demo"]);
+    const groups = within(region)
+      .getAllByRole("heading", { level: 4 })
+      .map((h) => h.textContent);
+    expect(groups).toEqual(["Needs a look · 2", "Running · 2", "Factory off · 1"]);
     expect(within(region).queryByText("No factory status yet.")).toBeNull();
   });
 
@@ -325,6 +342,64 @@ describe("SettingsFactoryStatus", () => {
     act(() => events.deliver(JSON.stringify(next)));
     expect(await screen.findByText("fix login on studio: second reason")).toBeDefined();
     expect(screen.queryByText("fix login on studio: first reason")).toBeNull();
+  });
+});
+
+describe("the Status list's groups", () => {
+  const running = (extra: Partial<FactoryStatus> = {}) => status({ credential: APP, pool: { state: "free" }, ...extra });
+
+  it("keeps a running project to one quiet row naming its machine, its full lines folded behind it", async () => {
+    const region = await show(overview({ id: "p1", name: "foundry", status: running() }));
+    const foundry = await project(region, "foundry");
+    const fold = foundry.querySelector("details");
+    expect(fold).not.toBeNull();
+    expect(fold!.open).toBe(false);
+    expect(within(foundry).getByText("on studio")).toBeDefined();
+    expect(within(fold!).getByText("Holds the lease at generation 7, on studio")).toBeDefined();
+    expect(within(fold!).getByText("GitHub credential: app foundry-app")).toBeDefined();
+    expect(within(fold!).getByText("Model pool: free · not held back (Settings → Factory)")).toBeDefined();
+  });
+
+  it("counts a project as needing a look for each exception, and leaves it unfolded", async () => {
+    const cases: [string, Partial<FactoryStatus>][] = [
+      ["a login", { credential: { kind: "login", login: "bot" } }],
+      ["no credential", { credential: null }],
+      ["an idle reason", { idle: "no config" }],
+      ["a spent pool", { pool: { state: "spent" } }],
+      ["the owner note", { owner_ignored: true }],
+      ["a workspace to remove", { to_remove: [{ kind: "vims", run: "r", name: "fac-1-1" }] }],
+      ["a foreign claim", { foreign: [{ issue: 3, title: "t", state: "claimed" }] }],
+      ["another holder", { holds: false, not_holding: { kind: "held_by", machine: OTHER, generation: 9 } }],
+      ["no token", { holds: false, not_holding: { kind: "no_token", login: "bot" } }],
+    ];
+    const region = await show(overview(...cases.map(([name, extra]) => ({ name, status: running(extra) })), { name: "fine", status: running() }));
+    expect(within(region).getByRole("heading", { name: `Needs a look · ${cases.length}` })).toBeDefined();
+    expect(within(region).getByRole("heading", { name: "Running · 1" })).toBeDefined();
+    for (const [name] of cases) expect((await project(region, name)).querySelector("details")).toBeNull();
+  });
+
+  it("puts a project that is off but still has workspaces to remove under needing a look", async () => {
+    const region = await show(overview({ name: "demo", factory: OFF, status: status({ to_remove: [{ kind: "vims", run: "r", name: "fac-1-1" }] }) }));
+    expect(within(region).getByRole("heading", { name: "Needs a look · 1" })).toBeDefined();
+    expect(within(await project(region, "demo")).getByText("Factory off")).toBeDefined();
+  });
+
+  it("says a model pool line every project shares once, above the groups, and not in each project", async () => {
+    const spent = { state: "spent" as const };
+    const region = await show(overview({ name: "foundry", status: running({ pool: spent }) }, { name: "shop", status: running({ pool: spent }) }));
+    const line = "Model pool: spent · capacity time unknown · not held back (Settings → Factory)";
+    expect(within(region).getAllByText(line)).toHaveLength(1);
+    expect((await project(region, "foundry")).textContent).not.toContain("Model pool");
+    expect(within(region).getByText("Fleet")).toBeDefined();
+    expect(within(region).getByRole("heading", { name: "Running · 2" })).toBeDefined();
+  });
+
+  it("keeps each project's own pool line when the pools differ, and counts one that is not free as needing a look", async () => {
+    const region = await show(overview({ name: "foundry", status: running({ pool: { state: "spent" } }) }, { name: "shop", status: running() }));
+    expect(within(await project(region, "foundry")).getByText("Model pool: spent · capacity time unknown · not held back (Settings → Factory)")).toBeDefined();
+    expect(within(await project(region, "shop")).getByText("Model pool: free · not held back (Settings → Factory)")).toBeDefined();
+    expect(within(region).queryByText("Fleet")).toBeNull();
+    expect(within(region).getByRole("heading", { name: "Needs a look · 1" })).toBeDefined();
   });
 });
 

@@ -76,7 +76,9 @@ An edit is not sent at once: it waits in the bar at the foot of the page until y
 
 ## What each project shows
 
-Under the settings in **Settings → Factory**, the **Status** section has a section for each project, with its name. A project whose factory is off reads `Factory off`. With it on, the next lines say what the factory is doing for that project:
+Under the settings in **Settings → Factory**, the **Status** section puts the projects that need you first. **Needs a look** holds each project with something other than the healthy default: an idle reason, a lease held elsewhere, no status yet, a login instead of the App, no credential, a pool that is not free, the `factory.owner` note, workspaces to remove or foreign claims. Its lines show in full, and the ones that need you are marked. **Running** lists each project that is fine as one row with the machine that holds its lease; click it for its lines. **Factory off** lists each project whose factory is off. When every project that reports a model pool reads the same, the pool line shows once, under **Fleet**, above the groups.
+
+A project whose factory is off reads `Factory off`. With it on, its lines say what the factory is doing for that project:
 
 - `Holds the lease at generation 3, on studio`: one machine runs the factory for each project, and this says which. The generation goes up each time that role changes hands.
 - `Idle: …`: the factory is not working, and says why, for example that GitHub failed several passes in a row.
