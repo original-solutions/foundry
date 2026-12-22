@@ -201,8 +201,9 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
-    GateInfraDetail, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun, NotHolding, ResumeState,
-    RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting, WaitingDirector,
+    GateInfraDetail, HeldResume, HeldResumeState, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun,
+    NotHolding, ResumeState, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
+    WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -2658,6 +2659,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         machine: stuck_machine(&k.seen),
                         held_since: held_since(kind, &k.seen),
                         title: Some(self.title(run.issue())).filter(|title| !title.is_empty()),
+                        resume: None,
                         run,
                     });
                 }
@@ -2958,12 +2960,23 @@ impl<'a, 'w> Pass<'a, 'w> {
                         .or_else(|| {
                             Some(self.title(done.run.run.issue())).filter(|title| !title.is_empty())
                         });
-                    let reason = match self
+                    let ask = self
                         .ledger
-                        .live_resume_ask(&done.run.run)
-                        .map_err(|_| Ended::Lost)?
-                        .map(|ask| ask.state)
-                    {
+                        .resume_asks()
+                        .read(&done.run.run)
+                        .map_err(|_| Ended::Lost)?;
+                    let resume = ask.as_ref().and_then(|ask| {
+                        let state = match ask.record.state {
+                            ResumeState::Starting => HeldResumeState::Starting,
+                            ResumeState::Failed { .. } => HeldResumeState::Failed,
+                            _ => return None,
+                        };
+                        Some(HeldResume {
+                            state,
+                            version: ask.version,
+                        })
+                    });
+                    let reason = match ask.map(|ask| ask.record.state) {
                         Some(ResumeState::Failed { cause, reason }) => {
                             messages::resume_failed(cause.word(), reason.as_deref().unwrap_or(""))
                         }
@@ -2980,6 +2993,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         run: done.run.run.clone(),
                         kind,
                         reason,
+                        resume,
                         code: progress.as_ref().and_then(|seen| held_code(kind, seen)),
                         workspaces: progress.as_ref().map(workspaces_of).unwrap_or_default(),
                         pr_url: progress

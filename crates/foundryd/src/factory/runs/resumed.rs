@@ -173,7 +173,7 @@ where
     let ticket = asking.book.ticket(asking.project);
     if !asking.book.take_run(ticket, max) {
         return Err(NotAsked::NoRoom(
-            "no run slot is free, so the resume was not asked".into(),
+            "no run slot is free, so the resume was not asked; try again once one is".into(),
         ));
     }
     let written = asks.write(New {
