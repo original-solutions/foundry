@@ -542,7 +542,10 @@ mod tests {
             hold(&store, 4, post(days_back(89)));
             hold(&store, 9, event(days_back(0)));
             let now = Arc::new(AtomicI64::new(TEN));
-            let mut recorder = Recorder::new(Given::new(Vec::new()), clock(&now));
+            let mut recorder = Recorder::new(
+                Given::new((0..61).map(|_| ok(10.0, 20.0)).collect()),
+                clock(&now),
+            );
 
             recorder.tick(&store);
             assert_eq!(versions(&store), vec![3, 4, 9]);
