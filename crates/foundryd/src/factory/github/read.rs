@@ -1938,11 +1938,12 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 4] = [
+const MARKER_PREFIXES: [&str; 5] = [
     "<!-- softfac",
     "<!-- foundry:",
     "<!-- foundry-director",
     "<!-- foundry-council",
+    "<!-- foundry-merged",
 ];
 
 /// Whether `body` was written by the factory.
@@ -9789,6 +9790,16 @@ mod tests {
             )],
         ));
         assert_eq!(got, vec![]);
+    }
+
+    #[test]
+    fn the_merge_comment_is_the_factorys_own() {
+        let marker = crate::factory::council::merged_marker(
+            &foundry_proto::factory::RunId::new("rawphp/softfac", 8, 1).unwrap(),
+            "0123456789abcdef0123456789abcdef01234567",
+        );
+        assert!(is_factory_comment(&format!("{marker}\nmerged")));
+        assert!(!is_factory_comment("foundry-merged"));
     }
 
     mod council {

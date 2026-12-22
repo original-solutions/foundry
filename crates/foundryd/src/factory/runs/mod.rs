@@ -36,6 +36,7 @@ mod calls;
 pub mod directing;
 pub mod feedback;
 pub mod gating;
+pub mod merging;
 pub mod progress;
 pub mod resume;
 pub mod resumed;
@@ -256,6 +257,7 @@ struct Kept {
     not_shown: Option<NotShown>,
     council_start: Option<Duration>,
     council_fault: Option<String>,
+    merge_comment_tries: u32,
 }
 
 /// What one read about an issue found, kept with the issue's `updatedAt` in the snapshot it was
@@ -403,6 +405,18 @@ impl RunReads {
             .get(run)
             .and_then(|kept| kept.council_start)
             .is_some_and(|at| now.saturating_sub(at) < every)
+    }
+
+    pub(super) fn merge_comment_tries(&self, run: &RunId) -> u32 {
+        self.runs
+            .get(run)
+            .map_or(0, |kept| kept.merge_comment_tries)
+    }
+
+    pub(super) fn keep_merge_comment_try(&mut self, run: &RunId) -> u32 {
+        let kept = self.runs.entry(run.clone()).or_default();
+        kept.merge_comment_tries += 1;
+        kept.merge_comment_tries
     }
 
     pub(super) fn keep_council_start(&mut self, run: &RunId, now: Duration) {

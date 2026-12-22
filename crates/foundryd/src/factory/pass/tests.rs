@@ -28694,3 +28694,122 @@ mod a_starting_ask {
         }
     }
 }
+
+mod a_council_pass_the_factory_may_merge {
+    use super::stuck_runs_failed_starts_review_rounds_and_the_fleets_slots::{
+        pass_reviewed, reviewed_pr_open,
+    };
+    use super::*;
+    use crate::factory::council::{Risk, Win};
+    use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, Step};
+    use foundry_proto::settings::CouncilLens;
+
+    const LOST: &str = "could not be read after its merge was sent";
+
+    fn council_passed(autonomy: &str, last: Step) -> (Rig, RunId) {
+        let mut rig = Rig::new();
+        let council = format!(
+            "autonomy: {autonomy}\n  review: council\n  gate_in_ci: true\n  required_checks: [test]"
+        );
+        rig.hub.lock().config = CONFIG.replace("autonomy: pr", &council);
+        let run = reviewed_pr_open(&mut rig, 8);
+        let seat = |lens: CouncilLens| CouncilSeatEnd {
+            lens,
+            model: "opus".into(),
+            effort: "high".into(),
+            ready: true,
+            win: Some(Win::High),
+            risk: Some(Risk::Low),
+        };
+        let end = CouncilEnd {
+            seats: CouncilLens::ALL.into_iter().map(seat).collect(),
+            clean: true,
+            diff_facts: None,
+            diff_facts_failed: String::new(),
+        };
+        for step in [
+            Step::CouncilRequested {
+                attempt: 1,
+                k: 1,
+                head: SHA.into(),
+                target: builder_machine().to_string(),
+                workspace: uuid::Uuid::from_u128(0xc0).to_string(),
+                review: 1,
+            },
+            Step::CouncilStarted { k: 1 },
+            Step::council_ended(1, end),
+            Step::CouncilSaved {
+                pr: 12,
+                kind: CouncilKind::Review,
+                review: 1,
+                head: SHA.into(),
+                base: "1111111111111111111111111111111111111111".into(),
+                clean: true,
+                open: vec![],
+                closed: vec![],
+                settled: vec![],
+            },
+            Step::CouncilPosted { k: 1, comment: 1 },
+            Step::GateReadyMarked { attempt: 1 },
+            last,
+        ] {
+            let event = Event::StepChanged {
+                step: step.to_string(),
+            };
+            rig.ledger
+                .write(&run, &event, &Cause::new(CauseStep::Start, "test"))
+                .unwrap();
+        }
+        (rig, run)
+    }
+
+    fn lines(report: &PassReport) -> Vec<String> {
+        report.runs.iter().map(|line| format!("{line:?}")).collect()
+    }
+
+    #[test]
+    fn a_pass_takes_the_merge_step_before_the_feedback_of_a_run_the_factory_may_merge() {
+        let sent = || Step::MergeSent { head: SHA.into() };
+        let (mut rig, _) = council_passed("merge", sent());
+        pass_reviewed(&mut rig);
+        let merging = lines(&pass_reviewed(&mut rig));
+        assert_eq!(
+            merging.iter().filter(|line| line.contains(LOST)).count(),
+            1,
+            "{merging:?}"
+        );
+        assert!(
+            !merging.iter().any(|line| line.contains("feedback:")),
+            "{merging:?}"
+        );
+        let (mut rig, _) = council_passed("pr", sent());
+        pass_reviewed(&mut rig);
+        let not_merging = lines(&pass_reviewed(&mut rig));
+        assert!(
+            not_merging.iter().any(|line| line.contains("feedback:")),
+            "{not_merging:?}"
+        );
+        assert!(
+            !not_merging.iter().any(|line| line.contains(LOST)),
+            "{not_merging:?}"
+        );
+    }
+
+    #[test]
+    fn the_live_run_says_what_its_merge_waits_for() {
+        let (mut rig, run) = council_passed(
+            "pr",
+            Step::MergeWaiting {
+                head: SHA.into(),
+                wait: "the factory pause".into(),
+            },
+        );
+        pass_reviewed(&mut rig);
+        let status = rig.status();
+        let live = status.runs.iter().find(|live| live.run == run).unwrap();
+        assert_eq!(
+            live.merge_note.as_deref(),
+            Some("The factory will merge this once the factory pause clears.")
+        );
+    }
+}

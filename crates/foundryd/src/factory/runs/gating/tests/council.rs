@@ -15,22 +15,22 @@ use crate::factory::worker::{
 use crate::sessions::turns::TurnText;
 use foundry_proto::settings::{CouncilLens, CouncilSeat};
 
-pub(super) const BOT: &str = "softfac-app[bot]";
+pub(in crate::factory::runs) const BOT: &str = "softfac-app[bot]";
 pub(super) const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
-pub(super) const NEXT: &str = "0000000000000000000000000000000000000002";
+pub(in crate::factory::runs) const NEXT: &str = "0000000000000000000000000000000000000002";
 pub(super) const PAUSED: &str = "every machine that can take it is paused";
 
-pub(super) struct Flow {
-    pub(super) rig: Rig,
-    pub(super) run: RunId,
+pub(in crate::factory::runs) struct Flow {
+    pub(in crate::factory::runs) rig: Rig,
+    pub(in crate::factory::runs) run: RunId,
     hub: Arc<Hub>,
-    pub(super) settings: foundry_proto::settings::SharedSettings,
+    pub(in crate::factory::runs) settings: foundry_proto::settings::SharedSettings,
     pub(super) k: u32,
     pub(super) turn: u64,
     pub(super) head: String,
 }
 
-pub(super) fn poster() -> crate::factory::github::Posting {
+pub(in crate::factory::runs) fn poster() -> crate::factory::github::Posting {
     Arc::new(|| {
         Ok(Poster {
             login: BOT.into(),
@@ -39,7 +39,10 @@ pub(super) fn poster() -> crate::factory::github::Posting {
     })
 }
 
-pub(super) fn tracker(fake: &Arc<FakeGitHub>, posting: crate::factory::github::Posting) -> Hiding {
+pub(in crate::factory::runs) fn tracker(
+    fake: &Arc<FakeGitHub>,
+    posting: crate::factory::github::Posting,
+) -> Hiding {
     Hiding::new(fake.clone(), Arc::new(|text: &str| text.to_owned()))
         .with_poster(posting)
         .with_council_poster(fake.council_posting())
@@ -86,7 +89,7 @@ pub(super) fn publish(rig: &mut Rig, head: &str) {
     rig.fake.set_assignees(REPO, 8, &[LOGIN]);
 }
 
-pub(super) fn begin(review: Review) -> Flow {
+pub(in crate::factory::runs) fn begin(review: Review) -> Flow {
     begin_speaking(review, foundry_proto::messages::COUNCIL_REVIEW_SINCE)
 }
 
@@ -132,7 +135,7 @@ pub(super) fn found(id: &str, text: &str) -> CouncilFindingGiven {
     }
 }
 
-pub(super) fn verdict(
+pub(in crate::factory::runs) fn verdict(
     ready: bool,
     findings: Vec<CouncilFindingGiven>,
     still_open: &[&str],
@@ -146,7 +149,10 @@ pub(super) fn verdict(
     }
 }
 
-pub(super) fn done_with(verdicts: [CouncilVerdict; 3], clean: bool) -> CouncilReviewRead {
+pub(in crate::factory::runs) fn done_with(
+    verdicts: [CouncilVerdict; 3],
+    clean: bool,
+) -> CouncilReviewRead {
     CouncilReviewRead::Done(CouncilDone {
         seats: CouncilLens::ALL
             .into_iter()
@@ -167,21 +173,21 @@ pub(super) fn done_with(verdicts: [CouncilVerdict; 3], clean: bool) -> CouncilRe
     })
 }
 
-pub(super) fn one_small_change() -> String {
+pub(in crate::factory::runs) fn one_small_change() -> String {
     b":100644 100644 1111111 2222222 M\x00src/lib.rs\x003\t1\tsrc/lib.rs\x00"
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
 
-pub(super) fn passed() -> CouncilReviewRead {
+pub(in crate::factory::runs) fn passed() -> CouncilReviewRead {
     done_with(
         std::array::from_fn(|_| verdict(true, Vec::new(), &[])),
         true,
     )
 }
 
-pub(super) fn finds(ids: &[&str]) -> CouncilReviewRead {
+pub(in crate::factory::runs) fn finds(ids: &[&str]) -> CouncilReviewRead {
     let findings = ids
         .iter()
         .map(|id| found(id, &format!("the {id} fault")))
@@ -196,7 +202,7 @@ pub(super) fn finds(ids: &[&str]) -> CouncilReviewRead {
     )
 }
 
-pub(super) fn holds(ids: &[&str]) -> CouncilReviewRead {
+pub(in crate::factory::runs) fn holds(ids: &[&str]) -> CouncilReviewRead {
     done_with(
         std::array::from_fn(|_| verdict(false, Vec::new(), ids)),
         false,
@@ -204,7 +210,7 @@ pub(super) fn holds(ids: &[&str]) -> CouncilReviewRead {
 }
 
 impl Flow {
-    pub(super) fn go(&self) -> GateStep {
+    pub(in crate::factory::runs) fn go(&self) -> GateStep {
         self.try_go()
             .unwrap_or_else(|error| panic!("{error:?} {:#?}", self.steps()))
     }
@@ -230,7 +236,7 @@ impl Flow {
         );
     }
 
-    pub(super) fn gate_passes(&mut self) -> GateStep {
+    pub(in crate::factory::runs) fn gate_passes(&mut self) -> GateStep {
         self.k = self.last_k() + 1;
         let head = self.head.clone();
         self.rig.worker.on_create(Ok(gate_ws(self.k)));
@@ -244,7 +250,7 @@ impl Flow {
         self.go()
     }
 
-    pub(super) fn steps(&self) -> Vec<String> {
+    pub(in crate::factory::runs) fn steps(&self) -> Vec<String> {
         self.rig.steps(&self.run)
     }
 
@@ -281,23 +287,23 @@ impl Flow {
             .unwrap_or(0)
     }
 
-    pub(super) fn started(&mut self) {
+    pub(in crate::factory::runs) fn started(&mut self) {
         let before = self.count("council-started ");
         self.requested();
         self.until("council-started ", before);
     }
 
-    pub(super) fn reviewed(&mut self, read: CouncilReviewRead) -> GateStep {
+    pub(in crate::factory::runs) fn reviewed(&mut self, read: CouncilReviewRead) -> GateStep {
         self.started();
         self.rig.worker.on_council_state(Ok(read));
         self.go()
     }
 
-    pub(super) fn has(&self, prefix: &str) -> bool {
+    pub(in crate::factory::runs) fn has(&self, prefix: &str) -> bool {
         has_step(&self.rig, &self.run, prefix)
     }
 
-    pub(super) fn count(&self, prefix: &str) -> usize {
+    pub(in crate::factory::runs) fn count(&self, prefix: &str) -> usize {
         step_count(&self.rig, &self.run, prefix)
     }
 
@@ -321,7 +327,7 @@ impl Flow {
             .collect()
     }
 
-    pub(super) fn pushes(&mut self, head: &str) {
+    pub(in crate::factory::runs) fn pushes(&mut self, head: &str) {
         self.turn += 1;
         self.head = head.into();
         publish(&mut self.rig, head);
@@ -400,17 +406,17 @@ impl Flow {
             .collect()
     }
 
-    pub(super) fn after_now(&self) -> u64 {
+    pub(in crate::factory::runs) fn after_now(&self) -> u64 {
         self.rig.events(&self.run).last().unwrap().ms + 1
     }
 
-    pub(super) fn says(&self, author: &str, typename: &str, at: u64, body: &str) {
+    pub(in crate::factory::runs) fn says(&self, author: &str, typename: &str, at: u64, body: &str) {
         self.rig
             .fake
             .add_typed_comment(REPO, 12, (author, typename), at, body);
     }
 
-    pub(super) fn sent_back(&mut self, ids: &[&str]) {
+    pub(in crate::factory::runs) fn sent_back(&mut self, ids: &[&str]) {
         let step = self.reviewed(finds(ids));
         assert!(
             matches!(step, GateStep::SentBack { .. }),

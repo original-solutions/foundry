@@ -1462,6 +1462,9 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub conflict: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub merge_note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2654,6 +2657,7 @@ pub(crate) mod tests {
                 stop_requested: false,
                 gate_machine: None,
                 conflict: false,
+                merge_note: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -6362,6 +6366,7 @@ pub(crate) mod tests {
             assert!(!read.stop_requested);
             assert_eq!(read.gate_machine, None);
             assert!(!read.conflict);
+            assert_eq!(read.merge_note, None);
             assert!(read.gating);
             assert_eq!(read.claimed_at, Some(1000));
         }
@@ -6385,6 +6390,7 @@ pub(crate) mod tests {
                 "stop_requested",
                 "gate_machine",
                 "conflict",
+                "merge_note",
             ] {
                 assert!(run.get(key).is_none(), "{key}: {run}");
             }
@@ -6404,6 +6410,7 @@ pub(crate) mod tests {
                 stop_requested: true,
                 gate_machine: Some(machine),
                 conflict: true,
+                merge_note: Some("Not merged by the factory: a seat rated the risk medium.".into()),
                 ..bare_run()
             };
             assert_round_trip(&run);
@@ -6413,6 +6420,10 @@ pub(crate) mod tests {
             assert_eq!(json["stop_requested"], true, "{json}");
             assert_eq!(json["gate_machine"], machine.to_string(), "{json}");
             assert_eq!(json["conflict"], true, "{json}");
+            assert_eq!(
+                json["merge_note"], "Not merged by the factory: a seat rated the risk medium.",
+                "{json}"
+            );
         }
 
         #[test]

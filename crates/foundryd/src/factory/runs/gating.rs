@@ -508,6 +508,50 @@ pub fn pr_open_unfinished(events: &[RunEvent]) -> bool {
     seen.state == Some(State::PrOpen) && !seen.finished && !cleaned_up(&Log::read(events))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CouncilPass {
+    pub(super) head: String,
+    pub(super) base: String,
+    pub(super) in_ci: bool,
+    pub(super) end: CouncilEnd,
+    pub(super) posted_ms: u64,
+}
+
+pub(super) fn council_pass(events: &[RunEvent]) -> Option<CouncilPass> {
+    let seen = read_progress(events);
+    let pass = seen.pass.filter(|_| seen.state == Some(State::PrOpen))?;
+    let log = Log::read(events);
+    if !log.ready_marked.contains(&pass.attempt) {
+        return None;
+    }
+    let req = log.council_pass(pass.attempt, &pass.sha)?;
+    let council = req.council.as_ref()?;
+    let mut base = None;
+    let mut posted_ms = None;
+    for event in events {
+        match step_text(event).map(|text| Step::parse(&text)) {
+            Some(Step::CouncilSaved {
+                kind: CouncilKind::Review,
+                review,
+                head,
+                base: reviewed,
+                ..
+            }) if review == council.review && head.eq_ignore_ascii_case(&pass.sha) => {
+                base = Some(reviewed);
+            }
+            Some(Step::CouncilPosted { k, .. }) if k == req.k => posted_ms = Some(event.ms),
+            _ => {}
+        }
+    }
+    Some(CouncilPass {
+        in_ci: log.is_ci(pass.attempt),
+        end: council.end.clone()?,
+        base: base?,
+        posted_ms: posted_ms?,
+        head: pass.sha,
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GateWork {
     pub machine: Option<MachineId>,
@@ -1369,7 +1413,11 @@ impl Log {
     }
 
     fn council_passed(&self, attempt: u32, sha: &str) -> bool {
-        self.reviews.reqs.iter().any(|req| {
+        self.council_pass(attempt, sha).is_some()
+    }
+
+    fn council_pass(&self, attempt: u32, sha: &str) -> Option<&Req> {
+        self.reviews.reqs.iter().rev().find(|req| {
             req.attempt == attempt
                 && !req.cnr
                 && !req.dropped
@@ -4263,4 +4311,4 @@ impl Gate<'_, '_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::factory::runs) mod tests;

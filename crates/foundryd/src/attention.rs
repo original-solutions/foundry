@@ -5721,6 +5721,7 @@ mod tests {
             stop_requested: false,
             gate_machine: None,
             conflict: false,
+            merge_note: None,
         });
         status
     }
@@ -6404,6 +6405,7 @@ mod tests {
             stop_requested: false,
             gate_machine: None,
             conflict: false,
+            merge_note: None,
         });
         let record = FactoryRecord {
             owner: served.me,

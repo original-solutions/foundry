@@ -12,12 +12,12 @@ use super::gating::{
     COUNCIL_LOST, COUNCIL_START_EVERY, CouncilOf, SEAT_SILENT, UNSEEN_PASSES,
     reviewed_by_review_gate,
 };
+use super::merging;
 use super::progress::{Seen, read_progress, run_of_build_name, step_text};
 use super::{RunContext, RunError};
 use crate::factory::config::Review;
-use crate::factory::council::{self, MergeFacts, RequiredCheck, SeatVerdict};
+use crate::factory::council::{self, MergeFacts, SeatVerdict};
 use crate::factory::gate;
-use crate::factory::github::read::{CheckState, Mergeable};
 use crate::factory::github::{CouncilPoster, PullRequest};
 use crate::factory::ledger::LedgerError;
 use crate::factory::ledger::events::{Cause, CauseStep};
@@ -876,32 +876,18 @@ impl Driver<'_, '_> {
         let in_ci = reviewed_by_review_gate(events)
             .iter()
             .any(|asked| asked.k == shadow.k && asked.in_ci);
-        let checks = if in_ci {
-            let found = ctx.tracker()?.actions_checks(
-                ctx.repo(),
-                &shadow.head,
-                &ctx.config.required_checks,
-            )?;
-            Some(
-                found
-                    .into_iter()
-                    .map(|check| RequiredCheck {
-                        name: check.name,
-                        state: match check.state {
-                            CheckState::Passed => Some(council::CheckState::Green),
-                            CheckState::Failed => Some(council::CheckState::Red),
-                            CheckState::Pending => Some(council::CheckState::Pending {
-                                within_checks_minutes: true,
-                            }),
-                            CheckState::Missing => None,
-                        },
-                        bound: false,
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        };
+        let tracker = ctx.tracker()?;
+        let default = tracker.default_branch(ctx.repo()).ok();
+        let proof = merging::evidence(
+            tracker,
+            ctx.repo(),
+            pr,
+            &shadow.head,
+            default.as_deref(),
+            &ctx.config.required_checks,
+            true,
+        );
+        let review = tracker.review_state(ctx.repo(), pr).ok();
         let base = self.base(seen);
         Ok(MergeFacts {
             clean_pass: None,
@@ -910,7 +896,7 @@ impl Driver<'_, '_> {
             built_on_vims: Some(
                 Target::claimed_host(seen.machine.as_deref()) == Some(HostKind::Vims),
             ),
-            checks,
+            checks: proof.checks.filter(|_| in_ci),
             settled_by_person_or_ruling: None,
             diff_facts: None,
             protected: ctx.config.merge.protected.clone(),
@@ -921,15 +907,11 @@ impl Driver<'_, '_> {
             same_repo: pull.map(|pull| !pull.cross_repository),
             targets_default: pull.map(|pull| pull.base_ref == base),
             base_is_tip: None,
-            rules_require_checks_and_up_to_date: None,
-            rulesets: None,
-            mergeable: pull.map(|pull| match pull.mergeable {
-                Mergeable::Mergeable => council::Mergeable::Clean,
-                Mergeable::Conflicting => council::Mergeable::Conflicting,
-                Mergeable::Unknown => council::Mergeable::Unknown { passes: 0 },
-            }),
-            unresolved_threads: None,
-            changes_requested: None,
+            rules_require_checks_and_up_to_date: proof.rules_require,
+            rulesets: proof.rulesets,
+            mergeable: pull.map(|pull| merging::mergeable(pull.mergeable, 0)),
+            unresolved_threads: review.as_ref().map(|review| review.unresolved_threads()),
+            changes_requested: review.as_ref().map(|review| review.changes_requested()),
             factory_paused: Some(ctx.settings.fleet.paused),
             factory_switch_on: Some(
                 self.shared
@@ -1013,7 +995,7 @@ impl Driver<'_, '_> {
     }
 }
 
-fn verdicts_given(seats: &[CouncilSeatEnd]) -> Option<Vec<SeatVerdict>> {
+pub(super) fn verdicts_given(seats: &[CouncilSeatEnd]) -> Option<Vec<SeatVerdict>> {
     seats
         .iter()
         .map(|seat| {
