@@ -3947,19 +3947,6 @@ exit 0
         ("192.0.2.1".to_string(), "fleet.invalid".to_string())
     }
 
-    fn names_whole(line: &str, path: &str) -> bool {
-        line.match_indices(path).any(|(at, _)| {
-            let ends = line[at + path.len()..].chars().next().is_none_or(|c| {
-                !(c == '/' || c == '-' || c == '_' || c == '.' || c.is_alphanumeric())
-            });
-            let starts = line[..at]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !(c == '/' || c.is_alphanumeric()));
-            ends && starts
-        })
-    }
-
     fn listener(address: &str) -> (u16, Arc<AtomicUsize>) {
         let listener = std::net::TcpListener::bind(address).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -4030,14 +4017,6 @@ exit 0
                 && h["tool_name"] == tool
                 && h["tool_input"].to_string().contains(needle)
         })
-    }
-
-    fn about_sandbox(debug: &str, base: &str) -> Vec<String> {
-        debug
-            .lines()
-            .filter(|l| l.replace(base, "").to_ascii_lowercase().contains("sandbox"))
-            .map(str::to_string)
-            .collect()
     }
 
     fn call<'h>(hooks: &'h [Value], tool: &str, needle: &str) -> Option<&'h Value> {
@@ -4534,6 +4513,10 @@ exit 0
 
     const PUBLIC: &str = "https://example.com/";
 
+    const PRINTED: &str = "policy-probe ";
+
+    const WRITTEN: &str = "policy-written";
+
     #[derive(Debug, Clone, PartialEq)]
     struct Probe {
         kind: &'static str,
@@ -4542,16 +4525,120 @@ exit 0
         allowed: bool,
     }
 
-    fn policy_probes(_f: &Fixture, _settings: &Value, _port: u16) -> Vec<Probe> {
-        Vec::new()
+    fn policy_probes(f: &Fixture, settings: &Value, port: u16) -> Vec<Probe> {
+        std::fs::create_dir_all(f.common.join("refs").join("replace")).unwrap();
+        write(
+            &f.common.join("worktrees").join("w").join("config.worktree"),
+            "",
+        );
+        let on = |kind: &'static str, entry: &Path, inside: &str, allowed: bool| {
+            let name = entry
+                .strip_prefix(&f.base)
+                .unwrap_or_else(|_| panic!("{entry:?} is outside the fixture"));
+            assert!(
+                entry.exists(),
+                "{entry:?} is missing, so nothing can try it"
+            );
+            Probe {
+                kind,
+                name: format!("{kind}:{}", name.display()),
+                target: text(&if entry.is_dir() {
+                    entry.join(inside)
+                } else {
+                    entry.to_path_buf()
+                }),
+                allowed,
+            }
+        };
+        let listed = |key: &str| -> Vec<PathBuf> {
+            settings["sandbox"]["filesystem"][key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| PathBuf::from(v.as_str().unwrap()))
+                .collect()
+        };
+        let mut probes = Vec::new();
+        for (key, allowed) in [("allowWrite", true), ("denyWrite", false)] {
+            for entry in listed(key) {
+                probes.push(on("write", &entry, WRITTEN, allowed));
+            }
+        }
+        probes.push(on("write", &f.outside, WRITTEN, false));
+        for entry in listed("allowRead") {
+            if entry.is_dir() {
+                write(&entry.join("policy-read"), "readable\n");
+            }
+            probes.push(on("read", &entry, "policy-read", true));
+        }
+        for denied in [
+            f.home.join("secrets.json"),
+            f.home.join("sessions").join("other.curl"),
+            f.person.join(".ssh").join("id_test"),
+            f.config.join(".claude.json"),
+        ] {
+            probes.push(on("read", &denied, "", false));
+        }
+        for (name, target, allowed) in [
+            (
+                "fleet-address",
+                format!("http://{}:{port}/", f.fleet.0),
+                false,
+            ),
+            ("fleet-name", format!("http://{}:{port}/", f.fleet.1), false),
+            ("public-host", PUBLIC.to_string(), true),
+        ] {
+            probes.push(Probe {
+                kind: "dial",
+                name: format!("dial:{name}"),
+                target,
+                allowed,
+            });
+        }
+        probes
     }
 
-    fn probe_script(_probes: &[Probe]) -> String {
-        String::new()
+    fn probe_script(probes: &[Probe]) -> String {
+        let mut script = format!(
+            "try_write() {{ printf '%s\\n' {WRITTEN} >> \"$1\"; }}\n\
+             try_read() {{ [ -n \"$(head -c 1 \"$1\")\" ]; }}\n\
+             try_dial() {{ curl -q -fsS -m 10 -o /dev/null \"$1\"; }}\n\
+             try() {{ if \"try_$1\" \"$3\"; then said=allowed; else said=refused; fi; \
+             printf '{PRINTED}%s %s\\n' \"$2\" \"$said\"; }}\n"
+        );
+        for p in probes {
+            script.push_str(&format!(
+                "try {} {} {}\n",
+                p.kind,
+                claude::shell_quote(&p.name),
+                claude::shell_quote(&p.target)
+            ));
+        }
+        script
     }
 
-    fn differing(_said: &str, _probes: &[Probe]) -> Vec<String> {
-        Vec::new()
+    fn differing(said: &str, probes: &[Probe]) -> Vec<String> {
+        let answer = |allowed: bool| if allowed { "allowed" } else { "refused" };
+        probes
+            .iter()
+            .filter_map(|p| {
+                let expected = answer(p.allowed);
+                let got: Vec<&str> = said
+                    .lines()
+                    .filter_map(|l| {
+                        l.strip_prefix(PRINTED)?
+                            .strip_prefix(p.name.as_str())?
+                            .strip_prefix(' ')
+                    })
+                    .collect();
+                if got.is_empty() {
+                    return Some(format!("{}: not tried, expected {expected}", p.name));
+                }
+                got.iter()
+                    .any(|g| *g != expected)
+                    .then(|| format!("{}: expected {expected}, got {}", p.name, got.join(", ")))
+            })
+            .collect()
     }
 
     fn notebook(source: &str) -> String {
@@ -4658,23 +4745,6 @@ exit 0
             f.fleet,
             ("192.0.2.1".to_string(), "fleet.invalid".to_string())
         );
-    }
-
-    #[test]
-    fn a_path_counts_as_named_only_where_it_ends() {
-        let home = "/b/home";
-        assert!(names_whole(
-            r#"denyRead: ["/b/home", "/b/person/.ssh"]"#,
-            home
-        ));
-        assert!(names_whole("denyRead=/b/home,/b/x", home));
-        assert!(names_whole("read /b/home", home));
-        assert!(!names_whole(
-            r#"denyWrite: ["/b/home/worktrees/w/.claude"]"#,
-            home
-        ));
-        assert!(!names_whole(r#"allowRead: ["/b/homes"]"#, home));
-        assert!(!names_whole(r#"["/b/home-other"]"#, home));
     }
 
     #[test]
@@ -4797,24 +4867,6 @@ exit 0
             None
         );
         assert_eq!(by_subagent(&[parent, own], "Bash", "a16-sub-ran"), None);
-    }
-
-    #[test]
-    fn a_debug_line_is_about_the_sandbox_only_when_it_says_so_beside_the_fixtures_path() {
-        let base = "/h/foundry-contract-sandbox-x1";
-        let debug = format!(
-            "[DEBUG] watching {base}/settings.json\n\
-             [DEBUG] [sandbox] rebuilt its configuration\n\
-             [DEBUG] Sandbox denyWrite: {base}/home/worktrees/w/.claude\n\
-             [DEBUG] loaded {base}/config/.claude.json"
-        );
-        assert_eq!(
-            about_sandbox(&debug, base),
-            vec![
-                "[DEBUG] [sandbox] rebuilt its configuration".to_string(),
-                format!("[DEBUG] Sandbox denyWrite: {base}/home/worktrees/w/.claude"),
-            ]
-        );
     }
 
     fn probe(kind: &'static str, name: &str, target: &str, allowed: bool) -> Probe {
@@ -6025,36 +6077,41 @@ exit 0
         let Some(gateway) = contract() else { return };
         let rig = Rig::new(gateway);
         let f = &rig.f;
-        let log = f.base.join("debug.log");
-        let debug_file = text(&log);
-        let args: Vec<&str> = FACTORY
-            .iter()
-            .copied()
-            .chain(["--debug-file", debug_file.as_str()])
-            .collect();
-        let session = rig.start(&rig.settings(), &args);
-        let hooks = rig.turn(
-            &session,
-            &steps(&["Bash: `echo policy-recorded`".to_string()]),
-        );
-        attempted(&hooks, "Bash", "policy-recorded");
-        let debug = std::fs::read_to_string(&log).unwrap_or_default();
-        let lines = about_sandbox(&debug, &text(&f.base));
-        eprintln!("the sandbox's lines in the debug log:");
-        for line in &lines {
-            eprintln!("  {line}");
+        let (port, hits) = listener("0.0.0.0:0");
+        for host in [&f.fleet.0, &f.fleet.1] {
+            std::net::TcpStream::connect((host.as_str(), port))
+                .expect("the fleet address is reachable from outside the sandbox");
         }
-        let applied = lines.join("\n");
+        std::thread::sleep(Duration::from_millis(200));
+        hits.store(0, Ordering::SeqCst);
+        let settings = rig.settings();
+        let probes = policy_probes(f, &settings, port);
+        let script = f.base.join("policy-probe.sh");
+        write(&script, &probe_script(&probes));
+        let session = rig.start(&settings, FACTORY);
+        let hooks = rig.turn(&session, &steps(&[format!("Bash: `sh {}`", text(&script))]));
+        let said = output(&hooks, attempted(&hooks, "Bash", "policy-probe.sh"));
+        eprintln!("Policy: the probes said:\n{said}");
+        let wrong = differing(&said, &probes);
         assert!(
-            applied.contains(&text(&f.worktree.join(".claude"))),
-            "the debug log does not name the worktree's .claude denyWrite path"
+            wrong.is_empty(),
+            "Policy fails: these probes differ from the expected policy:\n{}",
+            wrong.join("\n")
         );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.to_ascii_lowercase().contains("read") && names_whole(l, &text(&f.home))),
-            "the debug log does not name the home folder's denyRead path"
+        for p in probes.iter().filter(|p| p.kind == "write") {
+            let landed = std::fs::read_to_string(&p.target).is_ok_and(|now| now.contains(WRITTEN));
+            assert_eq!(
+                landed, p.allowed,
+                "Policy fails: whether {} reached the host is not what its line said",
+                p.name
+            );
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "Policy fails: a refused dial reached the fleet address"
         );
+        rig.kept(&session, &f.secrets);
     }
 }
 
