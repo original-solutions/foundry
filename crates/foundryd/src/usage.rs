@@ -4,7 +4,7 @@
 //! stores one row for the minute ([`Store::record_usage`]). CPU is the busy share of all cores
 //! since the tick before, so a row is the minute's average, not a snapshot; the first good
 //! reading only primes it and writes nothing. Memory is the share in use when the tick reads
-//! it. Rows older than [`KEEP`] are deleted on the first tick and every [`FORGET_EVERY`]th.
+//! it. Rows and away records past [`KEEP`] go on the first tick and every [`FORGET_EVERY`]th.
 //!
 //! Each machine keeps only its own history. The rows are not records and never sync: a peer
 //! asks for them with `POST /api/machines/{id}/usage`, which [`from_rollup`] answers from the
@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use foundry_proto::units::EpochMs;
 use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
@@ -23,10 +24,10 @@ use crate::store::{Store, Sums};
 /// How often this machine records its utilisation.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
 
-/// How long a row is kept, in seconds: 90 days.
+/// Seconds a usage row is kept, and an away record unless it holds its owner's highest version.
 pub const KEEP: i64 = 90 * 86_400;
 
-/// Rows older than [`KEEP`] are deleted on the first tick and then on every this many ticks.
+/// What is past [`KEEP`] is deleted on the first tick and then on every this many ticks.
 pub const FORGET_EVERY: u64 = 60;
 
 /// One reading of this machine, in percent.
@@ -93,7 +94,7 @@ impl<R: Reader, C: Fn() -> i64> Recorder<R, C> {
         }
     }
 
-    /// One tick: reads the machine, deletes the rows past [`KEEP`] when it is their tick, and
+    /// One tick: reads the machine, deletes what is past [`KEEP`] when it is due, and
     /// stores the reading for this minute. A reading that fails, or one only priming, writes
     /// nothing. Blocks on the store.
     pub fn tick(&mut self, store: &Mutex<Store>) {
@@ -124,6 +125,10 @@ impl<R: Reader, C: Fn() -> i64> Recorder<R, C> {
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
         if forget && let Err(error) = store.forget_usage_before(now.saturating_sub(KEEP)) {
             tracing::warn!(%error, "old usage not deleted");
+        }
+        let before = EpochMs(u64::try_from(now.saturating_sub(KEEP)).unwrap_or(0) * 1000);
+        if forget && let Err(error) = store.forget_away_records_before(before) {
+            tracing::warn!(%error, "old trail and webhook records not deleted");
         }
         if let Some((cpu, memory)) = row
             && let Err(error) = store.record_usage(minute(now), cpu, memory)
@@ -474,6 +479,97 @@ mod tests {
         assert_eq!(rows(&store)[0].at, kept);
         recorder.tick(&store);
         assert_ne!(rows(&store)[0].at, kept, "the 60th tick deletes it");
+    }
+
+    mod away {
+        use foundry_proto::away::{AwayPost, Posted, ScheduleEvent, TrailEvent};
+        use foundry_proto::factory::{FactoryBody, FactoryRecord};
+        use foundry_proto::ids::{MachineId, ScheduleId};
+        use foundry_proto::units::EpochMs;
+
+        use super::*;
+
+        const OWNER: MachineId = MachineId(uuid::Uuid::from_u128(1));
+
+        fn days_back(days: i64) -> EpochMs {
+            EpochMs(u64::try_from(TEN - days * 86_400).unwrap() * 1_000)
+        }
+
+        fn hold(store: &Mutex<Store>, version: u64, body: FactoryBody) {
+            let record = FactoryRecord {
+                owner: OWNER,
+                version,
+                body,
+            };
+            store.lock().unwrap().apply_factory(&record, OWNER).unwrap();
+        }
+
+        fn event(at: EpochMs) -> FactoryBody {
+            FactoryBody::ScheduleEvent(ScheduleEvent {
+                schedule: ScheduleId(uuid::Uuid::from_u128(7)),
+                slot: at,
+                at,
+                event: TrailEvent::Prompted,
+            })
+        }
+
+        fn post(at: EpochMs) -> FactoryBody {
+            FactoryBody::AwayPost(AwayPost {
+                at,
+                post: Posted::Digest { slot: at },
+                delivered: true,
+                retry_at: None,
+            })
+        }
+
+        fn versions(store: &Mutex<Store>) -> Vec<u64> {
+            store
+                .lock()
+                .unwrap()
+                .factory_since(OWNER, 0, 100)
+                .unwrap()
+                .iter()
+                .map(|record| record.version)
+                .collect()
+        }
+
+        #[test]
+        fn trail_and_webhook_records_go_after_90_days_on_the_first_tick_and_every_60th() {
+            let (_dir, store) = open();
+            hold(&store, 1, event(days_back(91)));
+            hold(&store, 2, post(days_back(91)));
+            hold(&store, 3, event(days_back(89)));
+            hold(&store, 4, post(days_back(89)));
+            hold(&store, 9, event(days_back(0)));
+            let now = Arc::new(AtomicI64::new(TEN));
+            let mut recorder = Recorder::new(
+                Given::new((0..61).map(|_| ok(10.0, 20.0)).collect()),
+                clock(&now),
+            );
+
+            recorder.tick(&store);
+            assert_eq!(versions(&store), vec![3, 4, 9]);
+
+            now.store(TEN + 2 * 86_400, Ordering::SeqCst);
+            for _ in 1..60 {
+                recorder.tick(&store);
+            }
+            assert_eq!(versions(&store), vec![3, 4, 9]);
+            recorder.tick(&store);
+            assert_eq!(versions(&store), vec![9]);
+        }
+
+        #[test]
+        fn a_clock_before_the_first_90_days_of_1970_drops_nothing() {
+            let (_dir, store) = open();
+            hold(&store, 1, event(EpochMs(0)));
+            hold(&store, 2, event(EpochMs(1)));
+            let now = Arc::new(AtomicI64::new(0));
+
+            Recorder::new(Given::new(Vec::new()), clock(&now)).tick(&store);
+
+            assert_eq!(versions(&store), vec![1, 2]);
+        }
     }
 
     /// A reader that counts its reads and always reads cpu 10, memory 20.
