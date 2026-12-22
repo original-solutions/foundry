@@ -460,6 +460,11 @@ pub enum WorkspaceError {
          nothing was changed: {why}"
     )]
     Unsettled { workspace: WorkspaceId, why: String },
+    #[error(
+        "the only copy of workspace {workspace}'s folder is in removing/ and could not be put \
+         back, so the workspace was not archived: {why}"
+    )]
+    Stranded { workspace: WorkspaceId, why: String },
 }
 
 /// Work an archive would take out of the worktree or leave only on this machine, and the
@@ -1825,7 +1830,7 @@ fn delete_in_background(folder: PathBuf) {
             tracing::warn!(
                 folder = %folder.display(),
                 %error,
-                "a folder moved aside could not be deleted; the next start tries again"
+                "an archived workspace's files folder could not be deleted; the next start tries again"
             );
         }
     });

@@ -334,9 +334,8 @@ impl Inner {
     }
 
     pub(super) async fn move_aside(&self, id: WorkspaceId, folder: &Path) -> io::Result<PathBuf> {
-        let removing = self.data.join(REMOVING);
-        let aside = removing.join(id.to_string());
-        tokio::fs::create_dir_all(&removing).await?;
+        let aside = self.aside(id);
+        tokio::fs::create_dir_all(self.data.join(REMOVING)).await?;
         tokio::fs::rename(folder, &aside).await?;
         Ok(aside)
     }

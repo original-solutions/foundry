@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
+use super::settle::Settled;
 use super::sweep::not_moved;
 use super::tidy::QuietArchive;
 use super::{Dirty, Inner, Removing, WorkspaceError, legacy_able, remove_any};
@@ -22,7 +23,14 @@ impl Inner {
         let _held = lock.lock().await;
         let body = self.live(id).await?;
         let clone = self.clone_path(project);
+        let settled = self.settle(id).await;
         let worktree = self.folder(&body).await;
+        if let Settled::Left(why) = settled
+            && !force
+            && !tokio::fs::try_exists(&worktree).await?
+        {
+            return Err(WorkspaceError::Stranded { workspace: id, why });
+        }
         let detached = self.detached(&clone, &body, &worktree).await?;
         if !force {
             let factory_sessions = self.factory_sessions_in(id, running()).await?;

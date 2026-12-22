@@ -3419,7 +3419,15 @@ async fn an_archive_whose_last_write_fails_is_still_live_and_can_be_archived_aga
     assert!(!setup.record(id).unwrap().deleted);
     assert!(!worktree.exists());
 
-    setup.workspaces.archive(id, false).await.unwrap();
+    let refused = setup.workspaces.archive(id, false).await;
+    assert!(
+        matches!(&refused, Err(WorkspaceError::Dirty(dirty)) if dirty.detached),
+        "{refused:?}"
+    );
+    assert!(worktree.join("README.md").exists());
+    assert!(!setup.record(id).unwrap().deleted);
+
+    setup.workspaces.archive(id, true).await.unwrap();
     assert!(setup.record(id).unwrap().deleted);
     let clone = setup.clone_of(remote.project);
     let branches = git(
@@ -12235,6 +12243,157 @@ mod settling {
             return;
         }
         inner.write(body, true).await.unwrap();
+    }
+
+    fn moved_aside(setup: &Setup, id: WorkspaceId, worktree: &Path) -> PathBuf {
+        let folder = aside(setup, id);
+        std::fs::create_dir_all(removing(setup)).unwrap();
+        std::fs::rename(worktree, &folder).unwrap();
+        folder
+    }
+
+    #[tokio::test]
+    async fn an_archive_puts_the_only_copy_back_before_it_looks_for_blockers() {
+        for after in [StoppedAfter::TheMove, StoppedAfter::GitForgot] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "only-copy").await;
+            let worktree = setup.folder_of(remote.project, id);
+            std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+            archive_stopped(&setup, id, after).await;
+
+            let refused = setup.workspaces.archive(id, false).await;
+
+            let Err(WorkspaceError::Dirty(dirty)) = refused else {
+                panic!("after {after:?}: {refused:?}");
+            };
+            if after == StoppedAfter::TheMove {
+                assert_eq!(dirty.uncommitted, ["notes.txt"]);
+            } else {
+                assert!(dirty.detached);
+            }
+            assert!(!setup.record(id).unwrap().deleted);
+            assert_eq!(
+                std::fs::read_to_string(worktree.join("notes.txt")).unwrap(),
+                "mine"
+            );
+            assert!(!aside(&setup, id).exists());
+
+            setup.workspaces.archive(id, true).await.unwrap();
+            assert!(setup.record(id).unwrap().deleted);
+            assert!(!worktree.exists());
+            emptied(&removing(&setup)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_cannot_put_the_only_copy_back_changes_nothing() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "only-copy").await;
+        let worktree = setup.folder_of(remote.project, id);
+        std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+        let folder = moved_aside(&setup, id, &worktree);
+        let home = worktree.parent().unwrap();
+        chmod(home, 0o555);
+
+        let refused = setup.workspaces.archive(id, false).await;
+        chmod(home, 0o755);
+
+        let error = refused.unwrap_err();
+        assert!(
+            matches!(error, WorkspaceError::Stranded { workspace, .. } if workspace == id),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("was not archived"), "{error}");
+        assert!(!setup.record(id).unwrap().deleted);
+        assert!(folder.join("notes.txt").exists());
+
+        let refused = setup.workspaces.archive(id, false).await;
+        assert!(
+            matches!(refused, Err(WorkspaceError::Dirty(_))),
+            "{refused:?}"
+        );
+        assert!(worktree.join("notes.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_whose_folder_is_named_for_its_branch_gets_it_back_there() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let (id, worktree) = setup.p1_workspace(&remote, "by-branch").await;
+            std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+            let folder = moved_aside(&setup, id, &worktree);
+
+            by.settles(&setup.workspaces).await;
+
+            assert!(!folder.exists(), "{by:?}");
+            assert_eq!(
+                git(&worktree, &["status", "--porcelain"]).trim(),
+                "?? notes.txt",
+                "{by:?}"
+            );
+            assert!(
+                !setup
+                    .workspaces
+                    .inner
+                    .id_folder(remote.project, id)
+                    .exists()
+            );
+        }
+    }
+
+    fn git_that_cannot_list_worktrees(dir: &Path) -> PathBuf {
+        let (script, ..) = holding_git(dir);
+        let text = std::fs::read_to_string(&script).unwrap();
+        let text = text.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\n[ \"$1 $2\" = 'worktree list' ] && exit 1\n",
+            1,
+        );
+        std::fs::write(&script, text).unwrap();
+        script
+    }
+
+    #[tokio::test]
+    async fn a_live_workspaces_folder_waits_while_git_cannot_list_the_worktrees() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let (id, worktree) = setup.p1_workspace(&remote, "by-branch").await;
+            std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+            let folder = moved_aside(&setup, id, &worktree);
+            let broken = setup
+                .workspaces_as(setup.me, setup.store.clone())
+                .with_git(&git_that_cannot_list_worktrees(setup.remotes.path()));
+            let logs = Logged::default();
+            let guard = logs.capture();
+
+            by.settles(&broken).await;
+
+            drop(guard);
+            assert!(folder.join("notes.txt").exists(), "{by:?} moved it");
+            assert!(!worktree.exists(), "{by:?}");
+            let text = logs.text();
+            assert!(
+                text.contains("the worktrees of a live workspace's project could not be read"),
+                "{text}"
+            );
+
+            by.settles(&setup.workspaces).await;
+
+            assert!(!folder.exists(), "{by:?}");
+            assert!(worktree.join("notes.txt").exists(), "{by:?}");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_mount_point_is_refused_where_no_mount_table_is_read() {
+        let error =
+            writable::make_deletable(Path::new("/dev"), &writable::system_mounts()).unwrap_err();
+        assert!(error.to_string().contains("is a mount point"), "{error}");
     }
 
     #[tokio::test]
