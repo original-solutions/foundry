@@ -713,6 +713,7 @@ mod tests {
         ended: AtomicUsize,
         prepared: AtomicUsize,
         started: Mutex<Vec<Started>>,
+        transcript: Mutex<Option<String>>,
     }
 
     impl Host {
@@ -725,6 +726,7 @@ mod tests {
                 ended: AtomicUsize::new(0),
                 prepared: AtomicUsize::new(0),
                 started: Mutex::default(),
+                transcript: Mutex::default(),
             })
         }
 
@@ -784,6 +786,12 @@ mod tests {
                 Script::Gone => Look::Gone,
             };
             Box::pin(async move { look })
+        }
+
+        fn transcript(&self, session: SessionId) -> Option<String> {
+            let running = self.ended.load(Ordering::SeqCst) == 0;
+            let path = self.transcript.lock().unwrap().clone();
+            path.filter(|_| running && session == SessionId(Uuid::from_u128(0x5e5)))
         }
 
         fn end(&self, _workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -923,6 +931,61 @@ mod tests {
     fn one_stands() -> String {
         "FACTORY-RULING: f1 wrong: b is used by a\nFACTORY-RULING: f6 stands: a has no test\n"
             .into()
+    }
+
+    mod transcript {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_result_names_the_newest_transcript_its_session_had_before_it_was_ended() {
+            let rig = rig(Script::EndsWith(one_stands()));
+            *rig.host.transcript.lock().unwrap() = Some("/t/newest.jsonl".into());
+
+            let text = rig.run(rig.start()).await;
+
+            let (plain, path) = without_transcript(&text);
+            assert_eq!(path.as_deref(), Some("/t/newest.jsonl"), "{text}");
+            assert!(!plain.contains("newest"), "{plain}");
+            assert!(plain.contains("ruling f1 wrong: b is used by a\n"), "{plain}");
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_ruling_whose_session_said_nothing_still_names_its_transcript() {
+            let rig = rig(Script::Gone);
+            *rig.host.transcript.lock().unwrap() = Some("/t/newest.jsonl".into());
+
+            let text = rig.run(rig.start()).await;
+
+            let (plain, path) = without_transcript(&text);
+            assert_eq!(path.as_deref(), Some("/t/newest.jsonl"), "{text}");
+            assert!(plain.ends_with("failed no-last-message\n"), "{plain}");
+        }
+
+        #[tokio::test]
+        async fn no_path_and_a_path_of_two_lines_write_no_transcript_line() {
+            for path in [None, Some("/t/a\nruling f1 stands: no".to_owned())] {
+                let rig = rig(Script::EndsWith(wrong_both()));
+                *rig.host.transcript.lock().unwrap() = path;
+
+                let text = rig.run(rig.start()).await;
+
+                assert_eq!(without_transcript(&text), (text.clone(), None));
+                assert!(!text.contains("stands"), "{text}");
+                assert!(!text.contains("transcript"), "{text}");
+            }
+        }
+
+        #[test]
+        fn a_result_keeps_every_other_line_as_it_was_written() {
+            assert_eq!(
+                without_transcript("head a\ntranscript /t/x\nruling f1 wrong: transcript /t/y\n"),
+                (
+                    "head a\nruling f1 wrong: transcript /t/y\n".to_owned(),
+                    Some("/t/x".to_owned())
+                )
+            );
+        }
     }
 
     mod arbiter {

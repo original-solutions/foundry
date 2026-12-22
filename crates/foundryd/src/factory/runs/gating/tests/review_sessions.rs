@@ -3753,6 +3753,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         result: Some(result.into()),
                         head: HEAD.into(),
                         status: Vec::new(),
+                        transcript: None,
                     }));
                     pass(flow)
                 }
@@ -5009,6 +5010,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         result: None,
                         head: format!("{:040x}", 9),
                         status: Vec::new(),
+                        transcript: None,
                     }));
                     let step = pass(&flow);
                     stuck_as(&flow, &step, "arbiter-could-not-rule");
@@ -5172,6 +5174,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         result: Some(format!("comment {RULED}\n{lines}")),
                         head: head.into(),
                         status: Vec::new(),
+                        transcript: None,
                     }));
                     pass(flow)
                 }
@@ -6211,6 +6214,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             result: None,
                             head: HEAD.into(),
                             status: vec![".factory/notes.md".into()],
+                            transcript: None,
                         }));
                         assert_eq!(pass(&flow), GateStep::Running);
                         flow.arbiter.on_arbiter_read(Ok(RulingRead {
@@ -6218,6 +6222,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             result: None,
                             head: HEAD.into(),
                             status: vec!["src/a.rs".into()],
+                            transcript: None,
                         }));
                         let step = pass(&flow);
                         stuck_as(&flow, &step, "arbiter-could-not-rule");
@@ -6400,6 +6405,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 result: Some(format!("comment {RULED}\n{STANDS}")),
                                 head: HEAD.into(),
                                 status: Vec::new(),
+                                transcript: None,
                             }));
                             assert_eq!(
                                 rule_on(&flow, &Ruling::InFlight),
@@ -6437,6 +6443,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 result: Some(format!("comment {RULED}\n{STANDS}")),
                                 head: HEAD.into(),
                                 status: Vec::new(),
+                                transcript: None,
                             }));
                             assert_eq!(
                                 rule_on(&flow, &Ruling::InFlight),
@@ -6472,6 +6479,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             result: Some(format!("comment {RULED}\n{STANDS}")),
                             head: HEAD.into(),
                             status: Vec::new(),
+                            transcript: None,
                         }));
                         let _ = ruling::advance(
                             &flow.ruled().ctx(),
@@ -6608,6 +6616,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 result: Some(format!("comment {RULED}\n{STANDS}")),
                                 head: HEAD.into(),
                                 status: Vec::new(),
+                                transcript: None,
                             }));
                             assert_eq!(
                                 rule_on(&flow, &Ruling::InFlight),
@@ -6663,6 +6672,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 result: Some(format!("comment {RULED}\n{STANDS}")),
                                 head: HEAD.into(),
                                 status: Vec::new(),
+                                transcript: None,
                             }));
                             assert_eq!(
                                 rule_on(&flow, &Ruling::InFlight),

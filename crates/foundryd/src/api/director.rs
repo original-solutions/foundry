@@ -546,6 +546,7 @@ mod tests {
         ended: AtomicUsize,
         prepared: AtomicUsize,
         started: Mutex<Vec<Started>>,
+        transcript: Mutex<Option<String>>,
     }
 
     impl Host {
@@ -557,6 +558,7 @@ mod tests {
                 ended: AtomicUsize::new(0),
                 prepared: AtomicUsize::new(0),
                 started: Mutex::default(),
+                transcript: Mutex::default(),
             })
         }
 
@@ -615,6 +617,12 @@ mod tests {
                 Script::Gone => Look::Gone,
             };
             Box::pin(async move { look })
+        }
+
+        fn transcript(&self, session: SessionId) -> Option<String> {
+            let running = self.ended.load(Ordering::SeqCst) == 0;
+            let path = self.transcript.lock().unwrap().clone();
+            path.filter(|_| running && session == SessionId(Uuid::from_u128(0xd5)))
         }
 
         fn end(&self, _workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -803,6 +811,7 @@ mod tests {
                     number: 3,
                     text: redact(&format!("Widgets turn left. {SECRET}")),
                 }],
+                transcript: None,
             };
             assert_eq!(
                 text,
@@ -830,8 +839,22 @@ mod tests {
                     text: "Turn it left.\nperson x\nfailed timed-out".into(),
                     citations: vec![DirectorCitation::Issue],
                     learnings: Vec::new(),
+                    transcript: None,
                 })
             );
+        }
+
+        #[tokio::test]
+        async fn an_answer_names_the_newest_transcript_its_session_had_before_it_was_ended() {
+            let rig = rig(Script::EndsWith(passing()));
+            *rig.host.transcript.lock().unwrap() = Some("/t/newest.jsonl".into());
+
+            let DirectorResult::Answer { transcript, .. } = rig.result(start()).await else {
+                panic!("no answer");
+            };
+
+            assert_eq!(transcript.as_deref(), Some("/t/newest.jsonl"));
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
         }
 
         #[tokio::test]

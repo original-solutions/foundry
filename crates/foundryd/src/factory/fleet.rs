@@ -1834,6 +1834,7 @@ mod tests {
                         result: None,
                         head: String::new(),
                         status: Vec::new(),
+                        transcript: None,
                     }),
                     "{text}"
                 );
@@ -1852,8 +1853,23 @@ mod tests {
                     result: Some(format!("head {HEAD}\nruling f1 wrong: no\n")),
                     head: HEAD.into(),
                     status: vec!["?? x".into()],
+                    transcript: None,
                 })
             );
+        }
+
+        #[test]
+        fn a_rulings_transcript_is_read_with_its_secrets_hidden() {
+            let body = serde_json::json!({
+                "state": "done",
+                "result": "ruling f1 wrong: no",
+                "transcript": "/t/https://bot:ghs_secret0123@github.com/a.jsonl",
+            })
+            .to_string();
+            let read = arbiter_state_read(&answer(200, &body)).unwrap();
+            let path = read.transcript.unwrap();
+            assert!(path.ends_with("github.com/a.jsonl"), "{path}");
+            assert!(!path.contains("ghs_secret0123"), "{path}");
         }
 
         #[test]
@@ -2199,6 +2215,7 @@ mod tests {
                             DirectorCitation::Learning(2),
                         ],
                         learnings: Vec::new(),
+                        transcript: None,
                     }
                 }
             );
@@ -2228,6 +2245,33 @@ mod tests {
                     assert_eq!(citations[2], DirectorCitation::Issue);
                 }
             }
+        }
+
+        #[test]
+        fn a_done_answers_transcript_is_read_with_its_secrets_hidden() {
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {
+                    "kind": "answer",
+                    "text": "Turn it left.",
+                    "citations": [],
+                    "transcript": "/t/https://bot:ghs_secret0123@github.com/a.jsonl",
+                },
+            })
+            .to_string();
+            let read = director_state_read(&answer(200, &body)).unwrap();
+            let DirectorState::Done {
+                result:
+                    DirectorResult::Answer {
+                        transcript: Some(path),
+                        ..
+                    },
+            } = read.state
+            else {
+                panic!("no transcript");
+            };
+            assert!(path.ends_with("github.com/a.jsonl"), "{path}");
+            assert!(!path.contains("ghs_secret0123"), "{path}");
         }
 
         #[test]

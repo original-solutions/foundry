@@ -10298,6 +10298,7 @@ mod director {
                 text: "Use the shared login.".into(),
                 citations: vec![Cited::Issue, Cited::Read("src/lib.rs".into())],
                 learnings: Vec::new(),
+                transcript: None,
             }
         }
 
@@ -11642,6 +11643,7 @@ mod director {
                     text: "Use the shared login.".into(),
                     citations: vec![Cited::Read(format!("docs/{SECRET}.md"))],
                     learnings: Vec::new(),
+                    transcript: None,
                 }),
             );
             directed(&mut rig, DIRECTOR);
@@ -11716,6 +11718,7 @@ mod director {
                             number: 3,
                             text: "Widgets turn left.".into(),
                         }],
+                        transcript: None,
                     }),
                 );
                 directed(&mut rig, DIRECTOR);
@@ -11754,6 +11757,7 @@ mod director {
                             number: 3,
                             text: format!("Log in with {SECRET} first."),
                         }],
+                        transcript: None,
                     }),
                 );
                 directed(&mut rig, DIRECTOR);
