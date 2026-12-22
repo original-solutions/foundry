@@ -2,8 +2,8 @@
 //! (`secrets::github_app`) and kept in memory.
 //!
 //! [`AppTokens`] is the minter. For an owner it signs a JSON Web Token with the App's key
-//! ([`jwt`]), reads `GET /app` for the App's slug once for each App it is given, finds the
-//! owner's installation in `GET /app/installations`, and posts
+//! ([`jwt`]), reads `GET /app` for the App's slug, finds the owner's
+//! installation in `GET /app/installations`, and posts
 //! `/app/installations/{id}/access_tokens` for a token. It keeps that token, one per owner,
 //! until [`RENEW_BEFORE`] its `expires_at`, and then mints another; nothing it mints is written
 //! to disk. The daemon makes one minter, with the [`Trackers`](crate::factory::Trackers), so
@@ -260,8 +260,6 @@ pub struct AppTokens {
     wall: WallClock,
     /// The token kept for each owner, by the owner's login as the caller and the store name it.
     held: Mutex<HashMap<String, Held>>,
-    /// Each App's slug, by the App's fingerprint: read once for an App, whichever owner holds
-    /// it and whether or not the mint that read it went on to fail.
     slugs: Mutex<HashMap<u64, String>>,
 }
 
@@ -335,18 +333,15 @@ impl AppTokens {
     }
 
     /// The bot login of the App held for `owner`, `<slug>[bot]`: the author GitHub names for
-    /// what the App's tokens write, and so the factory itself on `owner`'s repos. The slug is
-    /// read from `GET /app` once for each App and kept, the same slug a mint reads and keeps,
-    /// so whichever comes first reads it for both. Nothing is minted. `owner` is named as the
-    /// store names it, as for [`Self::token`]. Blocks on GitHub while it reads the slug.
+    /// what the App's tokens write, and so the factory itself on `owner`'s repos. Nothing is
+    /// minted. `owner` is named as the store names it, as for [`Self::token`]. Blocks on GitHub
+    /// while it reads the slug.
     pub fn bot(&self, owner: &str) -> Result<String, MintError> {
         let app = self.app(owner)?;
         let mark = fingerprint(&app);
-        // Looked up before `slug` would, so a kept slug costs no JWT signing.
-        let kept = lock(&self.slugs).get(&mark).cloned();
-        let slug = match kept {
+        let slug = match self.kept_slug(mark) {
             Some(slug) => slug,
-            None => self.slug(owner, mark, &app_jwt(owner, &app, (self.wall)())?)?,
+            None => self.read_slug(owner, mark, &app_jwt(owner, &app, (self.wall)())?)?,
         };
         Ok(bot_login(&slug))
     }
@@ -441,7 +436,9 @@ impl AppTokens {
         scope: Option<String>,
     ) -> Result<Held, MintError> {
         let jwt = app_jwt(owner, app, now)?;
-        let slug = self.slug(owner, mark, &jwt)?;
+        let slug = self
+            .read_slug(owner, mark, &jwt)
+            .or_else(|error| self.kept_slug(mark).ok_or(error))?;
         let installation = self.installation(owner, &jwt)?;
         let call = "minting an installation token";
         let path = format!("/app/installations/{}/access_tokens", installation.id);
@@ -466,12 +463,11 @@ impl AppTokens {
         })
     }
 
-    /// The slug of the App whose fingerprint is `mark`: kept from an earlier read, else read
-    /// from `GET /app` with its `jwt` and kept.
-    fn slug(&self, owner: &str, mark: u64, jwt: &str) -> Result<String, MintError> {
-        if let Some(slug) = lock(&self.slugs).get(&mark) {
-            return Ok(slug.clone());
-        }
+    fn kept_slug(&self, mark: u64) -> Option<String> {
+        lock(&self.slugs).get(&mark).cloned()
+    }
+
+    fn read_slug(&self, owner: &str, mark: u64, jwt: &str) -> Result<String, MintError> {
         let call = "reading the App";
         let about: AppAnswer = self.read(owner, Method::Get, "/app", jwt, call)?;
         if about.slug.is_empty() {

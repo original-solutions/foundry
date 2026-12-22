@@ -42,7 +42,7 @@ crates/foundryd/src/factory/config.rs 33
 crates/foundryd/src/factory/cutoff.rs 55
 crates/foundryd/src/factory/fleet.rs 40
 crates/foundryd/src/factory/gate.rs 128
-crates/foundryd/src/factory/github/app.rs 143
+crates/foundryd/src/factory/github/app.rs 133
 crates/foundryd/src/factory/github/fake.rs 28
 crates/foundryd/src/factory/github/gh.rs 281
 crates/foundryd/src/factory/github/mod.rs 118
