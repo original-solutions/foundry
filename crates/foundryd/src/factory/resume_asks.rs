@@ -122,7 +122,7 @@ pub fn count_starting(ledger: &Ledger, repo: &str) -> u32 {
 }
 
 #[cfg(test)]
-mod resume_asks {
+mod the_resume_asks {
     use super::*;
     use foundry_proto::factory::ResumeFailure;
 
