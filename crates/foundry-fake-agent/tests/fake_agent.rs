@@ -622,6 +622,16 @@ steps:
         }
 
         fn run(&self, script: Option<&str>, args: &[&str], stdin: &str) -> Output {
+            self.run_with(script, args, stdin, &[])
+        }
+
+        fn run_with(
+            &self,
+            script: Option<&str>,
+            args: &[&str],
+            stdin: &str,
+            env: &[(&str, &str)],
+        ) -> Output {
             let mut command = Command::new(AGENT);
             command.arg("codex");
             if let Some(script) = script {
@@ -632,6 +642,7 @@ steps:
             let mut child = command
                 .args(args)
                 .env("CODEX_HOME", &self.home)
+                .envs(env.iter().copied())
                 .current_dir(self.dir.path())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -673,8 +684,8 @@ steps:
         args
     }
 
-    fn resume<'a>(id: &'a str, prompt: Option<&'a str>) -> Vec<&'a str> {
-        let mut args = vec![
+    fn resume_flags() -> Vec<&'static str> {
+        vec![
             "resume",
             "-p",
             "foundry-s1",
@@ -682,8 +693,12 @@ steps:
             "gpt-5.5",
             "--no-daemon",
             "--dangerously-bypass-hook-trust",
-            id,
-        ];
+        ]
+    }
+
+    fn resume<'a>(id: &'a str, prompt: Option<&'a str>) -> Vec<&'a str> {
+        let mut args = resume_flags();
+        args.push(id);
         if let Some(prompt) = prompt {
             args.extend(["--", prompt]);
         }
@@ -831,7 +846,15 @@ steps:
             vec!["resume", "-p", "foundry-s1"],
             vec!["resume", "-p", "foundry-s1", "conv-1", "conv-2"],
             [resume("conv-1", Some("hi")), vec!["--last"]].concat(),
+            [resume_flags(), vec!["--last"]].concat(),
             vec!["--version", "resume", "conv-1"],
+            vec!["--version", "-p", "foundry-s1"],
+            vec!["login", "-m", "gpt-5.5"],
+            vec!["login", "--", "hi"],
+            vec!["login", "status", "--device-auth"],
+            vec!["login", "status", "--no-daemon"],
+            vec!["debug", "models", "--no-daemon"],
+            vec!["debug", "models", "--dangerously-bypass-hook-trust"],
             vec!["exec", "hi"],
             vec!["-m", "gpt-5.5", "--", "no profile named"],
         ];
@@ -847,6 +870,45 @@ steps:
                 "{args:?}: {output:?}"
             );
             assert!(!codex.log.exists(), "{args:?}: {:?}", codex.payloads());
+        }
+    }
+
+    #[test]
+    fn a_flag_where_a_word_goes_is_refused_as_an_unknown_flag() {
+        let codex = Codex::new("unknown-flag");
+        codex.profile("foundry-s1", &["SessionStart"]);
+        let script = "- print: a step ran\n- hook: {event: SessionStart}\n";
+        for args in [
+            [resume_flags(), vec!["--last"]].concat(),
+            [vec!["--yolo"], start(None)].concat(),
+            [vec!["login"], vec!["--with-api-key"]].concat(),
+        ] {
+            let output = codex.run(Some(script), &args, "");
+
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("unknown flag: --"), "{args:?}: {stderr}");
+            assert!(!codex.log.exists(), "{args:?}: {:?}", codex.payloads());
+        }
+    }
+
+    #[test]
+    fn a_profile_that_is_not_toml_is_an_error_on_stderr_and_runs_no_step() {
+        let codex = Codex::new("broken-profile");
+        std::fs::create_dir_all(&codex.home).unwrap();
+        std::fs::write(
+            codex.home.join("foundry-s1.config.toml"),
+            "[[hooks.Stop\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        let script = "- print: a step ran\n- stop: {last_assistant_message: done}\n";
+        for args in [start(Some("hi")), resume("conv-1", None)] {
+            let output = codex.run(Some(script), &args, "");
+
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("foundry-s1.config.toml"), "{stderr}");
+            assert!(!stdout(&output).contains("a step ran"), "{output:?}");
         }
     }
 
@@ -881,28 +943,13 @@ steps:
 - wait_prompt
 - exit: 3
 ";
-        let script_path = codex.dir.path().join("script.yaml");
-        std::fs::write(&script_path, script).unwrap();
         let started = Instant::now();
-        let mut child = Command::new(AGENT)
-            .arg("codex")
-            .args(["--script".as_ref(), script_path.as_os_str()])
-            .args(start(Some("first words")))
-            .env("CODEX_HOME", &codex.home)
-            .env("FAKE_AGENT_SET", "value-1")
-            .env_remove("FAKE_AGENT_UNSET_VARIABLE")
-            .current_dir(codex.dir.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"a typed prompt\n")
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
+        let output = codex.run_with(
+            Some(script),
+            &start(Some("first words")),
+            "a typed prompt\n",
+            &[("FAKE_AGENT_SET", "value-1")],
+        );
 
         assert_eq!(output.status.code(), Some(3), "{output:?}");
         assert!(started.elapsed() >= Duration::from_millis(300));
@@ -1054,5 +1101,43 @@ steps:
 
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(!stdout(&output).contains("a step ran"), "{output:?}");
+    }
+
+    #[test]
+    fn a_claude_script_with_a_first_prompt_step_is_refused() {
+        let dir = Scratch::new("claude-first-prompt");
+        let log = dir.path().join("log");
+        let settings = settings(dir.path(), &["UserPromptSubmit"], &log);
+        let output = super::run(
+            &dir,
+            "- print: a step ran\n- first_prompt\n",
+            &settings,
+            &[],
+        );
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!stdout(&output).contains("a step ran"), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("first_prompt"), "{stderr}");
+        assert!(!log.exists());
+    }
+
+    #[test]
+    fn a_claude_payload_still_has_no_transcript_path() {
+        let dir = Scratch::new("claude-no-transcript");
+        let log = dir.path().join("log");
+        let settings = settings(dir.path(), &["Stop"], &log);
+        let output = super::run(
+            &dir,
+            "- stop: {last_assistant_message: done}\n",
+            &settings,
+            &[],
+        );
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let got = payloads(&log);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["session_id"], "fake-session");
+        assert!(got[0].get("transcript_path").is_none(), "{got:?}");
     }
 }
