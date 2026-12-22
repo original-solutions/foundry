@@ -2608,22 +2608,24 @@ mod tests {
 
         #[test]
         fn a_post_that_times_out_is_printed_as_unanswered_without_another_try() {
-            let dir = tempfile::tempdir().unwrap();
-            let posts = dir.path().join("posts");
-            let script = format!(
-                "echo \"$*\" >> '{}'; printf '%s000' '{}'; exit 28",
-                posts.display(),
-                tool_allow(Hook::PreToolUse)
-            );
-            let path = standing_in(dir.path(), "curl", &script);
-            let printed = checked(Hook::PreToolUse, Path::new(CURL), Some(&path));
-            assert_eq!(printed, unanswered(Hook::PreToolUse));
-            let posts = std::fs::read_to_string(&posts).unwrap();
-            assert_eq!(posts.lines().count(), 1, "{posts}");
-            assert!(
-                posts.contains(&format!("-m {SEAT_CHECK_SECONDS} ")),
-                "{posts}"
-            );
+            for status in ["000", "200"] {
+                let dir = tempfile::tempdir().unwrap();
+                let posts = dir.path().join("posts");
+                let script = format!(
+                    "echo \"$*\" >> '{}'; printf '%s{status}' '{}'; exit 28",
+                    posts.display(),
+                    tool_allow(Hook::PreToolUse)
+                );
+                let path = standing_in(dir.path(), "curl", &script);
+                let printed = checked(Hook::PreToolUse, Path::new(CURL), Some(&path));
+                assert_eq!(printed, unanswered(Hook::PreToolUse), "{status}");
+                let posts = std::fs::read_to_string(&posts).unwrap();
+                assert_eq!(posts.lines().count(), 1, "{posts}");
+                assert!(
+                    posts.contains(&format!("-m {SEAT_CHECK_SECONDS} ")),
+                    "{posts}"
+                );
+            }
         }
 
         #[test]

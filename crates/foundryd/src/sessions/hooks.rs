@@ -2724,6 +2724,17 @@ mod tool_check {
     }
 
     #[test]
+    fn a_climb_past_a_link_is_denied_when_either_way_of_reading_it_leaves_the_roots() {
+        let t = tree();
+        std::fs::create_dir_all(t.worktree.join("deep/er/est")).unwrap();
+        symlink(t.worktree.join("deep/er/est"), t.worktree.join("link")).unwrap();
+        let past = text(&t.worktree.join("link/../../sibling/src/lib.rs"));
+        unwritable(&t, &past);
+        assert!(reads(&t.built, &past).is_err());
+        writable(&t, &text(&t.worktree.join("link/../x")));
+    }
+
+    #[test]
     fn a_relative_path_is_resolved_against_the_sessions_working_directory() {
         let t = tree();
         let from = |cwd: &str, path: &str| {
