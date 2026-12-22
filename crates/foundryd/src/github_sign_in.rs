@@ -49,6 +49,8 @@ pub const UNREACHABLE: &str = "GitHub could not be reached from this machine, so
 
 pub const NOT_CHECKED: &str = "GitHub did not confirm which account signed in, so nothing was stored. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
+pub const NO_SETTINGS: &str = "GitHub signed the account in, but this machine could not read its own settings, so nothing was stored. Start the sign-in again; if it fails again, this machine's daemon log says why.";
+
 pub const EXPIRING: &str = "GitHub gave this sign-in a token that expires. Foundry does not refresh one, so nothing was stored. Make a token on GitHub and paste it here instead.";
 
 pub const NOT_STORED: &str = "The login worked, but its token could not be stored on this machine. Start the sign-in again; if it fails again, this machine's daemon log says why.";
@@ -88,6 +90,13 @@ pub enum Outcome {
     Failed {
         reason: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancelled {
+    Unknown,
+    Ended,
+    TooLate,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -219,10 +228,10 @@ impl SignIns {
             .map(|entry| entry.outcome.clone())
     }
 
-    pub async fn cancel(&self, id: Uuid) -> bool {
+    pub async fn cancel(&self, id: Uuid) -> Cancelled {
         let terminal = match lock(&self.inner.entries).get_mut(&id) {
-            None => return false,
-            Some(entry) if entry.outcome != Outcome::Pending => return true,
+            None => return Cancelled::Unknown,
+            Some(entry) if entry.outcome != Outcome::Pending => return Cancelled::Ended,
             Some(entry) => {
                 entry.cancelled = true;
                 entry.terminal
@@ -234,7 +243,7 @@ impl SignIns {
                 tracing::warn!(%terminal, %error, "the GitHub sign-in's terminal could not be closed");
             }
         }
-        true
+        Cancelled::Ended
     }
 }
 
@@ -594,6 +603,41 @@ mod tests {
         }
     }
 
+    struct SlowStore {
+        held: Arc<MemorySecrets>,
+        begun: std::sync::atomic::AtomicBool,
+    }
+
+    impl Secrets for SlowStore {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            self.held.get(name)
+        }
+
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.begun.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(1));
+            self.held.set(name, value)
+        }
+
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.held.update(name, edit)
+        }
+
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            self.held.names()
+        }
+    }
+
+    async fn until(mut holds: impl FnMut() -> bool) {
+        tokio::time::timeout(WAIT, async {
+            while !holds() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("it holds within the wait");
+    }
+
     fn holder() -> PathBuf {
         let exe = std::env::current_exe().unwrap();
         exe.parent()
@@ -915,6 +959,29 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_login_held_in_another_case_gets_it_under_both_spellings() {
+            let rig = Rig::new();
+            rig.secrets.set("github:octocat", TOKEN).unwrap();
+            rig.signs_in("OctoCat", NEXT_TOKEN);
+            let (_, outcome) = rig.run().await;
+            assert_eq!(
+                outcome,
+                Outcome::SignedIn {
+                    login: "OctoCat".into(),
+                    no_push: Vec::new(),
+                    unchecked: Vec::new(),
+                }
+            );
+            assert_eq!(
+                rig.held(),
+                BTreeMap::from([
+                    ("github:OctoCat".into(), NEXT_TOKEN.into()),
+                    ("github:octocat".into(), NEXT_TOKEN.into()),
+                ])
+            );
+        }
+
+        #[tokio::test]
         async fn a_token_gh_wrote_only_under_the_user_is_read() {
             let rig = Rig::new();
             rig.signs_in("octocat", TOKEN);
@@ -1041,7 +1108,7 @@ mod tests {
             rig.signs_in("octocat", TOKEN);
             let (id, terminal) = rig.sign_ins.start().await.unwrap();
             rig.shown(terminal, "ABCD-1234").await;
-            assert!(rig.sign_ins.cancel(id).await);
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
             let outcome = rig.ended(id).await;
             assert_eq!(reason(&outcome), NOT_FINISHED);
             assert!(!rig.folder(id).exists());
@@ -1056,26 +1123,98 @@ mod tests {
             lock(&rig.api.slow).insert("/user".into(), Duration::from_millis(500));
             let (id, _) = rig.sign_ins.start().await.unwrap();
             rig.go();
-            tokio::time::timeout(WAIT, async {
-                while rig.api.seen().is_empty() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-            assert!(rig.sign_ins.cancel(id).await);
+            until(|| !rig.api.seen().is_empty()).await;
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
             assert_eq!(reason(&rig.ended(id).await), NOT_FINISHED);
             assert!(rig.held().is_empty());
         }
 
         #[tokio::test]
-        async fn cancelling_a_finished_or_unknown_sign_in_changes_nothing() {
+        async fn a_sign_in_cancelled_while_its_repos_are_checked_stores_nothing() {
             let rig = Rig::new();
             rig.signs_in("octocat", TOKEN);
+            rig.projects(&[("Foundry", "https://github.com/acme/foundry")]);
+            let path = "/repos/acme/foundry";
+            lock(&rig.api.slow).insert(path.into(), Duration::from_secs(1));
+            let (id, _) = rig.sign_ins.start().await.unwrap();
+            rig.go();
+            until(|| rig.api.seen().iter().any(|(seen, _)| seen == path)).await;
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+            assert_eq!(reason(&rig.ended(id).await), NOT_FINISHED);
+            assert!(rig.held().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_cancel_once_the_token_is_being_stored_is_told_it_is_too_late() {
+            let mut rig = Rig::new();
+            let slow = Arc::new(SlowStore {
+                held: rig.secrets.clone(),
+                begun: false.into(),
+            });
+            Arc::get_mut(&mut rig.sign_ins.inner).unwrap().secrets = slow.clone();
+            rig.signs_in("octocat", TOKEN);
+            let (id, _) = rig.sign_ins.start().await.unwrap();
+            rig.go();
+            until(|| slow.begun.load(std::sync::atomic::Ordering::SeqCst)).await;
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+            let outcome = rig.ended(id).await;
+            assert!(matches!(outcome, Outcome::SignedIn { .. }), "{outcome:?}");
+            assert_eq!(
+                rig.held(),
+                BTreeMap::from([("github:octocat".into(), TOKEN.into())])
+            );
+        }
+
+        #[tokio::test]
+        async fn cancelling_a_signed_in_failed_or_unknown_sign_in_changes_nothing() {
+            let rig = Rig::new();
+            let (failed, why) = rig.run().await;
+            assert_eq!(rig.sign_ins.cancel(failed).await, Cancelled::Ended);
+            assert_eq!(rig.sign_ins.outcome(failed), Some(why));
+            rig.signs_in("octocat", TOKEN);
             let (id, outcome) = rig.run().await;
-            assert!(rig.sign_ins.cancel(id).await);
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
             assert_eq!(rig.sign_ins.outcome(id), Some(outcome));
-            assert!(!rig.sign_ins.cancel(Uuid::new_v4()).await);
+            assert_eq!(
+                rig.sign_ins.cancel(Uuid::new_v4()).await,
+                Cancelled::Unknown
+            );
+        }
+
+        #[tokio::test]
+        async fn a_start_its_caller_gave_up_on_is_still_cleaned_up() {
+            let mut rig = Rig::new();
+            rig.timed(|timing| {
+                timing.help = Duration::from_millis(500);
+                timing.deadline = Duration::from_millis(300);
+            });
+            std::fs::write(rig.bin("slow-help"), "").unwrap();
+            let folders = || std::fs::read_dir(rig.folders()).map_or(0, Iterator::count);
+            let sign_ins = rig.sign_ins.clone();
+            let start = tokio::spawn(async move { sign_ins.start().await });
+            until(|| folders() == 1).await;
+            start.abort();
+            assert!(start.await.unwrap_err().is_cancelled());
+            until(|| folders() == 0).await;
+            assert!(
+                rig.bin("login-seen").exists(),
+                "the sign-in went on without its caller"
+            );
+        }
+
+        #[tokio::test]
+        async fn settings_that_cannot_be_read_are_the_reason_given() {
+            let rig = Rig::new();
+            rig.signs_in("octocat", TOKEN);
+            rusqlite::Connection::open(rig.data.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch("DROP TABLE settings")
+                .unwrap();
+            let (id, outcome) = rig.run().await;
+            assert_eq!(reason(&outcome), NO_SETTINGS);
+            assert!(rig.held().is_empty());
+            assert!(!rig.folder(id).exists());
         }
 
         #[tokio::test]

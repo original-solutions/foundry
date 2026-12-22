@@ -9,7 +9,7 @@ use axum::{Json, Router, middleware};
 
 use super::accounts::refused;
 use super::{Api, carry, error, parse_id};
-use crate::github_sign_in::{SignInError, SignIns};
+use crate::github_sign_in::{Cancelled, SignInError, SignIns};
 
 pub fn router(api: Api, sign_ins: SignIns) -> Router {
     bare(sign_ins).layer(middleware::from_fn_with_state(api, carry::carry))
@@ -84,9 +84,8 @@ async fn cancel(
         Ok(sign_in) => sign_in,
         Err(not_found) => return not_found.into_response(),
     };
-    if sign_ins.cancel(sign_in).await {
-        StatusCode::OK.into_response()
-    } else {
-        unknown(sign_in)
+    match sign_ins.cancel(sign_in).await {
+        Cancelled::Unknown => unknown(sign_in),
+        Cancelled::Ended | Cancelled::TooLate => StatusCode::OK.into_response(),
     }
 }

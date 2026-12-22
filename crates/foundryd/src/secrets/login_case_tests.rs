@@ -246,3 +246,62 @@ fn a_store_whose_default_cannot_be_read_stores_nothing_for_another_case() {
         Some("t1")
     );
 }
+
+mod a_login_github_confirmed {
+    use super::*;
+
+    fn held(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn it_is_stored_as_github_spells_it_and_refreshes_every_other_spelling_held() {
+        let secrets = MemorySecrets::default();
+        secrets.set("github:octocat", "old").unwrap();
+        secrets.set("github:OCTOCAT", "older").unwrap();
+        secrets.set("github:octocat2", "kept").unwrap();
+        secrets.set(GITHUB_DEFAULT, "octocat").unwrap();
+        store_confirmed(&secrets, "OctoCat", "new").unwrap();
+        assert_eq!(
+            secrets.entries().unwrap(),
+            held(&[
+                (GITHUB_DEFAULT, "octocat"),
+                ("github:OCTOCAT", "new"),
+                ("github:OctoCat", "new"),
+                ("github:octocat", "new"),
+                ("github:octocat2", "kept"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_store_that_cannot_list_still_stores_it() {
+        let secrets = Unlisted::default();
+        store_confirmed(&secrets, "OctoCat", "new").unwrap();
+        assert_eq!(
+            secrets.0.entries().unwrap(),
+            held(&[("github:OctoCat", "new")])
+        );
+    }
+
+    #[test]
+    fn a_store_whose_names_cannot_be_read_stores_nothing() {
+        let secrets = ListFails(MemorySecrets::default());
+        let why = store_confirmed(&secrets, "OctoCat", "ghp_secret").unwrap_err();
+        assert!(matches!(why, StoreError::Store(_)), "{why:?}");
+        assert!(secrets.0.entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_token_or_login_a_paste_would_refuse_is_refused() {
+        let secrets = MemorySecrets::default();
+        let blank = store_confirmed(&secrets, "OctoCat", " ").unwrap_err();
+        assert!(matches!(blank, StoreError::Blank), "{blank:?}");
+        let name = store_confirmed(&secrets, "octo/cat", "new").unwrap_err();
+        assert!(matches!(name, StoreError::UnknownName), "{name:?}");
+        assert!(secrets.entries().unwrap().is_empty());
+    }
+}

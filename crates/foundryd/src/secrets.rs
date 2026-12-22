@@ -1242,6 +1242,10 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<Str
     Ok(name)
 }
 
+pub fn store_confirmed(secrets: &dyn Secrets, login: &str, token: &str) -> Result<(), StoreError> {
+    store_value(secrets, &format!("{GITHUB_PREFIX}{login}"), token).map(drop)
+}
+
 fn held_name(secrets: &dyn Secrets, name: &str) -> Result<String, StoreError> {
     let Some(login) = name.strip_prefix(GITHUB_PREFIX) else {
         return Ok(name.to_owned());

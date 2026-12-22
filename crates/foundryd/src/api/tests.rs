@@ -6344,10 +6344,18 @@ mod github_sign_in_routes {
     use crate::factory::github::app::{Http, Reply as GithubReply, Request as GithubRequest};
     use crate::github_sign_in::{NO_GH, NOT_FINISHED, UNREACHABLE};
 
+    const KNOWN: &str = "gho_RouteFixtureToken0123456789abcde";
+
     pub(super) struct Offline;
 
     impl Http for Offline {
-        fn send(&self, _request: &GithubRequest) -> Result<GithubReply, String> {
+        fn send(&self, request: &GithubRequest) -> Result<GithubReply, String> {
+            if request.path == "/user" && request.bearer == KNOWN {
+                return Ok(GithubReply {
+                    status: 200,
+                    body: r#"{"login":"octocat"}"#.into(),
+                });
+            }
             Err("no test calls GitHub".into())
         }
 
@@ -6423,6 +6431,30 @@ mod github_sign_in_routes {
             serde_json::json!({ "state": "failed", "reason": NOT_FINISHED })
         );
         assert_eq!(folders(&daemon), 0);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_after_the_account_signed_in_is_409_and_says_the_token_is_kept() {
+        let hosts = format!("github.com:\\n    user: octocat\\n    oauth_token: {KNOWN}\\n");
+        let (daemon, _gh) = daemon(&format!(
+            "case \"$*\" in *--help*) exit 0 ;; esac\nprintf '{hosts}' > \"$GH_CONFIG_DIR/hosts.yml\""
+        ))
+        .await;
+        let path = started(&daemon).await;
+        let signed_in = serde_json::json!({
+            "state": "signed_in",
+            "login": "octocat",
+            "no_push": [],
+            "unchecked": [],
+        });
+        assert_eq!(ended(&daemon, "GET", &path).await, signed_in);
+        let reply = daemon.call("POST", &format!("{path}/cancel"), None).await;
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert_eq!(
+            reply.json()["error"],
+            "it is too late to cancel this sign-in: its account signed in, and this machine keeps the token"
+        );
+        assert_eq!(ended(&daemon, "GET", &path).await, signed_in);
     }
 
     #[tokio::test]

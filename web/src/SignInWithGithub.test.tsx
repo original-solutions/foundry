@@ -211,6 +211,33 @@ describe("Sign in with GitHub", () => {
     await waitFor(() => expect(cancels(fake)).toBe(1));
   });
 
+  it("cancels a sign-in that starts after the page went away", async () => {
+    let answer: (r: Response) => void = () => {};
+    const fake = daemon(pending, () => new Promise<Response>((resolve) => (answer = resolve)));
+    const { unmount } = await show();
+    fireEvent.click(signIn());
+    await waitFor(() => expect(signIn().hasAttribute("disabled")).toBe(true));
+    unmount();
+    await settle(20);
+    expect(cancels(fake)).toBe(0);
+    await act(async () => answer(json(200, started)));
+    await waitFor(() => expect(cancels(fake)).toBe(1));
+  });
+
+  it("scrolls a long list of repos between a title and a Done button that stay in view", async () => {
+    const no_push = Array.from({ length: 60 }, (_, at) => ({ project: `Project ${at}`, repo: `acme/repo-${at}` }));
+    daemon(() => json(200, { ...signedIn, no_push }));
+    await show();
+    fireEvent.click(signIn());
+    const dialog = await screen.findByTestId("signed-in-modal");
+    expect(dialog.className).toContain("max-h-[calc(100dvh-max(16px,calc(50vh-220px))-16px)]");
+    const body = within(dialog).getByRole("list").closest(".overflow-y-auto");
+    expect(body?.className).toMatch(/\bmin-h-0\b/);
+    expect(body?.className).not.toMatch(/\bshrink-0\b/);
+    expect(body?.contains(within(dialog).getByRole("heading"))).toBe(false);
+    expect(body?.contains(within(dialog).getByRole("button", { name: "Done" }))).toBe(false);
+  });
+
   it("keeps the dialog open while the link to the machine is down", async () => {
     const fake = daemon(pending);
     let locked: (c: Record<string, Capabilities>) => void = () => {};
