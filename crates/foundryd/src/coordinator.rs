@@ -103,7 +103,7 @@ mod edit_rules;
 mod merge;
 
 use edit_rules::{
-    Held, LESSON_ROLLOUT, SENTENCE, breaks, changes_director, changes_pool, changes_schedule,
+    Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
     changes_schedule_effort, changes_schedule_limit, codex_listing_refusal, held_back_for_codex,
     held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
     held_back_for_schedule_effort, held_back_for_schedule_limit, held_pool, keep_director,
@@ -153,18 +153,20 @@ pub enum CoordinatorError {
     Older { acting: MachineId, speaks: u16 },
     /// The edit was refused. `field` is the key of the field of the edited setting it names,
     /// when it names one ([`rules::field`]).
-    #[error("{}", said("the edit was refused: ", reason, field.as_deref()))]
+    #[error("the edit was refused: {reason}")]
     Refused {
         reason: String,
         field: Option<String>,
     },
     /// The edit breaks a project rule. `field` is as it is for [`CoordinatorError::Refused`].
-    #[error("{}", said("the edit breaks a project rule: ", reason, field.as_deref()))]
+    #[error("the edit breaks a project rule: {reason}")]
     Conflict {
         reason: String,
         field: Option<String>,
         runs: Vec<UnendedRun>,
     },
+    #[error("{sentence}")]
+    RefusedInFull { sentence: String, conflict: bool },
     #[error(
         "no answer came from {acting}, the acting coordinator, within {KEEP_FORWARDED:?}; the \
          edit may or may not have been numbered"
@@ -179,11 +181,6 @@ pub enum CoordinatorError {
     Unsettled { from: MachineId, acting: MachineId },
     #[error(transparent)]
     Store(#[from] StoreError),
-}
-
-fn said(prefix: &str, reason: &str, field: Option<&str>) -> String {
-    let prefix = if field == Some(SENTENCE) { "" } else { prefix };
-    format!("{prefix}{reason}")
 }
 
 /// Why an acting machine that speaks `speaks` was not sent an edit, for
@@ -610,7 +607,9 @@ impl Coordinator {
                     outcome(result)
                 }
             };
-            if let Some(refused @ Outcome::Refused { .. }) = &outcome {
+            if let Some(refused @ (Outcome::Refused { .. } | Outcome::RefusedInFull { .. })) =
+                &outcome
+            {
                 self.remember_refusal(id, refused.clone());
             }
             // Only now may the next edit from `peer` go on: a copy of this id sees the refusal.
@@ -679,9 +678,9 @@ impl Coordinator {
     ) -> CoordinatorError {
         let said = passed_on_refusal_of(edit, acting, speaks, held);
         if held_back_for_codex(speaks, held) {
-            return CoordinatorError::Refused {
-                reason: said,
-                field: Some(SENTENCE.to_owned()),
+            return CoordinatorError::RefusedInFull {
+                sentence: said,
+                conflict: false,
             };
         }
         if held_back_for_relay(edit, speaks) {
@@ -702,18 +701,19 @@ impl Coordinator {
         CoordinatorError::Older { acting, speaks }
     }
 
-    /// A refusal from this machine of an edit that breaks a project rule, for `why`: a fixed
-    /// phrase, as [`Coordinator::refused`] builds, naming `field` when it names one.
-    fn conflict(&self, why: &str, field: Option<&str>, runs: Vec<UnendedRun>) -> CoordinatorError {
-        let reason = if field == Some(SENTENCE) {
-            why.to_owned()
-        } else {
-            format!("{} {why}", self.me)
-        };
+    /// A refusal from this machine of an edit that breaks a project rule: a fixed phrase,
+    /// as [`Coordinator::refused`] builds, or the refusal's own sentence alone.
+    fn conflict(&self, refusal: Refusal) -> CoordinatorError {
+        if refusal.in_full {
+            return CoordinatorError::RefusedInFull {
+                sentence: refusal.why,
+                conflict: true,
+            };
+        }
         CoordinatorError::Conflict {
-            reason,
-            field: field.map(str::to_owned),
-            runs,
+            reason: format!("{} {}", self.me, refusal.why),
+            field: refusal.field.map(str::to_owned),
+            runs: refusal.runs,
         }
     }
 
@@ -726,7 +726,7 @@ impl Coordinator {
         logged: &mut bool,
     ) -> Option<CoordinatorError> {
         if self.may_refuse(id, from, Cause::Here) || (from.is_none() && sent.is_none()) {
-            return Some(self.conflict(&refusal.why, refusal.field, refusal.runs));
+            return Some(self.conflict(refusal));
         }
         if !*logged {
             *logged = true;
@@ -798,23 +798,9 @@ impl Coordinator {
             {
                 return Ok(self.settled(id, *stamp));
             }
-            if let Some(Outcome::Refused {
-                reason,
-                conflict,
-                field,
-                runs,
-            }) = answered
-            {
+            if let Some(refused) = answered.and_then(refused_with) {
                 if self.may_refuse(id, from, Cause::Answered) {
-                    return Err(if conflict {
-                        CoordinatorError::Conflict {
-                            reason,
-                            field,
-                            runs,
-                        }
-                    } else {
-                        CoordinatorError::Refused { reason, field }
-                    });
+                    return Err(refused);
                 }
                 if !ignored {
                     ignored = true;
@@ -1547,7 +1533,30 @@ fn outcome(result: Result<Stamp, CoordinatorError>) -> Option<Outcome> {
             field,
             runs,
         }),
+        Err(CoordinatorError::RefusedInFull { sentence, conflict }) => {
+            Some(Outcome::RefusedInFull { sentence, conflict })
+        }
         Err(_) => None,
+    }
+}
+
+fn refused_with(outcome: Outcome) -> Option<CoordinatorError> {
+    match outcome {
+        Outcome::Numbered { .. } => None,
+        Outcome::Refused {
+            reason,
+            conflict: true,
+            field,
+            runs,
+        } => Some(CoordinatorError::Conflict {
+            reason,
+            field,
+            runs,
+        }),
+        Outcome::Refused { reason, field, .. } => Some(CoordinatorError::Refused { reason, field }),
+        Outcome::RefusedInFull { sentence, conflict } => {
+            Some(CoordinatorError::RefusedInFull { sentence, conflict })
+        }
     }
 }
 
@@ -1807,6 +1816,7 @@ impl From<CoordinatorError> for NotOrdered {
             CoordinatorError::Older { .. } => Self::Older(error.to_string()),
             CoordinatorError::Refused { .. }
             | CoordinatorError::Conflict { .. }
+            | CoordinatorError::RefusedInFull { .. }
             | CoordinatorError::Unwritable(_) => Self::Refused(error.to_string()),
         }
     }
@@ -1823,16 +1833,19 @@ impl From<CoordinatorError> for NotAdded {
         match &error {
             CoordinatorError::NoAnswer { .. }
             | CoordinatorError::NotLinked(_)
-            | CoordinatorError::Refused { .. } => Self::Again(error.to_string()),
+            | CoordinatorError::Refused { .. }
+            | CoordinatorError::RefusedInFull {
+                conflict: false, ..
+            } => Self::Again(error.to_string()),
             CoordinatorError::Conflict { reason, .. }
                 if reason.contains(LESSON_ROLLOUT)
                     || reason.contains("holds no skill with that name") =>
             {
                 Self::Again(error.to_string())
             }
-            CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. } => {
-                Self::Refused(error.to_string())
-            }
+            CoordinatorError::Conflict { .. }
+            | CoordinatorError::RefusedInFull { conflict: true, .. }
+            | CoordinatorError::Older { .. } => Self::Refused(error.to_string()),
             CoordinatorError::Unwritable(_)
             | CoordinatorError::Unsettled { .. }
             | CoordinatorError::Store(_) => Self::Failed(error.to_string()),
@@ -10849,10 +10862,14 @@ mod tests {
                     adding().remove(0),
                 )
                 .await;
-            let (reason, field) = match refused {
-                Err(CoordinatorError::Conflict { reason, field, .. }) => (reason, field),
-                other => panic!("not a rule refusal: {other:?}"),
-            };
+            let told = outcome(refused).unwrap();
+            assert_eq!(
+                told,
+                Outcome::RefusedInFull {
+                    sentence: OLDER.into(),
+                    conflict: true,
+                }
+            );
             let (_other_dir, asking) = alone();
             for conflict in [true, false] {
                 let edit = EditId::random();
@@ -10860,16 +10877,22 @@ mod tests {
                 asking.sent_to(edit, id(A));
                 asking.take_answer(
                     edit,
-                    Outcome::Refused {
-                        reason: reason.clone(),
+                    Outcome::RefusedInFull {
+                        sentence: OLDER.into(),
                         conflict,
-                        field: field.clone(),
-                        runs: Vec::new(),
                     },
                 );
                 let made = asking
                     .run_edit(None, waited_long_enough(), edit, adding().remove(0))
                     .await;
+                assert!(
+                    matches!(
+                        &made,
+                        Err(CoordinatorError::RefusedInFull { conflict: told, .. })
+                            if *told == conflict
+                    ),
+                    "{made:?}"
+                );
                 assert_eq!(said(made), OLDER);
             }
         }

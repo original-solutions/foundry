@@ -52,6 +52,7 @@ pub struct Refusal {
     pub why: String,
     pub field: Option<&'static str>,
     pub runs: Vec<foundry_proto::factory::UnendedRun>,
+    pub in_full: bool,
 }
 
 impl Refusal {
@@ -61,6 +62,14 @@ impl Refusal {
             why: why.into(),
             field,
             runs: Vec::new(),
+            in_full: false,
+        }
+    }
+
+    pub fn in_full(sentence: impl Into<String>) -> Self {
+        Self {
+            in_full: true,
+            ..Self::of(sentence, None)
         }
     }
 }

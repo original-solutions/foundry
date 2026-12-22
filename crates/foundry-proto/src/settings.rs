@@ -1080,11 +1080,26 @@ pub enum Outcome {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         runs: Vec<crate::factory::UnendedRun>,
     },
+    RefusedInFull {
+        sentence: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        conflict: bool,
+    },
 }
 
 impl Outcome {
     pub fn for_protocol(self, protocol: u16) -> Outcome {
         match self {
+            Outcome::RefusedInFull { sentence, conflict }
+                if protocol < crate::messages::AGENT_PROVIDERS_SINCE =>
+            {
+                Outcome::Refused {
+                    reason: sentence,
+                    conflict,
+                    field: None,
+                    runs: Vec::new(),
+                }
+            }
             Outcome::Refused {
                 reason, conflict, ..
             } if protocol < crate::messages::REFUSED_FIELDS_SINCE => Outcome::Refused {
@@ -3237,6 +3252,35 @@ pub(crate) mod tests {
                 runs: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn a_refusal_in_full_is_a_plain_refusal_on_a_link_below_agent_providers() {
+        for conflict in [false, true] {
+            let refused = Outcome::RefusedInFull {
+                sentence: "Update it.".into(),
+                conflict,
+            };
+            let json = serde_json::to_string(&refused).unwrap();
+            assert_eq!(serde_json::from_str::<Outcome>(&json).unwrap(), refused);
+            assert_eq!(
+                refused
+                    .clone()
+                    .for_protocol(crate::messages::AGENT_PROVIDERS_SINCE),
+                refused
+            );
+            for protocol in [0, crate::messages::AGENT_PROVIDERS_SINCE - 1] {
+                assert_eq!(
+                    refused.clone().for_protocol(protocol),
+                    Outcome::Refused {
+                        reason: "Update it.".into(),
+                        conflict,
+                        field: None,
+                        runs: Vec::new(),
+                    }
+                );
+            }
+        }
     }
 
     #[test]

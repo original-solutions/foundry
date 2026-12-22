@@ -60,7 +60,7 @@ pub(super) fn breaks(
     if adds_codex(held, edit)
         && let Some(why) = codex_behind(held, facts.me, &facts.protocols, AGENT_PROVIDERS_SINCE)
     {
-        return Ok(Verdict::Breaks(Refusal::of(why, Some(SENTENCE))));
+        return Ok(Verdict::Breaks(Refusal::in_full(why)));
     }
     if let Some(verdict) = account_verdict(held, edit) {
         return Ok(verdict);
@@ -137,10 +137,7 @@ fn listing_refusal(
     if let Some(why) = relay_refusal(store, held, &machine.name, *protocol)? {
         return Ok(Some(Refusal::of(why, None)));
     }
-    Ok(
-        codex_listing_refusal(store, held, &machine.name, *protocol)?
-            .map(|why| Refusal::of(why, Some(SENTENCE))),
-    )
+    Ok(codex_listing_refusal(store, held, &machine.name, *protocol)?.map(Refusal::in_full))
 }
 
 pub(super) fn codex_listing_refusal(
@@ -172,8 +169,6 @@ fn holds_codex(store: &Store, held: &SharedSettings) -> Result<bool, StoreError>
             !account.removed && matches!(account.kind, AccountKind::ApiKey | AccountKind::Endpoint)
         }))
 }
-
-pub(super) const SENTENCE: &str = "sentence";
 
 fn is_codex(provider: Provider, identity: &IdentityKey) -> bool {
     match provider {
