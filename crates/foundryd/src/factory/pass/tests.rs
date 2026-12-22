@@ -10404,7 +10404,7 @@ mod director {
         use crate::factory::worker::{
             DirectorCitation as Cited, DirectorRead, DirectorResult, DirectorState as Seen,
         };
-        use foundry_proto::messages::DIRECTOR_SINCE;
+        use foundry_proto::messages::SANDBOX_SINCE;
         use std::time::Duration;
 
         const NO_SLOT: &str = "Waits for a free gate slot.";
@@ -10434,6 +10434,8 @@ mod director {
             );
             if let Some(since) = speaks {
                 builder = builder.speaks(builder_machine(), since);
+            } else {
+                builder = builder.protocol_unknown(builder_machine());
             }
             for record in workspaces {
                 builder = builder.workspace(record);
@@ -10451,7 +10453,7 @@ mod director {
         fn ready_with(rig: &mut Rig, before: Vec<Event>) -> RunId {
             drafting(rig);
             rig.fleet_settings(|f| f.max_gates = 2);
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![], None);
             rig.hub.issue(5, &["factory:needs-info"]);
             stopped(
                 rig,
@@ -10482,7 +10484,7 @@ mod director {
             let mut workspace = workspace_record(machine, workspace, &gate::director_name(run));
             workspace.body.branch = String::new();
             workspace.body.base = SHA.into();
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![workspace], gone);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![workspace], gone);
         }
 
         fn script(rig: &Rig, read: Result<DirectorRead, WorkerError>) {
@@ -10790,7 +10792,7 @@ mod director {
                 workspace_record(builder_machine(), workspace, &gate::director_name(&run));
             record.body.branch = String::new();
             record.body.base = SHA.into();
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![record], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![record], None);
             script(&rig, done(answer()));
             directed(&mut rig, DIRECTOR);
             assert_eq!(state_of(&rig, &run), Some(("drafted", None)));
@@ -10823,7 +10825,7 @@ mod director {
             let mut leaked =
                 workspace_record(builder_machine(), workspace, &gate::director_name(&run));
             leaked.body.branch = String::new();
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![leaked], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![leaked], None);
             directed(&mut rig, DIRECTOR);
             let calls = rig.worker.inner.calls();
             assert!(calls.contains(&Call::EndSessions { workspace }));
@@ -10849,7 +10851,7 @@ mod director {
         fn leaked_into(rig: &mut Rig, run: &RunId) -> WorkspaceId {
             let leaked = stale_workspace(run);
             let workspace = leaked.body.id;
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![leaked], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![leaked], None);
             workspace
         }
 
@@ -10871,7 +10873,7 @@ mod director {
             let mut rig = Rig::new();
             let run = ready(&mut rig);
             put(&rig, me(), held(&run, 1, DirectorState::Drafted));
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![], None);
             directed(&mut rig, DIRECTOR);
             let late = leaked_into(&mut rig, &run);
             directed(&mut rig, DIRECTOR);
@@ -10893,7 +10895,7 @@ mod director {
             assert_eq!(archives_of(&rig, workspace), 1);
             directed(&mut rig, DIRECTOR);
             assert_eq!(archives_of(&rig, workspace), 2);
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![], None);
             directed(&mut rig, DIRECTOR);
             assert_eq!(archives_of(&rig, workspace), 2);
         }
@@ -11254,7 +11256,7 @@ mod director {
             let run = ready(&mut rig);
             let stale = stale_workspace(&run);
             let stale_id = stale.body.id;
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![stale], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![stale], None);
             directed(&mut rig, DIRECTOR);
             assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
             let (_, workspace) = session_of(&rig, &run);
@@ -11293,7 +11295,7 @@ mod director {
             own_record.body.base = SHA.into();
             let extra = stale_workspace(&run);
             let extra_id = extra.body.id;
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![own_record, extra], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![own_record, extra], None);
             script(&rig, Ok(DirectorRead::from(Seen::Running)));
             directed(&mut rig, DIRECTOR);
             assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
@@ -11381,7 +11383,7 @@ mod director {
                         ..Default::default()
                     },
                 )
-                .speaks(builder_machine(), DIRECTOR_SINCE)
+                .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
                 .build()
         }
 
@@ -11489,7 +11491,7 @@ mod director {
                 "{reason:?}"
             );
             assert!(sends(&rig).is_empty());
-            rig.view = fleet_for(Some(DIRECTOR_SINCE), vec![], None);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![], None);
             directed(&mut rig, DIRECTOR);
             assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
         }
@@ -11511,8 +11513,8 @@ mod director {
                     .sample(sample(builder_machine(), 0))
                     .held(me(), held())
                     .held(builder_machine(), held())
-                    .speaks(me(), DIRECTOR_SINCE)
-                    .speaks(builder_machine(), DIRECTOR_SINCE)
+                    .speaks(me(), foundry_proto::messages::SANDBOX_SINCE)
+                    .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
                     .build()
             }
 
@@ -11586,8 +11588,8 @@ mod director {
                             ..Default::default()
                         },
                     )
-                    .speaks(me(), DIRECTOR_SINCE)
-                    .speaks(builder_machine(), DIRECTOR_SINCE)
+                    .speaks(me(), foundry_proto::messages::SANDBOX_SINCE)
+                    .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
                     .build();
                 rig.shared.paused.insert(me());
                 directed(&mut rig, DIRECTOR);
@@ -11761,7 +11763,7 @@ mod director {
                         ..Default::default()
                     },
                 )
-                .speaks(builder_machine(), DIRECTOR_SINCE)
+                .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
                 .workspace(workspace_record(
                     builder_machine(),
                     build_workspace,
@@ -23022,7 +23024,6 @@ mod a_dispute_the_arbiter_rules_on {
     use super::*;
     use crate::factory::gate;
     use crate::factory::github::Poster;
-    use foundry_proto::messages::ARBITER_SINCE;
 
     const COMMENT: &str = "https://github.com/rawphp/softfac/pull/12#issuecomment-77";
     pub(super) const ARB: &str = "softfac-arbiter";
@@ -23055,7 +23056,7 @@ mod a_dispute_the_arbiter_rules_on {
                     ..Default::default()
                 },
             )
-            .speaks(builder_machine(), ARBITER_SINCE)
+            .speaks(builder_machine(), foundry_proto::messages::SANDBOX_SINCE)
             .workspace(workspace_record(builder_machine(), workspace, "fac/5-1"))
             .session(
                 session_record(builder_machine(), session, workspace, SessionState::Idle).at(3),

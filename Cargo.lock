@@ -538,6 +538,7 @@ dependencies = [
  "ts-rs",
  "unicase",
  "ureq",
+ "url",
  "uuid",
 ]
 

@@ -1,7 +1,8 @@
 //! `POST /hooks/{session}`: where Claude Code's hooks, and the fake agent's, post their events.
 
+use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path as FsPath, PathBuf};
+use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,7 +74,7 @@ pub(super) async fn answered(
     let (applied_now, applied_before) = tokio::sync::oneshot::channel::<()>();
     let before = lock(&live.hook_applied).replace(applied_before);
     let answer_by = started + SEAT_ANSWER_WITHIN;
-    let decided = seat_decided(&inner, &live, hook, &payload, answer_by).await;
+    let decided = decided(&inner, &live, hook, &payload, answer_by).await;
     note(&inner, &live, &payload);
     let text = text_of(hook, &payload);
     let ending = Ending::of(hook, &payload);
@@ -117,40 +118,68 @@ pub(super) async fn answered(
     };
     match tokio::time::timeout_at(Instant::from_std(answer_by), applied).await {
         Ok(Ok(StatusCode::NO_CONTENT)) => {}
-        _ => tracing::warn!(session = %session, "council seat read answered, hook not recorded"),
+        _ => tracing::warn!(session = %session, "tool call answered, hook not recorded"),
     }
     let answer = match decided {
-        Ok(()) => claude::tool_allow(Hook::PreToolUse),
+        Ok(()) => claude::tool_allow(hook),
         Err(refusal) => {
             if refusal.counted && counts_refusal(started.elapsed()) {
                 inner.seat_read_refused(live.id);
             }
-            tracing::warn!(session = %session, counted = refusal.counted, "council seat read refused");
-            claude::tool_deny(Hook::PreToolUse, &refusal.reason)
+            tracing::warn!(session = %session, counted = refusal.counted, "tool call refused");
+            claude::tool_deny(hook, &refusal.reason)
         }
     };
     (StatusCode::OK, axum::Json(answer)).into_response()
 }
 
-async fn seat_decided(
+async fn decided(
     inner: &Inner,
     live: &Live,
     hook: Hook,
     payload: &serde_json::Value,
     answer_by: std::time::Instant,
 ) -> Option<Result<(), Refusal>> {
-    if hook != Hook::PreToolUse {
+    if !matches!(hook, Hook::PreToolUse | Hook::PreSkillShellCommand) {
         return None;
     }
-    let worktree = inner.seat_worktree(live.id)?;
     let folder = super::factory::folder(&inner.dir, live.id);
     let payload = payload.clone();
-    Some(
-        super::blocking(move || seat_decision(&payload, &worktree, &folder, answer_by))
-            .await
-            .unwrap_or_else(|_| Err(Refusal::counted(claude::SEAT_UNCHECKED.to_owned()))),
-    )
+    if let Some(worktree) = inner.seat_worktree(live.id) {
+        return Some(
+            super::blocking(move || seat_decision(&payload, &worktree, &folder, answer_by))
+                .await
+                .unwrap_or_else(|_| Err(Refusal::counted(claude::SEAT_UNCHECKED.to_owned()))),
+        );
+    }
+    let session = live.id;
+    let checked = super::blocking(move || {
+        let reach = match claude::read_reach(&folder) {
+            Ok(reach) => reach?,
+            Err(error) => {
+                tracing::error!(session = %session, %error, "the session's roots cannot be read");
+                return Some((Err(UNREADABLE.to_owned()), Vec::new()));
+            }
+        };
+        Some((tool_decision(hook, &payload, &reach), reach.hosts))
+    })
+    .await
+    .unwrap_or_else(|_| Some((Err(UNREADABLE.to_owned()), Vec::new())))?;
+    let decision = match checked {
+        (Ok(None), _) => Ok(()),
+        (Ok(Some(host)), hosts) => {
+            let lookup = tokio::net::lookup_host((host.clone(), 0));
+            let found = async { Ok(lookup.await?.map(|at| at.ip()).collect()) };
+            host_outside(&host, &hosts, found).await
+        }
+        (Err(reason), _) => Err(reason),
+    };
+    Some(decision.map_err(Refusal::uncounted))
 }
+
+const UNREADABLE: &str = "Foundry could not read this session's roots, so this call was refused \
+     unchecked. This is not a refusal of the path, the host or the tool. Wait a few seconds, then \
+     make the same call again.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Refusal {
@@ -163,6 +192,13 @@ impl Refusal {
         Self {
             reason,
             counted: true,
+        }
+    }
+
+    fn uncounted(reason: String) -> Self {
+        Self {
+            reason,
+            counted: false,
         }
     }
 }
@@ -201,20 +237,333 @@ pub(super) fn seat_decision(
     }
 }
 
-fn tool_decision(
-    _hook: Hook,
-    _payload: &serde_json::Value,
-    _reach: &claude::Reach,
-) -> Result<Option<String>, String> {
-    Ok(None)
+const PATH_FREE: [&str; 13] = [
+    "TodoWrite",
+    "WebSearch",
+    "Agent",
+    "Task",
+    "Skill",
+    "ToolSearch",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+    "TaskOutput",
+    "TaskStop",
+    "BashOutput",
+];
+
+fn stuck_naming(what: &str) -> String {
+    format!(
+        "work inside the worktree, or end with FACTORY-STOP: stuck and name the {what} you needed."
+    )
 }
 
+fn tool_decision(
+    hook: Hook,
+    payload: &serde_json::Value,
+    reach: &claude::Reach,
+) -> Result<Option<String>, String> {
+    if hook == Hook::PreSkillShellCommand {
+        return match reach.sandboxed {
+            true => Ok(None),
+            false => Err(format!(
+                "This session runs no command, so the skill's inline shell command was refused and \
+                 did not run. Go on without it: {}",
+                stuck_naming("command")
+            )),
+        };
+    }
+    let tool = payload
+        .get("tool_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let input = payload
+        .get("tool_input")
+        .unwrap_or(&serde_json::Value::Null);
+    let paths = Paths {
+        reach,
+        cwd: payload
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(FsPath::new)
+            .filter(|cwd| cwd.is_absolute())
+            .unwrap_or(&reach.worktree),
+    };
+    let named = |key: &str| {
+        input
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                format!(
+                    "This {tool} call has no text in {key}, so it was refused. Name what it works on \
+                     there: {}",
+                    stuck_naming("path or host")
+                )
+            })
+    };
+    match tool {
+        "Bash" | "Edit" | "Write" | "NotebookEdit" if !reach.sandboxed => Err(format!(
+            "This session only reads: it runs no command and writes no file, so {tool} was refused. \
+             Read instead: {}",
+            stuck_naming("tool")
+        )),
+        "Edit" | "Write" => paths.written(named("file_path")?).map(|()| None),
+        "NotebookEdit" => paths.written(named("notebook_path")?).map(|()| None),
+        "Read" => paths.read(named("file_path")?).map(|()| None),
+        "Grep" => {
+            named("pattern")?;
+            paths.searched(input.get("path")).map(|_| None)
+        }
+        "Glob" => paths
+            .globbed(input.get("path"), named("pattern")?)
+            .map(|()| None),
+        "WebFetch" => fetched_host(named("url")?).map(Some),
+        "Bash" => Ok(None),
+        _ if PATH_FREE.contains(&tool) => Ok(None),
+        _ => Err(format!(
+            "Foundry does not know the tool {tool:?}, so it was refused. Use another tool: {}",
+            stuck_naming("tool")
+        )),
+    }
+}
+
+struct Paths<'a> {
+    reach: &'a claude::Reach,
+    cwd: &'a FsPath,
+}
+
+impl Paths<'_> {
+    fn settled(&self, given: &str) -> Option<Vec<PathBuf>> {
+        let plain = |c: char| !c.is_whitespace() && c != '\u{feff}';
+        let exact = given.starts_with(plain) && given.ends_with(plain) && !given.starts_with('~');
+        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+        if !exact || given.contains('\0') || !nfc.is_normalized(given) {
+            return None;
+        }
+        let path = self.cwd.join(given);
+        let mut settled = vec![resolve(&path)?];
+        if path.components().any(|part| part == Component::ParentDir) {
+            settled.push(resolve(&without_climbs(&path))?);
+        }
+        Some(settled)
+    }
+
+    fn written(&self, given: &str) -> Result<(), String> {
+        let open = self
+            .settled(given)
+            .is_some_and(|paths| paths.iter().all(|path| self.writable(path)));
+        if open {
+            return Ok(());
+        }
+        Err(format!(
+            "{given} is outside the paths this session's file tools may write, or is closed inside \
+             them, so this write was refused. They write only in {}: {}",
+            listed(&self.reach.write),
+            stuck_naming("path")
+        ))
+    }
+
+    fn writable(&self, path: &FsPath) -> bool {
+        let lesson = path.extension().is_some_and(|end| end == "md")
+            && self.reach.lessons.is_some()
+            && path.parent() == self.reach.lessons.as_deref();
+        lesson
+            || (self.reach.write.iter().any(|root| path.starts_with(root))
+                && !self.reach.closed.iter().any(|shut| in_any_case(path, shut)))
+    }
+
+    fn read(&self, given: &str) -> Result<(), String> {
+        let open = self
+            .settled(given)
+            .is_some_and(|paths| paths.iter().all(|path| self.readable(path)));
+        if open {
+            Ok(())
+        } else {
+            Err(self.unread(given))
+        }
+    }
+
+    fn readable(&self, path: &FsPath) -> bool {
+        self.in_read_roots(path)
+            || self.is_own_saved_output(path)
+            || !self.reach.denied.iter().any(|shut| in_any_case(path, shut))
+    }
+
+    fn in_read_roots(&self, path: &FsPath) -> bool {
+        self.reach.read.iter().any(|root| path.starts_with(root))
+    }
+
+    fn is_own_saved_output(&self, path: &FsPath) -> bool {
+        self.reach
+            .denied
+            .iter()
+            .filter(|shut| shut.ends_with("projects"))
+            .filter_map(|projects| path.strip_prefix(projects).ok())
+            .any(|within| claude::is_own_saved_output(within, &self.reach.worktree))
+    }
+
+    fn searched(&self, given: Option<&serde_json::Value>) -> Result<PathBuf, String> {
+        let given = match given {
+            None | Some(serde_json::Value::Null) => match self.reach.worktree.to_str() {
+                Some(worktree) => worktree,
+                None => return Err(self.unread("the worktree")),
+            },
+            Some(serde_json::Value::String(path)) => path,
+            Some(_) => {
+                return Err(format!(
+                    "This search has a path that is not text, so it was refused: {}",
+                    stuck_naming("path")
+                ));
+            }
+        };
+        let within = self
+            .settled(given)
+            .filter(|paths| paths.iter().all(|path| self.in_read_roots(path)))
+            .and_then(|mut paths| paths.pop());
+        match within {
+            Some(path) if path.exists() => Ok(path),
+            _ => Err(self.unread(given)),
+        }
+    }
+
+    fn globbed(&self, path: Option<&serde_json::Value>, pattern: &str) -> Result<(), String> {
+        let from = self.searched(path)?;
+        let climbs = pattern.split(['/', '{', '}', ',']).any(|part| part == "..");
+        let mut alternatives = Vec::new();
+        let open = pattern.len() <= MOST_PATTERN_BYTES
+            && pattern.matches('{').count() <= MOST_BRACES
+            && !climbs
+            && expand(pattern, &mut alternatives)
+            && alternatives.iter().all(|pattern| {
+                let head = match pattern.strip_prefix('/') {
+                    Some(rest) => format!("/{}", literal_head(rest)),
+                    None => literal_head(pattern),
+                };
+                !head.starts_with('~')
+                    && resolve(&from.join(head)).is_some_and(|path| self.in_read_roots(&path))
+            });
+        if open {
+            Ok(())
+        } else {
+            Err(self.unread(pattern))
+        }
+    }
+
+    fn unread(&self, given: &str) -> String {
+        format!(
+            "{given} is not a path this session may read, so this call was refused. It may read and \
+             search {}: {}",
+            listed(&self.reach.read),
+            stuck_naming("path")
+        )
+    }
+}
+
+fn listed(roots: &[PathBuf]) -> String {
+    roots
+        .iter()
+        .map(|root| root.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn in_any_case(path: &FsPath, root: &FsPath) -> bool {
+    let lower = |path: &FsPath| PathBuf::from(path.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(root))
+}
+
+fn without_climbs(path: &FsPath) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+fn fetched_host(given: &str) -> Result<String, String> {
+    let refused = || {
+        format!(
+            "WebFetch reads an http or https url that names a host, and {given:?} is not one, so it \
+             was refused: {}",
+            stuck_naming("host")
+        )
+    };
+    let url = url::Url::parse(given).map_err(|_| refused())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(refused());
+    }
+    let host = match url.host().ok_or_else(refused)? {
+        url::Host::Domain(name) => name.trim_end_matches('.').to_lowercase(),
+        url::Host::Ipv4(at) => at.to_string(),
+        url::Host::Ipv6(at) => at.to_string(),
+    };
+    if host.is_empty() {
+        return Err(refused());
+    }
+    Ok(host)
+}
+
+const LOOKED_UP_WITHIN: Duration = Duration::from_secs(2);
+
 async fn host_outside(
-    _host: &str,
-    _hosts: &[String],
-    _lookup: impl Future<Output = std::io::Result<Vec<IpAddr>>>,
+    host: &str,
+    hosts: &[String],
+    lookup: impl Future<Output = std::io::Result<Vec<IpAddr>>>,
 ) -> Result<(), String> {
+    let refused = |why: &str| {
+        Err(format!(
+            "{host} {why}, so this fetch was refused: {}",
+            stuck_naming("host")
+        ))
+    };
+    let own = "is this machine or a machine of the fleet";
+    let named = |name: &String| name.trim_end_matches('.').eq_ignore_ascii_case(host);
+    if host == "localhost" || host.ends_with(".localhost") || hosts.iter().any(named) {
+        return refused(own);
+    }
+    let found = match host.parse::<IpAddr>() {
+        Ok(at) => vec![at],
+        Err(_) => match tokio::time::timeout(LOOKED_UP_WITHIN, lookup).await {
+            Ok(Ok(found)) if !found.is_empty() => found,
+            _ => return refused("could not be looked up"),
+        },
+    };
+    let fleet: Vec<IpAddr> = hosts
+        .iter()
+        .filter_map(|host| host.parse::<IpAddr>().ok())
+        .map(plain_address)
+        .collect();
+    let closed = |at: IpAddr| fleet.contains(&at) || is_own_address(at);
+    if found.into_iter().map(plain_address).any(closed) {
+        return refused(own);
+    }
     Ok(())
+}
+
+fn plain_address(at: IpAddr) -> IpAddr {
+    match at.to_canonical() {
+        IpAddr::V6(v6) => match v6.segments() {
+            [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
+                IpAddr::V4((u32::from(high) << 16 | u32::from(low)).into())
+            }
+            _ => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    }
+}
+
+fn is_own_address(at: IpAddr) -> bool {
+    let tailnet = match at {
+        IpAddr::V4(v4) => matches!(v4.octets(), [100, 64..=127, ..]),
+        IpAddr::V6(v6) => v6.segments().starts_with(&[0xfd7a, 0x115c, 0xa1e0]),
+    };
+    tailnet || at.is_loopback() || at.is_unspecified()
 }
 
 struct Within {
@@ -270,9 +619,62 @@ impl Within {
     }
 }
 
+const MOST_LINKS: usize = 40;
+
+fn follow(path: &FsPath) -> Option<PathBuf> {
+    let mut at = PathBuf::from("/");
+    let mut rest: Vec<OsString> = Vec::new();
+    let ahead = |rest: &mut Vec<OsString>, path: &FsPath| {
+        let parts: Vec<OsString> = path.components().map(|c| c.as_os_str().into()).collect();
+        rest.extend(parts.into_iter().rev());
+    };
+    ahead(&mut rest, path);
+    let mut links = 0;
+    let mut missing = false;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            if missing {
+                return None;
+            }
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        if is_process_file(&next) {
+            return None;
+        }
+        match std::fs::symlink_metadata(&next) {
+            Ok(found) if found.is_symlink() => {
+                links += 1;
+                if links > MOST_LINKS {
+                    return None;
+                }
+                ahead(&mut rest, &std::fs::read_link(&next).ok()?);
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing = true,
+            Err(_) => return None,
+        }
+        at = next;
+    }
+    Some(at)
+}
+
+fn is_process_file(path: &FsPath) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let (Some(parent), Some(name)) = (path.parent(), name) else {
+        return false;
+    };
+    let process = matches!(name, "self" | "thread-self") || name.parse::<u32>().is_ok();
+    (parent == FsPath::new("/proc") && process)
+        || (parent == FsPath::new("/dev") && matches!(name, "fd" | "stdin" | "stdout" | "stderr"))
+}
+
 fn resolve(path: &FsPath) -> Option<PathBuf> {
+    let followed = follow(path)?;
     let mut missing = Vec::new();
-    let mut at = path;
+    let mut at = followed.as_path();
     loop {
         match std::fs::canonicalize(at) {
             Ok(mut real) => {

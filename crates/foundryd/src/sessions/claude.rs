@@ -216,20 +216,14 @@ fn other_projects(projects: &Path, worktree: &Path) -> BTreeSet<String> {
         Err(_) => return all(),
     };
     let own = project_name(worktree);
-    let cut = own.len() > PROJECT_NAME_MAX;
-    let own = &own[..own.len().min(PROJECT_NAME_MAX)];
     let mut ends = BTreeSet::new();
     for entry in entries {
         let Ok(entry) = entry else { return all() };
         let name = entry.file_name().to_string_lossy().into_owned();
-        let shared = name
-            .chars()
-            .zip(own.chars())
-            .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
-            .count();
-        if shared == own.len() && (cut || name.len() == own.len()) {
+        if is_project(&name, &own) {
             continue;
         }
+        let shared = shared_start(&name, &own);
         let mut end = "/".to_owned();
         let differing: String = name.chars().take(shared + 1).collect();
         push_escaped(&mut end, &differing);
@@ -241,6 +235,29 @@ fn other_projects(projects: &Path, worktree: &Path) -> BTreeSet<String> {
         ends.insert(end);
     }
     ends
+}
+
+fn shared_start(name: &str, own: &str) -> usize {
+    name.chars()
+        .zip(own.chars().take(PROJECT_NAME_MAX))
+        .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+        .count()
+}
+
+fn is_project(name: &str, own: &str) -> bool {
+    let kept = own.len().min(PROJECT_NAME_MAX);
+    shared_start(name, own) == kept && (own.len() > kept || name.len() == kept)
+}
+
+pub(super) fn is_own_saved_output(within_projects: &Path, worktree: &Path) -> bool {
+    let mut parts = within_projects.components();
+    let named = parts.next().is_some_and(|name| {
+        is_project(&name.as_os_str().to_string_lossy(), &project_name(worktree))
+    });
+    let transcript = within_projects
+        .extension()
+        .is_some_and(|end| end.eq_ignore_ascii_case("jsonl"));
+    named && parts.next().is_some() && !transcript
 }
 
 fn project_name(worktree: &Path) -> String {
@@ -283,7 +300,7 @@ fn foundry_secrets() -> Vec<String> {
 }
 
 fn foundry_machinery() -> Vec<String> {
-    let marks = [MARK, WORKSPACE, GATE, COUNCIL, SEAT_REFUSALS];
+    let marks = [MARK, WORKSPACE, GATE, COUNCIL, SEAT_REFUSALS, REACH];
     [
         "/sessions/*.json",
         "/clones/*/config*",
@@ -446,7 +463,19 @@ pub const PERMISSION_REFUSED: &str = "Foundry runs this session with nobody to a
 /// removals Claude Code cannot check, and a refused call has not run. Seen with Claude Code
 /// 2.1.332, also for a call made by a background subagent.
 pub fn factory_settings_json(curl_config: &Path, sandbox: Option<&Sandbox>) -> Value {
-    factory_settings_around(&post_command(curl_config), sandbox)
+    let mut settings = factory_settings_around(&post_command(curl_config), sandbox);
+    for event in [Hook::PreToolUse, Hook::PreSkillShellCommand] {
+        settings["hooks"][event_name(event)] =
+            blocking_hook(&check_command(curl_config, event, UNANSWERED, None));
+    }
+    settings
+}
+
+fn blocking_hook(command: &str) -> Value {
+    json!([{
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": command, "onFailure": "block"}],
+    }])
 }
 
 pub const FACTORY_AUTOCOMPACT: &str = "150000";
@@ -673,34 +702,6 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
         }
     }
 
-    let hub = bounds
-        .seen
-        .into_iter()
-        .flat_map(|seen| seen.folders.iter().chain(&seen.sources));
-    let askpass = data.join(crate::git_auth::ASKPASS);
-    let mut allow_read: Vec<PathBuf> = Vec::new();
-    for path in [worktree, folder, clone, &cache, &askpass]
-        .into_iter()
-        .chain(hub.map(PathBuf::as_path))
-        .map(resolved)
-    {
-        if !allow_read.contains(&path) {
-            allow_read.push(path);
-        }
-    }
-
-    let mut denied_domains: Vec<String> = Vec::new();
-    for host in bounds
-        .machines
-        .iter()
-        .flat_map(|machine| [&machine.address, &machine.name])
-        .chain(bounds.names)
-    {
-        if !host.is_empty() && host != "localhost" && !denied_domains.contains(host) {
-            denied_domains.push(host.clone());
-        }
-    }
-
     Ok(Sandbox {
         allow_write: writes,
         deny_write,
@@ -711,9 +712,50 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
             .chain([data])
             .map(resolved)
             .collect(),
-        allow_read,
-        denied_domains,
+        allow_read: read_roots(bounds),
+        denied_domains: fleet_hosts(bounds),
     })
+}
+
+fn read_roots(bounds: &Bounds<'_>) -> Vec<PathBuf> {
+    let hub = bounds
+        .seen
+        .into_iter()
+        .flat_map(|seen| seen.folders.iter().chain(&seen.sources));
+    let cache = bounds.data.join(CACHE);
+    let askpass = bounds.data.join(crate::git_auth::ASKPASS);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for path in [
+        bounds.worktree,
+        bounds.folder,
+        bounds.clone,
+        &cache,
+        &askpass,
+    ]
+    .into_iter()
+    .chain(hub.map(PathBuf::as_path))
+    .map(resolved)
+    {
+        if !roots.contains(&path) {
+            roots.push(path);
+        }
+    }
+    roots
+}
+
+fn fleet_hosts(bounds: &Bounds<'_>) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for host in bounds
+        .machines
+        .iter()
+        .flat_map(|machine| [&machine.address, &machine.name])
+        .chain(bounds.names)
+    {
+        if !host.is_empty() && host != "localhost" && !hosts.contains(host) {
+            hosts.push(host.clone());
+        }
+    }
+    hosts
 }
 
 pub(super) const REACH: &str = "reach.json";
@@ -730,16 +772,48 @@ pub(super) struct Reach {
     pub hosts: Vec<String>,
 }
 
-pub(super) fn reach(_bounds: &Bounds<'_>, _sandbox: Option<&Sandbox>) -> Reach {
-    Reach::default()
+pub(super) fn reach(bounds: &Bounds<'_>, sandbox: Option<&Sandbox>) -> Reach {
+    let mut denied: Vec<PathBuf> = Vec::new();
+    for path in bounds
+        .credentials
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([bounds.data])
+    {
+        for path in [path.to_path_buf(), resolved(path)] {
+            if !denied.contains(&path) {
+                denied.push(path);
+            }
+        }
+    }
+    Reach {
+        worktree: resolved(bounds.worktree),
+        sandboxed: sandbox.is_some(),
+        write: sandbox.map_or_else(Vec::new, |sandbox| sandbox.allow_write.clone()),
+        closed: sandbox.map_or_else(Vec::new, |sandbox| sandbox.deny_write.clone()),
+        lessons: sandbox
+            .map(|_| resolved(&bounds.folder.join("skills").join(crate::lessons::LESSONS))),
+        read: read_roots(bounds),
+        denied,
+        hosts: fleet_hosts(bounds),
+    }
 }
 
-pub(super) fn write_reach(_folder: &Path, _reach: &Reach) -> Result<(), SessionError> {
-    Ok(())
+pub(super) fn write_reach(folder: &Path, reach: &Reach) -> Result<(), SessionError> {
+    let path = folder.join(REACH);
+    let bytes = serde_json::to_vec(reach).map_err(|error| SessionError::Io {
+        what: format!("{}: write the session's roots", path.display()),
+        source: error.into(),
+    })?;
+    write_new_private(&path, &bytes)
 }
 
-pub(super) fn read_reach(_folder: &Path) -> io::Result<Option<Reach>> {
-    Ok(None)
+pub(super) fn read_reach(folder: &Path) -> io::Result<Option<Reach>> {
+    match std::fs::read(folder.join(REACH)) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 enum Missing {
@@ -978,7 +1052,9 @@ pub fn council_factory_args(effort: &str) -> Vec<String> {
     arbiter_factory_args(effort)
 }
 
-pub const UNANSWERED: &str = "";
+pub const UNANSWERED: &str = "Foundry's daemon did not answer, so this call was refused \
+     unchecked and did not run. This is not a refusal of the path, the host or the tool. Wait a \
+     few seconds, then make the same call again; do not stop for it.";
 
 pub const SEAT_UNCHECKED: &str = "Foundry could not check this read, so it was refused. A \
      council seat reads only its workspace and its own message files.";
@@ -1000,33 +1076,45 @@ pub(super) fn tool_deny(hook: Hook, reason: &str) -> Value {
 
 pub(super) const SEAT_CHECK_SECONDS: u64 = 5;
 
-fn seat_check_command(curl_config: &Path, refusals: &Path) -> String {
-    let allow = tool_allow(Hook::PreToolUse).to_string();
-    let empty_deny = tool_deny(Hook::PreToolUse, "").to_string();
+fn check_command(
+    curl_config: &Path,
+    event: Hook,
+    unanswered: &str,
+    refusals: Option<&Path>,
+) -> String {
+    let allow = tool_allow(event).to_string();
+    let empty_deny = tool_deny(event, "").to_string();
     let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
+    let noted = refusals.map_or_else(String::new, |refusals| {
+        format!(
+            "{{ printf '%s' {} >> {}; }} 2>/dev/null; ",
+            shell_quote(super::factory::SEAT_REFUSAL),
+            shell_quote(&refusals.to_string_lossy()),
+        )
+    });
     format!(
         "p=$(cat); n=0; while a=$(printf '%s' \"$p\" | curl -q -sS -m {SEAT_CHECK_SECONDS} -K {config} -X POST \
          --data-binary @- -w '%{{http_code}}' 2>/dev/null); s=$?; [ $s -eq 7 ] && [ $n -lt \
          {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; [ $s -eq 0 ] || a=; case \"$a\" in \
          {allow_answer}) printf '%s' {allow};; {deny_prefix}*{deny_end}) printf '%s' \"${{a%200}}\";; \
-         *) {{ printf '%s' {refusal} >> {refusals}; }} 2>/dev/null; printf '%s' {unchecked};; esac",
+         *) {noted}printf '%s' {unanswered};; esac",
         config = shell_quote(&curl_config.to_string_lossy()),
-        refusals = shell_quote(&refusals.to_string_lossy()),
-        refusal = shell_quote(super::factory::SEAT_REFUSAL),
         allow_answer = shell_quote(&format!("{allow}200")),
         allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),
         deny_end = shell_quote("\"}}200"),
-        unchecked = shell_quote(&tool_deny(Hook::PreToolUse, SEAT_UNCHECKED).to_string()),
+        unanswered = shell_quote(&tool_deny(event, unanswered).to_string()),
     )
 }
 
 pub fn council_settings_json(curl_config: &Path, refusals: &Path) -> Value {
     let mut settings = factory_settings_json(curl_config, None);
-    settings["hooks"][event_name(Hook::PreToolUse)] = json!([{
-        "matcher": "*",
-        "hooks": [{"type": "command", "command": seat_check_command(curl_config, refusals)}],
-    }]);
+    settings["hooks"][event_name(Hook::PreToolUse)] = blocking_hook(&check_command(
+        curl_config,
+        Hook::PreToolUse,
+        SEAT_UNCHECKED,
+        Some(refusals),
+    ));
     settings
 }
 
@@ -2150,7 +2238,11 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0]["type"], "command");
         // Every other event is registered as for a plain session.
-        for event in EVENTS.map(event_name) {
+        for event in EVENTS
+            .map(event_name)
+            .iter()
+            .filter(|event| **event != "PreToolUse")
+        {
             assert_eq!(factory["hooks"][event], plain["hooks"][event], "{event}");
         }
     }
@@ -2772,7 +2864,12 @@ mod tests {
 
         #[test]
         fn the_check_gives_the_daemon_the_seconds_the_walk_is_held_under() {
-            let command = seat_check_command(Path::new("curl"), Path::new("refused"));
+            let command = check_command(
+                Path::new("curl"),
+                Hook::PreToolUse,
+                SEAT_UNCHECKED,
+                Some(Path::new("refused")),
+            );
             assert!(
                 command.contains(&format!(" -m {SEAT_CHECK_SECONDS} ")),
                 "{command}"
@@ -3886,6 +3983,7 @@ mod tests {
                 "sessions/*/gate",
                 "sessions/*/council",
                 "sessions/*/council-refused",
+                "sessions/*/reach.json",
                 "clones/*/config*",
                 "clones/*/commondir",
                 "clones/*/hooks/**",

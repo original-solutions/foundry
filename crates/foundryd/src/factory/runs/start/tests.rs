@@ -1658,7 +1658,12 @@ mod the_launch {
 
         #[test]
         fn a_launch_on_a_machine_whose_protocol_is_unknown_names_no_run() {
-            let (rig, run) = workspace_shown();
+            let (mut rig, run) = workspace_shown();
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .protocol_unknown(rig.machine)
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                .build();
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
             assert_eq!(rig.worker.started_runs(), [None]);
         }
