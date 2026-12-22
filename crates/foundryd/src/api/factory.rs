@@ -1392,7 +1392,10 @@ pub struct View {
     pub leases: Arc<Leases>,
     pub relay: Option<Arc<Relay>>,
     pub github: Option<Github>,
+    pub bot: Option<BotOf>,
 }
+
+pub type BotOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub type Github = Arc<dyn Fn(&str, &[String]) -> Option<Arc<dyn Tracker>> + Send + Sync>;
 
@@ -5193,6 +5196,7 @@ mod view_tests {
 
     const WAIT: Duration = Duration::from_secs(20);
     const REPO: &str = "rawphp/softfac";
+    const APP_BOT: &str = "softfac-app[bot]";
     const TOKEN: &str = "ghp_view0test0token0that0must0never0show";
 
     /// The peers of every machine of a test, by id, which each machine's dialer links to.
@@ -5365,6 +5369,13 @@ mod view_tests {
                 leases: leases.clone(),
                 relay: None,
                 github: Some(github),
+                bot: Some(Arc::new(|owner: &str| {
+                    assert!(
+                        off_the_async_workers(),
+                        "the bot's login is read off the workers"
+                    );
+                    (Some(owner) == REPO.split('/').next()).then(|| APP_BOT.to_owned())
+                })),
             })
             .layer(axum::middleware::from_fn({
                 let heard = heard.clone();
@@ -8494,6 +8505,7 @@ mod view_tests {
                 leases: machine.leases.clone(),
                 relay,
                 github: None,
+                bot: None,
             })
         }
 
@@ -8686,7 +8698,9 @@ mod view_tests {
     mod resume_route {
         use super::*;
         use crate::factory::github::fake::{FakeIssue, approval_history};
+        use crate::factory::github::read::Actor;
         use crate::factory::ledger::events::Outcome;
+        use crate::factory::messages::BODY_LIMIT;
         use crate::factory::runs::{Stop, StuckCode, StuckStop};
         use foundry_proto::factory::{
             FactoryBody, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState,
@@ -9241,6 +9255,174 @@ mod view_tests {
             assert_eq!(status, 409, "{answer}");
             assert!(error_of(&answer).contains("lease"), "{answer}");
             assert_eq!(free_slots(holder, 2), 2, "the slot is given back");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_message_too_long_or_with_a_nul_is_refused_and_one_at_the_limit_is_asked() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            for message in ["x".repeat(BODY_LIMIT + 1), "one\0two".to_owned()] {
+                let (status, answer) = holder
+                    .post(&resume_path(), Some(json!({ "message": message })))
+                    .await;
+                assert_eq!(status, 422, "{answer}");
+                assert!(
+                    error_of(&answer).contains("a message's body is at most"),
+                    "{answer}"
+                );
+                assert_eq!(ask_of(holder), None);
+                assert_eq!(free_slots(holder, 2), 2);
+            }
+            let full = "x".repeat(BODY_LIMIT);
+            let (status, answer) = holder
+                .post(&resume_path(), Some(json!({ "message": full })))
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(ask_of(holder).unwrap().message, Some(full));
+        }
+
+        fn edited_by_app(machine: &Served, slug: &str) {
+            let mut history = approval_history(
+                APPROVED,
+                "softfac-owner",
+                &[("2026-12-02T00:00:00Z", "somebody")],
+            );
+            let app = Some(Actor {
+                typename: Some("Bot".into()),
+                login: slug.into(),
+            });
+            history.editor = app.clone();
+            history.user_content_edits.nodes[0].editor = app;
+            machine.hub.put_issue(
+                REPO,
+                ISSUE,
+                FakeIssue {
+                    title: "Resume me".into(),
+                    labels: ["factory:stuck".to_owned()].into(),
+                    history,
+                    ..FakeIssue::default()
+                },
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_edit_by_the_projects_own_app_is_no_change_of_text_and_another_apps_is() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            edited_by_app(holder, "another-app");
+            refused(holder, "changed since it was approved").await;
+            edited_by_app(holder, "softfac-app");
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            assert!(ask_of(holder).is_some());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resume_sent_to_a_machine_that_is_not_the_holder_is_asked_by_the_holder() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (holder, other) = (&fleet[0], &fleet[1]);
+            ready(holder);
+            for (machine, peer) in [(holder, other.me), (other, holder.me)] {
+                machine
+                    .store
+                    .lock()
+                    .unwrap()
+                    .note_factory_link(peer, FACTORY_RESUME_SINCE)
+                    .unwrap();
+            }
+            holder.write_status(holding(3, 4));
+            until(|| other.statuses().len() == 1).await;
+
+            let (status, answer) = other
+                .post(
+                    &resume_path(),
+                    Some(json!({ "message": "try the other way" })),
+                )
+                .await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["asked"], json!(true), "{answer}");
+            let ask = ask_of(holder).expect("the holder has the ask");
+            assert_eq!(ask.message.as_deref(), Some("try the other way"));
+            assert_eq!(ask.asked_by, ResumeAsker::Card { machine: holder.me });
+            assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+            let own = other
+                .store
+                .lock()
+                .unwrap()
+                .factory_since(other.me, 0, usize::MAX)
+                .unwrap();
+            assert_eq!(own, [], "nothing is written on the sender");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_resume_already_carried_or_with_no_holder_is_refused() {
+            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let (first, second) = (&fleet[0], &fleet[1]);
+            let (status, answer) = second.post(&resume_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(
+                error_of(&answer).contains("no machine is known to hold the lease"),
+                "{answer}"
+            );
+            ready(second);
+            second.write_status(holding(3, 4));
+            until(|| first.statuses().len() == 1).await;
+            let (status, body) = first
+                .send("POST", &resume_path(), None, &[(CARRIED, "1")])
+                .await;
+            assert_eq!(status, 409, "{body}");
+            assert!(body.contains("lease"), "{body}");
+            assert_eq!(first.hub.calls(), []);
+            assert_eq!(second.hub.calls(), [], "the carried ask went no further");
+            assert_eq!(ask_of(first), None);
+            assert_eq!(ask_of(second), None);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_session_on_an_offline_machine_is_refused_by_name_and_takes_no_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            stuck_events(holder, &run_id(), 3, "machine-away", "gate-retries-used-up");
+            the_issue(holder, &["factory:stuck"], &[]);
+            runs_allowed(holder, 2);
+            let away = MachineId::random();
+            configure(holder, |settings| {
+                settings.machines.push(Machine {
+                    id: away,
+                    name: "machine-away".into(),
+                    address: "100.64.0.9".into(),
+                    key: Hex::default(),
+                });
+            });
+            let put = |record: AnyRecord| {
+                holder.store.lock().unwrap().apply(&record, away).unwrap();
+            };
+            holder
+                .store
+                .lock()
+                .unwrap()
+                .note_factory_link(away, FACTORY_RESUME_SINCE)
+                .unwrap();
+            put(AnyRecord::Session(Record {
+                owner: away,
+                version: 1,
+                deleted: false,
+                body: a_session(None, Some("conversation-1")),
+            }));
+            refused(holder, "machine-away: offline").await;
+            assert_eq!(free_slots(holder, 2), 2);
+            put(AnyRecord::MachineSample(Record {
+                owner: away,
+                version: 2,
+                deleted: false,
+                body: MachineSample::fixture(),
+            }));
+            refused(holder, "machine-away: offline").await;
+            assert_eq!(free_slots(holder, 2), 2);
         }
     }
 

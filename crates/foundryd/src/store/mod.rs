@@ -15,7 +15,7 @@ use db::{Db, Touched};
 
 use foundry_proto::factory::RunId;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
+use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::SharedSettings;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -494,6 +494,25 @@ impl Store {
         match serde_json::from_str(&json)? {
             AnyRecord::Workspace(record) => Ok(Some(record)),
             // Rows are stored under their own kind, so a workspace row holds a workspace.
+            _ => Ok(None),
+        }
+    }
+
+    pub fn machine_sample(
+        &self,
+        machine: MachineId,
+    ) -> Result<Option<Record<MachineSample>>, StoreError> {
+        let mut query = self
+            .db
+            .read("SELECT record FROM records WHERE kind = 'machine_sample' AND id = ?1")?;
+        let json: Option<String> = query
+            .query_row(params![machine.to_string()], |row| row.get(0))
+            .optional()?;
+        let Some(json) = json else {
+            return Ok(None);
+        };
+        match serde_json::from_str(&json)? {
+            AnyRecord::MachineSample(record) => Ok(Some(record)),
             _ => Ok(None),
         }
     }
