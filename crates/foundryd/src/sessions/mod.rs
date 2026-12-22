@@ -10,11 +10,9 @@
 //! working with no hook and no output for [`STUCK_AFTER`] is stuck.
 //!
 //! A session's record is written whenever its state changes, under the session's own lock, so
-//! one session's writes never cross. What a start writes to the `{id}.given` file, `0600`, beside a
-//! factory session's `GH_TOKEN`, follows the credential it used, not the key mode: on the static key, the gateway
-//! key read from the secret store, also put in the child's environment, and an inherited `ANTHROPIC_API_KEY`; with no
-//! gateway URL, from the environment or the stored `gateway-url`, in either key mode, the inherited Anthropic credentials; with an issued key, no model key, since `SessionKeys` holds it in memory and the session's key route serves it. No log line holds a key, and [`Gateway`](crate::gateway::Gateway)'s
-//! `Debug` hides it. The given file lives as long as the session's other files and lets a daemon that adopts the session go on hiding what it was given after the store has changed.
+//! one session's writes never cross. No log line holds a key. The
+//! `{id}.given` file, `0600`, holds what the start was given, so a daemon that adopts the session
+//! goes on hiding it after the store has changed.
 //!
 //! A daemon that starts again takes up the sessions the one before it left running
 //! ([`Sessions::adopt`]): the terminal holders outlive the daemon, so their sessions go on, and
@@ -188,7 +186,7 @@ pub struct Config {
     pub claude_json: PathBuf,
     /// The loopback port [`Sessions::router`] is served on.
     pub hook_port: u16,
-    /// `FOUNDRY_GATEWAY_URL`, when set; unset, the stored `gateway-url` secret is used. A start with a gateway URL uses the static key the secret store holds or one `SessionKeys` issues. Only when neither names a URL is a start, in either key mode, given the inherited Anthropic credentials.
+    /// `FOUNDRY_GATEWAY_URL`, when set; unset, the stored `gateway-url` secret is used.
     pub gateway_url: Option<String>,
 }
 
@@ -247,9 +245,8 @@ struct Live {
     id: SessionId,
     /// What the session's hooks present as a bearer token.
     token: String,
-    /// What the session was given and the store may since have let go of, by the credential its start used:
-    /// on the static key the gateway key and an inherited `ANTHROPIC_API_KEY`, with no gateway URL set or stored the inherited
-    /// Anthropic credentials, with an issued key no model key; and on a factory session `GH_TOKEN`. Read back from the given file when a daemon takes it up.
+    /// What the session was given and the store may since have let go of. Read back from the given
+    /// file when a daemon takes the session up. Never logged.
     given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.
@@ -801,8 +798,6 @@ impl Inner {
                     lessons_prompt = Some(crate::lessons::lessons_prompt(&resolved));
                 }
                 claude::write_settings(&settings, &json)?;
-                // The one file that holds what the start was given, 0600, as #376 and spec S8 ask: the static key or,
-                // with no gateway URL set or stored, the inherited credentials, never an issued key. An adopting daemon reads it back to go on hiding them.
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
                 if let Some((path, body)) = &prompt_body {
                     claude::write_new_private(path, body.as_bytes())?;
@@ -2498,11 +2493,8 @@ fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(format!("{id}{PROMPT}"))
 }
 
-/// The values a taken-up session `id` was given, from its given file at `path`. A static-key
-/// session that a release before the given file started has none: one is written from the key the
-/// store holds now, the key it started with unless replaced since, and its `GH_TOKEN` is left out,
-/// since a record does not say which login it acts as. In issued key mode no key is read from the
-/// store, since a start there that used a gateway key used an issued one, which no given file holds. A file that cannot be read is warned of, naming the session and never a value.
+/// The values a taken-up session `id` was given, from its given file at `path`. A file that cannot
+/// be read is warned of, naming the session and never a value.
 fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) -> Vec<String> {
     match claude::read_given(path) {
         Ok(values) => values,

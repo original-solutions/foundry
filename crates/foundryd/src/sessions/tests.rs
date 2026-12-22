@@ -7916,6 +7916,68 @@ pub(super) mod issued_keys {
     }
 
     #[tokio::test]
+    async fn an_issued_session_adopted_in_static_mode_renews_and_is_revoked_once_at_its_end() {
+        let mut f = Fixture::new(HELPED).await;
+        in_mode(&mut f, KeysMode::Issued).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+
+        let after = adopted_on_a_new_port(&mut f, KeysMode::Static).await;
+
+        let text = std::fs::read_to_string(keycurl_file(&f, id)).unwrap();
+        assert!(
+            text.contains(&format!(
+                "url = \"http://127.0.0.1:{}/hooks/{id}/key\"",
+                f.port
+            )),
+            "{text}"
+        );
+        f.enter(id).await;
+        let seen = seen(&f, id, |seen| seen.contains("FIRST")).await;
+        let minted = after.issuer.minted();
+        assert_eq!(minted.len(), 1);
+        assert_eq!(lengths(&seen), [format!("KEY_LENGTH={}", minted[0].len())]);
+        assert!(!after.keys.static_key_in_use());
+        to_the_end(&f, id).await;
+        until("the revoke", || after.issuer.revokes() == 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(after.issuer.revokes(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_issued_session_adopted_with_no_given_file_gets_no_static_key_on_disk() {
+        let mut f = Fixture::new(HELPED).await;
+        in_mode(&mut f, KeysMode::Issued).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+        std::fs::remove_file(f.given_file(id)).unwrap();
+        assert_eq!(f.secrets.get(GATEWAY).unwrap(), Some(f.key.clone()));
+
+        adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+
+        assert_eq!(holding(&f, &f.key), Vec::<PathBuf>::new());
+    }
+
+    #[tokio::test]
+    async fn an_adopted_session_on_an_inherited_token_and_no_gateway_is_not_counted() {
+        let mut f = Fixture::new(HELPED).await;
+        own_login(&mut f, None, "printf '{\"loggedIn\": true}'; exit 0");
+        in_mode(&mut f, KeysMode::Static).await;
+        f.sessions.set_inherited(&[("ANTHROPIC_AUTH_TOKEN", AUTH)]);
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+        assert!(
+            std::fs::read_to_string(f.given_file(id))
+                .unwrap()
+                .contains(AUTH)
+        );
+
+        let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+
+        assert!(!after.keys.static_key_in_use());
+    }
+
+    #[tokio::test]
     async fn a_sessions_end_sends_one_revoke_and_removes_the_keycurl() {
         let mut f = Fixture::new(HELPED).await;
         let keyed = in_mode(&mut f, KeysMode::Issued).await;
