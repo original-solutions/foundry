@@ -220,6 +220,7 @@ struct Inner {
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
+    identities: factory::Identities,
     config: Config,
     login: Arc<claude::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
@@ -296,6 +297,7 @@ impl Sessions {
                 folders: OnceLock::new(),
                 wall: OnceLock::new(),
                 factory: Mutex::default(),
+                identities: factory::Identities::default(),
                 login: Arc::new(claude::Login::new(
                     config.claude.clone(),
                     config.gateway_url.clone(),
@@ -788,6 +790,7 @@ impl Inner {
                 resumed_from: resume.map(|resume| resume.from),
                 account: bound,
                 run: factory.and_then(|f| f.run.clone()),
+                origin: None,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -2364,6 +2367,7 @@ mod adopt_tests {
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         }));
         for record in &records {
@@ -2751,6 +2755,7 @@ mod adopt_tests {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             });
             store.apply(&session, me).unwrap();

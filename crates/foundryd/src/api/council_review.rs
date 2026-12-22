@@ -174,6 +174,11 @@ impl CouncilHost for LiveCouncil {
         let workspaces = self.workspaces.clone();
         let copies = self.copies.join(workspace.to_string());
         Box::pin(async move {
+            if !files.base.is_empty()
+                && let Err(why) = workspaces.fetch_base(workspace, &files.base).await
+            {
+                tracing::warn!(%workspace, base = %redact(&files.base), why = %why, "the council's base commit could not be fetched");
+            }
             workspaces
                 .start_in(workspace, move |worktree| async move {
                     match prepare_in(&copies, &worktree, &files, FACTS_LIMIT).await {
@@ -315,7 +320,10 @@ async fn run(command: std::process::Command, what: &str) -> Result<Vec<u8>, Stri
         None => Err(format!("{what} did not finish in time")),
         Some(Err(_)) => Err(format!("{what} could not run")),
         Some(Ok(out)) if out.status.success() => Ok(out.stdout),
-        Some(Ok(_)) => Err(format!("{what} failed")),
+        Some(Ok(out)) => {
+            tracing::warn!(stderr = %crate::workspaces::stderr_tail(&redact(&String::from_utf8_lossy(&out.stderr))), "{what} failed");
+            Err(format!("{what} failed"))
+        }
     }
 }
 
@@ -1158,6 +1166,272 @@ pub(crate) mod test_hosts {
         fn end(&self, session: SessionId) -> BoxFuture<'static, ()> {
             Unfound.end(session)
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod review_base_fetch {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+    use foundry_proto::settings::Project;
+
+    use super::*;
+    use crate::workspaces::{Checkout, FactoryTag, Setup};
+
+    pub(crate) const MISSING: &str = "0badc0de0badc0de0badc0de0badc0de0badc0de";
+
+    pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    pub(crate) struct Gate {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) project: ProjectId,
+        pub(crate) workspaces: Arc<Workspaces>,
+        pub(crate) sessions: Arc<Sessions>,
+        pub(crate) workspace: WorkspaceId,
+        pub(crate) worktree: PathBuf,
+    }
+
+    pub(crate) const FETCH_REFUSED: &str =
+        "fatal: unable to access 'https://someone:hunter2@example.com/x.git'";
+
+    fn fetch_refusing_git(root: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let real = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        let script = root.join("refusing-git.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ -e '{refuse}' ]; then case \"$*\" in *\"fetch --quiet --no-prune origin\"*)\n\
+                 printf '%s\\n' \"{FETCH_REFUSED}\" >&2; exit 128 ;;\nesac; fi\nexec '{real}' \"$@\"\n",
+                refuse = root.join("refuse-fetches").display(),
+                real = real.trim(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    impl Gate {
+        pub(crate) async fn new() -> Gate {
+            Gate::with(false).await
+        }
+
+        pub(crate) async fn refusing_fetches() -> Gate {
+            let gate = Gate::with(true).await;
+            std::fs::write(gate.root().join("refuse-fetches"), "").unwrap();
+            gate
+        }
+
+        async fn with(refusing: bool) -> Gate {
+            let dir = tempfile::Builder::new()
+                .prefix("fb")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            git(&root, &["init", "-q", "--bare", "remote.git"]);
+            git(&root, &["clone", "-q", "remote.git", "src"]);
+            let src = root.join("src");
+            std::fs::write(src.join("a.rs"), "fn a() {}\n").unwrap();
+            git(&src, &["add", "."]);
+            git(&src, &["commit", "-q", "-m", "first"]);
+            git(&src, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+            let me = MachineId::random();
+            let project = ProjectId::random();
+            let store = Arc::new(Mutex::new(
+                crate::store::Store::open(root.join("foundry.db")).unwrap(),
+            ));
+            {
+                let mut store = store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.projects.push(Project {
+                    id: project,
+                    name: "demo".into(),
+                    repo: root.join("remote.git").to_string_lossy().into_owned(),
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let link = root.join("rg").join("a").join("b");
+            std::fs::create_dir_all(&link).unwrap();
+            std::fs::create_dir_all(root.join("rg").join("review_gate")).unwrap();
+            std::fs::write(root.join("rg").join("review_gate").join("__main__.py"), "").unwrap();
+            let data = root.join("data");
+            let terminals = Arc::new(crate::terminals::Terminals::new(
+                me,
+                store.clone(),
+                &data,
+                root.join("no-holder"),
+            ));
+            let workspaces = Workspaces::new(me, store.clone(), &data, terminals.clone())
+                .with_review_link(Some(link));
+            let workspaces = if refusing {
+                workspaces.with_git(&fetch_refusing_git(&root))
+            } else {
+                workspaces
+            };
+            let workspaces = Arc::new(workspaces);
+            let sessions = Arc::new(Sessions::new(
+                me,
+                store,
+                terminals,
+                &data,
+                crate::sessions::Config {
+                    claude: vec!["claude".into()],
+                    claude_json: root.join(".claude.json"),
+                    hook_port: 9,
+                    gateway_url: None,
+                },
+            ));
+            let workspace = workspaces
+                .create_with(
+                    project,
+                    "g3",
+                    Checkout::NewBranch {
+                        base: "main".into(),
+                        branch: None,
+                    },
+                    Setup::None,
+                    Some(FactoryTag {
+                        project,
+                        run: "acme/repo__1__1".into(),
+                    }),
+                )
+                .await
+                .unwrap();
+            let worktree = workspaces.worktree(workspace).await.unwrap();
+            Gate {
+                dir,
+                project,
+                workspaces,
+                sessions,
+                workspace,
+                worktree,
+            }
+        }
+
+        pub(crate) fn root(&self) -> PathBuf {
+            std::fs::canonicalize(self.dir.path()).unwrap()
+        }
+
+        pub(crate) fn moved_main(&self) -> String {
+            let src = self.root().join("src");
+            std::fs::write(src.join("a.rs"), "fn a() { b() }\nfn b() {}\n").unwrap();
+            git(&src, &["commit", "-q", "-am", "moved"]);
+            git(&src, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+            git(&src, &["rev-parse", "HEAD"])
+        }
+
+        pub(crate) fn holds(&self, sha: &str) -> bool {
+            std::process::Command::new("git")
+                .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
+                .current_dir(&self.worktree)
+                .status()
+                .unwrap()
+                .success()
+        }
+
+        fn files(&self, base: &str) -> Files {
+            Files {
+                run: "9-1-a1".into(),
+                base: base.into(),
+                head: git(&self.worktree, &["rev-parse", "HEAD"]),
+                issue_body: "an issue".into(),
+                title: "a title".into(),
+                pull_request_body: "a body".into(),
+                findings: Vec::new(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_base_that_landed_after_the_workspace_was_made_is_fetched_before_the_copy() {
+        let gate = Gate::new().await;
+        let base = gate.moved_main();
+        assert!(!gate.holds(&base));
+        let council = LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone());
+
+        let prepared = council.prepare(gate.workspace, gate.files(&base)).await;
+
+        assert!(
+            matches!(prepared, Ok((_, Prepared::Ready { .. }))),
+            "{prepared:?}"
+        );
+        assert!(gate.holds(&base));
+    }
+
+    #[tokio::test]
+    async fn a_base_the_remote_does_not_hold_warns_and_the_copy_fails_as_before() {
+        let gate = Gate::new().await;
+        let council = LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone());
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+
+        let prepared = council.prepare(gate.workspace, gate.files(MISSING)).await;
+
+        let Err(unprepared) = prepared else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(unprepared.why, "the copy's git fetch failed");
+        let warnings = logged.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("base") && w.contains(MISSING)),
+            "{warnings:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_base_fetch_git_refuses_warns_with_its_stderr_redacted_and_the_copy_fails_as_before()
+    {
+        let gate = Gate::refusing_fetches().await;
+        let base = gate.moved_main();
+        let council = LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone());
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+
+        let prepared = council.prepare(gate.workspace, gate.files(&base)).await;
+
+        let Err(unprepared) = prepared else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(unprepared.why, "the copy's git fetch failed");
+        let warnings = logged.warnings();
+        assert!(
+            warnings.iter().any(
+                |w| w.contains("the council's base commit could not be fetched")
+                    && w.contains("https://***@example.com")
+            ),
+            "{warnings:?}"
+        );
+        assert!(!logged.text().contains("hunter2"), "{}", logged.text());
+        assert!(!gate.holds(&base));
     }
 }
 
@@ -2653,6 +2927,37 @@ mod tests {
                 "{other:?}"
             );
             assert_eq!(unwritten, Refused::Other("not written".to_owned()));
+        }
+    }
+
+    mod git_stderr_tail {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_failed_git_step_warns_with_the_end_of_its_stderr_redacted_and_keeps_its_reason()
+        {
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            let mut command = std::process::Command::new("sh");
+            command.args([
+                "-c",
+                &format!(
+                    "printf '%s\\n' 'early line' 'fatal: not our ref at {SECRET}' >&2; exit 128"
+                ),
+            ]);
+
+            let ran = run(command, "the copy's git fetch").await;
+
+            assert_eq!(ran, Err("the copy's git fetch failed".to_owned()));
+            let warnings = logged.warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("the copy's git fetch failed")
+                        && line.contains("fatal: not our ref at https://***@github.com/a/b")),
+                "{warnings:?}"
+            );
+            assert!(!logged.text().contains("pw0123"), "{}", logged.text());
         }
     }
 }

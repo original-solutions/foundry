@@ -8,6 +8,7 @@ mod accounts;
 mod call;
 mod coordinator;
 mod factory;
+mod github_sign_in;
 mod join;
 mod machine_settings;
 mod relay;
@@ -621,6 +622,7 @@ pub fn session(
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         })
     }

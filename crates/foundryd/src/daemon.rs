@@ -27,6 +27,7 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
+use crate::factory::github::app::{Http, UreqHttp};
 use crate::factory::status::Freshness;
 use crate::gateway;
 use crate::home::port;
@@ -350,6 +351,7 @@ pub(crate) struct Seams {
     pub host_names: Option<Vec<String>>,
     pub user_home: Option<PathBuf>,
     pub stop: Option<Stop>,
+    pub github: Option<Arc<dyn Http>>,
     #[cfg(test)]
     pub gh: Option<PathBuf>,
 }
@@ -390,7 +392,10 @@ fn node_config(
         gateway_url,
         gateway_keys,
         clock: daemon_clock(),
-        seams: Seams::default(),
+        seams: Seams {
+            github: Some(Arc::new(UreqHttp::github())),
+            ..Seams::default()
+        },
     })
 }
 
@@ -513,6 +518,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .await?
     };
     let me = keys.me();
+    let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
+        clock.clone(),
+        Arc::new(crate::session_keys::Http),
+        keys.clone(),
+    ));
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
@@ -561,6 +571,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     .with_secrets(secrets.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
+    let sessions = match seams.github.clone() {
+        Some(http) => sessions.with_github(http),
+        None => sessions,
+    };
     #[cfg(test)]
     let sessions = match &seams.user_home {
         Some(home) => sessions.with_git_home(home.clone()),
@@ -601,8 +615,12 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     peers.coordinate(coordinator.clone());
     {
-        let (accounts, store) = (home.join("accounts"), store.clone());
-        tokio::task::spawn_blocking(move || crate::accounts::sweep(&accounts, &store)).await?;
+        let (home, store) = (home.clone(), store.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::accounts::sweep(&home.join("accounts"), &store);
+            crate::github_sign_in::sweep(&home);
+        })
+        .await?;
     }
     let sign_ins = crate::accounts::SignIns::new(
         me,
@@ -613,6 +631,19 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         coordinator.clone(),
     );
     let sign_in_reconcile = sign_ins.clone().keep_order();
+    #[cfg(test)]
+    let gh = seams.gh.unwrap_or_else(|| home.join("no-gh"));
+    #[cfg(not(test))]
+    let gh = PathBuf::from("gh");
+    let github_sign_ins = crate::github_sign_in::SignIns::new(
+        me,
+        &home,
+        gh,
+        store.clone(),
+        terminals.clone(),
+        secrets.clone(),
+        seams.github.unwrap_or_else(|| Arc::new(UreqHttp::github())),
+    );
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
     let freshness = Arc::new(Freshness::new(clock.clone()));
@@ -648,7 +679,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
     let gateway_reader = Arc::new(
-        gateway::Reader::new(gateway_url.clone(), secrets.clone()).with_clock(clock.clone()),
+        gateway::Reader::new(gateway_url.clone(), secrets.clone())
+            .with_clock(clock.clone())
+            .with_keys(gateway_keys, keys.clone(), session_keys.clone()),
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
@@ -738,7 +771,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             Arc::new(move |owner: &str| trackers.bot(owner))
         }),
     });
-    let sign_in_routes = api::accounts::sign_in_bare(sign_ins);
+    let sign_in_routes =
+        api::accounts::sign_in_bare(sign_ins).merge(api::github_sign_in::bare(github_sign_ins));
     let ui = api::app(
         api,
         api::AppParts {
@@ -778,6 +812,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 secrets.clone(),
                 gateway_url,
                 gateway_keys,
+                gateway_reader.clone(),
                 claude,
                 home.clone(),
             )),
@@ -1776,7 +1811,7 @@ mod tests {
 
         impl Secrets for NoGatewayRead {
             fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-                if name == GATEWAY {
+                if name == GATEWAY || name == secrets::GATEWAY_MANAGEMENT {
                     self.reads.fetch_add(1, Ordering::SeqCst);
                     return Err(SecretsError::Unreadable {
                         path: PathBuf::from("/home/x/secrets.json"),
@@ -1808,6 +1843,15 @@ mod tests {
             home: &Path,
             keys: KeysMode,
         ) -> (Result<Node, DaemonError>, usize, String) {
+            let (node, reads, text) = started_with(home, keys, URL).await;
+            (node, reads.load(Ordering::SeqCst), text)
+        }
+
+        async fn started_with(
+            home: &Path,
+            keys: KeysMode,
+            url: &str,
+        ) -> (Result<Node, DaemonError>, Arc<AtomicUsize>, String) {
             make_home(&home.join("data")).unwrap();
             let reads = Arc::new(AtomicUsize::new(0));
             let logged = crate::test_log::Logged::default();
@@ -1823,14 +1867,14 @@ mod tests {
                     exe: home.join("foundryd"),
                     holder: home.join("foundry-holder"),
                     claude_json: home.join(".claude.json"),
-                    gateway_url: Some(URL.into()),
+                    gateway_url: Some(url.into()),
                     gateway_keys: keys,
                     clock: clock::system(),
                     seams: Seams::default(),
                 })
                 .await
             };
-            (node, reads.load(Ordering::SeqCst), logged.text())
+            (node, reads, logged.text())
         }
 
         #[test]
@@ -1893,33 +1937,83 @@ mod tests {
             assert!(matches!(config_for("isued"), Err(DaemonError::KeysMode)));
         }
 
+        async fn held_reported(node: &mut Node) -> Option<foundry_proto::factory::MachineHeld> {
+            let at = node
+                .services
+                .iter()
+                .position(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let (_, held) = node.services.swap_remove(at);
+            let task = tokio::spawn(held);
+            let mut reported = None;
+            for _ in 0..2_000 {
+                reported = node
+                    .store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .held(node.me)
+                    .unwrap();
+                if reported.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            task.abort();
+            reported
+        }
+
+        async fn pool_of(epoch: u64) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/gateway", listener.local_addr().unwrap());
+            let app = Router::new().route(
+                "/gateway/v0/foundry/pool",
+                axum::routing::get(move || async move {
+                    axum::Json(serde_json::json!({
+                        "version": 1,
+                        "keys_epoch": epoch,
+                        "enrolled_machines": [],
+                        "fleet": { "state": "free", "horizon": null },
+                    }))
+                }),
+            );
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        }
+
+        #[tokio::test]
+        async fn an_issued_daemon_reads_health_and_reports_the_epoch_with_no_read_of_a_gateway_key()
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let url = pool_of(7).await;
+            let (node, reads, text) = started_with(dir.path(), KeysMode::Issued, &url).await;
+            let mut node = node.unwrap();
+            node.gateway.read_once().await;
+            assert_eq!(node.gateway.health(), Some(gateway::Health::Healthy));
+            let held = held_reported(&mut node).await.unwrap();
+            assert_eq!(held.session_keys.unwrap().epoch, Some(7));
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "{text}");
+        }
+
+        #[tokio::test]
+        async fn an_issued_or_static_daemon_reads_health_from_the_pool_too() {
+            let dir = tempfile::tempdir().unwrap();
+            let url = pool_of(7).await;
+            let (node, _, _) = started_with(dir.path(), KeysMode::IssuedOrStatic, &url).await;
+            let node = node.unwrap();
+            node.gateway.read_once().await;
+            assert_eq!(node.gateway.health(), Some(gateway::Health::Healthy));
+            assert_eq!(
+                node.gateway.pool_reading().map(|pool| pool.keys_epoch),
+                Some(7)
+            );
+        }
+
         #[tokio::test]
         async fn the_held_loop_reports_the_mode_the_start_was_given() {
             for keys in [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static] {
                 let dir = tempfile::tempdir().unwrap();
                 let (node, _, _) = started_in(dir.path(), keys).await;
-                let mut node = node.unwrap();
-                let at = node
-                    .services
-                    .iter()
-                    .position(|(name, _)| *name == "the logins and skill this machine holds")
-                    .unwrap();
-                let (_, held) = node.services.swap_remove(at);
-                let task = tokio::spawn(held);
-                let mut reported = None;
-                for _ in 0..2_000 {
-                    reported = node
-                        .store
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .held(node.me)
-                        .unwrap();
-                    if reported.is_some() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                task.abort();
+                let reported = held_reported(&mut node.unwrap()).await;
                 assert_eq!(
                     reported.and_then(|held| held.session_keys),
                     Some(foundry_proto::factory::SessionKeys {
@@ -2063,6 +2157,52 @@ mod tests {
                 node.api.workspaces.review_wiring(),
                 (link.as_deref(), Some("http://127.0.0.1:9/gateway"))
             );
+        }
+
+        #[test]
+        fn the_config_a_start_builds_from_reads_commit_identities_at_github() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().as_os_str().to_owned();
+
+            let config = node_config(
+                dir.path().join("data"),
+                PORT,
+                shared_store(secrets::MemorySecrets::default()),
+                dir.path().join("foundryd"),
+                move |asked: &str| (asked == "HOME").then(|| home.clone()),
+            )
+            .unwrap();
+
+            let github = config.seams.github.expect("no way to reach GitHub");
+            assert_eq!(github.api(), crate::factory::github::app::API);
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_sessions_read_commit_identities_where_its_config_says() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                home: dir.path().join("data"),
+                port: PORT,
+                secrets: shared_store(secrets::MemorySecrets::default()),
+                exe: dir.path().join("foundryd"),
+                holder: dir.path().join("foundry-holder"),
+                claude_json: dir.path().join(".claude.json"),
+                gateway_url: None,
+                gateway_keys: KeysMode::Static,
+                clock: clock::system(),
+                seams: Seams {
+                    github: Some(Arc::new(UreqHttp::at("http://127.0.0.1:9"))),
+                    ..Seams::default()
+                },
+            })
+            .await
+            .unwrap();
+            assert_eq!(node.sessions.github_wiring(), Some("http://127.0.0.1:9"));
+
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            assert_eq!(built(dir.path()).await.sessions.github_wiring(), None);
         }
 
         #[tokio::test]

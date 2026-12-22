@@ -1,13 +1,13 @@
 //! Gateway health and account cooldown.
 //!
-//! With a URL, every [`READ_EVERY`] this machine reads the gateway's API, CLIProxyAPI's
-//! `GET <FOUNDRY_GATEWAY_URL>/v0/management/auth-files`, with the management key (the secret
-//! [`GATEWAY_MANAGEMENT`]) as a bearer token. The gateway is unhealthy while it does not answer
-//! with its accounts, or answers with none free: every account cooling down or disabled. It is
-//! healthy again once it answers with an account free. Health is this machine's own read, so
-//! the item it raises shows on this machine's list only.
+//! With a URL, this machine reads the gateway every [`READ_EVERY`]. In the issued key modes it
+//! sends `GET <gateway URL>/v0/foundry/pool`, signed with its own key. In static key mode it
+//! sends CLIProxyAPI's `GET <gateway URL>/v0/management/auth-files`, with the management key (the
+//! secret [`GATEWAY_MANAGEMENT`]) as a bearer token. The gateway is unhealthy while it does not
+//! answer, or answers with no account free, and healthy once one is. Health is this machine's
+//! own read, so the item it raises shows on this machine's list only.
 //!
-//! The key is read from the secret store once and kept. It is read again only while it is not
+//! In static key mode the key is read from the store once and kept, and again only while it is not
 //! set, so a key set with `foundryd secret set` counts from the next read, and after the
 //! gateway refuses it, when it is sent again once it has changed or after [`RETRY_REFUSED`]. A
 //! store that cannot read it (a secrets file others can read, say) is not asked again, so it
@@ -22,13 +22,15 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use foundry_proto::factory::GatewayUrlSource;
+use foundry_proto::factory::{GatewayUrlSource, KeysMode};
 use serde::Deserialize;
 use tokio::time::MissedTickBehavior;
 
 use crate::clock::Clock;
+use crate::join::Keys;
 use crate::raise::{Fleet, Item, Kind, Source};
 use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL, Secrets, SecretsError, redact};
+use crate::session_keys::{SessionKeys, path_of, sign};
 
 /// How often the gateway is read.
 pub const READ_EVERY: Duration = Duration::from_secs(10);
@@ -69,7 +71,7 @@ pub enum Health {
     /// Every account that is not disabled is cooling down. `free_in` is how long until the
     /// first is free again, when the gateway said.
     CoolingDown {
-        accounts: usize,
+        accounts: Option<usize>,
         free_in: Option<Duration>,
     },
 }
@@ -123,7 +125,7 @@ fn judged(files: &[AuthFile]) -> Health {
         .min()
         .map(Duration::from_secs);
     Health::CoolingDown {
-        accounts: usable.len(),
+        accounts: Some(usable.len()),
         free_in,
     }
 }
@@ -214,6 +216,96 @@ pub fn read(url: &str, key: &str) -> Health {
     Health::Unanswered(redact(&why).replace(key, "***"))
 }
 
+const POOL_ROUTE: &str = "/v0/foundry/pool";
+const POOL_VERSION: u64 = 1;
+const POOL_ANSWER_AT_MOST: u64 = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolReading {
+    pub keys_epoch: u64,
+    pub enrolled_machines: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct PoolAnswer {
+    version: u64,
+    keys_epoch: u64,
+    enrolled_machines: Vec<String>,
+    fleet: PoolFleet,
+}
+
+#[derive(Deserialize)]
+struct PoolFleet {
+    state: PoolState,
+    horizon: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PoolState {
+    Free,
+    Saturated,
+    NoAccounts,
+}
+
+impl PoolAnswer {
+    fn judged(self) -> Option<(PoolReading, Health)> {
+        if self.version != POOL_VERSION {
+            return None;
+        }
+        let health = match self.fleet.state {
+            PoolState::Free => Health::Healthy,
+            PoolState::NoAccounts => Health::NoAccounts,
+            PoolState::Saturated => Health::CoolingDown {
+                accounts: None,
+                free_in: match self.fleet.horizon {
+                    Some(horizon) => Some(until(&horizon)?),
+                    None => None,
+                },
+            },
+        };
+        let reading = PoolReading {
+            keys_epoch: self.keys_epoch,
+            enrolled_machines: self.enrolled_machines,
+        };
+        Some((reading, health))
+    }
+}
+
+fn until(horizon: &str) -> Option<Duration> {
+    let at = horizon.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+    let at = u64::try_from(at).unwrap_or(0);
+    Some(Duration::from_millis(
+        at.saturating_sub(crate::wall::system_ms()),
+    ))
+}
+
+fn read_pool(url: &str, keys: &Keys) -> Result<(PoolReading, Health), String> {
+    let endpoint = format!("{}{POOL_ROUTE}", url.trim_end_matches('/'));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(ANSWER_WITHIN))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into();
+    let mut request = agent.get(&endpoint);
+    for (name, value) in sign(keys, "GET", &path_of(&endpoint), b"").headers() {
+        request = request.header(name, value);
+    }
+    let mut response = request.call().map_err(|error| redact(&error.to_string()))?;
+    if response.status() != 200 {
+        return Err(format!("it answered {}", response.status().as_u16()));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(POOL_ANSWER_AT_MOST)
+        .read_json::<PoolAnswer>()
+        .ok()
+        .and_then(PoolAnswer::judged)
+        .ok_or_else(|| "its answer is not a pool reading".to_owned())
+}
+
 /// Reads the gateway at `url` with the management key `key` as the secret store
 /// gave it.
 pub fn check(url: &str, key: Result<Option<&str>, &SecretsError>) -> Health {
@@ -248,10 +340,9 @@ enum Key {
 
 type Kept = (Health, Duration);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PoolReading {
-    pub keys_epoch: u64,
-    pub enrolled_machines: Vec<String>,
+struct PoolSource {
+    keys: Keys,
+    session_keys: Arc<SessionKeys>,
 }
 
 /// This machine's reader of the gateway, and the newest health it read.
@@ -271,6 +362,7 @@ pub struct Reader {
     /// `None` until the first read ends.
     health: Mutex<Option<(Health, Duration)>>,
     pool_reading: Mutex<Option<PoolReading>>,
+    pool_source: Option<PoolSource>,
     clock: Arc<dyn Clock>,
 }
 
@@ -289,8 +381,24 @@ impl Reader {
             pending: tokio::sync::Mutex::new(None),
             health: Mutex::new(None),
             pool_reading: Mutex::new(None),
+            pool_source: None,
             clock: crate::clock::system(),
         }
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    #[must_use]
+    pub fn with_keys(mut self, mode: KeysMode, keys: Keys, session_keys: Arc<SessionKeys>) -> Self {
+        self.pool_source = match mode {
+            KeysMode::Issued | KeysMode::IssuedOrStatic => Some(PoolSource { keys, session_keys }),
+            KeysMode::Static => None,
+        };
+        self
     }
 
     pub fn pool_reading(&self) -> Option<PoolReading> {
@@ -300,10 +408,11 @@ impl Reader {
             .clone()
     }
 
-    #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = clock;
-        self
+    fn keep_reading(&self, reading: Option<PoolReading>) {
+        *self
+            .pool_reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = reading;
     }
 
     /// The newest health read, or `None` before the first read ends.
@@ -369,9 +478,9 @@ impl Reader {
         }
     }
 
-    /// Reads the gateway once, on the blocking pool, and keeps what it found. A read still
-    /// running after `read_within` is kept as [`Health::KeyReadStuck`] and waited on again by
-    /// the next call, which starts no read of its own until it ends.
+    /// Reads the gateway once and keeps what it found. A read still running after `read_within`
+    /// is kept as [`Health::Unanswered`] for the pool, [`Health::KeyReadStuck`] in static key
+    /// mode, and the next call waits on it again and starts no read of its own until it ends.
     pub async fn read_once(self: &Arc<Self>) {
         let mut pending = self.pending.lock().await;
         let mut read = pending.take().unwrap_or_else(|| {
@@ -386,10 +495,17 @@ impl Reader {
             }
             Err(_) => {
                 *pending = Some(read);
-                if self.url().is_none() {
+                let Some(url) = self.url() else {
                     return;
-                }
-                Some((Health::KeyReadStuck, self.clock.now()))
+                };
+                let health = match &self.pool_source {
+                    Some(source) => {
+                        source.session_keys.pool_unanswered(&url);
+                        Health::Unanswered("the read has not finished".to_owned())
+                    }
+                    None => Health::KeyReadStuck,
+                };
+                Some((health, self.clock.now()))
             }
         };
         *self.health.lock().unwrap_or_else(PoisonError::into_inner) = kept;
@@ -403,8 +519,30 @@ impl Reader {
                 return Some((Health::UrlUnreadable, self.clock.now()));
             }
         };
-        let health = self.read_key_then_gateway(&url);
-        Some((health, self.clock.now()))
+        Some(match &self.pool_source {
+            Some(source) => self.read_pool_as(source, &url),
+            None => (self.read_key_then_gateway(&url), self.clock.now()),
+        })
+    }
+
+    fn read_pool_as(&self, source: &PoolSource, url: &str) -> Kept {
+        let read = read_pool(url, &source.keys);
+        let read_at = self.clock.now();
+        let health = match read {
+            Ok((reading, health)) => {
+                let keys_epoch = reading.keys_epoch;
+                self.keep_reading(Some(reading));
+                source
+                    .session_keys
+                    .pool_read(url, keys_epoch, read_at + STALE_AFTER);
+                health
+            }
+            Err(why) => {
+                source.session_keys.pool_unanswered(url);
+                Health::Unanswered(why)
+            }
+        };
+        (health, read_at)
     }
 
     fn read_url(&self) -> Result<Option<String>, SecretsError> {
@@ -412,6 +550,7 @@ impl Reader {
         let mut url = self.url.lock().unwrap_or_else(PoisonError::into_inner);
         if *url != read {
             *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Key::Unread;
+            self.keep_reading(None);
             url.clone_from(&read);
         }
         Ok(read)
@@ -576,11 +715,14 @@ impl Reader {
                 let soonest = free_in.map_or_else(String::new, |wait| {
                     format!("; the first is free again in {}", minutes(wait))
                 });
+                let who = accounts.map_or_else(
+                    || "Every account is cooling down".to_owned(),
+                    |accounts| {
+                        format!("Every account of the gateway is cooling down ({accounts} of them)")
+                    },
+                );
                 (
-                    format!(
-                        "Every account of the gateway is cooling down ({accounts} of \
-                         them){soonest}"
-                    ),
+                    format!("{who}{soonest}"),
                     None,
                     "Wait for one to come back, or add an account to the gateway".to_owned(),
                 )
@@ -1522,7 +1664,7 @@ mod tests {
                 Health::UrlUnreadable,
                 Health::NoAccounts,
                 Health::CoolingDown {
-                    accounts: 1,
+                    accounts: Some(1),
                     free_in: None,
                 },
             ] {
@@ -1619,7 +1761,7 @@ mod tests {
                     keep(
                         &reader,
                         Health::CoolingDown {
-                            accounts: 1,
+                            accounts: Some(1),
                             free_in: None,
                         },
                         clock.now(),
@@ -1770,7 +1912,7 @@ mod tests {
             keep(
                 &reader,
                 Health::CoolingDown {
-                    accounts: 2,
+                    accounts: Some(2),
                     free_in: None,
                 },
                 clock.now(),
@@ -1815,7 +1957,7 @@ mod tests {
             let machine = Machine::new(Some(KEY));
             let (reader, _clock) = reading(Some(refusing()), machine.secrets.clone());
             let cooling = Health::CoolingDown {
-                accounts: 1,
+                accounts: Some(1),
                 free_in: Some(Duration::from_secs(600)),
             };
             for (age, spent) in [(29, true), (30, true), (31, false)] {
@@ -2146,6 +2288,586 @@ mod tests {
         let reader = Reader::new(Some(refusing()), machine.secrets.clone());
         assert_eq!(reader.health(), None);
         assert!(reader.items(&machine.fleet()).is_empty());
+    }
+
+    mod signed_pool {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::extract::Request;
+        use foundry_proto::factory::KeysMode;
+        use serde_json::json;
+
+        use super::*;
+        use crate::clock::FakeClock;
+        use crate::join::Keys;
+        use crate::secrets::MemorySecrets;
+        use crate::session_keys::{Answer, SessionKeys, Transport, Unreached, signed_bytes};
+
+        const SIGNED: [KeysMode; 2] = [KeysMode::Issued, KeysMode::IssuedOrStatic];
+
+        struct Asked {
+            method: String,
+            path: String,
+            headers: HeaderMap,
+        }
+
+        impl Asked {
+            fn header(&self, name: &str) -> String {
+                self.headers[name].to_str().unwrap().to_owned()
+            }
+        }
+
+        struct Stub {
+            url: String,
+            answer: Mutex<(u16, String)>,
+            asked: Mutex<Vec<Asked>>,
+        }
+
+        impl Stub {
+            async fn answering(status: u16, body: impl ToString) -> Arc<Self> {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let stub = Arc::new(Self {
+                    url: format!("http://{}", listener.local_addr().unwrap()),
+                    answer: Mutex::new((status, body.to_string())),
+                    asked: Mutex::default(),
+                });
+                let served = stub.clone();
+                let app = Router::new().fallback(move |request: Request| {
+                    served.asked.lock().unwrap().push(Asked {
+                        method: request.method().to_string(),
+                        path: request.uri().to_string(),
+                        headers: request.headers().clone(),
+                    });
+                    let (status, body) = served.answer.lock().unwrap().clone();
+                    async move { (StatusCode::from_u16(status).unwrap(), body) }
+                });
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                stub
+            }
+
+            fn answers(&self, status: u16, body: impl ToString) {
+                *self.answer.lock().unwrap() = (status, body.to_string());
+            }
+        }
+
+        fn body(epoch: u64, state: &str, horizon: serde_json::Value) -> serde_json::Value {
+            json!({
+                "version": 1,
+                "keys_epoch": epoch,
+                "enrolled_machines": ["m-1", "m-2"],
+                "fleet": { "state": state, "horizon": horizon },
+            })
+        }
+
+        fn free(epoch: u64) -> serde_json::Value {
+            body(epoch, "free", serde_json::Value::Null)
+        }
+
+        fn epoch(epoch: u64) -> Option<PoolReading> {
+            Some(PoolReading {
+                keys_epoch: epoch,
+                enrolled_machines: vec!["m-1".to_owned(), "m-2".to_owned()],
+            })
+        }
+
+        #[derive(Default)]
+        struct NoGatewayKeys {
+            inner: MemorySecrets,
+            reads: AtomicUsize,
+        }
+
+        impl Secrets for NoGatewayKeys {
+            fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+                if name == GATEWAY || name == GATEWAY_MANAGEMENT {
+                    self.reads.fetch_add(1, Ordering::SeqCst);
+                    return Err(SecretsError::Io {
+                        path: "secrets.json".into(),
+                        source: std::io::ErrorKind::PermissionDenied.into(),
+                    });
+                }
+                self.inner.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+                self.inner.set(name, value)
+            }
+            fn update(
+                &self,
+                name: &str,
+                edit: crate::secrets::Edit<'_>,
+            ) -> Result<(), SecretsError> {
+                self.inner.update(name, edit)
+            }
+        }
+
+        struct Issuer {
+            asked: AtomicUsize,
+            epoch: AtomicUsize,
+        }
+
+        impl Transport for Issuer {
+            fn post(
+                &self,
+                _url: &str,
+                _headers: &[(&'static str, String)],
+                _body: &[u8],
+            ) -> Result<Answer, Unreached> {
+                let n = self.asked.fetch_add(1, Ordering::SeqCst);
+                Ok(Answer {
+                    status: 200,
+                    retry_after: None,
+                    body: json!({
+                        "key": format!("fsk_{n:043}"),
+                        "expires_at": "2026-12-20T12:00:00Z",
+                        "ttl_seconds": 3600,
+                        "epoch": self.epoch.load(Ordering::SeqCst),
+                    })
+                    .to_string()
+                    .into_bytes(),
+                })
+            }
+        }
+
+        struct Rig {
+            reader: Arc<Reader>,
+            clock: Arc<FakeClock>,
+            store: Arc<NoGatewayKeys>,
+            keys: Keys,
+            issuer: Arc<Issuer>,
+            session_keys: Arc<SessionKeys>,
+        }
+
+        impl Rig {
+            fn new(mode: KeysMode, url: Option<&str>) -> Self {
+                Self::with(mode, url, |_| {})
+            }
+
+            fn with(mode: KeysMode, url: Option<&str>, edit: impl FnOnce(&mut Reader)) -> Self {
+                let clock = Arc::new(FakeClock::new());
+                let store = Arc::new(NoGatewayKeys::default());
+                let keys = Keys::open(store.clone()).unwrap();
+                let issuer = Arc::new(Issuer {
+                    asked: AtomicUsize::new(0),
+                    epoch: AtomicUsize::new(1),
+                });
+                let session_keys = Arc::new(SessionKeys::new(
+                    clock.clone(),
+                    issuer.clone(),
+                    keys.clone(),
+                ));
+                let mut reader = Reader::new(url.map(str::to_owned), store.clone())
+                    .with_clock(clock.clone())
+                    .with_keys(mode, keys.clone(), session_keys.clone());
+                edit(&mut reader);
+                Self {
+                    reader: Arc::new(reader),
+                    clock,
+                    store,
+                    keys,
+                    issuer,
+                    session_keys,
+                }
+            }
+
+            async fn read(&self) -> Health {
+                self.reader.read_once().await;
+                self.reader.health().unwrap()
+            }
+
+            fn issued(&self) -> usize {
+                self.issuer.asked.load(Ordering::SeqCst)
+            }
+
+            fn items(&self) -> Vec<Item> {
+                self.reader.items(&Machine::new(None).fleet())
+            }
+        }
+
+        fn in_seconds(seconds: i64) -> String {
+            let now = i64::try_from(crate::wall::system_ms()).unwrap();
+            jiff::Timestamp::from_millisecond(now + seconds * 1000)
+                .unwrap()
+                .to_string()
+        }
+
+        fn verifies(keys: &Keys, signature: &str, message: &[u8]) -> bool {
+            let mut signature = signature.replace('-', "+").replace('_', "/");
+            while !signature.len().is_multiple_of(4) {
+                signature.push('=');
+            }
+            let public_key = keys.public_key();
+            let hex = public_key.hex();
+            let public: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect();
+            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+                .verify(message, &crate::base64::decode(&signature).unwrap())
+                .is_ok()
+        }
+
+        #[tokio::test]
+        async fn a_free_pool_is_healthy_with_no_read_of_a_gateway_key() {
+            for mode in SIGNED {
+                let stub = Stub::answering(200, free(7)).await;
+                let rig = Rig::new(mode, Some(&stub.url));
+                assert_eq!(rig.reader.pool_reading(), None);
+                assert_eq!(rig.read().await, Health::Healthy);
+                assert_eq!(rig.reader.pool_reading(), epoch(7));
+                assert_eq!(rig.reader.pool(rig.clock.now()), Pool::Free);
+                assert!(rig.items().is_empty());
+                assert_eq!(rig.store.reads.load(Ordering::SeqCst), 0);
+            }
+        }
+
+        #[tokio::test]
+        async fn the_read_is_a_get_signed_over_the_path_and_an_empty_body() {
+            let stub = Stub::answering(200, free(1)).await;
+            for (at, base) in ["", "/", "/gw", "/gw/"].into_iter().enumerate() {
+                let rig = Rig::new(KeysMode::Issued, Some(&format!("{}{base}", stub.url)));
+                assert_eq!(rig.read().await, Health::Healthy);
+                let asked = stub.asked.lock().unwrap();
+                assert_eq!(asked.len(), at + 1);
+                let asked = &asked[at];
+                let path = format!("{}/v0/foundry/pool", base.trim_end_matches('/'));
+                assert_eq!((asked.method.as_str(), &asked.path), ("GET", &path));
+                assert!(!asked.headers.contains_key("authorization"));
+                assert_eq!(asked.header("foundry-machine"), rig.keys.me().to_string());
+                let message = signed_bytes(
+                    "GET",
+                    &path,
+                    asked.header("foundry-time").parse().unwrap(),
+                    &asked.header("foundry-nonce"),
+                    b"",
+                );
+                assert!(verifies(
+                    &rig.keys,
+                    &asked.header("foundry-signature"),
+                    &message
+                ));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_saturated_pool_is_cooling_down_until_its_horizon_with_no_count() {
+            for mode in SIGNED {
+                let stub = Stub::answering(200, body(1, "saturated", json!(in_seconds(600)))).await;
+                let rig = Rig::new(mode, Some(&stub.url));
+                let Health::CoolingDown {
+                    accounts: None,
+                    free_in: Some(free_in),
+                } = rig.read().await
+                else {
+                    panic!("{:?}", rig.reader.health());
+                };
+                assert!(free_in <= Duration::from_secs(600), "{free_in:?}");
+                assert!(free_in > Duration::from_secs(570), "{free_in:?}");
+                assert_eq!(rig.reader.pool_reading(), epoch(1));
+                let items = rig.items();
+                assert_eq!(
+                    one(&items).what,
+                    "Every account is cooling down; the first is free again in 10 minutes"
+                );
+                assert_eq!(
+                    rig.reader.pool(rig.clock.now()),
+                    Pool::Spent {
+                        horizon: Some(free_in),
+                        no_accounts: false
+                    }
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_saturated_pool_with_no_horizon_or_a_past_one_says_so() {
+            for (horizon, free_in) in [
+                (serde_json::Value::Null, None),
+                (json!(in_seconds(-60)), Some(Duration::ZERO)),
+            ] {
+                let stub = Stub::answering(200, body(1, "saturated", horizon)).await;
+                let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+                assert_eq!(
+                    rig.read().await,
+                    Health::CoolingDown {
+                        accounts: None,
+                        free_in
+                    }
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn an_item_with_no_count_and_no_horizon_only_says_every_account_is_cooling_down() {
+            let stub = Stub::answering(200, body(1, "saturated", serde_json::Value::Null)).await;
+            let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+            rig.read().await;
+            assert_eq!(one(&rig.items()).what, "Every account is cooling down");
+        }
+
+        #[tokio::test]
+        async fn a_pool_with_no_accounts_is_no_accounts() {
+            for mode in SIGNED {
+                let stub =
+                    Stub::answering(200, body(3, "no_accounts", serde_json::Value::Null)).await;
+                let rig = Rig::new(mode, Some(&stub.url));
+                assert_eq!(rig.read().await, Health::NoAccounts);
+                assert_eq!(rig.reader.pool_reading(), epoch(3));
+            }
+        }
+
+        fn unusable() -> Vec<(u16, String)> {
+            const SAID: &str = "LEAKED";
+            let with = |field: &str, value: serde_json::Value| {
+                let mut body = free(9);
+                body[field] = value;
+                body["said"] = json!(SAID);
+                body.to_string()
+            };
+            let without = |field: &str| {
+                let mut body = free(9);
+                body.as_object_mut().unwrap().remove(field);
+                body["said"] = json!(SAID);
+                body.to_string()
+            };
+            let mut unusable = vec![
+                (200, body(9, SAID, serde_json::Value::Null).to_string()),
+                (200, body(9, "saturated", json!(SAID)).to_string()),
+                (200, with("version", json!(2))),
+                (200, with("version", json!(0))),
+                (200, with("keys_epoch", json!(SAID))),
+                (200, with("enrolled_machines", json!(SAID))),
+                (200, SAID.to_owned()),
+                (200, String::new()),
+            ];
+            for field in ["version", "keys_epoch", "enrolled_machines", "fleet"] {
+                unusable.push((200, without(field)));
+            }
+            for status in [201, 401, 403, 404, 429, 500, 503] {
+                unusable.push((status, with("error", json!(SAID))));
+            }
+            unusable
+        }
+
+        #[tokio::test]
+        async fn any_other_answer_is_unanswered_and_leaves_the_kept_reading() {
+            let stub = Stub::answering(200, free(7)).await;
+            for mode in SIGNED {
+                for (status, said) in unusable() {
+                    let rig = Rig::new(mode, Some(&stub.url));
+                    stub.answers(status, &said);
+                    assert!(matches!(rig.read().await, Health::Unanswered(_)), "{said}");
+                    assert_eq!(rig.reader.pool_reading(), None);
+
+                    stub.answers(200, free(7));
+                    assert_eq!(rig.read().await, Health::Healthy);
+                    stub.answers(status, &said);
+                    let Health::Unanswered(why) = rig.read().await else {
+                        panic!("{status} {said}: {:?}", rig.reader.health());
+                    };
+                    assert!(!why.is_empty());
+                    assert!(!why.contains("LEAKED"), "{why}");
+                    assert_eq!(rig.reader.pool_reading(), epoch(7), "{status} {said}");
+                    let items = rig.items();
+                    assert!(one(&items).what.contains("does not answer"));
+                    assert!(!one(&items).what.contains("LEAKED"));
+                    let signature = {
+                        let asked = stub.asked.lock().unwrap();
+                        asked.last().unwrap().header("foundry-signature")
+                    };
+                    assert!(!why.contains(&signature), "{why}");
+                    assert_eq!(rig.store.reads.load(Ordering::SeqCst), 0);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_401_names_its_status_and_is_no_refused_management_key() {
+            let stub = Stub::answering(401, "").await;
+            let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+            assert_eq!(
+                rig.read().await,
+                Health::Unanswered("it answered 401".to_owned())
+            );
+        }
+
+        #[tokio::test]
+        async fn a_gateway_that_cannot_be_reached_is_unanswered() {
+            let rig = Rig::new(KeysMode::Issued, Some(&refusing()));
+            assert!(matches!(rig.read().await, Health::Unanswered(_)));
+            assert_eq!(rig.reader.pool_reading(), None);
+        }
+
+        #[tokio::test]
+        async fn an_unknown_field_in_the_answer_is_read_past() {
+            let mut answer = free(4);
+            answer["later"] = json!({ "a": 1 });
+            answer["fleet"]["later"] = json!(true);
+            let stub = Stub::answering(200, answer).await;
+            let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+            assert_eq!(rig.read().await, Health::Healthy);
+        }
+
+        #[tokio::test]
+        async fn a_redirect_is_not_followed_with_the_signed_headers() {
+            let target = Stub::answering(200, free(1)).await;
+            let to = format!("{}/v0/foundry/pool", target.url);
+            let app = Router::new().fallback(move || {
+                let to = to.clone();
+                async move { axum::response::Redirect::temporary(&to) }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let rig = Rig::new(KeysMode::Issued, Some(&url));
+            assert!(matches!(rig.read().await, Health::Unanswered(_)));
+            assert!(target.asked.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn static_mode_reads_the_accounts_with_the_management_key_and_keeps_no_reading() {
+            let machine = Machine::new(Some(KEY));
+            let url = gateway(json!([cooling(600), cooling(90)])).await;
+            let rig = Rig::new(KeysMode::Static, None);
+            let reader = Arc::new(Reader::new(Some(url), machine.secrets.clone()).with_keys(
+                KeysMode::Static,
+                rig.keys.clone(),
+                rig.session_keys.clone(),
+            ));
+            reader.read_once().await;
+            assert_eq!(
+                reader.health(),
+                Some(Health::CoolingDown {
+                    accounts: Some(2),
+                    free_in: Some(Duration::from_secs(90)),
+                })
+            );
+            assert_eq!(reader.pool_reading(), None);
+        }
+
+        #[tokio::test]
+        async fn static_mode_says_a_refused_key_is_refused() {
+            let rig = Rig::new(KeysMode::Static, None);
+            let machine = Machine::new(Some("wrong"));
+            let reader = Arc::new(
+                Reader::new(Some(gateway(json!([])).await), machine.secrets.clone()).with_keys(
+                    KeysMode::Static,
+                    rig.keys.clone(),
+                    rig.session_keys.clone(),
+                ),
+            );
+            reader.read_once().await;
+            assert_eq!(reader.health(), Some(Health::KeyRefused));
+        }
+
+        #[tokio::test]
+        async fn a_higher_epoch_the_pool_reports_makes_the_next_helper_call_take_a_new_key() {
+            let stub = Stub::answering(200, free(1)).await;
+            let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+            let url = &stub.url;
+            let first = rig.session_keys.start(url, "s-1", None).unwrap();
+            rig.read().await;
+            let held = rig.session_keys.key(url, "s-1").unwrap();
+            assert_eq!(held.expose(), first.expose());
+            assert_eq!(rig.issued(), 1);
+
+            stub.answers(200, free(2));
+            rig.issuer.epoch.store(2, Ordering::SeqCst);
+            rig.read().await;
+            let next = rig.session_keys.key(url, "s-1").unwrap();
+            assert_ne!(next.expose(), first.expose());
+            assert_eq!(rig.issued(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_read_keeps_a_key_past_five_minutes_and_an_unanswered_one_renews_it() {
+            let stub = Stub::answering(200, free(1)).await;
+            let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+            let url = &stub.url;
+            rig.session_keys.start(url, "s-1", None).unwrap();
+            rig.clock.advance(Duration::from_secs(301));
+            rig.read().await;
+            rig.session_keys.key(url, "s-1").unwrap();
+            assert_eq!(rig.issued(), 1);
+
+            stub.answers(503, "");
+            rig.read().await;
+            rig.session_keys.key(url, "s-1").unwrap();
+            assert_eq!(rig.issued(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_read_keeps_a_key_past_five_minutes_until_the_read_is_stale() {
+            let stub = Stub::answering(200, free(1)).await;
+            let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+            let url = &stub.url;
+            rig.session_keys.start(url, "s-1", None).unwrap();
+            rig.clock.advance(Duration::from_secs(301));
+            rig.read().await;
+            rig.clock.advance(STALE_AFTER);
+            rig.session_keys.key(url, "s-1").unwrap();
+            assert_eq!(rig.issued(), 1);
+            rig.clock.advance(Duration::from_secs(1));
+            rig.session_keys.key(url, "s-1").unwrap();
+            assert_eq!(rig.issued(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_session_of_another_gateway_keeps_its_key_and_renews_by_the_five_minute_rule() {
+            const OLD: &str = "http://old.example";
+            let stub = Stub::answering(200, free(9)).await;
+            let rig = Rig::new(KeysMode::Issued, Some(&stub.url));
+            let first = rig.session_keys.start(OLD, "s-1", None).unwrap();
+            rig.read().await;
+            let held = rig.session_keys.key(OLD, "s-1").unwrap();
+            assert_eq!(held.expose(), first.expose());
+
+            rig.clock.advance(Duration::from_secs(301));
+            rig.read().await;
+            let next = rig.session_keys.key(OLD, "s-1").unwrap();
+            assert_ne!(next.expose(), first.expose());
+            assert_eq!(rig.issued(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_changed_gateway_url_drops_the_reading_of_the_gateway_before_it() {
+            let stub = Stub::answering(200, free(7)).await;
+            let rig = Rig::new(KeysMode::Issued, None);
+            rig.store.set(GATEWAY_URL, &stub.url).unwrap();
+            rig.read().await;
+            assert_eq!(rig.reader.pool_reading(), epoch(7));
+            rig.store.set(GATEWAY_URL, &refusing()).unwrap();
+            assert!(matches!(rig.read().await, Health::Unanswered(_)));
+            assert_eq!(rig.reader.pool_reading(), None);
+        }
+
+        #[tokio::test]
+        async fn a_read_that_does_not_end_is_unanswered_and_names_no_management_key() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let rig = Rig::with(KeysMode::Issued, Some(&url), |reader| {
+                reader.read_within = Duration::from_millis(50);
+            });
+            rig.session_keys.start(&url, "s-1", None).unwrap();
+            rig.clock.advance(Duration::from_secs(301));
+            rig.session_keys
+                .pool_read(&url, 1, rig.clock.now() + STALE_AFTER);
+            assert!(matches!(rig.read().await, Health::Unanswered(_)));
+            let items = rig.items();
+            assert!(!one(&items).what.contains(GATEWAY_MANAGEMENT));
+            assert!(!one(&items).todo.contains(GATEWAY_MANAGEMENT));
+            rig.session_keys.key(&url, "s-1").unwrap();
+            assert_eq!(rig.issued(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_management_key_stored_or_cleared_clears_no_key_the_reader_never_keeps() {
+            for mode in SIGNED {
+                let stub = Stub::answering(200, free(1)).await;
+                let rig = Rig::new(mode, Some(&stub.url));
+                rig.read().await;
+                assert!(!rig.reader.stored("a-new-key"));
+                assert!(!rig.reader.stored(""));
+            }
+        }
     }
 
     mod title_and_detail {

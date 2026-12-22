@@ -165,6 +165,15 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub council_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub away: Option<AwaySettings>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub away_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,25 +267,158 @@ impl Default for AnswersPerIssue {
     }
 }
 
+fn whole_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Count(i64),
+        Large(u64),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Read::deserialize(deserializer)? {
+        Read::Count(count) => Some(count),
+        Read::Large(count) => Some(i64::try_from(count).unwrap_or(i64::MAX)),
+        Read::Other(_) => None,
+    })
+}
+
 impl<'de> Deserialize<'de> for AnswersPerIssue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Read {
-            Count(i64),
-            Large(u64),
-            Other(serde::de::IgnoredAny),
-        }
-        Ok(match Read::deserialize(deserializer)? {
-            Read::Count(count) => Self::within(count),
-            Read::Large(count) => Self::within(i64::try_from(count).unwrap_or(i64::MAX)),
-            Read::Other(_) => Self::default(),
-        })
+        Ok(whole_number(deserializer)?.map_or_else(Self::default, Self::within))
     }
 }
 
 impl From<AnswersPerIssue> for u8 {
     fn from(value: AnswersPerIssue) -> u8 {
+        value.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AwayKind {
+    SessionWaiting,
+    SessionStuck,
+    SessionFailed,
+    RunStuck,
+    RunNeedsInfo,
+    ScheduledOverLimit,
+}
+
+impl AwayKind {
+    pub const ALL: [AwayKind; 6] = [
+        AwayKind::SessionWaiting,
+        AwayKind::SessionStuck,
+        AwayKind::SessionFailed,
+        AwayKind::RunStuck,
+        AwayKind::RunNeedsInfo,
+        AwayKind::ScheduledOverLimit,
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AwaySettings {
+    pub digest_at: String,
+    pub zone: String,
+    #[serde(deserialize_with = "known_kinds")]
+    pub notify: BTreeSet<AwayKind>,
+}
+
+fn known_kinds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<AwayKind>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(deserializer)?
+        .iter()
+        .filter_map(|kind| AwayKind::deserialize(kind).ok())
+        .collect())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(into = "u32")]
+pub struct CompactAt(u32);
+
+impl CompactAt {
+    pub const FIRST: u32 = 50_000;
+    pub const LAST: u32 = 500_000;
+    const DEFAULT: Self = Self(150_000);
+
+    pub const fn new(value: u32) -> Option<Self> {
+        if value >= Self::FIRST && value <= Self::LAST {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    fn within(value: i64) -> Self {
+        Self(value.clamp(Self::FIRST.into(), Self::LAST.into()) as u32)
+    }
+}
+
+impl Default for CompactAt {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl<'de> Deserialize<'de> for CompactAt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(whole_number(deserializer)?.map_or(Self::DEFAULT, Self::within))
+    }
+}
+
+impl From<CompactAt> for u32 {
+    fn from(value: CompactAt) -> u32 {
+        value.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(into = "u8")]
+pub struct DaysKept(u8);
+
+impl DaysKept {
+    pub const FIRST: u8 = 1;
+    pub const LAST: u8 = 14;
+    const DEFAULT: Self = Self(7);
+
+    pub const fn new(value: u8) -> Option<Self> {
+        if value >= Self::FIRST && value <= Self::LAST {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    fn within(value: i64) -> Self {
+        Self(value.clamp(Self::FIRST.into(), Self::LAST.into()) as u8)
+    }
+}
+
+impl Default for DaysKept {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl<'de> Deserialize<'de> for DaysKept {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(whole_number(deserializer)?.map_or(Self::DEFAULT, Self::within))
+    }
+}
+
+impl From<DaysKept> for u8 {
+    fn from(value: DaysKept) -> u8 {
         value.0
     }
 }
@@ -382,6 +524,10 @@ pub struct DirectorSettings {
         ts(optional, as = "Option<DisputedFindingMode>")
     )]
     pub disputed_finding: DisputedFindingMode,
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<CompactAt>"))]
+    pub compact_at: CompactAt,
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<DaysKept>"))]
+    pub days_kept: DaysKept,
     #[serde(skip)]
     #[cfg_attr(any(test, feature = "ts"), ts(skip))]
     unread: Option<std::sync::Arc<DirectorWords>>,
@@ -390,7 +536,7 @@ pub struct DirectorSettings {
 type DirectorWords = serde_json::Map<String, serde_json::Value>;
 
 impl DirectorSettings {
-    const COUNT: usize = 5;
+    const COUNT: usize = 7;
 
     pub const FIELDS: [&str; Self::COUNT] = [
         "needs_info",
@@ -398,6 +544,8 @@ impl DirectorSettings {
         "answers_per_issue",
         "paused",
         "disputed_finding",
+        "compact_at",
+        "days_kept",
     ];
 
     pub const fn new(
@@ -413,6 +561,8 @@ impl DirectorSettings {
             answers_per_issue,
             paused,
             disputed_finding,
+            compact_at: CompactAt::DEFAULT,
+            days_kept: DaysKept::DEFAULT,
             unread: None,
         }
     }
@@ -449,15 +599,21 @@ impl DirectorSettings {
             answers_per_issue,
             paused,
             disputed_finding,
+            compact_at,
+            days_kept,
         ] = Self::FIELDS;
-        Self::new(
-            word(sent, needs_info),
-            word(sent, stuck_retry),
-            word(sent, answers_per_issue),
-            sent.get(paused)
+        Self {
+            needs_info: word(sent, needs_info),
+            stuck_retry: word(sent, stuck_retry),
+            answers_per_issue: word(sent, answers_per_issue),
+            paused: sent
+                .get(paused)
                 .is_some_and(|paused| paused.as_bool() != Some(false)),
-            word(sent, disputed_finding),
-        )
+            disputed_finding: word(sent, disputed_finding),
+            compact_at: word(sent, compact_at),
+            days_kept: word(sent, days_kept),
+            unread: None,
+        }
     }
 
     fn written(&self) -> DirectorWords {
@@ -467,6 +623,8 @@ impl DirectorSettings {
             answers_per_issue,
             paused,
             disputed_finding,
+            compact_at,
+            days_kept,
             unread: _,
         } = self;
         let values: [serde_json::Value; Self::COUNT] = [
@@ -475,6 +633,8 @@ impl DirectorSettings {
             answers_per_issue.get().into(),
             (*paused).into(),
             disputed_finding.as_str().into(),
+            compact_at.get().into(),
+            days_kept.get().into(),
         ];
         Self::FIELDS
             .into_iter()
@@ -487,15 +647,27 @@ impl DirectorSettings {
 impl From<DirectorWords> for DirectorSettings {
     fn from(sent: DirectorWords) -> Self {
         let settings = Self::read(&sent);
-        let written = settings.written();
-        let read_whole = sent
-            .iter()
-            .all(|(key, value)| written.get(key) == Some(value));
-        Self {
-            unread: (!read_whole).then(|| std::sync::Arc::new(sent)),
-            ..settings
+        let unread = (!read_whole(&sent, &settings.written())).then(|| std::sync::Arc::new(sent));
+        Self { unread, ..settings }
+    }
+}
+
+fn read_whole(sent: &DirectorWords, written: &DirectorWords) -> bool {
+    sent.iter()
+        .all(|(key, value)| written.get(key) == Some(value))
+}
+
+fn write_over(
+    mut unread: DirectorWords,
+    read: &DirectorWords,
+    written: DirectorWords,
+) -> DirectorWords {
+    for (key, value) in written {
+        if read.get(&key) != Some(&value) {
+            unread.insert(key, value);
         }
     }
+    unread
 }
 
 impl From<DirectorSettings> for DirectorWords {
@@ -504,14 +676,9 @@ impl From<DirectorSettings> for DirectorWords {
         let Some(unread) = settings.unread else {
             return written;
         };
-        let mut words = std::sync::Arc::unwrap_or_clone(unread);
+        let words = std::sync::Arc::unwrap_or_clone(unread);
         let read = DirectorSettings::read(&words).written();
-        for (key, value) in written {
-            if read.get(&key) != Some(&value) {
-                words.insert(key, value);
-            }
-        }
-        words
+        write_over(words, &read, written)
     }
 }
 
@@ -803,6 +970,7 @@ impl SharedSettings {
             Family::Learning => &self.learning_seen,
             Family::Pause => &self.pause_seen,
             Family::Council => &self.council_seen,
+            Family::Away => &self.away_seen,
         }
     }
 
@@ -818,6 +986,7 @@ impl SharedSettings {
             Family::Learning => &mut self.learning_seen,
             Family::Pause => &mut self.pause_seen,
             Family::Council => &mut self.council_seen,
+            Family::Away => &mut self.away_seen,
         }
     }
 
@@ -840,6 +1009,7 @@ impl SharedSettings {
             Family::Learning => self.learnings.clear(),
             Family::Pause => self.paused.clear(),
             Family::Council => self.council = CouncilSettings::default(),
+            Family::Away => self.away = None,
         }
         self.seen_mut(family).clear();
     }
@@ -956,6 +1126,7 @@ pub enum SettingKey {
     Learning(ProjectId, u64),
     Paused(MachineId),
     Council,
+    Away,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -970,10 +1141,11 @@ pub enum Family {
     Learning,
     Pause,
     Council,
+    Away,
 }
 
 impl Family {
-    pub const ALL: [Family; 10] = [
+    pub const ALL: [Family; 11] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -984,6 +1156,7 @@ impl Family {
         Family::Learning,
         Family::Pause,
         Family::Council,
+        Family::Away,
     ];
 
     pub fn since(self) -> u16 {
@@ -998,6 +1171,7 @@ impl Family {
             Family::Learning => crate::messages::LEARNINGS_SINCE,
             Family::Pause => crate::messages::MACHINE_PAUSE_SINCE,
             Family::Council => crate::messages::COUNCIL_SETTINGS_SINCE,
+            Family::Away => crate::messages::AWAY_SINCE,
         }
     }
 
@@ -1013,6 +1187,7 @@ impl Family {
             Family::Learning => "learning",
             Family::Pause => "machine pause",
             Family::Council => "council",
+            Family::Away => "away",
         }
     }
 }
@@ -1034,6 +1209,7 @@ impl SettingKey {
             Self::Learning(..) => Some(Family::Learning),
             Self::Paused(_) => Some(Family::Pause),
             Self::Council => Some(Family::Council),
+            Self::Away => Some(Family::Away),
         }
     }
 
@@ -1063,6 +1239,10 @@ impl SettingKey {
 
     pub fn is_director(&self) -> bool {
         self.family() == Some(Family::Director)
+    }
+
+    pub fn is_away(&self) -> bool {
+        matches!(self, Self::Away)
     }
 
     pub fn is_council(&self) -> bool {
@@ -1126,6 +1306,7 @@ impl fmt::Display for SettingKey {
             Self::Learning(project, number) => write!(f, "learning:{project}:{number}"),
             Self::Paused(id) => write!(f, "paused:{id}"),
             Self::Council => f.write_str("council"),
+            Self::Away => f.write_str("away"),
         }
     }
 }
@@ -1142,6 +1323,7 @@ impl FromStr for SettingKey {
             "account_defaults" => return Ok(Self::AccountDefaults),
             "director" => return Ok(Self::Director),
             "council" => return Ok(Self::Council),
+            "away" => return Ok(Self::Away),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -1293,6 +1475,7 @@ pub enum SettingValue {
     Learning(Learning),
     Paused,
     Council(CouncilSettings),
+    Away(AwaySettings),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1368,6 +1551,10 @@ pub enum Edit {
         when: When,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_minutes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_limit: Option<OnLimit>,
     },
     PutSkill {
         skill: Skill,
@@ -1440,6 +1627,9 @@ pub enum Edit {
     SetCouncil {
         settings: CouncilSettings,
     },
+    SetAway {
+        settings: AwaySettings,
+    },
 }
 
 impl Edit {
@@ -1498,6 +1688,7 @@ impl Edit {
             | Self::RemoveLearning { project, number } => SettingKey::Learning(*project, *number),
             Self::SetPaused { machine, .. } => SettingKey::Paused(*machine),
             Self::SetCouncil { .. } => SettingKey::Council,
+            Self::SetAway { .. } => SettingKey::Away,
         };
         StampKey::Setting(setting)
     }
@@ -1547,6 +1738,7 @@ impl Edit {
             Self::SetCouncil { settings } => {
                 EditValue::Sets(SettingValue::Council(settings.clone()))
             }
+            Self::SetAway { settings } => EditValue::Sets(SettingValue::Away(settings.clone())),
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
@@ -1691,6 +1883,44 @@ pub struct Schedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub limit_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub on_limit: Option<OnLimit>,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub limit_stamp: Stamp,
+}
+
+impl Schedule {
+    pub const DEFAULT_LIMIT_MINUTES: u32 = 120;
+
+    pub fn limit_minutes(&self) -> u32 {
+        self.limit_minutes.unwrap_or(Self::DEFAULT_LIMIT_MINUTES)
+    }
+
+    pub fn on_limit(&self) -> OnLimit {
+        self.on_limit.unwrap_or(OnLimit::Stop)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OnLimit {
+    Stop,
+    Notify,
+}
+
+impl<'de> Deserialize<'de> for OnLimit {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "notify" => Self::Notify,
+            _ => Self::Stop,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1893,6 +2123,8 @@ pub(crate) mod tests {
                     minute: Minute::new(0).unwrap(),
                 },
                 effort: Some("max".into()),
+                limit_minutes: None,
+                on_limit: None,
             };
             let written = serde_json::to_value(&change).unwrap();
             assert_eq!(written["effort"], "max", "{written}");
@@ -1922,6 +2154,8 @@ pub(crate) mod tests {
                 prompt,
                 when,
                 effort: None,
+                limit_minutes: None,
+                on_limit: None,
             };
             let written = serde_json::to_value(&none).unwrap();
             assert!(written.get("effort").is_none(), "{written}");
@@ -2078,6 +2312,7 @@ pub(crate) mod tests {
             SettingKey::Learning(ProjectId::random(), 1),
             SettingKey::Paused(MachineId::random()),
             SettingKey::Council,
+            SettingKey::Away,
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -2088,9 +2323,9 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE,
-            LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL,
-            SCHEDULES_SINCE, SKILLS_SINCE,
+            ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE,
+            HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL,
+            PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -2114,10 +2349,11 @@ pub(crate) mod tests {
                 SettingKey::Learning(..) => ("learning", Some(Family::Learning)),
                 SettingKey::Paused(_) => ("paused", Some(Family::Pause)),
                 SettingKey::Council => ("council", Some(Family::Council)),
+                SettingKey::Away => ("away", Some(Family::Away)),
             }
         }
 
-        const VARIANTS: usize = 19;
+        const VARIANTS: usize = 20;
 
         fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId, u64>) {
             let (values, seen) = match family {
@@ -2159,12 +2395,13 @@ pub(crate) mod tests {
                     usize::from(!settings.council.is_default()),
                     &settings.council_seen,
                 ),
+                Family::Away => (usize::from(settings.away.is_some()), &settings.away_seen),
             };
             (values, (**seen).clone())
         }
 
         fn every_key_and_family() -> SharedSettings {
-            let mut settings = super::council::settings_with_council();
+            let mut settings = super::away::settings_with_away();
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -2243,6 +2480,7 @@ pub(crate) mod tests {
                 assert_eq!(key.is_learning(), family == Some(Family::Learning), "{key}");
                 assert_eq!(key.is_pause(), family == Some(Family::Pause), "{key}");
                 assert_eq!(key.is_council(), family == Some(Family::Council), "{key}");
+                assert_eq!(key.is_away(), family == Some(Family::Away), "{key}");
                 assert_eq!(
                     key.since(),
                     family.map_or(MIN_PROTOCOL, Family::since),
@@ -2266,6 +2504,7 @@ pub(crate) mod tests {
                     Family::Learning,
                     Family::Pause,
                     Family::Council,
+                    Family::Away,
                 ]
             );
             assert_eq!(
@@ -2281,6 +2520,7 @@ pub(crate) mod tests {
                     LEARNINGS_SINCE,
                     MACHINE_PAUSE_SINCE,
                     COUNCIL_SETTINGS_SINCE,
+                    AWAY_SINCE,
                 ]
             );
             assert_eq!(
@@ -2295,7 +2535,8 @@ pub(crate) mod tests {
                     "director",
                     "learning",
                     "machine pause",
-                    "council"
+                    "council",
+                    "away"
                 ]
             );
             for family in Family::ALL {
@@ -2547,6 +2788,8 @@ pub(crate) mod tests {
             pause_seen: Box::default(),
             council: CouncilSettings::default(),
             council_seen: Box::default(),
+            away: None,
+            away_seen: Box::default(),
         }
     }
 
@@ -3762,6 +4005,9 @@ pub(crate) mod tests {
             armed: EpochMs(1_700_000_000_000),
             fired: Some(EpochMs(1_700_086_400_000)),
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
+            limit_stamp: Stamp::NONE,
         }
     }
 
@@ -3972,6 +4218,8 @@ pub(crate) mod tests {
                 minute: Minute::new(0).unwrap(),
             },
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
         }
         .value();
         assert_eq!(pause, EditValue::AdjustsHeld);
@@ -4018,6 +4266,8 @@ pub(crate) mod tests {
                         minute: Minute::new(0).unwrap(),
                     },
                     effort: None,
+                    limit_minutes: None,
+                    on_limit: None,
                 },
                 EditValue::AdjustsHeld,
             ),
@@ -4063,6 +4313,8 @@ pub(crate) mod tests {
                     minute: Minute::new(0).unwrap(),
                 },
                 effort: None,
+                limit_minutes: None,
+                on_limit: None,
             }
         );
         assert_eq!(
@@ -6440,6 +6692,8 @@ pub(crate) mod tests {
                     "answers_per_issue": 3,
                     "paused": true,
                     "disputed_finding": "off",
+                    "compact_at": 150000,
+                    "days_kept": 7,
                 }),
                 "{json}"
             );
@@ -6456,6 +6710,8 @@ pub(crate) mod tests {
                     "answers_per_issue": 5,
                     "paused": false,
                     "disputed_finding": "rule",
+                    "compact_at": 150000,
+                    "days_kept": 7,
                 })
             );
             let mac = settings.machines[0].id;
@@ -6654,6 +6910,8 @@ pub(crate) mod tests {
                 "answers_per_issue": 4,
                 "paused": true,
                 "disputed_finding": "rule",
+                "compact_at": 150000,
+                "days_kept": 7,
             });
             let read: DirectorSettings = serde_json::from_value(all.clone()).unwrap();
             assert!(!read.has_unread());
@@ -6670,6 +6928,8 @@ pub(crate) mod tests {
                     "answers_per_issue": 1,
                     "paused": true,
                     "disputed_finding": "off",
+                    "compact_at": 150000,
+                    "days_kept": 7,
                 })
             );
             assert!(!DirectorSettings::default().has_unread());
@@ -6827,6 +7087,8 @@ pub(crate) mod tests {
                         "answers_per_issue": 3,
                         "paused": true,
                         "disputed_finding": "off",
+                        "compact_at": 150000,
+                        "days_kept": 7,
                     },
                 })
             );
@@ -6865,6 +7127,157 @@ pub(crate) mod tests {
                 );
             }
         }
+        mod director_thread {
+            use super::*;
+
+            fn known_without_them(settings: &DirectorSettings) -> DirectorWords {
+                let mut known = settings.written();
+                assert!(known.remove("compact_at").is_some());
+                assert!(known.remove("days_kept").is_some());
+                known
+            }
+
+            fn chosen() -> DirectorWords {
+                let serde_json::Value::Object(words) = serde_json::json!({
+                    "needs_info": "draft",
+                    "stuck_retry": "off",
+                    "answers_per_issue": 2,
+                    "paused": false,
+                    "disputed_finding": "rule",
+                    "compact_at": 90001,
+                    "days_kept": 11,
+                }) else {
+                    panic!("not an object");
+                };
+                words
+            }
+
+            #[test]
+            fn a_director_that_never_named_them_reads_150000_tokens_and_7_days() {
+                assert_eq!(CompactAt::default().get(), 150_000);
+                assert_eq!(DaysKept::default().get(), 7);
+                assert_eq!(DirectorSettings::default().compact_at.get(), 150_000);
+                assert_eq!(DirectorSettings::default().days_kept.get(), 7);
+                let read: DirectorSettings = serde_json::from_value(serde_json::json!({
+                    "needs_info": "draft",
+                    "stuck_retry": "send",
+                    "answers_per_issue": 2,
+                    "paused": false,
+                    "disputed_finding": "rule",
+                }))
+                .unwrap();
+                assert_eq!(read.compact_at.get(), 150_000);
+                assert_eq!(read.days_kept.get(), 7);
+                assert!(!read.has_unread());
+            }
+
+            #[test]
+            fn compact_at_takes_50000_to_500000_tokens() {
+                assert_eq!(CompactAt::new(50_000).unwrap().get(), 50_000);
+                assert_eq!(CompactAt::new(500_000).unwrap().get(), 500_000);
+                assert_eq!(CompactAt::new(49_999), None);
+                assert_eq!(CompactAt::new(500_001), None);
+            }
+
+            #[test]
+            fn days_kept_takes_1_to_14_days() {
+                assert_eq!(DaysKept::new(1).unwrap().get(), 1);
+                assert_eq!(DaysKept::new(14).unwrap().get(), 14);
+                assert_eq!(DaysKept::new(0), None);
+                assert_eq!(DaysKept::new(15), None);
+            }
+
+            #[test]
+            fn a_stored_number_outside_the_bounds_is_brought_within_them_and_any_other_value_is_the_default()
+             {
+                for (sent, tokens, days) in [
+                    ("-1", 50_000u32, 1u8),
+                    ("0", 50_000, 1),
+                    ("9", 50_000, 9),
+                    ("49999", 50_000, 14),
+                    ("50000", 50_000, 14),
+                    ("90001", 90_001, 14),
+                    ("500000", 500_000, 14),
+                    ("500001", 500_000, 14),
+                    ("4294967297", 500_000, 14),
+                    ("18446744073709551615", 500_000, 14),
+                    ("2.5", 150_000, 7),
+                    (r#""90000""#, 150_000, 7),
+                    ("null", 150_000, 7),
+                ] {
+                    let json = format!(r#"{{"compact_at":{sent},"days_kept":{sent}}}"#);
+                    let read: DirectorSettings = serde_json::from_str(&json).unwrap();
+                    assert_eq!(read.compact_at.get(), tokens, "{sent}");
+                    assert_eq!(read.days_kept.get(), days, "{sent}");
+                }
+            }
+
+            #[test]
+            fn a_build_without_them_keeps_both_when_it_saves_the_fields_it_knows() {
+                let sent = chosen();
+                let read = known_without_them(&DirectorSettings::read(&sent));
+                assert!(!read_whole(&sent, &read));
+                let saved = known_without_them(&DirectorSettings {
+                    paused: true,
+                    ..DirectorSettings::read(&sent)
+                });
+                let written = write_over(sent.clone(), &read, saved);
+                let mut expected = sent;
+                expected.insert("paused".to_owned(), true.into());
+                assert_eq!(written, expected);
+                let back = DirectorSettings::from(written);
+                assert!(back.paused);
+                assert_eq!(back.compact_at.get(), 90_001);
+                assert_eq!(back.days_kept.get(), 11);
+                assert!(!back.has_unread());
+            }
+
+            #[test]
+            fn an_edit_from_a_build_without_them_keeps_both() {
+                let held: DirectorSettings =
+                    serde_json::from_value(serde_json::Value::Object(chosen())).unwrap();
+                let older = serde_json::json!({
+                    "kind": "set_director",
+                    "settings": {
+                        "needs_info": "draft",
+                        "stuck_retry": "off",
+                        "answers_per_issue": 2,
+                        "paused": true,
+                        "disputed_finding": "rule",
+                    },
+                    "fields": ["paused"],
+                });
+                let Edit::SetDirector { settings, fields } =
+                    serde_json::from_value::<Edit>(older).unwrap()
+                else {
+                    panic!("not a director edit");
+                };
+                let landed = settings.onto(&held, &fields);
+                assert!(landed.paused);
+                assert_eq!(landed.compact_at.get(), 90_001);
+                assert_eq!(landed.days_kept.get(), 11);
+            }
+
+            #[test]
+            fn an_edit_that_names_one_of_them_changes_that_one_alone() {
+                let held: DirectorSettings =
+                    serde_json::from_value(serde_json::Value::Object(chosen())).unwrap();
+                let sent = DirectorSettings {
+                    compact_at: CompactAt::new(200_000).unwrap(),
+                    days_kept: DaysKept::new(3).unwrap(),
+                    ..DirectorSettings::default()
+                };
+                for (field, tokens, days) in [("compact_at", 200_000, 11), ("days_kept", 90_001, 3)]
+                {
+                    let landed = sent.onto(&held, &[field.to_owned()]);
+                    assert_eq!(landed.compact_at.get(), tokens, "{field}");
+                    assert_eq!(landed.days_kept.get(), days, "{field}");
+                    assert_eq!(landed.needs_info, NeedsInfoMode::Draft);
+                    assert_eq!(landed.disputed_finding, DisputedFindingMode::Rule);
+                }
+            }
+        }
+
         mod disputed_finding {
             use super::*;
 
@@ -7215,7 +7628,7 @@ pub(crate) mod tests {
         #[test]
         fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
             assert_eq!(Family::ALL[8], Family::Pause);
-            assert_eq!(Family::ALL.len(), 10);
+            assert_eq!(Family::ALL.len(), 11);
             assert_eq!(Family::Pause.name(), "machine pause");
             assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
             assert!(Family::Learning.since() < Family::Pause.since());
@@ -7492,7 +7905,7 @@ pub(crate) mod tests {
             assert_eq!(key.since(), COUNCIL_SETTINGS_SINCE);
             assert_eq!(Family::Council.since(), COUNCIL_SETTINGS_SINCE);
             assert_eq!(Family::Council.name(), "council");
-            assert_eq!(Family::ALL.last(), Some(&Family::Council));
+            assert_eq!(Family::ALL[9], Family::Council);
             assert_eq!(
                 "overwritten:council".parse::<StampKey>().unwrap(),
                 StampKey::Overwritten(key)
@@ -7582,6 +7995,262 @@ pub(crate) mod tests {
                 both.model_and_effort(CouncilLens::Intent, &base),
                 ("haiku".to_owned(), "low".to_owned())
             );
+        }
+    }
+
+    pub(crate) mod away {
+        use super::*;
+        use crate::messages::{AWAY_SINCE, PROTOCOL};
+
+        pub(crate) fn away_set() -> AwaySettings {
+            AwaySettings {
+                digest_at: "07:30".into(),
+                zone: "Australia/Brisbane".into(),
+                notify: [AwayKind::RunStuck, AwayKind::SessionWaiting].into(),
+            }
+        }
+
+        pub(crate) fn settings_with_away() -> SharedSettings {
+            let mut settings = super::council::settings_with_council();
+            let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+            settings.away = Some(away_set());
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Away),
+                Stamp { seq: 74, by: mac },
+            );
+            settings.stamps.insert(
+                StampKey::Overwritten(SettingKey::Away),
+                Stamp { seq: 75, by: mac },
+            );
+            settings.overwritten.insert(
+                SettingKey::Away,
+                Overwritten {
+                    kept: Some(SettingValue::Away(away_set())),
+                    lost: None,
+                    lost_stamp: Stamp { seq: 73, by: vps },
+                },
+            );
+            *settings.away_seen = [(mac, 75), (vps, 73)].into();
+            settings.seq = 75;
+            settings
+        }
+
+        fn change(limit_minutes: Option<u32>, on_limit: Option<OnLimit>) -> Edit {
+            Edit::ChangeSchedule {
+                id: ScheduleId::random(),
+                model: "sonnet".into(),
+                prompt: "Triage the old issues.".into(),
+                when: When::Day {
+                    hour: Hour::new(15).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                effort: None,
+                limit_minutes,
+                on_limit,
+            }
+        }
+
+        #[test]
+        fn a_schedule_without_the_limit_fields_reads_120_minutes_and_stop_and_writes_neither_key() {
+            let held = schedule(ProjectId::random());
+            assert_eq!((held.limit_minutes, held.on_limit), (None, None));
+            let written = serde_json::to_value(&held).unwrap();
+            for field in ["limit_minutes", "on_limit", "limit_stamp"] {
+                assert!(written.get(field).is_none(), "{field}: {written}");
+            }
+            let read: Schedule = serde_json::from_value(written).unwrap();
+            assert_eq!(read, held);
+            assert_eq!(read.limit_minutes(), 120);
+            assert_eq!(read.on_limit(), OnLimit::Stop);
+        }
+
+        #[test]
+        fn a_schedule_with_a_limit_writes_both_fields_and_their_stamp_and_reads_them_back() {
+            let held = Schedule {
+                limit_minutes: Some(45),
+                on_limit: Some(OnLimit::Notify),
+                limit_stamp: Stamp {
+                    seq: 10,
+                    by: MachineId::random(),
+                },
+                ..schedule(ProjectId::random())
+            };
+            let written = serde_json::to_value(&held).unwrap();
+            assert_eq!(written["limit_stamp"]["seq"], 10, "{written}");
+            assert_eq!(written["limit_minutes"], 45, "{written}");
+            assert_eq!(written["on_limit"], "notify", "{written}");
+            assert_eq!(serde_json::to_value(OnLimit::Stop).unwrap(), "stop");
+            assert_round_trip(&held);
+            assert_eq!(held.limit_minutes(), 45);
+            assert_eq!(held.on_limit(), OnLimit::Notify);
+        }
+
+        #[test]
+        fn an_unknown_on_limit_reads_stop() {
+            for (text, reads) in [
+                ("stop", OnLimit::Stop),
+                ("notify", OnLimit::Notify),
+                ("suspend", OnLimit::Stop),
+                ("Notify", OnLimit::Stop),
+                ("", OnLimit::Stop),
+            ] {
+                let mut written = serde_json::to_value(schedule(ProjectId::random())).unwrap();
+                written["on_limit"] = text.into();
+                let read: Schedule = serde_json::from_value(written).unwrap();
+                assert_eq!(read.on_limit, Some(reads), "{text}");
+            }
+        }
+
+        #[test]
+        fn a_schedule_change_carries_its_limit_and_one_without_writes_neither_key() {
+            let carries = change(Some(1440), Some(OnLimit::Stop));
+            let written = serde_json::to_value(&carries).unwrap();
+            assert_eq!(written["limit_minutes"], 1440, "{written}");
+            assert_eq!(written["on_limit"], "stop", "{written}");
+            assert_round_trip(&carries);
+            let plain = change(None, None);
+            let written = serde_json::to_value(&plain).unwrap();
+            for field in ["limit_minutes", "on_limit"] {
+                assert!(written.get(field).is_none(), "{field}: {written}");
+            }
+            assert_eq!(serde_json::from_value::<Edit>(written).unwrap(), plain);
+        }
+
+        #[test]
+        fn the_kinds_are_listed_in_order_and_named_in_snake_case() {
+            assert_eq!(
+                serde_json::to_value(AwayKind::ALL).unwrap(),
+                serde_json::json!([
+                    "session_waiting",
+                    "session_stuck",
+                    "session_failed",
+                    "run_stuck",
+                    "run_needs_info",
+                    "scheduled_over_limit",
+                ])
+            );
+            for kind in AwayKind::ALL {
+                assert_round_trip(&kind);
+            }
+        }
+
+        #[test]
+        fn a_fleet_that_never_saved_away_reads_none_and_writes_no_away_or_away_seen_key() {
+            let settings = super::council::settings_with_council();
+            assert_eq!(settings.away, None);
+            let json = serde_json::to_value(&settings).unwrap();
+            for field in ["away", "away_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+            assert_eq!(read.away, None);
+            assert!(read.away_seen.is_empty());
+        }
+
+        #[test]
+        fn shared_settings_hold_the_away_value_and_read_it_back() {
+            let settings = settings_with_away();
+            let mac = settings.machines[0].id;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["away"],
+                serde_json::json!({
+                    "digest_at": "07:30",
+                    "zone": "Australia/Brisbane",
+                    "notify": ["session_waiting", "run_stuck"],
+                }),
+                "{json}"
+            );
+            assert_eq!(json["stamps"]["away"]["seq"], 74);
+            assert_eq!(json["away_seen"][mac.to_string()], 75, "{json}");
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn an_unknown_kind_in_a_stored_notify_is_skipped_and_not_written_back() {
+            let mut json = serde_json::to_value(settings_with_away()).unwrap();
+            json["away"]["notify"] =
+                serde_json::json!(["pull_request_open", "session_failed", { "later": 1 }]);
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            let away = read.away.unwrap();
+            assert_eq!(away.notify, [AwayKind::SessionFailed].into());
+            assert_eq!(
+                (away.digest_at.as_str(), away.zone.as_str()),
+                ("07:30", "Australia/Brisbane")
+            );
+            assert_eq!(
+                serde_json::to_value(&away).unwrap()["notify"],
+                serde_json::json!(["session_failed"])
+            );
+        }
+
+        #[test]
+        fn the_away_key_is_written_as_text_and_belongs_to_the_away_family() {
+            let key = SettingKey::Away;
+            assert_eq!(key.to_string(), "away");
+            assert_eq!("away".parse::<SettingKey>().unwrap(), key);
+            assert_round_trip(&key);
+            assert_eq!(key.family(), Some(Family::Away));
+            assert_eq!(key.since(), AWAY_SINCE);
+            assert_eq!(Family::Away.since(), AWAY_SINCE);
+            assert_eq!(Family::Away.name(), "away");
+            assert_eq!(Family::ALL.last(), Some(&Family::Away));
+            assert_eq!(
+                "overwritten:away".parse::<StampKey>().unwrap(),
+                StampKey::Overwritten(key)
+            );
+            for bad in ["away:", "away:x", "aways", "Away"] {
+                assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+            }
+        }
+
+        #[test]
+        fn the_away_edit_sets_the_whole_value() {
+            let edit = Edit::SetAway {
+                settings: away_set(),
+            };
+            assert_eq!(edit.key(), StampKey::Setting(SettingKey::Away));
+            assert_eq!(
+                edit.value(),
+                EditValue::Sets(SettingValue::Away(away_set()))
+            );
+            assert_round_trip(&edit);
+            assert_eq!(
+                serde_json::to_value(&edit).unwrap(),
+                serde_json::json!({
+                    "kind": "set_away",
+                    "settings": {
+                        "digest_at": "07:30",
+                        "zone": "Australia/Brisbane",
+                        "notify": ["session_waiting", "run_stuck"],
+                    },
+                })
+            );
+            let value = SettingValue::Away(away_set());
+            assert_eq!(serde_json::to_value(&value).unwrap()["setting"], "away");
+            assert_round_trip(&value);
+        }
+
+        #[test]
+        fn a_copy_below_the_constant_holds_nothing_of_away_and_leaves_the_rest_whole() {
+            let settings = settings_with_away();
+            let mut bare = settings.clone();
+            bare.away = None;
+            bare.away_seen.clear();
+            bare.stamps
+                .retain(|key, _| *key.setting() != SettingKey::Away);
+            bare.overwritten.remove(&SettingKey::Away);
+            let copy = settings.for_protocol(AWAY_SINCE - 1);
+            assert_eq!(copy, bare);
+            let json = serde_json::to_value(copy).unwrap();
+            for field in ["away", "away_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            assert!(json["stamps"].get("away").is_none(), "{json}");
+            assert!(json["overwritten"].get("away").is_none(), "{json}");
+            assert_eq!(settings.for_protocol(PROTOCOL), settings);
         }
     }
 
