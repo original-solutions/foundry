@@ -12,14 +12,14 @@ Whose comments, claims and pull requests count as the factory's is a trust bound
 
 ## Decision
 
-`FactoryIdentity` holds every login of the project's factory and its App bot. `RunProject::identity` builds it: the acting login, then every login of the project's list, deduplicated ignoring ASCII case with the first spelling kept, and the bot.
+`FactoryIdentity` holds every login of the project's factory and its App bots. `RunProject::identity` builds it: the acting login, then every login of the project's list, deduplicated ignoring ASCII case with the first spelling kept, and the project's App bot when the machine knows it. For a stop the Director answers, `authors_of` adds the login and every App the director record names.
 
 - `FactoryIdentity::is_factory` is true for any of its logins, ignoring ASCII case, unless GraphQL names the author a `Bot`, and for its App bot by `is_app_bot`'s spellings.
 - `FactoryIdentity::is_own_comment` is `is_factory` for a REST comment author. A deleted author is never the factory.
 - `FactoryIdentity::is_own_login` is true for any of its logins and never for the bot. An assignee is a login.
 - Every check of who the factory is takes `&FactoryIdentity`: claim comments, the status comment, the hold comment, a claim's removal of `factory:ready`, the factory's own comments, its pull requests and its assignees.
 - `newest_claim` finds the factory's newest claim comment and names its run. It does not check that run: its caller keeps a claim only when the run it names is on the repo and the issue it read, as `found_claim` and `takeover` do.
-- Instructor trust stays the bot's alone: `approval` and `text_check` take the bot, and `judge_claimed_approval` passes only the identity's bot to `judge_chosen_label`. A login of the factory is an instructor only when the instructors list names it.
+- Instructor trust stays the bots' alone: `approval` and `text_check` take the bots, and `judge_claimed_approval` passes only the identity's bots to `judge_chosen_label`. A login of the factory is an instructor only when the instructors list names it.
 
 ## Consequences
 
@@ -34,5 +34,6 @@ Whose comments, claims and pull requests count as the factory's is a trust bound
 - `crates/foundryd/src/factory/runs/mod.rs`: `RunProject::identity`, `RunContext::unassign`, `RunContext::upsert_status`, `newest_own`
 - `crates/foundryd/src/factory/runs/start.rs`: `is_own_pull`, `repair_claim`, `advance`, `takeover`, `existing_pull_request`
 - `crates/foundryd/src/factory/runs/building.rs`: `release_old_claim`
+- `crates/foundryd/src/factory/runs/directing.rs`: `authors_of`, `add_known_apps`
 - `crates/foundryd/src/factory/runs/stop.rs`: `persons_move`
 - `crates/foundryd/src/factory/pass.rs`: `found_claim`, `announce_hold`
