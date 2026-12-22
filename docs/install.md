@@ -332,6 +332,14 @@ On a Mac, a release from before `secrets.json` reads only the keychain, which st
 
 A rollback, automatic or by hand, runs the previous version on the same data, `<home>/store.sqlite` included, so every schema change keeps that file usable by the version before it, and by its own version again once the older one has written to it (the rule on `MIGRATIONS` in `crates/foundryd/src/store/mod.rs`).
 
+The Director's thread is an exception for syncing. A release from before it cannot read the rows of its kinds, and one such row stops every factory record that machine has still to send to a peer. After going back to such a release, either install a release that has the thread again, or stop the daemon, delete the rows on that machine and start it:
+
+```sh
+sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved')"
+```
+
+Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched.
+
 ## Uninstall
 
 ```sh
