@@ -465,9 +465,9 @@ impl CodexCli {
         while let Some(arg) = args.next() {
             let flag = arg.as_str();
             match flag {
-                "--script" => take(&mut cli.script, flag, &mut args)?,
-                "-p" => take(&mut cli.profile, flag, &mut args)?,
-                "-m" => take(&mut cli.model, flag, &mut args)?,
+                "--script" => set_once(&mut cli.script, flag, &mut args)?,
+                "-p" => set_once(&mut cli.profile, flag, &mut args)?,
+                "-m" => set_once(&mut cli.model, flag, &mut args)?,
                 "--no-daemon" => cli.no_daemon = true,
                 "--dangerously-bypass-hook-trust" => cli.bypass_hook_trust = true,
                 "--device-auth" => cli.device_auth = true,
@@ -495,7 +495,7 @@ impl CodexCli {
     }
 }
 
-fn take<T: for<'a> From<&'a String>>(
+fn set_once<T: for<'a> From<&'a String>>(
     slot: &mut Option<T>,
     flag: &str,
     args: &mut std::slice::Iter<String>,
