@@ -792,6 +792,7 @@ mod tests {
             place,
             at: days_ago(days),
             answer,
+            work: None,
         })
     }
 

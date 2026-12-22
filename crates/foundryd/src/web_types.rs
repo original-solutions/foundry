@@ -10,6 +10,7 @@ use crate::api::director_save::DirectorProposalSaved;
 use crate::api::director_settings::{
     DirectorCounts, DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
 };
+use crate::api::director_thread::{DirectorThreadList, DirectorWorkShown};
 use crate::api::factory::{
     FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, RunFindings, Written,
 };
@@ -104,6 +105,8 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<DirectorLearningAdded>();
     collect.visit::<DirectorLearningSaved>();
     collect.visit::<DirectorCounts>();
+    collect.visit::<DirectorThreadList>();
+    collect.visit::<DirectorWorkShown>();
     collect.visit::<Link>();
     collect.visit::<Usage>();
     collect.visit::<Storage>();

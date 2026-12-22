@@ -243,6 +243,7 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "secrets"]
         | ["machines", id, "secrets", "clear"]
         | ["machines", id, "usage" | "storage" | "cleanups"]
+        | ["machines", id, "director", "work"]
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
         | ["machines", id, "accounts", "sign-in", _]
@@ -684,7 +685,14 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
     };
     let message = redact(&refused.to_string());
     tracing::info!("api: a call for another machine was not carried: {message}");
-    error(status, message)
+    match refused {
+        CallError::NotListed(_) | CallError::Offline(_) | CallError::Down(_) => (
+            status,
+            axum::Json(serde_json::json!({ "error": message, "reason": "offline" })),
+        )
+            .into_response(),
+        CallError::Older(_) | CallError::Lost(_) | CallError::Refused(_) => error(status, message),
+    }
 }
 
 #[cfg(test)]
@@ -901,6 +909,55 @@ mod tests {
             "/api/machines/usage".to_owned(),
         ] {
             assert!(!carries(&other), "{other}");
+        }
+    }
+
+    mod director_thread {
+        use super::*;
+
+        #[test]
+        fn an_entrys_work_is_carried_to_the_machine_it_names() {
+            let id = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{id}/director/work");
+            assert!(carries(&path));
+            assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+            assert!(worker(&path).is_none());
+            assert_eq!(body_limit(&path), BODY_LIMIT);
+            for other in [
+                "/api/machines/not-an-id/director/work".to_owned(),
+                format!("/api/machines/{id}/director/work/more"),
+                format!("/api/machines/{id}/director"),
+                "/api/director/thread".to_owned(),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_refusal_names_its_reason_when_the_machine_could_not_be_reached_and_no_other_does()
+         {
+            let id = MachineId(uuid::Uuid::new_v4());
+            let name = || "peer".to_owned();
+            let offline = Some("offline");
+            for (refused, reason) in [
+                (CallError::NotListed(id), offline),
+                (CallError::Offline(name()), offline),
+                (CallError::Down(name()), offline),
+                (CallError::Older(name()), None),
+                (CallError::Lost(name()), None),
+                (CallError::Refused("no".into()), None),
+            ] {
+                let body = axum::body::to_bytes(not_carried(&refused).into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["error"], refused.to_string());
+                assert_eq!(
+                    body.get("reason").and_then(|r| r.as_str()),
+                    reason,
+                    "{refused}"
+                );
+            }
         }
     }
 

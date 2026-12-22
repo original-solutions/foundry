@@ -88,7 +88,7 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Flow board and cards | `web/src/flow/` |
 | Jump palette | `web/src/JumpPalette.tsx` |
 | Needs you and alerts | `web/src/attention/`, `web/src/AlertsBell.tsx`, `web/src/Away.tsx` |
-| Machines | `web/src/Machines.tsx`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/MachineKept.tsx`, `web/src/SignInWithGithub.tsx` |
+| Machines | `web/src/Machines.tsx`, `web/src/MachineStorage.tsx`, `web/src/DiskBar.tsx`, `web/src/diskStorage.ts`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/MachineKept.tsx`, `web/src/SignInWithGithub.tsx` |
 | Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx`, `web/src/HostRunCard.tsx` |
 | Composer and new task | `web/src/Composer.tsx`, `web/src/composerDraft.tsx`, `web/src/NewTask.tsx`, `web/src/NewSession.tsx`, `web/src/Launchpad.tsx`, `web/src/share.ts` |
 | Factory runs | `web/src/FactoryRun.tsx`, `web/src/FactoryStop.tsx`, `web/src/factory.ts` |

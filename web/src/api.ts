@@ -37,6 +37,7 @@ import type {
   SharedSettings,
   Skill,
   SkillId,
+  Stamp,
   Terminal,
   TerminalState,
   UiMessage,
@@ -52,6 +53,8 @@ import type {
   Changes,
   Chosen,
   Commit,
+  DirectorThreadEntry,
+  DirectorWorkShown,
   FactoryOverview,
   FileChange,
   FoundIssue,
@@ -123,6 +126,8 @@ export type {
   Changes,
   Chosen,
   Commit,
+  DirectorThreadEntry,
+  DirectorWorkShown,
   FactoryOverview,
   FileChange,
   FoundIssue,
@@ -542,4 +547,48 @@ export async function setProjectHost(project: string, host: ProjectHostEdit): Pr
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });
   if (status !== 200) throw refused(status, json);
   return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
+}
+
+export async function directorThread(): Promise<DirectorThreadEntry[]> {
+  const { entries } = await get("/api/director/thread");
+  if (!Array.isArray(entries)) throw new Error("the answer was not a thread");
+  return entries as DirectorThreadEntry[];
+}
+
+async function within<T>(ms: number, signal: AbortSignal | undefined, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  const stop = new AbortController();
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    stop.abort();
+  }, ms);
+  const follow = () => stop.abort(signal?.reason);
+  signal?.addEventListener("abort", follow, { once: true });
+  try {
+    return await ask(stop.signal);
+  } catch (error) {
+    if (late && !signal?.aborted) throw new Error(`no answer in ${ms / 1000} s`, { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", follow);
+  }
+}
+
+export const WORK_WAIT_MS = 30_000;
+
+export async function directorWork(machine: string, stamp: Stamp, signal?: AbortSignal): Promise<DirectorWorkShown> {
+  const { status, json } = await within(WORK_WAIT_MS, signal, (signal) => post(`/api/machines/${encodeURIComponent(machine)}/director/work`, { stamp }, { signal }));
+  if (status !== 200) throw refused(status, json);
+  if (json.state !== "gone" && !(json.state === "kept" && Array.isArray(json.steps))) throw new Error("the answer was not a session's work");
+  return json as DirectorWorkShown;
+}
+
+export function isOffline(error: unknown): boolean {
+  return error instanceof ApiError && error.reason === "offline";
+}
+
+export function isNotCarried(error: unknown): boolean {
+  return error instanceof ApiError && error.reason === "not_carried";
 }

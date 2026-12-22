@@ -161,6 +161,12 @@ const MIGRATIONS: &[&str] = &[
                  AND json_extract(record, '$.body.ms') >= 0
                  THEN json_extract(record, '$.body.ms') END END)
        WHERE kind = 'run_event';",
+    "CREATE INDEX factory_records_schedule_event_name
+         ON factory_records (
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END,
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.at') END
+         )
+         WHERE kind = 'schedule_event';",
     "CREATE TABLE director_covered (
          entry TEXT PRIMARY KEY NOT NULL
      );
