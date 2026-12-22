@@ -593,6 +593,31 @@ describe("flow card title", () => {
         expect(whole(card)).toBeNull();
       });
 
+      describe("review round 1: a short held reason that takes more than 6 lines", () => {
+        it("shows Whole reason for a reason under 160 characters whose paragraphs and list items take more than 6 lines", async () => {
+          const said = "the session stopped and said it was stuck\n\nI didn't change anything.\n\n**What failed:** two rows:\n- `a`\n- `b`\n- `c`\n- `d`";
+          expect(said.length).toBeLessThanOrEqual(160);
+          const card = await showNeed(held(heldUp({ reason: said })));
+          expect(runText(card).className.split(" ")).toContain("line-clamp-6");
+          expect(whole(card)).not.toBeNull();
+        });
+
+        it("shows Whole reason for seven one-word lines and not for six", async () => {
+          const seven = await showNeed(held(heldUp({ reason: "one\ntwo\nthree\nfour\nfive\nsix\nseven" })));
+          expect(whole(seven)).not.toBeNull();
+          cleanup();
+          const six = await showNeed(held(heldUp({ reason: "one\ntwo\nthree\n\nfour\nfive\nsix" })));
+          expect(whole(six)).toBeNull();
+        });
+
+        it("counts a line too long for one row of the card as the rows it wraps to", async () => {
+          const said = `one\ntwo\nthree\nfour\n${"word ".repeat(20).trim()}`;
+          expect(said.length).toBeLessThanOrEqual(160);
+          const card = await showNeed(held(heldUp({ reason: said })));
+          expect(whole(card)).not.toBeNull();
+        });
+      });
+
       it("hands a press of Whole reason to the card's onPick, as a click on the card does", async () => {
         const onPick = vi.fn();
         await renderApp(
