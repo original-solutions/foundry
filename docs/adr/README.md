@@ -135,3 +135,4 @@
 - [133. The review tests start few processes and wait on a jumping clock, and the round keeps its own git work on macOS](0133-the-review-tests-start-few-processes-and-wait-on-a-jumping-clock.md)
 - [134. Every host session reads the machine's skills hub, live](0134-sessions-read-the-machine-skills-hub.md)
 - [135. GitHub sign-in is gh's own, in a folder that holds its token for as long as it runs](0135-github-sign-in-is-ghs-own-in-a-folder-of-its-own.md)
+- [136. A folder in removing/ is settled under the workspace's lock and deleted under a new name](0136-a-folder-in-removing-is-settled-under-one-lock-and-deleted-under-a-new-name.md)
