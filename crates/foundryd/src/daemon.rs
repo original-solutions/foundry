@@ -2430,6 +2430,51 @@ mod tests {
                 )
             );
         }
+
+        mod away {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_built_node_serves_the_away_save() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = node
+                    .app
+                    .clone()
+                    .into_make_service_with_connect_info::<SocketAddr>();
+                let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+                let body = serde_json::json!({
+                    "digest_at": "07:30",
+                    "zone": "Europe/London",
+                    "notify": ["session_stuck"],
+                })
+                .to_string();
+                let request = format!(
+                    "POST /api/away/settings HTTP/1.1\r\nHost: localhost:{PORT}\r\n\
+                     Connection: close\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut answer = String::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_string(&mut answer))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                server.abort();
+
+                assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+                let saved = node.store.lock().unwrap().settings().unwrap().away;
+                assert_eq!(saved.expect("nothing was saved").digest_at, "07:30");
+            }
+        }
     }
 
     mod log_bound {
