@@ -24,8 +24,11 @@ mod db;
 pub mod factory;
 #[cfg(test)]
 mod settings_tests;
+mod storage;
 #[cfg(test)]
 mod tests;
+
+pub use storage::{Measurement, NamedSize, WorkspaceSize};
 
 /// The schema, one step per entry. A file's `user_version` counts the steps it has had, so
 /// a step once released is never edited: a change is a new step at the end.

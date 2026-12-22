@@ -7713,6 +7713,197 @@ mod checkout_workers {
     }
 }
 
+mod disk_measuring {
+    use super::*;
+    use crate::workspaces::{LiveWorktree, Unclaimed};
+
+    const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
+    const IGNORES: &str = "target/\nnode_modules/\nplain/\n.cached/\n.venv/\n.DS_Store\n";
+
+    fn started() -> (Setup, Remote) {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n"), (".gitignore", IGNORES)]);
+        (setup, remote)
+    }
+
+    fn write(path: PathBuf, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn names(found: &[Unclaimed]) -> Vec<&str> {
+        found.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn build_files_are_the_ignored_folders_that_are_caches_or_made_again_at_any_depth() {
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let worktree = setup.workspaces.worktree(id).await.unwrap();
+        write(worktree.join("target/debug/a"), "a");
+        write(worktree.join("web/app/node_modules/b"), "b");
+        write(worktree.join("deep/.cached/CACHEDIR.TAG"), CACHE_TAG);
+        write(worktree.join("plain/kept"), "kept");
+        write(worktree.join(".venv/pyvenv.cfg"), "home = /usr/bin");
+        write(worktree.join(".venv/CACHEDIR.TAG"), CACHE_TAG);
+        write(worktree.join("web/.DS_Store"), "finder");
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        assert_eq!(
+            found.workspaces,
+            [LiveWorktree {
+                id,
+                build_files: vec![
+                    worktree.join("deep/.cached/"),
+                    worktree.join("target/"),
+                    worktree.join("web/app/node_modules/"),
+                ],
+                folder: worktree,
+            }]
+        );
+        assert_eq!(names(&found.unclaimed), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_git_cannot_answer_for_has_no_build_files() {
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let worktree = setup.workspaces.worktree(id).await.unwrap();
+        write(worktree.join("target/debug/a"), "a");
+        std::fs::write(worktree.join(".git"), "gitdir: /nowhere\n").unwrap();
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        assert_eq!(
+            found.workspaces,
+            [LiveWorktree {
+                id,
+                folder: worktree,
+                build_files: Vec::new(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_named_for_a_live_branch_and_a_marker_are_claimed_and_the_rest_are_not() {
+        let (setup, remote) = started();
+        let (id, worktree) = setup.p1_workspace(&remote, "fix-login").await;
+        let gone = setup.create(&remote, "main", "gone").await;
+        let left = setup.workspaces.worktree(gone).await.unwrap();
+        {
+            let mut record = setup.record(gone).unwrap();
+            record.deleted = true;
+            record.version += 100;
+            let mut store = setup.store.lock().unwrap();
+            store
+                .apply(&AnyRecord::Workspace(record), setup.me)
+                .unwrap();
+        }
+        let project = remote.project;
+        let worktrees = setup.data.path().join("worktrees");
+        let folder = worktrees.join(project.to_string());
+        write(folder.join(format!("{gone}.factory")), "{}");
+        write(folder.join("notes.txt"), "a file");
+        write(worktrees.join("scratch/a"), "a");
+        write(
+            worktrees.join(project.to_string().to_uppercase()).join("a"),
+            "a",
+        );
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        let live: Vec<_> = found.workspaces.iter().map(|w| (w.id, &w.folder)).collect();
+        assert_eq!(live, [(id, &worktree)]);
+        let mut unclaimed = names(&found.unclaimed);
+        unclaimed.sort();
+        let mut expected = vec![
+            format!("{project}/{gone}"),
+            format!("{project}/notes.txt"),
+            project.to_string().to_uppercase(),
+            "scratch".to_owned(),
+        ];
+        expected.sort();
+        assert_eq!(unclaimed, expected);
+        assert!(found.unclaimed.iter().any(|entry| entry.path == left));
+    }
+
+    #[tokio::test]
+    async fn a_worktree_that_has_a_live_workspaces_branch_is_claimed_under_any_folder_name() {
+        let (setup, remote) = started();
+        let (_, worktree) = setup.p1_workspace(&remote, "fix-login").await;
+        let moved = worktree.with_file_name("elsewhere");
+        let clone = setup.clone_of(remote.project);
+        git(
+            &clone,
+            &[
+                "worktree",
+                "move",
+                worktree.to_str().unwrap(),
+                moved.to_str().unwrap(),
+            ],
+        );
+        let found = setup.workspaces.on_disk().await.unwrap();
+        assert_eq!(names(&found.unclaimed), Vec::<&str>::new());
+
+        git(&moved, &["checkout", "-q", "--detach"]);
+        let found = setup.workspaces.on_disk().await.unwrap();
+        assert_eq!(
+            names(&found.unclaimed),
+            [format!("{}/elsewhere", remote.project)]
+        );
+    }
+
+    #[tokio::test]
+    async fn another_machines_live_workspace_claims_its_folder() {
+        let (setup, remote) = started();
+        let mine = setup.create(&remote, "main", "mine").await;
+        let mut record = setup.record(mine).unwrap();
+        record.owner = MachineId::random();
+        record.body.id = WorkspaceId::random();
+        record.body.branch = "theirs".into();
+        let theirs = record.body.id;
+        write(setup.folder_of(remote.project, theirs).join("a"), "a");
+        let from = record.owner;
+        setup
+            .store
+            .lock()
+            .unwrap()
+            .apply(&AnyRecord::Workspace(record), from)
+            .unwrap();
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        let live: Vec<_> = found.workspaces.iter().map(|w| w.id).collect();
+        assert_eq!(live, [mine, theirs]);
+        assert_eq!(names(&found.unclaimed), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_folder_being_made_under_its_projects_lock_is_not_seen_before_its_record() {
+        let (setup, remote) = started();
+        let folder = setup.folder_of(remote.project, WorkspaceId::random());
+        let lock = setup.workspaces.inner.lock(remote.project);
+        let held = lock.lock().await;
+        write(folder.join("a"), "a");
+
+        let mut listing = Box::pin(setup.workspaces.on_disk());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut listing)
+                .await
+                .is_err()
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+        drop(held);
+        assert_eq!(names(&listing.await.unwrap().unclaimed), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_machine_with_no_worktrees_has_nothing_on_disk() {
+        let setup = Setup::new();
+        assert_eq!(
+            setup.workspaces.on_disk().await.unwrap(),
+            crate::workspaces::OnDisk::default()
+        );
+    }
+}
+
 mod tidy_workspaces {
     use super::*;
     use crate::clock::FakeClock;

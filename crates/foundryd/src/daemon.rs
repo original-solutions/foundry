@@ -2101,6 +2101,7 @@ mod tests {
                     "the logins and skill this machine holds",
                     "machine sampling",
                     "usage recording",
+                    "disk measuring",
                     "peer sync",
                     "the keys the machine list carries",
                     "updates",

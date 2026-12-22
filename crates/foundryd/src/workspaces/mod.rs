@@ -128,6 +128,7 @@ mod create;
 mod git;
 mod pr;
 mod restore;
+mod storage;
 mod sweep;
 #[cfg(test)]
 mod tests;
@@ -136,6 +137,7 @@ pub mod tidy;
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
 pub use restore::{Refusal, Restored};
+pub use storage::{LiveWorktree, OnDisk, Unclaimed};
 
 pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
 
