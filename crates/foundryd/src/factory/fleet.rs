@@ -206,8 +206,10 @@ fn already_resumed_answer(
 ) -> Result<Option<Resumed>, ResumeRefused> {
     match &answer {
         Ok(said) if success(said) && started_nothing(said) => Ok(None),
-        Ok(said) if said.status == 409 => Err(ResumeRefused::Failed(reason(said))),
-        _ => resumed(answer).map(Some),
+        _ => match resumed(answer) {
+            Err(ResumeRefused::Refused(said)) => Err(ResumeRefused::Failed(said)),
+            said => said.map(Some),
+        },
     }
 }
 
@@ -2530,7 +2532,7 @@ mod tests {
                     comment: Some(31)
                 })
             );
-            for status in [409, 500, 503] {
+            for status in [409, 426, 500, 503] {
                 assert!(
                     matches!(
                         already_resumed_answer(Ok(answer(status, r#"{"error":"x"}"#))),
@@ -2543,10 +2545,19 @@ mod tests {
                 already_resumed_answer(Ok(answer(200, "{}"))),
                 Err(ResumeRefused::Failed(_))
             ));
-            assert!(matches!(
-                already_resumed_answer(Err(CallError::Older("peer".into()))),
-                Err(ResumeRefused::Refused(_))
-            ));
+            for never_asked in [
+                CallError::Older("peer".into()),
+                CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
+            ] {
+                let why = never_asked.to_string();
+                assert!(
+                    matches!(
+                        already_resumed_answer(Err(never_asked)),
+                        Err(ResumeRefused::Failed(_))
+                    ),
+                    "{why}"
+                );
+            }
             assert!(matches!(
                 already_resumed_answer(Ok(answer(
                     503,
