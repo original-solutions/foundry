@@ -1,10 +1,10 @@
 import { skipToken, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
 import { closable, dismissable, leaveItem, RETRY_SENT, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
-import { resumesHere, settledUntil } from "../fleet";
+import { type MachineView, numbered, resumesHere, type SettledSession, settledUntil } from "../fleet";
 import type { HeldDraft, HeldRetry } from "../generated/wire";
 import { plural } from "../labels";
 import { projectSpot } from "../landing";
@@ -12,6 +12,7 @@ import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
 import { ResumeButton, ResumePanel, useRunResume } from "../ResumeRun";
 import { type Context, useTerminalActions } from "../TerminalMenu";
+import { agoText } from "../trail";
 import { flowAttentionKey } from "./attention";
 import { type Forget, refused, RETRIED, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
@@ -162,7 +163,7 @@ type Act =
   | { key: string; does: "open"; terminal: string }
   | { key: string; does: "retry" | "close" | "dismiss" | "send" | "edit" | "leave"; item: AttentionItem }
   | { key: string; does: "changes"; workspace: string }
-  | { key: string; does: "resume"; run: () => void }
+  | { key: string; does: "resume"; session: SettledSession; run: () => Promise<boolean> }
   | { key: string; does: "goes"; goes: Goes; machine: string; project: string | null };
 
 interface Offered {
@@ -203,7 +204,13 @@ function draftActs(card: Placed, item: AttentionItem, kind: DraftKind): Offered[
 function resumeAct(item: AttentionItem, at: Context, now: number): Act | undefined {
   const { machine, session } = overLimitSession(item, at.machines) ?? {};
   if (!machine || !session || (settledUntil(session) ?? now) <= now || !resumesHere(session, machine.status === "offline", at.resuming)) return undefined;
-  return { key: `resume ${session.id}`, does: "resume", run: () => void at.resume(session.id, session.name) };
+  return { key: `resume ${session.id}`, does: "resume", session, run: () => at.resume(session.id, session.name) };
+}
+
+function stoppedNames(card: Placed, machines: MachineView[]): Map<string, string> {
+  const stopped = card.items.flatMap((item) => overLimitSession(item, machines)?.session ?? []);
+  const names = numbered(stopped.map((s) => s.name));
+  return new Map(stopped.map((s, i) => [s.id, names[i]]));
 }
 
 function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft | undefined, resumeOf: (item: AttentionItem) => Act | undefined): Offered[] {
@@ -386,6 +393,27 @@ export function DraftFoot({ card, edit }: { card: Placed; edit: () => void }) {
   );
 }
 
+function SessionResumeButton({ act, name, now, primary, before, refocusRef }: { act: Extract<Act, { does: "resume" }>; name: string | undefined; now: number; primary: boolean; before: () => void; refocusRef: RefObject<string | undefined> }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const { key, session, run } = act;
+  useEffect(() => {
+    if (refocusRef.current !== key) return;
+    refocusRef.current = undefined;
+    if (lostFocus()) button.current?.focus();
+  }, [key, refocusRef]);
+  const press = async () => {
+    before();
+    refocusRef.current = key;
+    if ((await run()) && refocusRef.current === key) refocusRef.current = undefined;
+  };
+  const title = name === undefined || session.since === undefined ? undefined : `${name}, ended ${agoText(session.since, now)}`;
+  return (
+    <button ref={button} type="button" title={title} onClick={() => void press()} className={`${look(primary)} max-w-full`} data-primary={primary || undefined}>
+      <span className="truncate">{name === undefined ? "Resume" : `Resume ${name}`}</span>
+    </button>
+  );
+}
+
 export function NeedActions({ card, now, drafts = true }: { card: Placed; now: number; drafts?: boolean }) {
   const at = useTerminalActions();
   const { openChanges } = useShell();
@@ -399,6 +427,8 @@ export function NeedActions({ card, now, drafts = true }: { card: Placed; now: n
     client.setQueryData<string[]>(retriedKey, (ids = []) => [...ids, item.id]);
   }, RETRY);
   const draft = useDraftAnswer(card);
+  const names = stoppedNames(card, at?.machines ?? []);
+  const refocusRef = useRef<string | undefined>(undefined);
   const navigate = useNavigate();
   useForgetRefused(mutationKey, refusedOrSent);
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
@@ -453,14 +483,7 @@ export function NeedActions({ card, now, drafts = true }: { card: Placed; now: n
           </button>
         );
       case "resume":
-        return (
-          <button key={act.key} type="button" onClick={() => {
-              forgetSent();
-              act.run();
-            }} className={className} data-primary={primary || undefined}>
-            Resume
-          </button>
-        );
+        return <SessionResumeButton key={act.key} act={act} name={names.size > 1 ? names.get(act.session.id) : undefined} now={now} primary={primary} before={forgetSent} refocusRef={refocusRef} />;
       case "send":
       case "leave":
         return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} before={forgetSent} />;

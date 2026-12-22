@@ -687,7 +687,7 @@ export function locate(machines: MachineView[], id: string, sessions?: HostSessi
   return { machine: owner, workspace, session: relay.session, relay: true, name: workspace.name, label, fullLabel: label, glyph: sessionGlyph[relay.state] };
 }
 
-function numbered(names: string[]): string[] {
+export function numbered(names: string[]): string[] {
   const totals = new Map<string, number>();
   for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1);
   const seen = new Map<string, number>();
