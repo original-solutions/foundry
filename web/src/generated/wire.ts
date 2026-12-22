@@ -22,7 +22,7 @@ export type AwaySettings = { digest_at: string, zone: string, notify: Array<Away
 
 export type Bytes = number;
 
-export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, };
+export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, council_settle?: boolean, };
 
 export type ClaudeCode = { version?: string, };
 

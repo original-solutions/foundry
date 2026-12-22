@@ -41,9 +41,9 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE,
-    HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
-    SETTLE_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE,
+    FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -129,6 +129,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         ["", "api", "workspaces", _, "factory", "director"]
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
+        ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
         _ => MIN_PROTOCOL,
     }
 }
@@ -826,6 +827,21 @@ mod tests {
             format!("/api/workspaces/{id}/factory/arbiter/state"),
         ] {
             assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL, "{other}");
+        }
+    }
+
+    mod settle_from_foundry {
+        use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn only_the_settle_of_a_runs_findings_needs_the_constant() {
+            let run = "/api/factory/runs/rawphp__softfac__8__1";
+            assert_eq!(needs(&format!("{run}/settle"), b"{}"), COUNCIL_SETTLE_SINCE);
+            for other in ["stop", "merge", "findings"] {
+                assert_eq!(needs(&format!("{run}/{other}"), b"{}"), MIN_PROTOCOL);
+            }
         }
     }
 
