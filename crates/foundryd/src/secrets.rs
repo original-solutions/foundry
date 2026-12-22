@@ -107,9 +107,6 @@ pub trait Secrets: Send + Sync {
     fn names(&self) -> Result<Vec<String>, SecretsError> {
         Err(SecretsError::CannotList)
     }
-    fn names_with_a_value(&self) -> Result<Vec<String>, SecretsError> {
-        Ok(valued(&self.entries()?))
-    }
     /// Every secret held, names and values, read in one go, so all of them come from one
     /// state of the store. [`hide_known`] reads this once per call. The default, for a store
     /// that cannot list its names, gives [`SecretsError::CannotList`], and an error is never
@@ -204,14 +201,6 @@ pub const VIMS: &str = "vims";
 /// host's token is named by its kind; the protocol it needs is [`HostKind::since`].
 pub fn host_token(name: &str) -> Option<HostKind> {
     (name == VIMS).then_some(HostKind::Vims)
-}
-
-fn valued(entries: &BTreeMap<String, String>) -> Vec<String> {
-    entries
-        .iter()
-        .filter(|(_, value)| !value.is_empty())
-        .map(|(name, _)| name.clone())
-        .collect()
 }
 
 fn clearable(name: &str) -> bool {
@@ -966,10 +955,6 @@ impl<S: Secrets> Secrets for Kept<S> {
         self.inner.names()
     }
 
-    fn names_with_a_value(&self) -> Result<Vec<String>, SecretsError> {
-        self.inner.names_with_a_value()
-    }
-
     fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
         self.inner.entries()
     }
@@ -1041,10 +1026,6 @@ impl<S: Secrets + ?Sized> Secrets for Arc<S> {
 
     fn names(&self) -> Result<Vec<String>, SecretsError> {
         (**self).names()
-    }
-
-    fn names_with_a_value(&self) -> Result<Vec<String>, SecretsError> {
-        (**self).names_with_a_value()
     }
 
     fn entries(&self) -> Result<BTreeMap<String, String>, SecretsError> {
@@ -1679,13 +1660,6 @@ impl Secrets for FileSecrets {
         Ok(self
             .read_cached()?
             .map(|cached| cached.entries.keys().cloned().collect())
-            .unwrap_or_default())
-    }
-
-    fn names_with_a_value(&self) -> Result<Vec<String>, SecretsError> {
-        Ok(self
-            .read_cached()?
-            .map(|cached| valued(&cached.entries))
             .unwrap_or_default())
     }
 

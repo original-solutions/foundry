@@ -409,18 +409,14 @@ fn check(
                     .ok()
                     .map(|value| value.is_some_and(|value| !value.is_empty()))
             };
-            let listed = |key: &str| {
-                let names = secrets.names_with_a_value().ok()?;
-                Some(names.iter().any(|name| name == key))
-            };
             Some(GatewayKeys {
                 key: match keys {
-                    KeysMode::Issued => listed(secrets::GATEWAY)?,
+                    KeysMode::Issued => named(secrets::GATEWAY),
                     KeysMode::IssuedOrStatic | KeysMode::Static => set(secrets::GATEWAY)?,
                 },
                 management: match keys {
                     KeysMode::Issued | KeysMode::IssuedOrStatic => {
-                        listed(secrets::GATEWAY_MANAGEMENT)?
+                        named(secrets::GATEWAY_MANAGEMENT)
                     }
                     KeysMode::Static => set(secrets::GATEWAY_MANAGEMENT)?,
                 },
@@ -2383,9 +2379,6 @@ mod tests {
             }
             fn names(&self) -> Result<Vec<String>, SecretsError> {
                 self.inner.names()
-            }
-            fn names_with_a_value(&self) -> Result<Vec<String>, SecretsError> {
-                self.inner.names_with_a_value()
             }
         }
 
