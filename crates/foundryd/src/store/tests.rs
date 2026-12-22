@@ -69,6 +69,7 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
             resumed_from: None,
             account: None,
             run: None,
+            origin: None,
         },
     })
 }
@@ -1211,6 +1212,7 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             })
         };
@@ -4916,6 +4918,7 @@ mod perf_indexes {
                         resumed_from: None,
                         account: None,
                         run: None,
+                        origin: None,
                     },
                 };
                 want += u32::from(record.is_live());
@@ -5306,5 +5309,38 @@ mod perf_store_changes {
                 "{table} has no write scope"
             );
         }
+    }
+}
+
+mod machine_sample_by_key {
+    use super::*;
+
+    #[test]
+    fn it_gives_one_machines_sample_past_a_row_this_build_cannot_read() {
+        let (_dir, mut store) = open();
+        let (owner, other) = (MachineId::random(), MachineId::random());
+        assert_eq!(store.machine_sample(owner).unwrap(), None);
+        insert_unreadable(&store, owner, 1, "printer", "{}");
+        store.apply(&sample(other, 1), other).unwrap();
+        assert_eq!(store.machine_sample(owner).unwrap(), None);
+        store.apply(&sample(owner, 2), owner).unwrap();
+        store.apply(&sample(owner, 3), owner).unwrap();
+        let held = store.machine_sample(owner).unwrap().unwrap();
+        assert_eq!((held.owner, held.version, held.deleted), (owner, 3, false));
+        store.apply(&deleted(sample(owner, 4)), owner).unwrap();
+        assert!(store.machine_sample(owner).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn a_machine_is_placed_past_a_row_this_build_cannot_read() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        store.apply(&sample(owner, 1), owner).unwrap();
+        insert_unreadable(&store, owner, 2, "printer", "{}");
+        let online = [owner].into();
+        assert_eq!(
+            crate::placement::why_not(&store, &SharedSettings::default(), &online, owner).unwrap(),
+            None
+        );
     }
 }

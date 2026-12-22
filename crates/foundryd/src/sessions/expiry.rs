@@ -9,7 +9,7 @@ use crate::store::{Store, StoreError};
 
 pub(crate) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-pub(super) fn past_window(since: Option<u64>, now: u64) -> bool {
+pub(crate) fn past_window(since: Option<u64>, now: u64) -> bool {
     let window = u64::try_from(SETTLED_FOR.as_millis()).unwrap_or(u64::MAX);
     since.is_some_and(|since| now.saturating_sub(since) >= window)
 }
@@ -206,6 +206,7 @@ mod tests {
                             resumed_from: None,
                             account: None,
                             run: None,
+                            origin: None,
                         },
                     })
                 })

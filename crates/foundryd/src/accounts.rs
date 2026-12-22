@@ -49,7 +49,7 @@ const ADDING: &str = ".adding";
 
 const REMOVING: &str = ".removing";
 
-const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
+pub(crate) const SAY_FIRST: &str = "printf '%s\\n' \"$0\"; exec \"$@\"";
 
 const REATTACH_AFTER: Duration = Duration::from_millis(200);
 
@@ -76,7 +76,7 @@ impl Timing {
     };
 }
 
-trait Watched: Send + Sync {
+pub(crate) trait Watched: Send + Sync {
     fn attach(&self, terminal: TerminalId) -> BoxFuture<'_, Result<Output, TerminalError>>;
     fn close(&self, terminal: TerminalId) -> BoxFuture<'_, Result<(), TerminalError>>;
 }
@@ -110,7 +110,7 @@ pub enum NotOrdered {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Watch {
+pub(crate) enum Watch {
     Ended,
     Late,
 }
@@ -240,7 +240,7 @@ impl SignIns {
         self.inner.say(id, Outcome::Pending);
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            let watched = watch(inner.terminals.as_ref(), terminal, inner.timing).await;
+            let watched = watch(inner.terminals.as_ref(), terminal, inner.timing.deadline).await;
             let outcome = match watched {
                 Watch::Ended => inner.finish(id, dir).await,
                 Watch::Late => {
@@ -269,8 +269,12 @@ impl SignIns {
     }
 }
 
-async fn watch(terminals: &dyn Watched, terminal: TerminalId, timing: Timing) -> Watch {
-    let watched = match tokio::time::timeout(timing.deadline, follow(terminals, terminal)).await {
+pub(crate) async fn watch(
+    terminals: &dyn Watched,
+    terminal: TerminalId,
+    deadline: Duration,
+) -> Watch {
+    let watched = match tokio::time::timeout(deadline, follow(terminals, terminal)).await {
         Ok(()) => Watch::Ended,
         Err(_) => Watch::Late,
     };
@@ -865,7 +869,7 @@ fn marked_folder(dir: &Path) -> io::Result<()> {
     })
 }
 
-fn private_folder(dir: &Path) -> io::Result<()> {
+pub(crate) fn private_folder(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     if let Some(parent) = dir.parent() {
         std::fs::DirBuilder::new()
@@ -877,7 +881,7 @@ fn private_folder(dir: &Path) -> io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
-async fn remove(dir: PathBuf) {
+pub(crate) async fn remove(dir: PathBuf) {
     let gone = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err((dir, error)),
         _ => Ok(()),
@@ -1578,7 +1582,10 @@ mod tests {
                 }),
                 Step::Ends(vec![chunk()]),
             ]);
-            assert_eq!(watch(&script, terminal, quick()).await, Watch::Ended);
+            assert_eq!(
+                watch(&script, terminal, quick().deadline).await,
+                Watch::Ended
+            );
             assert_eq!(
                 script.seen(),
                 vec!["attach", "attach", "attach", "attach", "attach", "close"]
@@ -1593,7 +1600,10 @@ mod tests {
                 TerminalError::Unknown(terminal),
             ] {
                 let script = Script::new(vec![Step::Fails(gone)]);
-                assert_eq!(watch(&script, terminal, quick()).await, Watch::Ended);
+                assert_eq!(
+                    watch(&script, terminal, quick().deadline).await,
+                    Watch::Ended
+                );
                 assert_eq!(script.seen(), vec!["attach", "close"]);
             }
         }
@@ -1606,7 +1616,7 @@ mod tests {
                 deadline: Duration::from_secs(5),
                 ..quick()
             };
-            assert_eq!(watch(&script, terminal, timing).await, Watch::Late);
+            assert_eq!(watch(&script, terminal, timing.deadline).await, Watch::Late);
             assert_eq!(script.seen(), vec!["attach", "close"]);
         }
 
