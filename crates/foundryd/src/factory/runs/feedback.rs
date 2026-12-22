@@ -483,6 +483,18 @@ pub enum Skip {
     SessionGone,
 }
 
+fn comment_floor(events: &[RunEvent]) -> Option<String> {
+    let at = events
+        .iter()
+        .rev()
+        .find(|event| event.event == names::COMMENT_FLOOR)?
+        .data
+        .get("at")?
+        .as_str()?;
+    let second = at.get(..19)?;
+    Some(format!("{second}Z"))
+}
+
 /// The line of a forwarded instructor comment: the text is in the file it names.
 pub const FORWARD_COMMENT_LINE: &str = "The factory forwards an instructor's comment. Read {body}";
 /// The line of a forwarded edit of the issue body: the text is in the file it names.
@@ -577,7 +589,8 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     {
         return Ok(done(0, false, false));
     }
-    let since = format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]);
+    let since = comment_floor(&events)
+        .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]));
     let activity =
         ctx.tracker()?
             .activity_since(ctx.repo(), issue, &since, &ctx.config.instructors)?;
@@ -6718,6 +6731,61 @@ mod tests {
                 body.contains("Forwarded instructor comment on RawPHP/SoftFac#8 from"),
                 "{body}"
             );
+        }
+    }
+
+    mod resume_comment_floor {
+        use super::*;
+
+        #[test]
+        fn a_resumed_runs_activity_is_read_from_its_comment_floor_cut_to_whole_seconds() {
+            let world = forwarding();
+            world.rig.write(
+                &world.run,
+                Event::CommentFloor {
+                    at: "2026-10-04T09:59:59.750Z".into(),
+                },
+            );
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert_eq!(
+                activity_reads(&world),
+                vec![format!("activity {ISSUE} 2026-10-04T09:59:59Z tom")]
+            );
+        }
+
+        #[test]
+        fn the_newest_comment_floor_is_the_one_read() {
+            let world = forwarding();
+            for at in ["2026-10-04T09:00:00Z", "2026-10-04T09:30:00Z"] {
+                world
+                    .rig
+                    .write(&world.run, Event::CommentFloor { at: at.into() });
+            }
+            forward_in(&world);
+            assert_eq!(
+                activity_reads(&world),
+                vec![format!("activity {ISSUE} 2026-10-04T09:30:00Z tom")]
+            );
+        }
+
+        #[test]
+        fn a_comment_forwarded_by_the_stuck_run_is_not_sent_again_from_below_the_floor() {
+            let world = forwarding();
+            world.rig.write(
+                &world.run,
+                Event::CommentFloor {
+                    at: "2026-10-04T09:59:59Z".into(),
+                },
+            );
+            world.rig.write(
+                &world.run,
+                Event::CommentForwarded {
+                    comment_id: "101".into(),
+                },
+            );
+            script(&world, vec![bare_comment("101", "tom", "one")], None);
+            assert_eq!(forward_in(&world), outcome(0, false));
+            assert!(world.sends().is_empty());
         }
     }
 
