@@ -1,11 +1,13 @@
-//! Stands in for Claude Code in tests. It reads a script of steps and acts them out: waits for a
-//! line of input, sleeps, prints, and fires hooks the way Claude Code does, by running every
-//! command registered for the event in the settings file with the payload on stdin. Used only by
-//! tests.
+//! Stands in for Claude Code in tests, or for Codex when `codex` is the first argument. It reads
+//! a script of steps and acts them out: waits for input, sleeps, prints, and fires hooks by
+//! running every command registered for the event, with the payload on stdin. Claude mode reads
+//! them from the `--settings` file, Codex mode from `$CODEX_HOME/<profile>.config.toml` for
+//! `-p <profile>` (`$HOME/.codex` when unset), adding `transcript_path` to every payload.
 //!
 //! ```yaml
 //! - wait_input                          # read one line from stdin; EOF carries on
 //! - wait_prompt                         # take one prompt as Claude Code does (below)
+//! - first_prompt                        # codex only: the `-- <prompt>` argument (below)
 //! - hook: {event: PreToolUse, tool_name: Bash}   # extra keys join the payload
 //! - stop: {last_assistant_message: "done"}       # fires Stop with that message
 //! - notify: "may I?"                    # fires Notification with that message
@@ -18,23 +20,21 @@
 //! - exit: 3
 //! ```
 //!
-//! The end of the script exits 0.
+//! A script is that list, or a mapping of `steps`, `login` (what a login writes, so status reads
+//! signed in) and, in Codex mode only, `models` (what `debug models` prints). The end exits 0.
 //!
-//! `wait_prompt` acts out Claude Code's raw-mode input box: it turns the terminal's echo and line
-//! editing off while it reads, and bracketed paste on, then reads one prompt, a bracketed paste
-//! and the Enter after it, or else one typed line. It prints `PROMPT=` and the prompt as a JSON
-//! string on a line of its own, and fires `UserPromptSubmit` with it as `prompt`.
-//!
-//! `wait_line` reads a prompt as `wait_prompt` does and prints `LINE=` and it as a JSON string,
-//! but fires no hook: it stands for a line Claude Code never reported as a prompt. With a
-//! non-empty argument it keeps reading, printing `LINE=` for each line, until one starts with
-//! that text. The end of the input ends the wait.
+//! `wait_prompt` acts out Claude Code's raw-mode input box: echo and line editing off, bracketed
+//! paste on, it reads one paste and the Enter after it, or else one typed line. It prints `PROMPT=`
+//! and the prompt as a JSON string, and fires `UserPromptSubmit` with it as `prompt`.
+//! `first_prompt` does the same with the prompt argument, and nothing without one. `wait_line`
+//! reads as `wait_prompt` does, prints `LINE=` and a JSON string, and fires no hook. With a
+//! non-empty argument it reads until a line starts with that text, or the input ends.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use nix::sys::termios::{self, LocalFlags, SetArg, SpecialCharacterIndices, Termios};
@@ -92,6 +92,7 @@ struct Cli {
 enum Step {
     WaitInput,
     WaitPrompt,
+    FirstPrompt,
     Stop {
         last_assistant_message: String,
     },
@@ -110,7 +111,12 @@ enum Step {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.split_first() {
+        Some((first, rest)) if first == "codex" => codex(rest),
+        _ => run(Cli::parse()),
+    };
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
             eprintln!("foundry-fake-agent: {message}");
@@ -124,14 +130,25 @@ const LOGGED_OUT: &str = "{\"loggedIn\": false}";
 
 struct Script {
     login: Option<serde_yaml_ng::Value>,
+    models: Option<serde_yaml_ng::Value>,
     steps: Vec<Step>,
+}
+
+struct Agent {
+    config: serde_json::Value,
+    session_id: String,
+    transcript_path: Option<String>,
+    prompt: Option<String>,
 }
 
 fn run(cli: Cli) -> Result<u8, String> {
     match cli.command.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => session(&cli),
         ["auth", "status"] => auth_status(),
-        ["auth", "login"] => auth_login(&cli),
+        ["auth", "login"] => {
+            let script = read_script(cli.script.as_deref(), false)?;
+            login(script, config_dir()?, "Paste this code: FAKE-LOGIN-CODE")
+        }
         _ => Err(format!("unknown command: {}", cli.command.join(" "))),
     }
 }
@@ -146,12 +163,15 @@ fn config_dir() -> Result<PathBuf, String> {
     }
 }
 
+fn signed_in(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(STATUS_FILE)).unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&text)
+        .is_ok_and(|status| status["loggedIn"] == true)
+        .then_some(text)
+}
+
 fn auth_status() -> Result<u8, String> {
-    let path = config_dir()?.join(STATUS_FILE);
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let logged_in = serde_json::from_str::<serde_json::Value>(&text)
-        .is_ok_and(|status| status["loggedIn"] == true);
-    if logged_in {
+    if let Some(text) = signed_in(&config_dir()?) {
         say(text.trim_end());
         Ok(0)
     } else {
@@ -160,9 +180,8 @@ fn auth_status() -> Result<u8, String> {
     }
 }
 
-fn auth_login(cli: &Cli) -> Result<u8, String> {
-    let script = read_script(cli)?;
-    say("Paste this code: FAKE-LOGIN-CODE");
+fn login(script: Script, dir: PathBuf, code: &str) -> Result<u8, String> {
+    say(code);
     let Some(login) = script.login else {
         eprintln!("foundry-fake-agent: the script has no login");
         return Ok(1);
@@ -172,7 +191,6 @@ fn auth_login(cli: &Cli) -> Result<u8, String> {
     if !login.is_object() {
         return Err("the script's login is not a mapping".to_string());
     }
-    let dir = config_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let path = dir.join(STATUS_FILE);
     std::fs::write(&path, login.to_string())
@@ -180,15 +198,20 @@ fn auth_login(cli: &Cli) -> Result<u8, String> {
     Ok(0)
 }
 
-fn read_script(cli: &Cli) -> Result<Script, String> {
-    let path = cli.script.as_ref().ok_or("--script is required")?;
+fn read_script(path: Option<&Path>, codex: bool) -> Result<Script, String> {
+    let path = path.ok_or("--script is required")?;
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let cannot_parse = |e: serde_yaml_ng::Error| format!("cannot parse {}: {e}", path.display());
     let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).map_err(cannot_parse)?;
-    let (login, steps) = match value {
+    let (login, models, steps) = match value {
         serde_yaml_ng::Value::Mapping(mut mapping) => {
             let login = mapping.remove("login");
+            let models = if codex {
+                mapping.remove("models")
+            } else {
+                None
+            };
             let steps = mapping
                 .remove("steps")
                 .unwrap_or(serde_yaml_ng::Value::Sequence(Vec::new()));
@@ -198,17 +221,27 @@ fn read_script(cli: &Cli) -> Result<Script, String> {
                     path.display()
                 ));
             }
-            (login, steps)
+            (login, models, steps)
         }
-        steps => (None, steps),
+        steps => (None, None, steps),
     };
-    let steps =
+    let steps: Vec<Step> =
         serde_yaml_ng::with::singleton_map_recursive::deserialize(steps).map_err(cannot_parse)?;
-    Ok(Script { login, steps })
+    if !codex && steps.iter().any(|step| matches!(step, Step::FirstPrompt)) {
+        return Err(format!(
+            "cannot parse {}: first_prompt is a codex step",
+            path.display()
+        ));
+    }
+    Ok(Script {
+        login,
+        models,
+        steps,
+    })
 }
 
 fn session(cli: &Cli) -> Result<u8, String> {
-    let steps = read_script(cli)?.steps;
+    let steps = read_script(cli.script.as_deref(), false)?.steps;
     let settings_path = cli.settings.as_ref().ok_or("--settings is required")?;
     let settings: serde_json::Value = std::fs::read(settings_path)
         .map_err(|e| format!("cannot read {}: {e}", settings_path.display()))
@@ -216,7 +249,16 @@ fn session(cli: &Cli) -> Result<u8, String> {
             serde_json::from_slice(&bytes)
                 .map_err(|e| format!("cannot parse {}: {e}", settings_path.display()))
         })?;
+    let agent = Agent {
+        config: settings,
+        session_id: "fake-session".to_string(),
+        transcript_path: None,
+        prompt: None,
+    };
+    act(&agent, steps)
+}
 
+fn act(agent: &Agent, steps: Vec<Step>) -> Result<u8, String> {
     for step in steps {
         match step {
             Step::WaitInput => {
@@ -229,12 +271,12 @@ fn session(cli: &Cli) -> Result<u8, String> {
                 let _ = std::io::stdout().flush();
                 let prompt = read_prompt().unwrap_or_default();
                 drop(quiet);
-                say(&format!(
-                    "\nPROMPT={}",
-                    serde_json::Value::from(prompt.as_str())
-                ));
-                let extra = BTreeMap::from([("prompt".to_string(), prompt.into())]);
-                fire(&settings, "UserPromptSubmit", extra);
+                submit(agent, "\n", &prompt);
+            }
+            Step::FirstPrompt => {
+                if let Some(prompt) = &agent.prompt {
+                    submit(agent, "", prompt);
+                }
             }
             Step::Stop {
                 last_assistant_message,
@@ -243,11 +285,11 @@ fn session(cli: &Cli) -> Result<u8, String> {
                     "last_assistant_message".to_string(),
                     last_assistant_message.into(),
                 )]);
-                fire(&settings, "Stop", extra);
+                fire(agent, "Stop", extra);
             }
             Step::Notify(message) => {
                 let extra = BTreeMap::from([("message".to_string(), message.into())]);
-                fire(&settings, "Notification", extra);
+                fire(agent, "Notification", extra);
             }
             Step::WaitLine(start) => {
                 let _quiet = Quiet::new();
@@ -258,7 +300,7 @@ fn session(cli: &Cli) -> Result<u8, String> {
                     }
                 }
             }
-            Step::Hook { event, extra } => fire(&settings, &event, extra),
+            Step::Hook { event, extra } => fire(agent, &event, extra),
             Step::SleepMs(ms) => std::thread::sleep(Duration::from_millis(ms)),
             Step::Print(text) => say(&text),
             Step::PrintEnv(name) => match std::env::var(&name) {
@@ -274,6 +316,12 @@ fn session(cli: &Cli) -> Result<u8, String> {
         }
     }
     Ok(0)
+}
+
+fn submit(agent: &Agent, lead: &str, prompt: &str) {
+    say(&format!("{lead}PROMPT={}", serde_json::Value::from(prompt)));
+    let extra = BTreeMap::from([("prompt".to_string(), prompt.into())]);
+    fire(agent, "UserPromptSubmit", extra);
 }
 
 struct Quiet(Option<Termios>);
@@ -346,16 +394,22 @@ fn say(text: &str) {
 
 /// Runs each command hook registered for `event`, with the payload on its stdin, and waits for
 /// it. A command that fails is reported on stderr and the script carries on.
-fn fire(settings: &serde_json::Value, event: &str, extra: BTreeMap<String, serde_json::Value>) {
+fn fire(agent: &Agent, event: &str, extra: BTreeMap<String, serde_json::Value>) {
     let mut payload = serde_json::Map::new();
     payload.insert("hook_event_name".into(), event.into());
-    payload.insert("session_id".into(), "fake-session".into());
+    payload.insert("session_id".into(), agent.session_id.as_str().into());
     let cwd = std::env::current_dir().unwrap_or_default();
     payload.insert("cwd".into(), cwd.to_string_lossy().into_owned().into());
+    if let Some(transcript_path) = &agent.transcript_path {
+        payload.insert("transcript_path".into(), transcript_path.as_str().into());
+    }
     payload.extend(extra);
     let payload = serde_json::Value::Object(payload).to_string();
 
-    let entries = settings["hooks"][event].as_array().into_iter().flatten();
+    let entries = agent.config["hooks"][event]
+        .as_array()
+        .into_iter()
+        .flatten();
     for hook in entries.flat_map(|e| e["hooks"].as_array().into_iter().flatten()) {
         if hook["type"] != "command" {
             continue;
@@ -386,4 +440,184 @@ fn send(command: &str, payload: &str) -> Result<(), String> {
     } else {
         Err(format!("the command {status}"))
     }
+}
+
+const CODEX_VERSION: &str = "codex-cli 0.179.0";
+const NO_MODELS: &str = "{\"models\":[]}";
+
+#[derive(Default)]
+struct CodexCli {
+    script: Option<PathBuf>,
+    profile: Option<String>,
+    model: Option<String>,
+    no_daemon: bool,
+    bypass_hook_trust: bool,
+    device_auth: bool,
+    version: bool,
+    words: Vec<String>,
+    prompt: Option<String>,
+}
+
+impl CodexCli {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let mut cli = CodexCli::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let flag = arg.as_str();
+            match flag {
+                "--script" => set_once(&mut cli.script, flag, &mut args)?,
+                "-p" => set_once(&mut cli.profile, flag, &mut args)?,
+                "-m" => set_once(&mut cli.model, flag, &mut args)?,
+                "--no-daemon" => set_flag(&mut cli.no_daemon, flag)?,
+                "--dangerously-bypass-hook-trust" => set_flag(&mut cli.bypass_hook_trust, flag)?,
+                "--device-auth" => set_flag(&mut cli.device_auth, flag)?,
+                "--version" => set_flag(&mut cli.version, flag)?,
+                "--" => {
+                    let [prompt] = args.as_slice() else {
+                        return Err("-- takes exactly one prompt".to_string());
+                    };
+                    cli.prompt = Some(prompt.clone());
+                    break;
+                }
+                _ if flag.starts_with('-') => return Err(format!("unknown flag: {flag}")),
+                _ => cli.words.push(arg.clone()),
+            }
+        }
+        Ok(cli)
+    }
+
+    fn launches(&self) -> bool {
+        self.profile.is_some()
+            || self.model.is_some()
+            || self.no_daemon
+            || self.bypass_hook_trust
+            || self.prompt.is_some()
+    }
+}
+
+fn set_once<T: for<'a> From<&'a String>>(
+    slot: &mut Option<T>,
+    flag: &str,
+    args: &mut std::slice::Iter<String>,
+) -> Result<(), String> {
+    match (slot.is_some(), args.next()) {
+        (true, _) => Err(format!("{flag} is given twice")),
+        (false, None) => Err(format!("{flag} needs a value")),
+        (false, Some(value)) if value.starts_with('-') => Err(format!("{flag} needs a value")),
+        (false, Some(value)) => {
+            *slot = Some(T::from(value));
+            Ok(())
+        }
+    }
+}
+
+fn set_flag(slot: &mut bool, flag: &str) -> Result<(), String> {
+    if *slot {
+        return Err(format!("{flag} is given twice"));
+    }
+    *slot = true;
+    Ok(())
+}
+
+fn codex(args: &[String]) -> Result<u8, String> {
+    let cli = CodexCli::parse(args)?;
+    let words: Vec<&str> = cli.words.iter().map(String::as_str).collect();
+    let launches = cli.launches();
+    match (&words[..], launches, cli.device_auth, cli.version) {
+        ([], false, false, true) => {
+            say(CODEX_VERSION);
+            Ok(0)
+        }
+        ([], _, false, false) => codex_session(&cli, None),
+        (["resume", id], _, false, false) => codex_session(&cli, Some(id)),
+        (["login"], false, device_auth, false) => {
+            let script = read_script(cli.script.as_deref(), true)?;
+            let code = if device_auth {
+                "Enter this one-time code: FAKE-DEVICE-CODE"
+            } else {
+                "Paste this code: FAKE-LOGIN-CODE"
+            };
+            login(script, codex_home()?, code)
+        }
+        (["login", "status"], false, false, false) => codex_login_status(),
+        (["debug", "models"], false, false, false) => codex_models(&cli),
+        _ => Err(format!("unknown command: codex {}", args.join(" "))),
+    }
+}
+
+fn codex_home() -> Result<PathBuf, String> {
+    match std::env::var_os("CODEX_HOME") {
+        Some(dir) if !dir.is_empty() => Ok(PathBuf::from(dir)),
+        _ => std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join(".codex"))
+            .ok_or_else(|| "neither CODEX_HOME nor HOME is set".to_string()),
+    }
+}
+
+fn codex_session(cli: &CodexCli, id: Option<&str>) -> Result<u8, String> {
+    let name = cli.profile.as_deref().ok_or("-p is required")?;
+    let steps = read_script(cli.script.as_deref(), true)?.steps;
+    let home = codex_home()?;
+    let path = home.join(format!("{name}.config.toml"));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let profile: toml::Table =
+        toml::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+    let config = serde_json::to_value(profile)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let session_id = id.map_or_else(new_session_id, str::to_string);
+    let transcript_path = home
+        .join("sessions")
+        .join(format!("rollout-{session_id}.jsonl"));
+    let agent = Agent {
+        config,
+        session_id,
+        transcript_path: Some(transcript_path.to_string_lossy().into_owned()),
+        prompt: cli.prompt.clone(),
+    };
+    act(&agent, steps)
+}
+
+fn new_session_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .unwrap_or_default();
+    let bits = (nanos << 32) ^ u128::from(std::process::id());
+    let hex = format!("{bits:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+fn codex_login_status() -> Result<u8, String> {
+    if signed_in(&codex_home()?).is_some() {
+        say("Logged in using ChatGPT");
+        Ok(0)
+    } else {
+        say("Not logged in");
+        Ok(1)
+    }
+}
+
+fn codex_models(cli: &CodexCli) -> Result<u8, String> {
+    let models = match cli.script.as_deref() {
+        Some(path) => read_script(Some(path), true)?.models,
+        None => None,
+    };
+    match models {
+        Some(models) => {
+            let models: serde_json::Value =
+                serde_json::to_value(models).map_err(|e| format!("cannot read the models: {e}"))?;
+            say(&models.to_string());
+        }
+        None => say(NO_MODELS),
+    }
+    Ok(0)
 }

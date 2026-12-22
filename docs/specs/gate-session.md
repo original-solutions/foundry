@@ -4,7 +4,7 @@ Product: Foundry. A change to P2's gate, and to P2b's decision that the review i
 
 Status: approved 2026-12-03, from Tom's gate order. Gemini and Grok reviewed it over five rounds. Claude's seat failed twice and was dropped. Sol was not called. Both seats that answered said the draft was ready to approve, and Tom set it approved. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendment: [council.md](council.md) (approved) changes this spec (`review: council` and `review: shadow` turn it on, G5, G6, G9, and the factory merging under CN8); see its Amends.
+Pending amendment: [council.md](council.md) (approved) changes this spec (the factory merging under CN8); see its Amends.
 
 ## Why
 
@@ -20,7 +20,7 @@ One head is marked ready only when three gates have passed on that commit. The a
 
 1. Every acceptance criterion on the issue has a test for that scenario, and the change implements it.
 2. The suite is green on that commit. The suite is CI when "Choosing the gate" in `ci-gate.md` gates the attempt in CI. Otherwise the suite is the one local command run.
-3. review-gate has posted a saved round of 5/5 on that commit, and the factory settled nothing in it.
+3. review-gate has posted a saved round of 5/5 on that commit, and the factory settled nothing in it. Under `review: council`, the council passed on that commit instead ([council.md](council.md), CN4).
 
 A failure of any of the three goes back to the build session. A new commit drops all three results. The cycle is implement, gate session, implement, gate session, until one commit passes, then `factory:pr-open`.
 
@@ -28,7 +28,9 @@ Exit criterion: on foundry, of the first 10 pull requests that reach `factory:pr
 
 ## Config
 
-`review_gate: true` in `.dw/config.yml` turns this spec on. The key is the one P2b cut 2 loads. Absent or false, a run is unchanged: `ci-gate.md` and P2's gate stand, the build session still runs `factory.gate`, and there is no receipt.
+`review_gate: true` in `.dw/config.yml`, or a `review` key of `review-gate`, `council` or `shadow`, turns this spec on: the gate session runs whenever the effective `review` is not `off` ([council.md](council.md), CN11). The key is the one P2b cut 2 loads. With the effective `review` `off`, a run is unchanged: `ci-gate.md` and P2's gate stand, the build session still runs `factory.gate`, and there is no receipt.
+
+Wherever this spec says `review_gate` is on, read the effective `review` is not `off`. A review-gate round and its review session run only when it is `review-gate` or `shadow`. Under `council` the council review replaces only that round, in the same gate workspace, at the reviewed head, and needs no review-gate checkout (council.md, CN4).
 
 `limits.review_rounds` loads with it, default 10. `gate_in_ci` keeps its meaning. It chooses where the suite runs. It does not turn the receipt or the gate session on or off.
 
@@ -66,11 +68,11 @@ Out:
 | G2 | What the builder runs | With `review_gate` on, the tests for the change it wrote. It does not run the `factory.gate` list and does not run the persona panel |
 | G3 | Where the suite runs | Once. When "Choosing the gate" gates the attempt in CI, the suite is those checks and no setup commands run. Otherwise the setup terminal runs `provision` and then `gate` once, from the default branch's config, and the gate session starts only after that terminal exits 0. The gate session never runs those commands |
 | G4 | Order | On a CI attempt, the push starts the checks and the receipt is written while they run. Once the receipt passes and the checks have not failed, the review session starts immediately in the same gate workspace while CI runs in parallel. A failed receipt does not wait for the suite and starts no review session. A red suite already finished when the receipt passes sends back without starting the review session; a red suite arriving while the review session runs stops the review session and sends back the red suite without spending a review round. Open review findings send back immediately without waiting for pending CI checks, spending one `review_rounds` and no `gate_retries`. A 5/5 review while CI is still pending waits for CI to pass before marking ready. On a local attempt, the setup terminal finishes first, then the receipt, then the review session |
-| G5 | Who decides ready | The factory, from four artifacts: the receipt file, the suite result for that commit, `.factory/review-result.txt`, and review-gate's comment on the pull request. The result file sets the review's outcome, and the factory checks the posted 5/5 on GitHub before a pass: the oldest `<!-- review-gate-v2:comment -->` comment by the expected poster must hold a round that is `done`, scores 5 and names this head. It does not read either session's turn text to decide ready. The gate session's terminal has no tail. The review session is visible in the Foundry UI and shows the report as it moves; that tail is not a verdict |
-| G6 | Suite at the end | On a CI attempt, if the checks turned green before review-gate posted 5/5, the factory reads the checks on that commit again after 5/5 and ready needs them still green. If review-gate posted 5/5 while the checks were still pending, the factory keeps waiting for those checks to pass on that commit (within `checks_minutes`) and marks ready once they are green. On a local attempt, the suite result is the setup terminal's exit 0 on that commit. There is no later check read. A moved head starts the attempt over |
+| G5 | Who decides ready | The factory, from four artifacts: the receipt file, the suite result for that commit, `.factory/review-result.txt`, and review-gate's comment on the pull request. The result file sets the review's outcome, and the factory checks the posted 5/5 on GitHub before a pass: the oldest `<!-- review-gate-v2:comment -->` comment by the expected poster must hold a round that is `done`, scores 5 and names this head. It does not read either session's turn text to decide ready. Under `review: council` the review's artifact is the coordinator's own council record for that head ([council.md](council.md), CN5), not a comment. The council's posted comment is a record, and no decision reads it (CN7). The gate session's terminal has no tail. The review session is visible in the Foundry UI and shows the report as it moves; that tail is not a verdict |
+| G6 | Suite at the end | On a CI attempt, if the checks turned green before review-gate posted 5/5, the factory reads the checks on that commit again after 5/5 and ready needs them still green. If review-gate posted 5/5 while the checks were still pending, the factory keeps waiting for those checks to pass on that commit (within `checks_minutes`) and marks ready once they are green. Under `review: council`, the coordinator's post of the council's record ([council.md](council.md), CN7) takes the place of review-gate's 5/5 in both cases. On a local attempt, the suite result is the setup terminal's exit 0 on that commit. There is no later check read. A moved head starts the attempt over |
 | G7 | Send-back | One path, the gate-failure path P2 already uses, including interruption and resume. The message names which gate failed. The build session is the only session that edits the branch |
 | G8 | What an event spends | See the table under Send-back. A failure sent back and fixed spends one counter, once |
-| G9 | Slot | With `review_gate` on, the gate workspace uses a gate slot for the receipt session and for the review session that follows in that same workspace. Neither counts against `max_sessions`; a machine whose `max_sessions` is 0 takes neither (`placing.rs`, `place_check`). They are not open at the same time: the gate session ends when the receipt is stored, and the review session starts only after a passing receipt (and, on a local attempt, a green suite). This withdraws, for that key only, the ci-gate rule that a CI attempt places no workspace and takes no slot |
+| G9 | Slot | With the gate session on, the gate workspace uses a gate slot for the receipt session and for the review that follows in that same workspace: the review session, or under `review: council` the three council seats ([council.md](council.md), Slots). None of them counts against `max_sessions`. A machine whose `max_sessions` is 0 takes none, and so does a paused machine (`settings-clarity.md`, SC10) (`placing.rs`, `place_check`). They are not open at the same time: the gate session ends when the receipt is stored, and the review session starts only after a passing receipt (and, on a local attempt, a green suite). This withdraws, for that key only, the ci-gate rule that a CI attempt places no workspace and takes no slot |
 | G10 | Who polls | The factory polls the checks. The gate session does not |
 
 ## How it runs
@@ -123,13 +125,13 @@ With `review_gate` on, a local attempt does not also wait for `required_checks`.
 | review-gate | The review session, once per commit, after the receipt has passed (in parallel with pending CI on a CI attempt, or after setup exit 0 on a local attempt): the worker runs `pr-state`, `review` and `post`, the session watches | Build session, persona panel, the gate session's model |
 | Check-status read | The factory, on a CI attempt | Either session |
 
-A failed receipt does not get a review round. A suite already red when the receipt passes starts no review round. If CI turns red during review, the factory stops the review and spends no `review_rounds` for that attempt. The same commit does not get a second receipt or a second round, except one round after the arbiter settles every disputed finding on an unchanged head (`arbiter.md`, A20).
+A failed receipt does not get a review round. A suite already red when the receipt passes starts no review round. If CI turns red during review, the factory stops the review and spends no `review_rounds` for that attempt. The same commit does not get a second receipt or a second round, except one round after the arbiter settles every disputed finding on an unchanged head (`arbiter.md`, A20), and, under `review: council`, one council review after a person has settled every open finding on an unchanged head ([council.md](council.md), CN5, "After a stop").
 
 ## The build session
 
 With `review_gate` on, the launch message gains one line, on a new run, a resume, and a feedback round:
 
-> The factory's gate session checks the acceptance criteria. The suite and review-gate run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.
+> The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.
 
 The build session runs the tests that cover the criteria it implemented or changed. A red result there is its own fix loop, before the push. That run spends nothing.
 
