@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::base64::encode_url;
 use crate::clock::Clock;
+use crate::gateway::STALE_AFTER;
 use crate::join::Keys;
 use crate::lock::lock;
 use crate::secrets::{ISSUED_KEY_PREFIX, ISSUED_KEY_TAIL_AT_LEAST, in_issued_key};
 
 pub const RENEW_UNDER: Duration = Duration::from_secs(900);
+pub const RENEW_UNSEEN: Duration = Duration::from_secs(300);
 pub const BACK_OFF: Duration = Duration::from_secs(30);
 
 const ISSUE_ROUTE: &str = "/v0/foundry/session-keys";
@@ -99,7 +101,7 @@ fn sign_at(
     }
 }
 
-fn path_of(url: &str) -> String {
+pub(crate) fn path_of(url: &str) -> String {
     let after = url.split_once("://").map_or(url, |(_, rest)| rest);
     let path = after.find('/').map_or("/", |at| &after[at..]);
     path.split(['?', '#']).next().unwrap_or("/").to_owned()
@@ -392,9 +394,19 @@ impl fmt::Display for NoValidKey {
 struct Held {
     gateway: String,
     key: IssuedKey,
+    issued_at: Duration,
     expires: Duration,
-    #[allow(dead_code)]
     epoch: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    epoch: u64,
+    read_at: Option<Duration>,
+}
+
+fn base(gateway: &str) -> &str {
+    gateway.trim_end_matches('/')
 }
 
 struct Backoff {
@@ -404,6 +416,7 @@ struct Backoff {
 
 #[derive(Default)]
 struct State {
+    seen: BTreeMap<String, Seen>,
     held: BTreeMap<String, Held>,
     backoff: BTreeMap<String, Backoff>,
     asked: BTreeMap<String, BTreeSet<String>>,
@@ -412,6 +425,31 @@ struct State {
 }
 
 impl State {
+    fn seen(&self, gateway: &str) -> Seen {
+        self.seen.get(base(gateway)).copied().unwrap_or_default()
+    }
+
+    fn see(&mut self, gateway: &str, seen: Seen) {
+        self.seen.insert(base(gateway).to_owned(), seen);
+        self.held
+            .retain(|_, held| base(&held.gateway) != base(gateway) || held.epoch >= seen.epoch);
+    }
+
+    fn valid(&self, gateway: &str, session: &str, now: Duration) -> Option<&Held> {
+        self.held
+            .get(session)
+            .filter(|held| base(&held.gateway) == base(gateway) && now < held.expires)
+    }
+
+    fn renews(&self, held: &Held, now: Duration) -> bool {
+        let unseen = self
+            .seen(&held.gateway)
+            .read_at
+            .is_none_or(|read_at| now.saturating_sub(read_at) > STALE_AFTER);
+        held.expires.saturating_sub(now) <= RENEW_UNDER
+            || (unseen && now.saturating_sub(held.issued_at) > RENEW_UNSEEN)
+    }
+
     fn backed_off(&self, gateway: &str, now: Duration) -> Option<Refused> {
         self.backoff
             .get(gateway)
@@ -494,11 +532,8 @@ impl SessionKeys {
                 return Err(NoValidKey);
             }
             let now = self.clock.now();
-            let held = state
-                .held
-                .get(session)
-                .filter(|held| held.gateway == gateway && now < held.expires);
-            let plenty = held.is_some_and(|held| held.expires.saturating_sub(now) > RENEW_UNDER);
+            let held = state.valid(gateway, session, now);
+            let plenty = held.is_some_and(|held| !state.renews(held, now));
             let valid = held.map(|held| held.key.clone());
             if plenty {
                 return valid.ok_or(NoValidKey);
@@ -513,10 +548,14 @@ impl SessionKeys {
                     Ok(issued) => Ok(issued.key),
                     Err(refused) => {
                         tracing::warn!(%refused, "a session key was not issued");
-                        if lock(&self.state).ended.contains_key(session) {
+                        let state = lock(&self.state);
+                        if state.ended.contains_key(session) {
                             return Err(NoValidKey);
                         }
-                        valid.ok_or(NoValidKey)
+                        state
+                            .valid(gateway, session, self.clock.now())
+                            .map(|held| held.key.clone())
+                            .ok_or(NoValidKey)
                     }
                 };
             }
@@ -524,6 +563,22 @@ impl SessionKeys {
                 return valid.ok_or(NoValidKey);
             }
             state = self.wait(state);
+        }
+    }
+
+    pub fn pool_read(&self, gateway: &str, keys_epoch: u64, read_at: Duration) {
+        lock(&self.state).see(
+            gateway,
+            Seen {
+                epoch: keys_epoch,
+                read_at: Some(read_at),
+            },
+        );
+    }
+
+    pub fn pool_unanswered(&self, gateway: &str) {
+        if let Some(seen) = lock(&self.state).seen.get_mut(base(gateway)) {
+            seen.read_at = None;
         }
     }
 
@@ -555,7 +610,13 @@ impl SessionKeys {
             owner: self,
             session,
         };
-        let result = issue(&*self.transport, &self.keys, gateway, session, min_ttl);
+        let ask = || issue(&*self.transport, &self.keys, gateway, session, min_ttl);
+        let mut result = ask();
+        if let Ok(issued) = &result
+            && issued.epoch < lock(&self.state).seen(gateway).epoch
+        {
+            result = ask();
+        }
         let now = self.clock.now();
         let mut state = lock(&self.state);
         match &result {
@@ -564,11 +625,23 @@ impl SessionKeys {
                 if state.ended.contains_key(session) {
                     return Err(Refused::of(Refusal::Ended, None));
                 }
+                let seen = state.seen(gateway);
+                if issued.epoch < seen.epoch {
+                    return result;
+                }
+                state.see(
+                    gateway,
+                    Seen {
+                        epoch: issued.epoch,
+                        ..seen
+                    },
+                );
                 state.held.insert(
                     session.to_owned(),
                     Held {
                         gateway: gateway.to_owned(),
                         key: issued.key.clone(),
+                        issued_at: now,
                         expires: now.saturating_add(Duration::from_secs(issued.ttl_seconds)),
                         epoch: issued.epoch,
                     },

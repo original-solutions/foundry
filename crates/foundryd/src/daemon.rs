@@ -513,6 +513,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .await?
     };
     let me = keys.me();
+    let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
+        clock.clone(),
+        Arc::new(crate::session_keys::Http),
+        keys.clone(),
+    ));
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
@@ -648,7 +653,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
     let gateway_reader = Arc::new(
-        gateway::Reader::new(gateway_url.clone(), secrets.clone()).with_clock(clock.clone()),
+        gateway::Reader::new(gateway_url.clone(), secrets.clone())
+            .with_clock(clock.clone())
+            .with_keys(gateway_keys, keys.clone(), session_keys.clone()),
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
@@ -774,6 +781,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 secrets.clone(),
                 gateway_url,
                 gateway_keys,
+                gateway_reader.clone(),
                 claude,
                 home.clone(),
             )),

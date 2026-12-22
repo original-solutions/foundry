@@ -22,13 +22,15 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use foundry_proto::factory::GatewayUrlSource;
+use foundry_proto::factory::{GatewayUrlSource, KeysMode};
 use serde::Deserialize;
 use tokio::time::MissedTickBehavior;
 
 use crate::clock::Clock;
+use crate::join::Keys;
 use crate::raise::{Fleet, Item, Kind, Source};
 use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL, Secrets, SecretsError, redact};
+use crate::session_keys::{SessionKeys, path_of, sign};
 
 /// How often the gateway is read.
 pub const READ_EVERY: Duration = Duration::from_secs(10);
@@ -69,7 +71,7 @@ pub enum Health {
     /// Every account that is not disabled is cooling down. `free_in` is how long until the
     /// first is free again, when the gateway said.
     CoolingDown {
-        accounts: usize,
+        accounts: Option<usize>,
         free_in: Option<Duration>,
     },
 }
@@ -123,7 +125,7 @@ fn judged(files: &[AuthFile]) -> Health {
         .min()
         .map(Duration::from_secs);
     Health::CoolingDown {
-        accounts: usable.len(),
+        accounts: Some(usable.len()),
         free_in,
     }
 }
@@ -214,6 +216,96 @@ pub fn read(url: &str, key: &str) -> Health {
     Health::Unanswered(redact(&why).replace(key, "***"))
 }
 
+const POOL_ROUTE: &str = "/v0/foundry/pool";
+const POOL_VERSION: u64 = 1;
+const POOL_ANSWER_AT_MOST: u64 = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolReading {
+    pub keys_epoch: u64,
+    pub enrolled_machines: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct PoolAnswer {
+    version: u64,
+    keys_epoch: u64,
+    enrolled_machines: Vec<String>,
+    fleet: PoolFleet,
+}
+
+#[derive(Deserialize)]
+struct PoolFleet {
+    state: PoolState,
+    horizon: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PoolState {
+    Free,
+    Saturated,
+    NoAccounts,
+}
+
+impl PoolAnswer {
+    fn judged(self) -> Option<(PoolReading, Health)> {
+        if self.version != POOL_VERSION {
+            return None;
+        }
+        let health = match self.fleet.state {
+            PoolState::Free => Health::Healthy,
+            PoolState::NoAccounts => Health::NoAccounts,
+            PoolState::Saturated => Health::CoolingDown {
+                accounts: None,
+                free_in: match self.fleet.horizon {
+                    Some(horizon) => Some(until(&horizon)?),
+                    None => None,
+                },
+            },
+        };
+        let reading = PoolReading {
+            keys_epoch: self.keys_epoch,
+            enrolled_machines: self.enrolled_machines,
+        };
+        Some((reading, health))
+    }
+}
+
+fn until(horizon: &str) -> Option<Duration> {
+    let at = horizon.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+    let at = u64::try_from(at).unwrap_or(0);
+    Some(Duration::from_millis(
+        at.saturating_sub(crate::wall::system_ms()),
+    ))
+}
+
+fn read_pool(url: &str, keys: &Keys) -> Result<(PoolReading, Health), String> {
+    let endpoint = format!("{}{POOL_ROUTE}", url.trim_end_matches('/'));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(ANSWER_WITHIN))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into();
+    let mut request = agent.get(&endpoint);
+    for (name, value) in sign(keys, "GET", &path_of(&endpoint), b"").headers() {
+        request = request.header(name, value);
+    }
+    let mut response = request.call().map_err(|error| redact(&error.to_string()))?;
+    if response.status() != 200 {
+        return Err(format!("it answered {}", response.status().as_u16()));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(POOL_ANSWER_AT_MOST)
+        .read_json::<PoolAnswer>()
+        .ok()
+        .and_then(PoolAnswer::judged)
+        .ok_or_else(|| "its answer is not a pool reading".to_owned())
+}
+
 /// Reads the gateway at `url` with the management key `key` as the secret store
 /// gave it.
 pub fn check(url: &str, key: Result<Option<&str>, &SecretsError>) -> Health {
@@ -248,6 +340,11 @@ enum Key {
 
 type Kept = (Health, Duration);
 
+struct PoolSource {
+    keys: Keys,
+    session_keys: Arc<SessionKeys>,
+}
+
 /// This machine's reader of the gateway, and the newest health it read.
 pub struct Reader {
     install: Option<String>,
@@ -264,6 +361,8 @@ pub struct Reader {
     pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Option<Kept>>>>,
     /// `None` until the first read ends.
     health: Mutex<Option<(Health, Duration)>>,
+    pool_reading: Mutex<Option<PoolReading>>,
+    pool_source: Option<PoolSource>,
     clock: Arc<dyn Clock>,
 }
 
@@ -281,6 +380,8 @@ impl Reader {
             read_within: READ_EVERY,
             pending: tokio::sync::Mutex::new(None),
             health: Mutex::new(None),
+            pool_reading: Mutex::new(None),
+            pool_source: None,
             clock: crate::clock::system(),
         }
     }
@@ -289,6 +390,29 @@ impl Reader {
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    #[must_use]
+    pub fn with_keys(mut self, mode: KeysMode, keys: Keys, session_keys: Arc<SessionKeys>) -> Self {
+        self.pool_source = match mode {
+            KeysMode::Issued | KeysMode::IssuedOrStatic => Some(PoolSource { keys, session_keys }),
+            KeysMode::Static => None,
+        };
+        self
+    }
+
+    pub fn pool_reading(&self) -> Option<PoolReading> {
+        self.pool_reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn keep_reading(&self, reading: Option<PoolReading>) {
+        *self
+            .pool_reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = reading;
     }
 
     /// The newest health read, or `None` before the first read ends.
@@ -371,10 +495,17 @@ impl Reader {
             }
             Err(_) => {
                 *pending = Some(read);
-                if self.url().is_none() {
+                let Some(url) = self.url() else {
                     return;
-                }
-                Some((Health::KeyReadStuck, self.clock.now()))
+                };
+                let health = match &self.pool_source {
+                    Some(source) => {
+                        source.session_keys.pool_unanswered(&url);
+                        Health::Unanswered("the read has not finished".to_owned())
+                    }
+                    None => Health::KeyReadStuck,
+                };
+                Some((health, self.clock.now()))
             }
         };
         *self.health.lock().unwrap_or_else(PoisonError::into_inner) = kept;
@@ -388,8 +519,28 @@ impl Reader {
                 return Some((Health::UrlUnreadable, self.clock.now()));
             }
         };
-        let health = self.read_key_then_gateway(&url);
-        Some((health, self.clock.now()))
+        Some(match &self.pool_source {
+            Some(source) => self.read_pool_as(source, &url),
+            None => (self.read_key_then_gateway(&url), self.clock.now()),
+        })
+    }
+
+    fn read_pool_as(&self, source: &PoolSource, url: &str) -> Kept {
+        let read = read_pool(url, &source.keys);
+        let read_at = self.clock.now();
+        let health = match read {
+            Ok((reading, health)) => {
+                let keys_epoch = reading.keys_epoch;
+                self.keep_reading(Some(reading));
+                source.session_keys.pool_read(url, keys_epoch, read_at);
+                health
+            }
+            Err(why) => {
+                source.session_keys.pool_unanswered(url);
+                Health::Unanswered(why)
+            }
+        };
+        (health, read_at)
     }
 
     fn read_url(&self) -> Result<Option<String>, SecretsError> {
@@ -397,6 +548,7 @@ impl Reader {
         let mut url = self.url.lock().unwrap_or_else(PoisonError::into_inner);
         if *url != read {
             *self.key.lock().unwrap_or_else(PoisonError::into_inner) = Key::Unread;
+            self.keep_reading(None);
             url.clone_from(&read);
         }
         Ok(read)
@@ -521,11 +673,14 @@ impl Source for Reader {
                 let soonest = free_in.map_or_else(String::new, |wait| {
                     format!("; the first is free again in {}", minutes(wait))
                 });
+                let who = accounts.map_or_else(
+                    || "Every account is cooling down".to_owned(),
+                    |accounts| {
+                        format!("Every account of the gateway is cooling down ({accounts} of them)")
+                    },
+                );
                 (
-                    format!(
-                        "Every account of the gateway is cooling down ({accounts} of \
-                         them){soonest}"
-                    ),
+                    format!("{who}{soonest}"),
                     None,
                     "Wait for one to come back, or add an account to the gateway".to_owned(),
                 )

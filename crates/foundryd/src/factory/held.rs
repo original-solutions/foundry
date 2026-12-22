@@ -108,12 +108,14 @@ pub(crate) struct ReviewCheck {
 }
 
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     store: Arc<Mutex<Store>>,
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
     keys: KeysMode,
+    reader: Arc<crate::gateway::Reader>,
     claude: Vec<String>,
     data: PathBuf,
 ) {
@@ -129,6 +131,7 @@ pub async fn run(
         secrets,
         install,
         keys,
+        reader,
         skill,
         review,
         claude,
@@ -150,6 +153,7 @@ pub(crate) async fn run_with(
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
     keys: KeysMode,
+    reader: Arc<crate::gateway::Reader>,
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
     claude: Vec<String>,
@@ -230,6 +234,7 @@ pub(crate) async fn run_with(
             claude.clone(),
             search.clone(),
         );
+        let epoch = reader.pool_reading().map(|reading| reading.keys_epoch);
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
                 probed.and_then(|probed| {
@@ -251,6 +256,7 @@ pub(crate) async fn run_with(
                 review_ok(&review),
                 install.as_deref(),
                 keys,
+                epoch,
                 last,
                 Some(claude_code),
             );
@@ -349,6 +355,7 @@ fn check(
     review: bool,
     install: Option<&str>,
     keys: KeysMode,
+    epoch: Option<u64>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
 ) -> Result<MachineHeld, HeldError> {
@@ -357,7 +364,7 @@ fn check(
         .map_or(GatewayUrlSource::None, |(_, source)| source);
     let session_keys = (url != GatewayUrlSource::None).then_some(SessionKeys {
         mode: keys,
-        epoch: None,
+        epoch,
         refused: None,
     });
     // The list read again for the keys: when only this read fails, they are unknown.
@@ -392,8 +399,9 @@ fn check(
         // Read so that a failed read fails the check rather than being written as no default.
         default: secrets::try_github_default(secrets)?,
         gateway: names.as_ref().and_then(|names| {
+            let named = |key: &str| names.iter().any(|name| name == key);
             let set = |key: &str| {
-                if !names.iter().any(|name| name == key) {
+                if !named(key) {
                     return Some(false);
                 }
                 secrets
@@ -402,8 +410,16 @@ fn check(
                     .map(|value| value.is_some_and(|value| !value.is_empty()))
             };
             Some(GatewayKeys {
-                key: set(secrets::GATEWAY)?,
-                management: set(secrets::GATEWAY_MANAGEMENT)?,
+                key: match keys {
+                    KeysMode::Issued => named(secrets::GATEWAY),
+                    KeysMode::IssuedOrStatic | KeysMode::Static => set(secrets::GATEWAY)?,
+                },
+                management: match keys {
+                    KeysMode::Issued | KeysMode::IssuedOrStatic => {
+                        named(secrets::GATEWAY_MANAGEMENT)
+                    }
+                    KeysMode::Static => set(secrets::GATEWAY_MANAGEMENT)?,
+                },
                 url,
             })
         }),
