@@ -11,7 +11,11 @@ pub use deliver::{
 };
 
 pub fn sweep_library(data_dir: &Path) {
-    clear(&data_dir.join("skills"), bundle_entry);
+    let store = data_dir.join("skills");
+    if real_dir(&store) {
+        clear(&store.join("tmp"), unpacked_entry);
+    }
+    clear(&store, bundle_entry);
     clear(&data_dir.join("skills-cache"), cache_entry);
     let stage = data_dir.join("factory-skill");
     let config = stage.join(".claude");
@@ -26,10 +30,18 @@ fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn bundle_entry(name: &str, kind: fs::FileType) -> bool {
-    if kind.is_dir() {
-        return name == "tmp";
-    }
+fn is_uuid(text: &str) -> bool {
+    uuid::Uuid::try_parse(text).is_ok()
+}
+
+fn unpacked_entry(_: &Path, name: &str, kind: fs::FileType) -> bool {
+    kind.is_dir()
+        && name
+            .split_once('.')
+            .is_some_and(|(session, nonce)| is_uuid(session) && is_uuid(nonce))
+}
+
+fn bundle_entry(_: &Path, name: &str, kind: fs::FileType) -> bool {
     if !kind.is_file() {
         return false;
     }
@@ -41,11 +53,23 @@ fn bundle_entry(name: &str, kind: fs::FileType) -> bool {
         .is_some_and(|(digest, _)| is_digest(digest))
 }
 
-fn cache_entry(name: &str, kind: fs::FileType) -> bool {
-    kind.is_dir() && (is_digest(name) || name.starts_with(".tmp-"))
+fn cache_entry(path: &Path, name: &str, kind: fs::FileType) -> bool {
+    if !kind.is_dir() {
+        return false;
+    }
+    if let Some(nonce) = name.strip_prefix(".tmp-") {
+        return is_uuid(nonce);
+    }
+    is_digest(name)
+        && fs::symlink_metadata(
+            deliver::plugin(path)
+                .join(".claude-plugin")
+                .join("plugin.json"),
+        )
+        .is_ok_and(|meta| meta.is_file())
 }
 
-fn factory_link(name: &str, kind: fs::FileType) -> bool {
+fn factory_link(_: &Path, name: &str, kind: fs::FileType) -> bool {
     kind.is_symlink()
         && (name == "factory-build"
             || name.starts_with(".factory-build.") && name.ends_with(".tmp"))
@@ -55,7 +79,7 @@ fn real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
-fn clear(dir: &Path, wrote: fn(&str, fs::FileType) -> bool) {
+fn clear(dir: &Path, wrote: fn(&Path, &str, fs::FileType) -> bool) {
     if !real_dir(dir) {
         return;
     }
@@ -73,10 +97,10 @@ fn clear(dir: &Path, wrote: fn(&str, fs::FileType) -> bool) {
         ) else {
             continue;
         };
-        if !wrote(&name, kind) {
+        let path = entry.path();
+        if !wrote(&path, &name, kind) {
             continue;
         }
-        let path = entry.path();
         let removed = if kind.is_dir() {
             fs::remove_dir_all(&path)
         } else {
