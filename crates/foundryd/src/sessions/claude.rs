@@ -1060,6 +1060,8 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
+const TOKEN_INHERITED: &str = "auth_token_inherited";
+
 /// The JSON of a session's given file: the two inherited credentials, the gateway key, `GH_TOKEN`.
 pub(super) fn given_json(
     gateway_key: Option<&str>,
@@ -1069,6 +1071,9 @@ pub(super) fn given_json(
     let mut given = serde_json::json!({});
     for (name, value) in inherited {
         given[*name] = Value::from(value.as_str());
+        if *name == "ANTHROPIC_AUTH_TOKEN" {
+            given[TOKEN_INHERITED] = Value::Bool(true);
+        }
     }
     if let Some(key) = gateway_key {
         given["ANTHROPIC_AUTH_TOKEN"] = Value::from(key);
@@ -1860,10 +1865,11 @@ pub fn rewrite_key_curl(path: &Path, url: &str, token: &str) -> Result<(), Sessi
     replace_private(path, "keycurl.new", &key_curl_config(url, token))
 }
 
-pub(super) fn given_names_auth_token(path: &Path) -> bool {
+pub(super) fn given_the_static_key(path: &Path) -> bool {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(|given| given.get(TOKEN_INHERITED).is_none())
         .and_then(|given| {
             given
                 .get("ANTHROPIC_AUTH_TOKEN")?

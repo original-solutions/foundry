@@ -1549,33 +1549,27 @@ mod session_credentials {
 
     const BASE_URL_NAMERS: &[(&str, &str)] = &[
         (
-            "api/review_round.rs",
-            "BASE_URL_VAR sends the review round's child to the gateway that issued its key",
+            "gateway.rs",
+            "Gateway::env and issued_env give a child the gateway's URL",
         ),
-        ("gateway.rs", "Gateway::env gives a child the gateway's URL"),
         (
             "sessions/claude.rs",
-            "issued_env gives an issued-key session the gateway's URL with no key, and the key route reads it back from the settings file",
-        ),
-        (
-            "workspaces/create.rs",
-            "issued_review_env gives a review terminal the gateway's URL with no key",
+            "the key route reads an issued-key session's URL back from the settings file",
         ),
     ];
 
     const AUTH_TOKEN_NAMERS: &[(&str, &str)] = &[
         (
             "api/review_round.rs",
-            "MODEL_KEY_VAR gives the review round's child its issued key and hides it in the stderr tail",
+            "MODEL_KEY_VAR hides the review round's key in the stderr tail",
         ),
-        ("gateway.rs", "Gateway::env gives a child the gateway's key"),
+        (
+            "gateway.rs",
+            "Gateway::env gives a child the gateway's key, and issued_env an issued key or none",
+        ),
         (
             "sessions/claude.rs",
-            "the given file and the inherited credentials name the variable, and issued_env sets it empty",
-        ),
-        (
-            "workspaces/create.rs",
-            "issued_review_env sets the variable empty so a review terminal holds no key",
+            "the given file and the inherited credentials name the variable",
         ),
     ];
 

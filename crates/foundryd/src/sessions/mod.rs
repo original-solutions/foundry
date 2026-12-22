@@ -1395,20 +1395,8 @@ impl Inner {
         let Some((_, keys)) = self.session_keys() else {
             return;
         };
-        let install = self.config.gateway_url.clone();
-        let secrets = self.secrets.get().cloned();
         let counted = blocking(move || {
-            if !claude::given_names_auth_token(&given) {
-                return;
-            }
-            let gateway = url_now(install, secrets.as_deref()).map_or_else(
-                |error| {
-                    tracing::warn!(session = %id, %error, "the gateway URL cannot be read, so the session's token is taken to be the static gateway key");
-                    true
-                },
-                |url| url.is_some(),
-            );
-            if gateway {
+            if claude::given_the_static_key(&given) {
                 keys.static_key_began(&id.to_string());
             }
         })
