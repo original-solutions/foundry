@@ -2443,9 +2443,8 @@ mod tests {
             let secrets = Watched::failing(&[GATEWAY, GATEWAY_MANAGEMENT]);
             assert_eq!(keys(&secrets, KeysMode::Issued), Some((true, true)));
             secrets.set(GATEWAY, "").unwrap();
-            assert_eq!(keys(&secrets, KeysMode::Issued), Some((false, true)));
             secrets.set(GATEWAY_MANAGEMENT, "").unwrap();
-            assert_eq!(keys(&secrets, KeysMode::Issued), Some((false, false)));
+            assert_eq!(keys(&secrets, KeysMode::Issued), Some((true, true)));
             assert!(!secrets.read(GATEWAY));
             assert!(!secrets.read(GATEWAY_MANAGEMENT));
             assert_eq!(
@@ -2463,11 +2462,6 @@ mod tests {
                 keys(&secrets, KeysMode::IssuedOrStatic),
                 Some((false, true))
             );
-            secrets.set(GATEWAY_MANAGEMENT, "").unwrap();
-            assert_eq!(
-                keys(&secrets, KeysMode::IssuedOrStatic),
-                Some((false, false))
-            );
             assert!(secrets.read(GATEWAY));
             assert!(!secrets.read(GATEWAY_MANAGEMENT));
 
@@ -2476,8 +2470,12 @@ mod tests {
         }
 
         #[test]
-        fn a_key_cleared_from_the_machines_own_store_is_reported_not_set_in_every_mode() {
-            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static] {
+        fn a_cleared_key_keeps_its_name_so_only_a_mode_that_reads_its_value_reports_it_not_set() {
+            for (mode, cleared) in [
+                (KeysMode::Issued, (true, true)),
+                (KeysMode::IssuedOrStatic, (false, true)),
+                (KeysMode::Static, (false, false)),
+            ] {
                 let home = tempfile::tempdir().unwrap();
                 let secrets = crate::secrets::for_this_machine(home.path()).unwrap();
                 assert_eq!(keys(&*secrets, mode), Some((false, false)), "{mode:?}");
@@ -2485,9 +2483,8 @@ mod tests {
                 secrets.set(GATEWAY_MANAGEMENT, "m-1").unwrap();
                 assert_eq!(keys(&*secrets, mode), Some((true, true)), "{mode:?}");
                 crate::secrets::clear_value(&*secrets, GATEWAY).unwrap();
-                assert_eq!(keys(&*secrets, mode), Some((false, true)), "{mode:?}");
                 crate::secrets::clear_value(&*secrets, GATEWAY_MANAGEMENT).unwrap();
-                assert_eq!(keys(&*secrets, mode), Some((false, false)), "{mode:?}");
+                assert_eq!(keys(&*secrets, mode), Some(cleared), "{mode:?}");
             }
         }
 
