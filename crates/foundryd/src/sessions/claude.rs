@@ -33,7 +33,7 @@ use crate::terminals::HELD;
 
 use super::factory::{COUNCIL, FactoryArgs, GATE, MARK, SEAT_REFUSALS, WORKSPACE};
 use super::state::Hook;
-use super::{GIVEN, SessionError};
+use super::{GIVEN, KEYCURL, SessionError};
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
 const EVENTS: [Hook; 8] = [
@@ -270,7 +270,8 @@ fn foundry_secrets() -> Vec<String> {
     vec![
         "/secrets.json*".to_owned(),
         "/store.sqlite*".to_owned(),
-        "/sessions/*.curl".to_owned(),
+        "/sessions/*.curl*".to_owned(),
+        format!("/sessions/*{KEYCURL}*"),
         format!("/sessions/*{GIVEN}"),
         "/terminals/*.sock".to_owned(),
         "/terminals/*.lock".to_owned(),
@@ -1059,6 +1060,8 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
+const TOKEN_INHERITED: &str = "auth_token_inherited";
+
 /// The JSON of a session's given file: the two inherited credentials, the gateway key, `GH_TOKEN`.
 pub(super) fn given_json(
     gateway_key: Option<&str>,
@@ -1068,6 +1071,9 @@ pub(super) fn given_json(
     let mut given = serde_json::json!({});
     for (name, value) in inherited {
         given[*name] = Value::from(value.as_str());
+        if *name == "ANTHROPIC_AUTH_TOKEN" {
+            given[TOKEN_INHERITED] = Value::Bool(true);
+        }
     }
     if let Some(key) = gateway_key {
         given["ANTHROPIC_AUTH_TOKEN"] = Value::from(key);
@@ -1795,14 +1801,76 @@ pub const HOOK_RETRIES: u32 = 10;
 /// `token`. The new file is written beside it and renamed over it, so a hook reading it at
 /// that moment reads the old config or the new one, never a part.
 pub fn rewrite_curl_config(path: &Path, url: &str, token: &str) -> Result<(), SessionError> {
-    let new = path.with_extension("curl.new");
+    replace_private(path, "curl.new", &curl_config(url, token))
+}
+
+fn replace_private(path: &Path, temporary: &str, text: &str) -> Result<(), SessionError> {
+    let new = path.with_extension(temporary);
     // One left by a write that stopped part way would refuse this one.
     let _ = std::fs::remove_file(&new);
-    write_new_private(&new, curl_config(url, token).as_bytes())?;
+    write_new_private(&new, text.as_bytes())?;
     std::fs::rename(&new, path).map_err(|source| SessionError::Io {
         what: format!("{}: replace the file", path.display()),
         source,
     })
+}
+
+pub fn key_helper(settings: &mut Value, keycurl: &Path, base_url: &str) {
+    settings["apiKeyHelper"] = Value::from(format!(
+        "curl -q -sS -f -m 10 --retry 3 --retry-connrefused -K {}",
+        shell_quote(&keycurl.to_string_lossy())
+    ));
+    settings["env"] = Value::Object(
+        issued_env(base_url)
+            .into_iter()
+            .map(|(name, value)| (name, Value::from(value)))
+            .collect(),
+    );
+}
+
+pub fn issued_env(base_url: &str) -> Vec<(String, String)> {
+    let mut env = crate::gateway::issued_env(base_url, "").to_vec();
+    env.push((
+        super::HELPER_TTL_VAR.to_owned(),
+        super::HELPER_TTL_MS.to_owned(),
+    ));
+    env
+}
+
+pub fn helper_base_url(settings: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(settings).ok()?;
+    let json: Value = serde_json::from_str(&text).ok()?;
+    json.get("apiKeyHelper")?.as_str()?;
+    json.get("env")?
+        .get("ANTHROPIC_BASE_URL")?
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
+
+fn key_curl_config(url: &str, token: &str) -> String {
+    debug_assert!(!url.contains(['"', '\\', '\n']) && !token.contains(['"', '\\', '\n']));
+    format!(
+        "header = \"Authorization: Bearer {token}\"\n\
+         url = \"{url}\"\n\
+         noproxy = \"*\"\n"
+    )
+}
+
+pub fn write_key_curl(path: &Path, url: &str, token: &str) -> Result<(), SessionError> {
+    write_new_unsynced(path, key_curl_config(url, token).as_bytes())
+}
+
+pub fn rewrite_key_curl(path: &Path, url: &str, token: &str) -> Result<(), SessionError> {
+    replace_private(path, "keycurl.new", &key_curl_config(url, token))
+}
+
+pub(super) fn given_the_static_key(path: &Path) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let given: Value = serde_json::from_str(&text).ok()?;
+    let given = given.as_object()?;
+    let token = given.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str);
+    Some(!given.contains_key(TOKEN_INHERITED) && token.is_some_and(|token| !token.is_empty()))
 }
 
 /// The bearer token in the curl config [`write_curl_config`] wrote at `path`, or `None` when
@@ -3598,7 +3666,8 @@ mod tests {
             let reads = [
                 "secrets.json*",
                 "store.sqlite*",
-                "sessions/*.curl",
+                "sessions/*.curl*",
+                "sessions/*.keycurl*",
                 "sessions/*.given",
                 "terminals/*.sock",
                 "terminals/*.lock",
@@ -3912,6 +3981,23 @@ mod tests {
         );
         assert_eq!(mode(&path), 0o600);
         assert!(!path.with_extension("curl.new").exists());
+    }
+
+    #[test]
+    fn a_rewritten_key_curl_config_holds_the_new_url_and_stays_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions").join("s.keycurl");
+        write_key_curl(&path, "http://127.0.0.1:1/hooks/old/key", TOKEN).unwrap();
+        std::fs::write(path.with_extension("keycurl.new"), "left part way").unwrap();
+
+        rewrite_key_curl(&path, URL, TOKEN).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            key_curl_config(URL, TOKEN)
+        );
+        assert_eq!(mode(&path), 0o600);
+        assert!(!path.with_extension("keycurl.new").exists());
     }
 
     #[test]

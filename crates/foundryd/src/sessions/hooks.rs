@@ -36,30 +36,83 @@ pub(super) async fn hook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !peer.ip().to_canonical().is_loopback() {
-        tracing::warn!(peer = %peer, "hook refused: not from this machine");
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(live) = session
-        .parse::<uuid::Uuid>()
-        .ok()
-        .and_then(|id| inner.live(SessionId(id)))
-    else {
-        tracing::warn!(session = %session, "hook refused: no such session or wrong token");
-        return StatusCode::FORBIDDEN.into_response();
+    let live = match caller(&inner, peer, &session, &headers, "hook") {
+        Ok(live) => live,
+        Err(refused) => return refused.into_response(),
     };
-    let wanted = format!("Bearer {}", live.token);
-    let presented = headers.get(AUTHORIZATION).map_or(&[][..], |v| v.as_bytes());
-    if !ct_eq(presented, wanted.as_bytes()) {
-        tracing::warn!(session = %session, "hook refused: no such session or wrong token");
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let payload = serde_json::from_slice::<serde_json::Value>(&body).ok();
     let Some((payload, hook)) = payload.and_then(|p| Hook::from_payload(&p).map(|hook| (p, hook)))
     else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     answered(inner, live, hook, payload, std::time::Instant::now()).await
+}
+
+pub(super) async fn key(
+    State(inner): State<Arc<Inner>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(session): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let live = match caller(&inner, peer, &session, &headers, "key") {
+        Ok(live) => live,
+        Err(refused) => return refused.into_response(),
+    };
+    let Some((_, keys)) = inner.session_keys() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let id = live.id;
+    let (settings, _, _) = super::files(&inner.dir, id);
+    let answer = tokio::task::spawn_blocking(move || {
+        let base_url = claude::helper_base_url(&settings)?;
+        Some(keys.key(&base_url, &id.to_string()))
+    })
+    .await;
+    match answer {
+        Ok(Some(Ok(issued))) => (
+            StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+            issued.expose().to_owned(),
+        )
+            .into_response(),
+        Ok(Some(Err(_))) => {
+            tracing::warn!(session = %id, "key route: no valid session key to give");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+        Ok(None) => {
+            tracing::warn!(session = %id, "key refused: the session was not started with an issued key");
+            StatusCode::FORBIDDEN.into_response()
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+fn caller(
+    inner: &Inner,
+    peer: SocketAddr,
+    session: &str,
+    headers: &HeaderMap,
+    route: &'static str,
+) -> Result<Arc<Live>, StatusCode> {
+    if !peer.ip().to_canonical().is_loopback() {
+        tracing::warn!(peer = %peer, route, "refused: not from this machine");
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let Some(live) = session
+        .parse::<uuid::Uuid>()
+        .ok()
+        .and_then(|id| inner.live(SessionId(id)))
+    else {
+        tracing::warn!(session = %session, route, "refused: no such session or wrong token");
+        return Err(StatusCode::FORBIDDEN);
+    };
+    let wanted = format!("Bearer {}", live.token);
+    let presented = headers.get(AUTHORIZATION).map_or(&[][..], |v| v.as_bytes());
+    if !ct_eq(presented, wanted.as_bytes()) {
+        tracing::warn!(session = %session, route, "refused: no such session or wrong token");
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(live)
 }
 
 pub(super) async fn answered(
@@ -88,6 +141,7 @@ pub(super) async fn answered(
         text,
         api_error,
         prompted,
+        transcript: transcript_of(&payload).map(str::to_owned),
     };
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
@@ -683,6 +737,14 @@ struct Said {
     text: String,
     api_error: Option<String>,
     prompted: Option<Prompted>,
+    transcript: Option<String>,
+}
+
+fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
+    payload
+        .get("transcript_path")
+        .and_then(|path| path.as_str())
+        .filter(|path| !path.is_empty())
 }
 
 fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
@@ -693,13 +755,9 @@ fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
     if conversation.is_empty() || conversation.starts_with('-') {
         return None;
     }
-    let transcript = payload
-        .get("transcript_path")
-        .and_then(|path| path.as_str())
-        .filter(|path| !path.is_empty());
     Some(Prompted {
         conversation: conversation.to_owned(),
-        transcript: transcript.map(str::to_owned),
+        transcript: transcript_of(payload).map(str::to_owned),
     })
 }
 
@@ -793,6 +851,9 @@ async fn apply(
     at_rest: Option<bool>,
     give_up_at: Instant,
 ) -> StatusCode {
+    if let Some(path) = &said.transcript {
+        inner.keep_transcript(live.id, path);
+    }
     let mut backoff = Backoff::new();
     let mut prepared = false;
     let factory = lock(&inner.factory).marks.contains_key(&live.id);

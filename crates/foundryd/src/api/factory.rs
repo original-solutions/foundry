@@ -909,8 +909,10 @@ async fn arbiter_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respo
                 .text
                 .filter(|text| super::arbiter::names_head(text, &ask.commit))
         {
+            let (text, transcript) = super::arbiter::without_transcript(&text);
             read.state = RulingState::Done;
             read.result = Some(text);
+            read.transcript = transcript;
         }
     }
     hidden_state(api, read, "the ruling").await
@@ -3953,6 +3955,20 @@ mod review_session {
         fn end(&self, _: WorkspaceId) -> BoxFuture<'static, ()> {
             Box::pin(async {})
         }
+
+        fn issue(
+            &self,
+            _: String,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<Option<crate::api::review_round::RoundKey>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     fn owned(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
@@ -4484,6 +4500,29 @@ mod arbiter {
     }
 
     #[tokio::test]
+    async fn a_results_transcript_is_answered_beside_a_result_that_does_not_hold_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = owned(dir.path());
+        let (worktree, head) = a_repo_in(&api, id).await;
+        std::fs::create_dir_all(worktree.join(".factory")).unwrap();
+        std::fs::write(
+            worktree.join(RESULT_PATH),
+            format!("head {head}\nrun 9-1-a1\ntranscript /t/r.jsonl\nruling f1 wrong: no\n"),
+        )
+        .unwrap();
+
+        let (status, said) = answer(&api, Worker::ArbiterState(id), state(&head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let read: crate::factory::worker::RulingRead = serde_json::from_str(&said).unwrap();
+        assert_eq!(read.transcript.as_deref(), Some("/t/r.jsonl"));
+        assert_eq!(
+            read.result,
+            Some(format!("head {head}\nrun 9-1-a1\nruling f1 wrong: no\n"))
+        );
+    }
+
+    #[tokio::test]
     async fn after_a_restart_a_result_for_another_head_or_none_is_lost() {
         let dir = tempfile::tempdir().unwrap();
         let (api, id) = owned(dir.path());
@@ -4580,6 +4619,10 @@ mod arbiter {
             Box::pin(futures::future::pending())
         }
 
+        fn transcript(&self, _: SessionId) -> Option<String> {
+            None
+        }
+
         fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {
             Box::pin(async {})
         }
@@ -4638,6 +4681,20 @@ mod arbiter {
         fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {
             Box::pin(async {})
         }
+
+        fn issue(
+            &self,
+            _: String,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<Option<crate::api::review_round::RoundKey>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     pub(super) fn held(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
@@ -4954,6 +5011,10 @@ mod director {
             Box::pin(futures::future::pending())
         }
 
+        fn transcript(&self, _: SessionId) -> Option<String> {
+            None
+        }
+
         fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {
             Box::pin(async {})
         }
@@ -5264,6 +5325,7 @@ mod director {
                         DirectorCitation::Issue,
                     ],
                     learnings: Vec::new(),
+                    transcript: None,
                 },
             }
         );

@@ -52,11 +52,11 @@ When the gateway is CLIProxyAPI, store its management key the same way, so the d
 ./foundryd secret set gateway-management
 ```
 
-Do this before you start the service. With `FOUNDRY_GATEWAY_URL` set and no `gateway` key, the daemon refuses to start sessions.
+Do this before you start the service. With `FOUNDRY_GATEWAY_URL` set and no `gateway` key, the daemon refuses to start sessions, unless `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static`: sessions then take keys the gateway issues.
 
 The gateway's address can also be stored on the machine, as an `http` or `https` URL, with `./foundryd secret set gateway-url`. `FOUNDRY_GATEWAY_URL` in the service wins over it. Each session start reads the stored URL afresh, so no restart is needed. `./foundryd secret clear gateway-url` clears it: sessions then use `FOUNDRY_GATEWAY_URL` when the service sets it, and Claude Code's own login when it does not.
 
-To clear either key, run `./foundryd secret clear gateway` or `./foundryd secret clear gateway-management`. Clearing stores an empty value, which the daemon takes as not set, and clearing a key that is not set succeeds. A running `foundryd` reads `gateway` from the store for each new session, so once it is cleared the next session it starts fails with "the secret gateway is not set", without a restart. A running `foundryd` keeps checking the gateway with a `gateway-management` key it already holds until its next restart, or until the gateway refuses that key, and `secret clear gateway-management` says so. **Clear** beside either key on the machine's page in **Settings → Machines**, under **Keys**, reaches the running daemon at once, the held management key included. Either way only the machine's secrets file changes: a Mac that once ran a keychain-era release still holds old copies in its login keychain under service `foundry`, which you delete by hand.
+To clear either key, run `./foundryd secret clear gateway` or `./foundryd secret clear gateway-management`. Clearing stores an empty value, which the daemon takes as not set, and clearing a key that is not set succeeds. Unless `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static`, a running `foundryd` reads `gateway` from the store for each new session, so once it is cleared the next session it starts fails with "the secret gateway is not set", without a restart. A running `foundryd` keeps checking the gateway with a `gateway-management` key it already holds until its next restart, or until the gateway refuses that key, and `secret clear gateway-management` says so. **Clear** beside either key on the machine's page in **Settings → Machines**, under **Keys**, reaches the running daemon at once, the held management key included. Either way only the machine's secrets file changes: a Mac that once ran a keychain-era release still holds old copies in its login keychain under service `foundry`, which you delete by hand.
 
 To use a Vims host, store its access token the same way with `foundryd secret set vims`. No restart is needed. It can also be stored from the machine's page in **Settings → Machines**, under **Integration tokens**.
 
@@ -424,6 +424,25 @@ To go back to an older version by hand, run `install` from that version's folder
 On a Mac, a release from before `secrets.json` reads only the keychain, which still holds the secrets as they were when foundry copied them. Before you go back to one by hand, remove `<home>/secrets.json`. The keychain is then the one store again, and the next hand install copies it afresh. Redo any change made since the copy, such as a machine joining, a revoked key or `foundryd secret set`, because the keychain never saw it. An automatic rollback never goes back past the copy, because an update installed from the UI, or by an older release's own updater, never makes one.
 
 A rollback, automatic or by hand, runs the previous version on the same data, `<home>/store.sqlite` included, so every schema change keeps that file usable by the version before it, and by its own version again once the older one has written to it (the rule on `MIGRATIONS` in `crates/foundryd/src/store/mod.rs`).
+
+The Director's thread is an exception for syncing. A release from before it cannot read the rows of its kinds, and one such row stops every factory record that machine has still to send to a peer. After going back to such a release, either install a release that has the thread again, or stop the daemon, delete the rows on that machine and start it:
+
+```sh
+sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved')"
+```
+
+Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched, and a peer that already has the rows keeps them. The machine keeps the last count it gave an entry in its own table, `own_thread_count`, which the command leaves alone, so entries it writes on a later release go on from that count and never replace one a peer holds.
+
+A factory session's mark, `<home>/sessions/<session>/factory`, names a project and, on a second line, the session's kind. A release from before the kind reads only the project, so a daemon that stops because such a release was put in its place cuts each project's mark to its first line. A release that reads the kind leaves an empty file, `reads-mark-kinds`, in its own `<home>/versions/<version>/` when it starts, and the daemon leaves the marks alone when the older version's folder has it. A version just installed again has not left it yet, so going back to one cuts the marks. If the daemon was killed instead of stopped, a session still running can keep a two-line mark, and a release from before the kind logs a warning and does not take it as a factory session. Cut the marks with the daemon stopped, then start it:
+
+```sh
+for mark in <home>/sessions/*/factory; do
+  owner=$(head -n 1 "$mark")
+  [ "$owner" = director ] || printf '%s' "$owner" > "$mark"
+done
+```
+
+A mark that was cut has lost its kind, so a newer version that takes the session back does not keep its transcript.
 
 ## Uninstall
 

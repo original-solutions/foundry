@@ -156,13 +156,24 @@ fn start() -> Result<(), DaemonError> {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_writer(io::stderr))
         .try_init();
+    let installed = update::runs_from_current(&home);
+    let ready_for_the_next = || {
+        if installed && update::went_back_before_mark_kinds(&home) {
+            crate::sessions::factory::cut_marks_for_an_earlier_build(&home);
+        }
+    };
     if !update::starting(&home) {
+        ready_for_the_next();
         return Ok(());
+    }
+    if installed && let Err(error) = update::note_mark_kinds(&home) {
+        tracing::warn!(%error, "this version's folder cannot be written, so a later version that goes back to it cuts the factory marks");
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home, port));
+    let result = runtime.block_on(serve(home.clone(), port));
     runtime.shutdown_timeout(EXIT_WITHIN);
+    ready_for_the_next();
     result
 }
 
@@ -516,6 +527,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let workspaces = Workspaces::new(me, store.clone(), &home, terminals.clone())
         .with_secrets(secrets.clone())
         .with_gateway_url(gateway_url.clone())
+        .with_keys_mode(gateway_keys)
         .with_review_link(crate::factory::held::review_link(
             user_home.clone().map(Into::into),
         ))
@@ -553,6 +565,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         },
     )
     .with_secrets(secrets.clone())
+    .with_session_keys(gateway_keys, session_keys.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
     let sessions = match seams.tailscale {
@@ -2358,6 +2371,65 @@ mod tests {
                 node.api.workspaces.review_wiring(),
                 (link.as_deref(), Some("http://127.0.0.1:9/gateway"))
             );
+        }
+
+        mod the_key_mode_reaches_the_review {
+            use super::*;
+
+            const URL: &str = "http://127.0.0.1:9/gateway";
+            const STORED: &str = "gw-stored-key-0123";
+
+            async fn built_with(home: &Path, keys: KeysMode) -> Node {
+                make_home(&home.join("data")).unwrap();
+                let store = secrets::MemorySecrets::default();
+                store.set(GATEWAY, STORED).unwrap();
+                build(NodeConfig {
+                    home: home.join("data"),
+                    port: PORT,
+                    secrets: shared_store(store),
+                    exe: home.join("foundryd"),
+                    holder: home.join("foundry-holder"),
+                    claude_json: home.join(".claude.json"),
+                    gateway_url: Some(URL.into()),
+                    gateway_keys: keys,
+                    clock: clock::system(),
+                    sandbox: None,
+                    seams: Seams::default(),
+                })
+                .await
+                .unwrap()
+            }
+
+            fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
+                env.iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.as_str())
+            }
+
+            #[tokio::test]
+            async fn an_issued_node_gives_a_review_no_stored_key_and_its_rounds_issued_keys() {
+                let dir = tempfile::tempdir().unwrap();
+                let node = built_with(dir.path(), KeysMode::Issued).await;
+
+                let env = node.api.workspaces.review_env("tok").await.unwrap();
+                assert_eq!(value(&env, "ANTHROPIC_BASE_URL"), Some(URL), "{env:?}");
+                assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(""), "{env:?}");
+                assert!(!env.iter().any(|(_, value)| value == STORED), "{env:?}");
+                assert_eq!(
+                    node.sessions.round_keys().map(|found| found.keys.mode()),
+                    Some(KeysMode::Issued)
+                );
+            }
+
+            #[tokio::test]
+            async fn a_static_node_gives_a_review_the_stored_key_and_its_rounds_no_issued_keys() {
+                let dir = tempfile::tempdir().unwrap();
+                let node = built_with(dir.path(), KeysMode::Static).await;
+
+                let env = node.api.workspaces.review_env("tok").await.unwrap();
+                assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(STORED), "{env:?}");
+                assert!(node.sessions.round_keys().is_none());
+            }
         }
 
         #[test]
