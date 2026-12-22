@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::away::{ScheduleEvent, TrailEvent};
-use foundry_proto::factory::{FactoryBody, MachineHeld};
+use foundry_proto::factory::MachineHeld;
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::messages::AWAY_SINCE;
 use foundry_proto::record::{AnyRecord, MachineSample, Origin, Record};
@@ -1085,20 +1085,13 @@ impl Queue {
             return;
         };
         let me = self.me;
-        let body = FactoryBody::ScheduleEvent(ScheduleEvent {
+        let event = ScheduleEvent {
             schedule,
             slot,
             at: EpochMs(crate::wall::system_ms()),
             event,
-        });
-        if let Err(error) =
-            on_store(api.store(), move |store| store.write_own_factory(me, body)).await
-        {
-            tracing::warn!(
-                "placement: the trail of schedule {schedule} at slot {} was not written: {error}",
-                slot.0
-            );
-        }
+        };
+        let _ = on_store(api.store(), move |store| store.write_trail(me, event)).await;
     }
 }
 

@@ -63,7 +63,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use foundry_proto::away::{ScheduleEvent, TrailEvent};
-use foundry_proto::factory::{FactoryBody, HubSkill, MachineHeld};
+use foundry_proto::factory::{HubSkill, MachineHeld};
 use foundry_proto::ids::{MachineId, ScheduleId};
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
@@ -256,16 +256,7 @@ impl Here for Live {
 
     async fn trail(&self, event: ScheduleEvent) {
         let me = self.me;
-        let (schedule, slot) = (event.schedule, event.slot);
-        let body = FactoryBody::ScheduleEvent(event);
-        if let Err(error) =
-            on_store(&self.store, move |store| store.write_own_factory(me, body)).await
-        {
-            tracing::warn!(
-                "schedule {schedule}: the trail of slot {} was not written: {error}",
-                slot.0
-            );
-        }
+        let _ = on_store(&self.store, move |store| store.write_trail(me, event)).await;
     }
 }
 
