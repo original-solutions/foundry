@@ -425,6 +425,25 @@ On a Mac, a release from before `secrets.json` reads only the keychain, which st
 
 A rollback, automatic or by hand, runs the previous version on the same data, `<home>/store.sqlite` included, so every schema change keeps that file usable by the version before it, and by its own version again once the older one has written to it (the rule on `MIGRATIONS` in `crates/foundryd/src/store/mod.rs`).
 
+The Director's thread is an exception for syncing. A release from before it cannot read the rows of its kinds, and one such row stops every factory record that machine has still to send to a peer. After going back to such a release, either install a release that has the thread again, or stop the daemon, delete the rows on that machine and start it:
+
+```sh
+sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved')"
+```
+
+Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched, and a peer that already has the rows keeps them. The machine keeps the last count it gave an entry in its own table, `own_thread_count`, which the command leaves alone, so entries it writes on a later release go on from that count and never replace one a peer holds.
+
+A factory session's mark, `<home>/sessions/<session>/factory`, names a project and, on a second line, the session's kind. A release from before the kind reads only the project, so a daemon that stops because such a release was put in its place cuts each project's mark to its first line. A release that reads the kind leaves an empty file, `reads-mark-kinds`, in its own `<home>/versions/<version>/` when it starts, and the daemon leaves the marks alone when the older version's folder has it. A version just installed again has not left it yet, so going back to one cuts the marks. If the daemon was killed instead of stopped, a session still running can keep a two-line mark, and a release from before the kind logs a warning and does not take it as a factory session. Cut the marks with the daemon stopped, then start it:
+
+```sh
+for mark in <home>/sessions/*/factory; do
+  owner=$(head -n 1 "$mark")
+  [ "$owner" = director ] || printf '%s' "$owner" > "$mark"
+done
+```
+
+A mark that was cut has lost its kind, so a newer version that takes the session back does not keep its transcript.
+
 ## Uninstall
 
 ```sh

@@ -6,8 +6,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::away::{AwayPost, ScheduleEvent};
+use crate::director_thread::{
+    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, place_key,
+};
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
-use crate::settings::{NeedsInfoMode, StuckRetryMode};
+use crate::settings::{NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
@@ -454,6 +457,16 @@ pub enum FactoryBody {
     ScheduleEvent(ScheduleEvent),
     #[serde(rename = "away_post")]
     AwayPost(AwayPost),
+    #[serde(rename = "director_event")]
+    DirectorEvent(DirectorEvent),
+    #[serde(rename = "director_message")]
+    DirectorMessage(DirectorMessage),
+    #[serde(rename = "director_reply")]
+    DirectorReply(DirectorReply),
+    #[serde(rename = "director_summary")]
+    DirectorSummary(DirectorSummary),
+    #[serde(rename = "director_saved")]
+    DirectorSaved(DirectorSaved),
     #[serde(rename = "council_settle")]
     CouncilSettle(CouncilSettleRecord),
 }
@@ -473,6 +486,11 @@ impl FactoryBody {
             Self::ResumeAsk(_) => "resume_ask",
             Self::ScheduleEvent(_) => "schedule_event",
             Self::AwayPost(_) => "away_post",
+            Self::DirectorEvent(_) => "director_event",
+            Self::DirectorMessage(_) => "director_message",
+            Self::DirectorReply(_) => "director_reply",
+            Self::DirectorSummary(_) => "director_summary",
+            Self::DirectorSaved(_) => "director_saved",
             Self::CouncilSettle(_) => "council_settle",
         }
     }
@@ -485,10 +503,38 @@ impl FactoryBody {
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
             Self::ResumeAsk(_) => crate::messages::FACTORY_RESUME_SINCE,
             Self::ScheduleEvent(_) | Self::AwayPost(_) => crate::messages::AWAY_SINCE,
+            Self::DirectorEvent(_)
+            | Self::DirectorMessage(_)
+            | Self::DirectorReply(_)
+            | Self::DirectorSummary(_)
+            | Self::DirectorSaved(_) => crate::messages::DIRECTOR_THREAD_SINCE,
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
+        }
+    }
+
+    pub fn place(&self) -> Option<Stamp> {
+        match self {
+            Self::DirectorEvent(event) => Some(event.place),
+            Self::DirectorMessage(message) => Some(message.place),
+            Self::DirectorReply(reply) => Some(reply.place),
+            Self::DirectorSummary(summary) => Some(summary.place),
+            Self::DirectorSaved(_)
+            | Self::RunEvent(_)
+            | Self::Status(_)
+            | Self::Held(_)
+            | Self::Turn(_)
+            | Self::HostRun(_)
+            | Self::HostSession(_)
+            | Self::ManualWorkspace(_)
+            | Self::Account(_)
+            | Self::Director(_)
+            | Self::ResumeAsk(_)
+            | Self::ScheduleEvent(_)
+            | Self::AwayPost(_)
+            | Self::CouncilSettle(_) => None,
         }
     }
 }
@@ -523,6 +569,16 @@ impl FactoryRecord {
             FactoryBody::Account(account) => account.id.to_string(),
             FactoryBody::Director(director) => format!("{}/{}", director.run, director.generation),
             FactoryBody::ResumeAsk(ask) => format!("{}/{}", ask.run, ask.generation),
+            FactoryBody::DirectorEvent(DirectorEvent { place, .. })
+            | FactoryBody::DirectorMessage(DirectorMessage { place, .. })
+            | FactoryBody::DirectorReply(DirectorReply { place, .. })
+            | FactoryBody::DirectorSummary(DirectorSummary { place, .. }) => place_key(place),
+            FactoryBody::DirectorSaved(saved) => format!(
+                "{}/{}/{}",
+                place_key(&saved.summary),
+                saved.proposal,
+                self.owner
+            ),
             FactoryBody::CouncilSettle(settle) => {
                 format!("{}/{}/{}", settle.run, settle.finding, self.owner)
             }
@@ -670,6 +726,8 @@ pub struct DirectorRecord {
     pub posted_by: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_label: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -6908,6 +6966,7 @@ pub(crate) mod tests {
                 decided: None,
                 posted_by: None,
                 apps: Vec::new(),
+                refused_label: None,
             }
         }
 
@@ -7024,6 +7083,7 @@ pub(crate) mod tests {
                 "decided",
                 "posted_by",
                 "apps",
+                "refused_label",
             ] {
                 assert!(json.get(key).is_none(), "{key} in {json}");
             }
@@ -7117,6 +7177,22 @@ pub(crate) mod tests {
                     serde_json::from_value::<DirectorRecord>(json).unwrap(),
                     named
                 );
+            }
+        }
+
+        mod the_label_it_was_refused_on {
+            use super::*;
+
+            #[test]
+            fn is_written_by_its_time_and_reads_back() {
+                let refused = DirectorRecord {
+                    state: DirectorState::Refused,
+                    refused_label: Some("2026-12-20T09:00:00Z".into()),
+                    ..record()
+                };
+                let json = serde_json::to_value(&refused).unwrap();
+                assert_eq!(json["refused_label"], "2026-12-20T09:00:00Z", "{json}");
+                assert_round_trip(&refused);
             }
         }
 

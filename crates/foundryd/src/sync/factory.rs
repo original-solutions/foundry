@@ -39,8 +39,8 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_SINCE, FACTORY_RESUME_SINCE,
-    HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
+    FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -118,7 +118,7 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const HELD_BACK: [(&str, u16); 9] = [
+const HELD_BACK: [(&str, u16); 14] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
@@ -128,6 +128,11 @@ const HELD_BACK: [(&str, u16); 9] = [
     ("schedule_event", AWAY_SINCE),
     ("away_post", AWAY_SINCE),
     ("council_settle", COUNCIL_SETTLE_SINCE),
+    ("director_event", DIRECTOR_THREAD_SINCE),
+    ("director_message", DIRECTOR_THREAD_SINCE),
+    ("director_reply", DIRECTOR_THREAD_SINCE),
+    ("director_summary", DIRECTOR_THREAD_SINCE),
+    ("director_saved", DIRECTOR_THREAD_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1350,7 +1355,7 @@ mod tests {
 
         #[test]
         fn every_kind_a_link_holds_back_is_held_back_and_owed_a_catch_up_from_zero() {
-            let samples = [
+            let mut samples = vec![
                 event(1, 10).body,
                 FactoryBody::Status(status::build(PassResults::new(ProjectId::random()))),
                 FactoryBody::Held(foundry_proto::factory::MachineHeld::default()),
@@ -1381,6 +1386,8 @@ mod tests {
                 super::away::away_post(8).body,
                 super::settle_from_foundry::settle(MachineId::random(), 9).body,
             ];
+            let thread = super::director_thread::thread(MachineId::random(), 7);
+            samples.extend(thread.into_iter().map(|record| record.body));
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
                     .unwrap_err()
@@ -1710,6 +1717,7 @@ mod tests {
                     decided: None,
                     posted_by: None,
                     apps: Vec::new(),
+                    refused_label: None,
                 }),
             }
         }
@@ -2010,6 +2018,131 @@ mod tests {
                     .unwrap();
                 assert_eq!(held(), expected, "{speak}");
             }
+        }
+    }
+
+    mod director_thread {
+        use foundry_proto::director_thread::{
+            DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+            DirectorReply, DirectorSaved, DirectorSummary,
+        };
+        use foundry_proto::messages::DIRECTOR_THREAD_SINCE;
+        use foundry_proto::settings::Stamp;
+
+        use super::*;
+
+        const AT: &str = "2026-12-22T09:00:00.000Z";
+
+        pub(super) fn thread(owner: MachineId, from: u64) -> Vec<FactoryRecord> {
+            let place = |seq| Stamp { seq, by: owner };
+            let message = DirectorMessageId(uuid::Uuid::from_u128(7));
+            let bodies = [
+                FactoryBody::DirectorEvent(DirectorEvent {
+                    place: place(1),
+                    at: AT.into(),
+                    project: None,
+                    issue: None,
+                    run: None,
+                    event: DirectorEventKind::DraftMade,
+                    text: "Use the lease generation.".into(),
+                    work: None,
+                }),
+                FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message,
+                    place: place(2),
+                    at: AT.into(),
+                    text: "Why?".into(),
+                }),
+                FactoryBody::DirectorReply(DirectorReply {
+                    message,
+                    place: place(3),
+                    at: AT.into(),
+                    answer: DirectorAnswer::Failed {
+                        reason: "The session ended.".into(),
+                    },
+                }),
+                FactoryBody::DirectorSummary(DirectorSummary {
+                    place: place(4),
+                    at: AT.into(),
+                    text: "One draft.".into(),
+                    learnings: vec![],
+                    covers: vec![place(1)],
+                }),
+                FactoryBody::DirectorSaved(DirectorSaved {
+                    summary: place(4),
+                    proposal: 0,
+                }),
+            ];
+            (from..)
+                .zip(bodies)
+                .map(|(version, body)| FactoryRecord {
+                    owner,
+                    version,
+                    body,
+                })
+                .collect()
+        }
+
+        fn held(peers: &Peers, peer: MachineId) -> Vec<u64> {
+            lock(&peers.inner.store)
+                .factory_since(peer, 0, BATCH)
+                .unwrap()
+                .iter()
+                .map(|record| record.version)
+                .collect()
+        }
+
+        fn peers_holding(
+            records: impl FnOnce(MachineId) -> Vec<FactoryRecord>,
+        ) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records(me) {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        #[tokio::test]
+        async fn a_link_below_director_thread_since_is_sent_none_of_the_kinds_and_the_cursor_moves_past()
+         {
+            let (_data, peers) = peers_holding(|me| {
+                let mut records = thread(me, 1);
+                records.push(FactoryRecord {
+                    owner: me,
+                    ..event(6, 10)
+                });
+                records
+            });
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_THREAD_SINCE - 1).await,
+                (vec![6], 6)
+            );
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_THREAD_SINCE).await,
+                (vec![1, 2, 3, 4, 5, 6], 6)
+            );
+        }
+
+        #[tokio::test]
+        async fn an_entry_that_arrives_on_a_link_below_director_thread_since_is_dropped() {
+            let (_data, peers) = peers_holding(|_| vec![]);
+            let peer = MachineId::random();
+            take(
+                &peers.inner,
+                peer,
+                DIRECTOR_THREAD_SINCE - 1,
+                thread(peer, 1),
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(&peers, peer), Vec::<u64>::new());
+            take(&peers.inner, peer, DIRECTOR_THREAD_SINCE, thread(peer, 6))
+                .await
+                .unwrap();
+            assert_eq!(held(&peers, peer), vec![6, 7, 8, 9, 10]);
         }
     }
 
