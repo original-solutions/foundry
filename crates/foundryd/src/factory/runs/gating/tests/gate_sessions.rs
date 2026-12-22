@@ -284,7 +284,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             logins: vec![LOGIN.into()],
             skill: true,
             review: true,
-            sandbox: true,
+            sandbox: Some(true),
             ..Default::default()
         }
     }
@@ -1123,7 +1123,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         #[test]
         fn a_gate_session_the_worker_refuses_for_the_sandbox_backs_off_and_spends_no_retry() {
             let (rig, run, _hub) = on();
-            let refused = crate::sessions::SessionError::Refused(
+            let refused = crate::sessions::SessionError::Sandbox(
                 crate::factory::held::SANDBOX_REASON.to_owned(),
             )
             .to_string();
@@ -1132,7 +1132,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
                 let before = starts(&rig).len();
                 rig.worker.on_create(Ok(gate_ws(1)));
                 rig.worker
-                    .on_start_session(Err(WorkerError::Failed(refused.clone())));
+                    .on_start_session(Err(WorkerError::Held(refused.clone())));
                 let step = go(&rig, &run);
                 if starts(&rig).len() > before {
                     passes.push(pass);
@@ -1165,11 +1165,63 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         #[test]
         fn a_gate_session_is_not_placed_on_a_machine_that_cannot_start_the_sandbox() {
             let held = MachineHeld {
-                sandbox: false,
+                sandbox: Some(false),
                 ..gate_machine()
             };
             let (rig, run, _hub) = on_with(held, foundry_proto::messages::PROTOCOL);
             no_machine_takes_the_session(&rig, &run);
+        }
+
+        #[test]
+        fn a_council_projects_gate_session_goes_past_an_unable_machine_to_an_able_one() {
+            let able = MachineId(uuid::Uuid::from_u128(0x4));
+            let unable = || MachineHeld {
+                sandbox: Some(false),
+                ..gate_machine()
+            };
+            let (mut rig, run, _hub) = on_with(unable(), foundry_proto::messages::PROTOCOL);
+            rig.config.review = crate::factory::config::Review::Council;
+            no_machine_takes_the_session(&rig, &run);
+
+            let (mut rig, run, _hub) = on_with(unable(), foundry_proto::messages::PROTOCOL);
+            rig.config.review = crate::factory::config::Review::Council;
+            rig.view = machine_as(
+                StoreView::builder(),
+                true,
+                unable(),
+                foundry_proto::messages::PROTOCOL,
+            )
+            .online(able)
+            .sample(sample(able, 3))
+            .held(able, gate_machine())
+            .speaks(able, foundry_proto::messages::PROTOCOL)
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .build();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert_eq!(starts(&rig).len(), 1);
+            let targets: Vec<Target> = calls(&rig)
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(targets, [Target::Machine(able)]);
         }
     }
 

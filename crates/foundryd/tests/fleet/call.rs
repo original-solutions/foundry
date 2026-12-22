@@ -173,13 +173,14 @@ impl Served {
                 claude_json: home.path().join(".claude.json"),
                 hook_port: hooks.local_addr().unwrap().port(),
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                sandbox: None,
             },
         );
         let secrets = match factory {
             Some(factory) => factory.secrets,
             None => Held::with_key(),
         };
-        let sessions = Arc::new(sessions.with_secrets(secrets.clone()).with_sandbox(None));
+        let sessions = Arc::new(sessions.with_secrets(secrets.clone()));
         let hook_router = sessions.router();
         let mut api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
         api.secrets = Some(secrets);

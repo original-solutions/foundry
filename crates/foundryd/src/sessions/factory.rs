@@ -440,7 +440,7 @@ fn owner_setup_refusal(home: Option<&Path>, worktree: &Path) -> Result<(), Sessi
 fn sandbox_refusal(check: Option<&SandboxCheck>) -> Result<(), SessionError> {
     check
         .map_or(Ok(()), |check| check.run(&*crate::clock::system()))
-        .map_err(|why| SessionError::Refused(format!("{SANDBOX_REASON}; {why}")))
+        .map_err(|why| SessionError::Sandbox(format!("{SANDBOX_REASON}; {why}")))
 }
 
 /// One thing in the owner's git setup that would answer github.com before the askpass: what it
@@ -816,7 +816,7 @@ async fn local_launch(
     let (login, data) = (start.login.clone(), inner.data.clone());
     let (home, checked) = (inner.git_home(), worktree.to_path_buf());
     let hub_home = inner.hub_home();
-    let sandbox = inner.sandbox_check();
+    let sandbox = inner.config.sandbox.clone();
     let (env, hub) = blocking(move || {
         // First, before the token is read or anything is written.
         owner_setup_refusal(home.as_deref(), &checked)?;
@@ -1048,7 +1048,7 @@ impl Sessions {
         tokio::spawn(async move {
             let (home, checked) = (inner.git_home(), worktree.clone());
             let sandbox = matches!(args, FactoryArgs::Local)
-                .then(|| inner.sandbox_check())
+                .then(|| inner.config.sandbox.clone())
                 .flatten();
             blocking(move || {
                 owner_setup_refusal(home.as_deref(), &checked)?;
@@ -1268,14 +1268,6 @@ impl Inner {
         #[cfg(not(test))]
         {
             None
-        }
-    }
-
-    fn sandbox_check(&self) -> Option<SandboxCheck> {
-        match self.sandbox.get() {
-            Some(check) => check.clone(),
-            None if cfg!(test) => None,
-            None => SandboxCheck::of_this_machine(),
         }
     }
 
@@ -1766,6 +1758,7 @@ exec "$agent" "$@""#;
                 claude_json: home.path().join(".claude.json"),
                 hook_port: port,
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                sandbox: None,
             };
             let key = format!("gw-key-{}", uuid::Uuid::new_v4());
             let secrets = Arc::new(Kept::new(MemorySecrets::default()));
@@ -1807,14 +1800,26 @@ exec "$agent" "$@""#;
             self.again_using(with_secrets.then(|| self.secrets.clone() as Arc<dyn Secrets>))
         }
 
+        fn again_checking(&self, sandbox: Option<SandboxCheck>) -> Sessions {
+            let config = Config {
+                sandbox,
+                ..self.config.clone()
+            };
+            self.again_with(Some(self.secrets.clone()), config)
+        }
+
         /// Sessions over the same store and terminals, with `secrets` as their store.
         fn again_using(&self, secrets: Option<Arc<dyn Secrets>>) -> Sessions {
+            self.again_with(secrets, self.config.clone())
+        }
+
+        fn again_with(&self, secrets: Option<Arc<dyn Secrets>>, config: Config) -> Sessions {
             let sessions = Sessions::new(
                 self.me,
                 self.store.clone(),
                 self.terminals.clone(),
                 self.data.path(),
-                self.config.clone(),
+                config,
             )
             .with_git_home(self.git_home.path().to_path_buf());
             match secrets {
@@ -6652,7 +6657,7 @@ exec "$agent" "$@""#;
                 bwrap: script(&f.data.path().join("bwrap"), bwrap),
                 socat: script(&f.data.path().join("socat"), "exit 0"),
             };
-            f.again(true).with_sandbox(Some(check))
+            f.again_checking(Some(check))
         }
 
         fn gate(project: ProjectId) -> GateStart {
@@ -6664,7 +6669,7 @@ exec "$agent" "$@""#;
         }
 
         fn refused_for_the_sandbox(error: &SessionError) {
-            assert!(matches!(error, SessionError::Refused(_)), "{error:?}");
+            assert!(matches!(error, SessionError::Sandbox(_)), "{error:?}");
             assert!(error.to_string().starts_with(SANDBOX_REASON), "{error}");
         }
 
@@ -6729,7 +6734,7 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
-        async fn a_review_an_arbiter_and_a_director_start_without_it() {
+        async fn a_review_a_council_seat_an_arbiter_and_a_director_start_without_it() {
             let f = Fx::new("- wait_input\n").await;
             let sessions = sandboxed(&f, "exit 1");
             let project = ProjectId::random();
@@ -6742,6 +6747,20 @@ exec "$agent" "$@""#;
                     WorkspaceId::random(),
                     f.worktree.path(),
                     gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            sessions
+                .start_council_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    CouncilStart {
+                        project,
+                        lens: foundry_proto::settings::CouncilLens::Correctness,
+                        model: "opus".into(),
+                        effort: EFFORT.into(),
+                    },
                     f.line(),
                 )
                 .await

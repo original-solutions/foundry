@@ -32,7 +32,7 @@ use foundry_proto::messages::{
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
-use crate::factory::held::SANDBOX_REASON;
+use crate::factory::held::{SANDBOX_NOT_SAID, SANDBOX_REASON};
 use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
@@ -670,10 +670,18 @@ fn not_held(
     ) {
         why.extend(claude_code_reason(held));
     }
-    if matches!(need, Need::Run | Need::GateSession) && !held.sandbox {
-        why.push(SANDBOX_REASON.to_owned());
+    if matches!(need, Need::Run | Need::GateSession | Need::Council) {
+        why.extend(sandbox_reason(held));
     }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+fn sandbox_reason(held: &MachineHeld) -> Option<String> {
+    match held.sandbox {
+        Some(true) => None,
+        Some(false) => Some(SANDBOX_REASON.to_owned()),
+        None => Some(SANDBOX_NOT_SAID.to_owned()),
+    }
 }
 
 fn claude_code_reason(held: &MachineHeld) -> Option<String> {
@@ -756,7 +764,7 @@ mod tests {
         MachineHeld {
             logins: logins.iter().map(|l| (*l).to_owned()).collect(),
             skill,
-            sandbox: true,
+            sandbox: Some(true),
             ..Default::default()
         }
     }
@@ -2502,10 +2510,13 @@ mod tests {
         const REASON: &str =
             "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces";
 
+        const NOT_SAID: &str =
+            "its foundryd does not say whether it can start the sandbox: update foundryd on it";
+
         fn able(sandbox: bool) -> MachineHeld {
             MachineHeld {
                 review: true,
-                sandbox,
+                sandbox: Some(sandbox),
                 ..holds(&[LOGIN], true)
             }
         }
@@ -2522,8 +2533,8 @@ mod tests {
         }
 
         #[test]
-        fn a_run_and_a_gate_session_are_refused_with_the_reason() {
-            let (_, view, settings) = one_machine(able(false));
+        fn a_run_a_gate_session_and_a_council_gate_are_refused_with_the_reason() {
+            let (mac, view, settings) = one_machine(able(false));
             let why = vec![format!("mac: {REASON}")];
             assert_eq!(
                 place_run(&view, &settings, LOGIN, &mut Reserved::default()),
@@ -2533,8 +2544,12 @@ mod tests {
                 place_gate(&view, &settings, LOGIN, true).map_err(|refused| refused.reasons),
                 Err(why)
             );
-            for need in [Need::Run, Need::GateSession] {
+            for need in [Need::Run, Need::GateSession, Need::Council] {
                 assert!(could_take(&view, &BTreeSet::new(), LOGIN, need).is_empty());
+                assert_eq!(
+                    not_held(view.held(Target::Machine(mac)), Some(PROTOCOL), LOGIN, need),
+                    Some(REASON.to_owned())
+                );
             }
         }
 
@@ -2551,14 +2566,25 @@ mod tests {
         }
 
         #[test]
-        fn a_record_that_does_not_name_the_sandbox_takes_no_run_and_no_gate_session() {
+        fn a_record_that_does_not_name_the_sandbox_takes_neither_and_says_to_update_foundryd() {
             let held: MachineHeld = serde_json::from_str(&format!(
                 r#"{{"logins":["{LOGIN}"],"skill":true,"review":true}}"#
             ))
             .unwrap();
-            let (_, view, _) = one_machine(held);
-            for need in [Need::Run, Need::GateSession] {
+            let (mac, view, settings) = one_machine(held);
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Err(vec![format!("mac: {NOT_SAID}")])
+            );
+            for need in [Need::Run, Need::GateSession, Need::Council] {
                 assert!(could_take(&view, &BTreeSet::new(), LOGIN, need).is_empty());
+                assert_eq!(
+                    not_held(view.held(Target::Machine(mac)), Some(PROTOCOL), LOGIN, need),
+                    Some(NOT_SAID.to_owned())
+                );
+            }
+            for need in [Need::Gate, Need::Arbiter, Need::Director] {
+                assert_eq!(could_take(&view, &BTreeSet::new(), LOGIN, need), vec![mac]);
             }
         }
 

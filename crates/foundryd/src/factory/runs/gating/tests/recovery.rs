@@ -2196,7 +2196,7 @@ mod gating_recovery_gaps {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
-                    sandbox: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )

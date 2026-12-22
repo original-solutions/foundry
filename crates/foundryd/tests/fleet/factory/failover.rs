@@ -717,10 +717,10 @@ async fn rig_machine(
                 claude_json: home.path().join(".claude.json"),
                 hook_port: hooks.local_addr().unwrap().port(),
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                sandbox: None,
             },
         )
-        .with_secrets(held.clone())
-        .with_sandbox(None),
+        .with_secrets(held.clone()),
     );
     let hook_router = sessions.router();
     let api = Api::new(

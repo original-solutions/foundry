@@ -66,6 +66,8 @@ pub enum WorkerError {
     Gone(String),
     #[error("the machine is unreachable: {0}")]
     NotRouted(String),
+    #[error("the machine cannot take the session now: {0}")]
+    Held(String),
 }
 
 impl WorkerError {
@@ -76,7 +78,8 @@ impl WorkerError {
             | Self::Failed(why)
             | Self::NotWritten(why)
             | Self::Gone(why)
-            | Self::NotRouted(why) => why,
+            | Self::NotRouted(why)
+            | Self::Held(why) => why,
         }
     }
 }
@@ -5363,6 +5366,22 @@ mod tests {
             assert_eq!(
                 view.session_state(SessionId(id(20))),
                 Some(SessionState::Finished)
+            );
+        }
+    }
+
+    mod held_from_the_machine {
+        use super::*;
+
+        #[test]
+        fn a_held_start_says_the_machine_cannot_take_the_session_now_and_why() {
+            assert_eq!(
+                WorkerError::Held("no sandbox".into()).to_string(),
+                "the machine cannot take the session now: no sandbox"
+            );
+            assert_eq!(
+                WorkerError::Held("no sandbox".into()).into_reason(),
+                "no sandbox"
             );
         }
     }

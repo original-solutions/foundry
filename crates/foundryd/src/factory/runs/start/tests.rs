@@ -3327,6 +3327,30 @@ mod the_launch {
             assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
         }
 
+        #[test]
+        fn a_launch_the_machine_refuses_for_the_sandbox_waits_and_starts_when_it_can() {
+            let mut rig = Rig::new();
+            rig.worker.on_create(Ok(ws_id()));
+            let run = claim_run(&rig);
+            pass(&rig, &run);
+            show_workspace(&mut rig);
+            for _ in 0..3 {
+                rig.worker.on_start_session(Err(WorkerError::Held(
+                    crate::factory::held::SANDBOX_REASON.into(),
+                )));
+                let error = advance(&rig.ctx(), &run).unwrap_err().to_string();
+                assert!(
+                    error.contains(crate::factory::held::SANDBOX_REASON),
+                    "{error}"
+                );
+            }
+            assert!(!rig.finished(&run));
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            rig.worker.on_start_session(Ok(session()));
+            assert!(matches!(pass(&rig, &run), StartStep::Started { .. }));
+            assert_eq!(start_sessions(&rig).len(), 4);
+        }
+
         mod the_live_location {
             use super::*;
 

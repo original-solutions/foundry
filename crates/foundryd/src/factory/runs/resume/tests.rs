@@ -1876,6 +1876,26 @@ mod foundry {
     }
 
     #[test]
+    fn a_start_the_machine_refuses_for_the_sandbox_waits_and_resumes_when_it_can() {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut rig, &run);
+        for _ in 0..3 {
+            rig.worker.on_start_session(Err(WorkerError::Held(
+                crate::factory::held::SANDBOX_REASON.into(),
+            )));
+            let error = advance(&rig.ctx(), &run).unwrap_err().to_string();
+            assert!(
+                error.contains(crate::factory::held::SANDBOX_REASON),
+                "{error}"
+            );
+        }
+        assert!(!rig.finished(&run));
+        rig.worker.on_start_session(Ok(resumed_session()));
+        assert!(matches!(pass(&rig, &run), ResumeStep::Started { .. }));
+        assert_eq!(start_calls(&rig).len(), 4);
+    }
+
+    #[test]
     fn a_start_the_worker_refused_is_stuck() {
         let (mut rig, run) = archived_and_waiting_for_a_machine();
         resume_workspace_made(&mut rig, &run);

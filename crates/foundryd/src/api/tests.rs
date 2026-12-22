@@ -248,6 +248,7 @@ impl Daemon {
             gateway_url: gateway_url.map(str::to_owned),
             gateway_keys: foundry_proto::factory::KeysMode::Static,
             clock: crate::clock::system(),
+            sandbox: None,
             seams: crate::daemon::Seams {
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
@@ -910,7 +911,7 @@ fn write_held(daemon: &Daemon, held: &foundry_proto::factory::MachineHeld) {
 fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
         writes_lessons: false,
-        sandbox: true,
+        sandbox: Some(true),
         vims: None,
         logins: vec![login.into()],
         skill: true,

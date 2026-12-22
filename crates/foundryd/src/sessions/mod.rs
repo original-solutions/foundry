@@ -139,6 +139,8 @@ pub enum SessionError {
     /// secret.
     #[error("{0}")]
     Refused(String),
+    #[error("{0}")]
+    Sandbox(String),
     #[error("{said}")]
     Account { reason: &'static str, said: String },
     #[error("sessions: the workspace's factory sessions were ended while this one was starting")]
@@ -188,6 +190,7 @@ pub struct Config {
     pub hook_port: u16,
     /// `FOUNDRY_GATEWAY_URL`, when set. The key is read from the secret store at each start.
     pub gateway_url: Option<String>,
+    pub sandbox: Option<SandboxCheck>,
 }
 
 /// This machine's sessions.
@@ -217,7 +220,6 @@ struct Inner {
     #[cfg(test)]
     inherited: OnceLock<Vec<(String, String)>>,
     folders: OnceLock<FolderOf>,
-    sandbox: OnceLock<Option<SandboxCheck>>,
     wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
@@ -296,7 +298,6 @@ impl Sessions {
                 #[cfg(test)]
                 inherited: OnceLock::new(),
                 folders: OnceLock::new(),
-                sandbox: OnceLock::new(),
                 wall: OnceLock::new(),
                 factory: Mutex::default(),
                 login: Arc::new(claude::Login::new(
@@ -342,9 +343,9 @@ impl Sessions {
         self
     }
 
-    pub fn with_sandbox(self, check: Option<SandboxCheck>) -> Self {
-        let _ = self.inner.sandbox.set(check);
-        self
+    #[cfg(test)]
+    pub(crate) fn sandbox(&self) -> Option<&SandboxCheck> {
+        self.inner.config.sandbox.as_ref()
     }
 
     #[cfg(test)]
@@ -2389,6 +2390,7 @@ mod adopt_tests {
             claude_json: data.path().join(".claude.json"),
             hook_port: 9,
             gateway_url: None,
+            sandbox: None,
         };
         let sessions = Sessions::new(me, store, terminals, data.path(), config);
         let (settings, curl, _) = sessions.inner.files(id);

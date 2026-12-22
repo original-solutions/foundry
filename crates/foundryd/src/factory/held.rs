@@ -100,6 +100,11 @@ pub const SANDBOX_CHECK_EVERY: Duration = Duration::from_secs(60);
 pub const SANDBOX_REASON: &str =
     "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces";
 
+pub const SANDBOX_NOT_SAID: &str =
+    "its foundryd does not say whether it can start the sandbox: update foundryd on it";
+
+pub const SANDBOX_REFUSED: &str = "sandbox_refused";
+
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
 const CLAUDE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -235,12 +240,14 @@ impl SandboxWatch {
 }
 
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     store: Arc<Mutex<Store>>,
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
     keys: KeysMode,
+    sandbox: Option<SandboxCheck>,
     claude: Vec<String>,
     data: PathBuf,
 ) {
@@ -258,7 +265,7 @@ pub async fn run(
         keys,
         skill,
         review,
-        SandboxCheck::of_this_machine(),
+        sandbox,
         claude,
         Some(data),
         crate::clock::system(),
@@ -551,7 +558,7 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
-        sandbox,
+        sandbox: Some(sandbox),
         session_keys,
         claude,
     };
@@ -960,7 +967,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
-                sandbox: true,
+                sandbox: Some(true),
                 session_keys: None,
                 claude: Some(ClaudeCode {
                     version: Some("2.1.322".into()),
@@ -1729,7 +1736,7 @@ mod tests {
             (rig, tools)
         }
 
-        async fn first_sandbox(edit: impl FnOnce(&Tools)) -> bool {
+        async fn first_sandbox(edit: impl FnOnce(&Tools)) -> Option<bool> {
             let (rig, _tools) = sandbox_rig(edit);
             version_after(&rig, None).await.expect("a record at once");
             held(&rig).unwrap().sandbox
@@ -1739,7 +1746,7 @@ mod tests {
         async fn the_first_record_says_a_machine_whose_check_passes_can_start_it() {
             let (rig, tools) = sandbox_rig(|_| {});
             version_after(&rig, None).await.expect("a record at once");
-            assert!(held(&rig).unwrap().sandbox);
+            assert_eq!(held(&rig).unwrap().sandbox, Some(true));
             assert_eq!(
                 std::fs::read_to_string(&tools.log).unwrap(),
                 "bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc unshare -Ur true\nsocat -V\n"
@@ -1748,54 +1755,65 @@ mod tests {
 
         #[tokio::test(start_paused = true)]
         async fn a_machine_whose_bwrap_starts_but_makes_no_second_user_namespace_cannot() {
-            assert!(!first_sandbox(|tools| std::fs::write(&tools.nested, "1").unwrap()).await);
+            assert_eq!(
+                first_sandbox(|tools| std::fs::write(&tools.nested, "1").unwrap()).await,
+                Some(false)
+            );
         }
 
         #[tokio::test(start_paused = true)]
         async fn a_machine_without_bwrap_cannot() {
-            assert!(!first_sandbox(|tools| std::fs::remove_file(&tools.bwrap).unwrap()).await);
+            assert_eq!(
+                first_sandbox(|tools| std::fs::remove_file(&tools.bwrap).unwrap()).await,
+                Some(false)
+            );
         }
 
         #[tokio::test(start_paused = true)]
         async fn a_machine_without_socat_cannot() {
-            assert!(!first_sandbox(|tools| std::fs::remove_file(&tools.socat).unwrap()).await);
+            assert_eq!(
+                first_sandbox(|tools| std::fs::remove_file(&tools.socat).unwrap()).await,
+                Some(false)
+            );
         }
 
         #[tokio::test(start_paused = true)]
         async fn a_machine_whose_socat_is_there_and_does_not_run_cannot() {
-            assert!(!first_sandbox(|tools| script(&tools.socat, "exit 127")).await);
+            assert_eq!(
+                first_sandbox(|tools| script(&tools.socat, "exit 127")).await,
+                Some(false)
+            );
         }
 
         #[tokio::test(start_paused = true)]
         async fn a_machine_that_is_not_checked_can() {
             let rig = rig();
             version_after(&rig, None).await.expect("a record at once");
-            assert!(held(&rig).unwrap().sandbox);
+            assert_eq!(held(&rig).unwrap().sandbox, Some(true));
         }
 
         #[test]
-        fn a_linux_machine_is_checked_and_a_mac_is_not() {
-            assert_eq!(
-                SandboxCheck::of_this_machine().is_some(),
-                cfg!(target_os = "linux")
-            );
+        fn a_linux_machine_is_checked_with_its_own_bwrap_and_socat_and_a_mac_is_not() {
+            let tools = SandboxCheck::of_this_machine().map(|check| (check.bwrap, check.socat));
+            let expected = cfg!(target_os = "linux").then(|| ("bwrap".into(), "socat".into()));
+            assert_eq!(tools, expected);
         }
 
         #[tokio::test(start_paused = true)]
         async fn a_change_is_written_after_the_next_check_with_no_restart() {
             let (rig, tools) = sandbox_rig(|tools| std::fs::write(&tools.nested, "1").unwrap());
             let first = version_after(&rig, None).await;
-            assert!(!held(&rig).unwrap().sandbox);
+            assert_eq!(held(&rig).unwrap().sandbox, Some(false));
 
             std::fs::write(&tools.nested, "0").unwrap();
             pass(&rig, SANDBOX_CHECK_EVERY).await;
             let second = changed(&rig, first).await;
-            assert!(held(&rig).unwrap().sandbox);
+            assert_eq!(held(&rig).unwrap().sandbox, Some(true));
 
             std::fs::write(&tools.nested, "1").unwrap();
             pass(&rig, SANDBOX_CHECK_EVERY).await;
             changed(&rig, second).await;
-            assert!(!held(&rig).unwrap().sandbox);
+            assert_eq!(held(&rig).unwrap().sandbox, Some(false));
         }
 
         async fn changed(rig: &Rig, before: Option<u64>) -> Option<u64> {
@@ -1832,7 +1850,27 @@ mod tests {
                 pass(&rig, Duration::from_secs(1)).await;
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert!(!held(&rig).expect("a record").sandbox);
+            assert_eq!(held(&rig).expect("a record").sandbox, Some(false));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_check_that_hangs_after_it_has_passed_counts_as_unable() {
+            let (rig, tools) = sandbox_rig(|_| {});
+            let first = version_after(&rig, None).await;
+            assert_eq!(held(&rig).unwrap().sandbox, Some(true));
+
+            let hangs = tools.bwrap.with_extension("hangs");
+            script(&hangs, "exec sleep 39");
+            std::fs::rename(&hangs, &tools.bwrap).unwrap();
+            pass(&rig, SANDBOX_CHECK_EVERY).await;
+            for _ in 0..1_000 {
+                if version(&rig) != first {
+                    break;
+                }
+                pass(&rig, Duration::from_secs(1)).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(held(&rig).unwrap().sandbox, Some(false));
         }
     }
 

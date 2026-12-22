@@ -27,6 +27,7 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
+use crate::factory::held::SandboxCheck;
 use crate::factory::status::Freshness;
 use crate::gateway;
 use crate::home::port;
@@ -339,6 +340,7 @@ pub(crate) struct NodeConfig {
     pub gateway_url: Option<String>,
     pub gateway_keys: KeysMode,
     pub clock: Arc<dyn Clock>,
+    pub sandbox: Option<SandboxCheck>,
     pub seams: Seams,
 }
 
@@ -390,6 +392,7 @@ fn node_config(
         gateway_url,
         gateway_keys,
         clock: daemon_clock(),
+        sandbox: SandboxCheck::of_this_machine(),
         seams: Seams::default(),
     })
 }
@@ -491,6 +494,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         gateway_url,
         gateway_keys,
         clock,
+        sandbox,
         seams,
     } = config;
     tracing::info!(
@@ -556,6 +560,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
+            sandbox: sandbox.clone(),
         },
     )
     .with_secrets(secrets.clone())
@@ -778,6 +783,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 secrets.clone(),
                 gateway_url,
                 gateway_keys,
+                sandbox,
                 claude,
                 home.clone(),
             )),
@@ -1826,6 +1832,7 @@ mod tests {
                     gateway_url: Some(URL.into()),
                     gateway_keys: keys,
                     clock: clock::system(),
+                    sandbox: None,
                     seams: Seams::default(),
                 })
                 .await
@@ -2021,8 +2028,8 @@ mod tests {
 
         const PORT: u16 = 17_433;
 
-        async fn built(home: &Path) -> Node {
-            build(NodeConfig {
+        fn config(home: &Path) -> NodeConfig {
+            NodeConfig {
                 home: home.join("data"),
                 port: PORT,
                 secrets: shared_store(secrets::MemorySecrets::default()),
@@ -2032,10 +2039,13 @@ mod tests {
                 gateway_url: None,
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
+                sandbox: None,
                 seams: Seams::default(),
-            })
-            .await
-            .unwrap()
+            }
+        }
+
+        async fn built(home: &Path) -> Node {
+            build(config(home)).await.unwrap()
         }
 
         #[tokio::test]
@@ -2053,6 +2063,7 @@ mod tests {
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
+                sandbox: None,
                 seams: Seams::default(),
             })
             .await
@@ -2063,6 +2074,76 @@ mod tests {
                 node.api.workspaces.review_wiring(),
                 (link.as_deref(), Some("http://127.0.0.1:9/gateway"))
             );
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_sessions_hold_the_sandbox_check_it_was_given() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                sandbox: Some(SandboxCheck {
+                    bwrap: "given-bwrap".into(),
+                    socat: "given-socat".into(),
+                }),
+                ..config(dir.path())
+            })
+            .await
+            .unwrap();
+            let tools = node
+                .sessions
+                .sandbox()
+                .map(|check| (check.bwrap.clone(), check.socat.clone()));
+            assert_eq!(tools, Some(("given-bwrap".into(), "given-socat".into())));
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_held_record_says_what_the_sandbox_check_it_was_given_found() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                sandbox: Some(SandboxCheck {
+                    bwrap: dir.path().join("no-bwrap"),
+                    socat: dir.path().join("no-socat"),
+                }),
+                seams: Seams {
+                    claude: Some(vec!["false".into()]),
+                    ..Seams::default()
+                },
+                ..config(dir.path())
+            })
+            .await
+            .unwrap();
+            let (_, watch) = node
+                .services
+                .into_iter()
+                .find(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let watch = tokio::spawn(watch);
+            let mut held = None;
+            for _ in 0..600 {
+                held = node.store.lock().unwrap().held(node.me).unwrap();
+                if held.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            watch.abort();
+            assert_eq!(held.expect("a record").sandbox, Some(false));
+        }
+
+        #[test]
+        fn a_daemon_is_given_this_machines_sandbox_check() {
+            let config = node_config(
+                "/x".into(),
+                PORT,
+                shared_store(secrets::MemorySecrets::default()),
+                "/x/foundryd".into(),
+                |name| (name == "HOME").then(|| "/home/x".into()),
+            )
+            .unwrap();
+            let tools = config.sandbox.map(|check| (check.bwrap, check.socat));
+            let expected = cfg!(target_os = "linux").then(|| ("bwrap".into(), "socat".into()));
+            assert_eq!(tools, expected);
         }
 
         #[tokio::test]

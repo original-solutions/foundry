@@ -115,6 +115,8 @@ sudo apt install bubblewrap socat
 
 The daemon runs without them, and the machine still takes manual sessions and tasks. It is held from factory work: it takes no factory build and no gate session. An issue waiting for a machine shows the reason as "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces", and `journalctl -u foundryd` says which check failed. The daemon checks every minute, so it needs no restart once they are there.
 
+A machine on a `foundryd` from before this check, a Mac included, takes no factory build and no gate session either. Its reason is "its foundryd does not say whether it can start the sandbox: update foundryd on it".
+
 To check a machine by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
 
 ```sh
@@ -126,7 +128,9 @@ A Mac needs nothing more and is not checked.
 
 #### Ubuntu
 
-On Ubuntu 24.04 and later, AppArmor restricts unprivileged user namespaces by default. On stock Ubuntu 26.04 the first command above fails even with both packages installed: AppArmor's `bwrap-userns-restrict` profile denies every capability to what `bwrap` starts, so Claude Code's sandbox cannot make its nested user namespace. Two files allow it for what `bwrap` starts and leave `kernel.apparmor_restrict_unprivileged_userns` at 1. They were checked on Ubuntu 26.04.
+This section covers Ubuntu 26.04 only. On stock Ubuntu 26.04 the first command above fails even with both packages installed: AppArmor's `bwrap-userns-restrict` profile denies every capability to what `bwrap` starts, so Claude Code's sandbox cannot make its nested user namespace. Two files allow it for what `bwrap` starts and leave `kernel.apparmor_restrict_unprivileged_userns` at 1.
+
+Ubuntu 24.04 also restricts unprivileged user namespaces by default, but it is not covered: its AppArmor 4.0 has no `abi/5.0`, which the first file names, so the file does not load there. No steps for it have been checked. Until the check above passes on it, a 24.04 machine takes no factory build or gate session.
 
 `/etc/apparmor.d/foundry_bwrap`:
 
