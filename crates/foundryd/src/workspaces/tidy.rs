@@ -450,10 +450,7 @@ impl Inner {
     pub(super) async fn refuse_ignored(&self, worktree: &Path) -> Result<(), WorkspaceError> {
         let mut kept = Vec::new();
         for ignored in self.ignored(worktree).await? {
-            let made_again = MADE_AGAIN
-                .iter()
-                .any(|name| ignored == *name || ignored.ends_with(&format!("/{name}")));
-            if !made_again && !is_cache(&worktree.join(&ignored)).await {
+            if !made_again(&ignored) && !is_cache(&worktree.join(&ignored)).await {
                 kept.push(ignored);
             }
         }
@@ -475,7 +472,13 @@ fn last_change(
     Ok(terminal.max(session).unwrap_or_default())
 }
 
-async fn is_cache(folder: &Path) -> bool {
+pub(super) fn made_again(ignored: &str) -> bool {
+    MADE_AGAIN
+        .iter()
+        .any(|name| ignored == *name || ignored.ends_with(&format!("/{name}")))
+}
+
+pub(super) async fn is_cache(folder: &Path) -> bool {
     match tokio::fs::symlink_metadata(folder).await {
         Ok(meta) if meta.is_dir() => {}
         _ => return false,

@@ -1,4 +1,4 @@
-# 138. A cleanup is logged by the deletion, and the log never decides one
+# 139. A cleanup is logged by the deletion, and the log never decides one
 
 Status: accepted, 2026-12-23
 
