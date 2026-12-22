@@ -228,6 +228,7 @@ use super::runs::progress::{
 };
 use super::runs::resume::{self, ResumeStep};
 use super::runs::ruling;
+use super::runs::shadow;
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
 use super::runs::{
@@ -1542,6 +1543,14 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
+        let room = Queueing {
+            book: world.book,
+            ticket,
+            pass: self.results.pass,
+        };
+        if let Err(error) = shadow::drive(&self.ctx(self.config), world.shared, &room, world.me) {
+            ending(error)?;
+        }
         self.host_idle();
 
         // 8. What the status says. Nothing is written after its read of the ledger, so the book

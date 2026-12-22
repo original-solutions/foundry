@@ -330,6 +330,7 @@ mod archive;
 mod ci;
 pub use ci::read_required_checks;
 mod reviewing;
+pub(super) use reviewing::{COUNCIL_LOST, SEAT_SILENT, council_findings, reviewed_by_review_gate};
 mod send_back;
 
 use std::collections::{BTreeMap, BTreeSet};

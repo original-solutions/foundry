@@ -40,6 +40,7 @@ pub mod progress;
 pub mod resume;
 mod round;
 pub mod ruling;
+pub mod shadow;
 pub mod start;
 pub mod stop;
 pub mod stuck;
@@ -224,6 +225,7 @@ pub const RUN_READS_BACKSTOP: Duration = Duration::from_secs(30 * 60);
 #[derive(Debug, Default)]
 pub struct RunReads {
     runs: BTreeMap<RunId, Kept>,
+    pub(super) shadows: shadow::Shadows,
 }
 
 /// What one run keeps.
