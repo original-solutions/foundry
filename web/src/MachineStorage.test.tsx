@@ -226,6 +226,25 @@ describe("Cleanup log", () => {
     expect(reads.filter((r) => r.url.endsWith("/storage"))).toHaveLength(2);
   });
 
+  it("keeps a failed row that ends below every done row shown, and Show older goes on from the rows above it", async () => {
+    let first = [...span(40, 40).map((r) => ({ ...r, state: "failed" as const, tries: 3 })), ...span(200, 101)];
+    const { reads } = daemon(
+      () => answer(),
+      (before) => (before === undefined ? { rows: first, freed: 0 } : { rows: span(before - 1, 1).slice(0, 100) }),
+    );
+    await open();
+    const log = await section("Cleanup log");
+    await waitFor(() => expect(texts(log, "listitem")[0]).toContain("task-40 "));
+    first = span(200, 101);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await waitFor(() => expect(texts(log, "listitem")[0]).toContain("task-200 "));
+    expect(texts(log, "listitem")).toHaveLength(101);
+    expect(texts(log, "listitem").at(-1)).toContain("task-40 ");
+    fireEvent.click(within(log).getByRole("button", { name: "Show older" }));
+    await waitFor(() => expect(texts(log, "listitem")).toHaveLength(200));
+    expect(reads.filter((r) => r.url.endsWith("/cleanups")).map((r) => r.body)).toEqual([{}, {}, { before: 41 }, { before: 101 }]);
+  });
+
   it("says why older rows could not be read, and keeps the button", async () => {
     daemon(() => answer(), () => ({ rows: span(200, 101), freed: 0 }), ME, {
       [`POST /api/machines/${ME}/cleanups`]: (init) => (init.body === "{}" ? json(200, { rows: span(200, 101), freed: 0 }) : json(500, { error: "no" })),

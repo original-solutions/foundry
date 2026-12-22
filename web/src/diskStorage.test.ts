@@ -123,12 +123,12 @@ describe("a workspace's newest open terminal", () => {
 
 describe("the log kept while the page is open", () => {
   it("puts rows that are not done first, then done rows newest first, by row number and never by time", () => {
-    const log: CleanupLog = { open: [row(2, { state: "failed" }), row(7, { state: "waiting" })], done: [row(5, { at: 9 }), row(9, { at: 1 })], freed: 0, more: false };
+    const log: CleanupLog = { open: [row(2, { state: "failed" }), row(7, { state: "waiting" })], done: [row(5, { at: 9 }), row(9, { at: 1 })], freed: 0, more: false, oldest: Infinity };
     expect(ids(logRows(log))).toEqual([7, 2, 9, 5]);
   });
 
   it("shows a row once when a later page says it is done", () => {
-    const log: CleanupLog = { open: [row(3, { state: "waiting" })], done: [], freed: 0, more: false };
+    const log: CleanupLog = { open: [row(3, { state: "waiting" })], done: [], freed: 0, more: false, oldest: Infinity };
     expect(logRows(absorb(log, [row(3)])).map((r) => [r.id, r.state])).toEqual([[3, "done"]]);
   });
 
@@ -175,6 +175,23 @@ describe("the log kept while the page is open", () => {
     const log = await readLog(ME, () => held);
     expect(logRows(log).find((r) => r.id === 40)?.state).toBe("done");
     expect(log.open).toEqual([]);
+  });
+
+  it.each([
+    ["older than every done row shown", absorb(emptyLog, span(200, 101)), span(200, 101)],
+    ["shown before any done row was", emptyLog, span(200, 101)],
+  ])("keeps an open row that has ended since, %s, and Show older still brings the rows between", async (_, shown, first) => {
+    const failed = { ...shown, open: [row(40, { state: "failed" })] };
+    const { reads } = daemon(first, (before) => span(before - 1, 1).slice(0, LOG_PAGE));
+    const log = await readLog(ME, () => failed);
+    expect(reads.map((r) => r.body)).toEqual([{}, { before: 41 }]);
+    expect(logRows(log).map((r) => [r.id, r.state])).toEqual([...first, row(40)].map((r) => [r.id, "done"]));
+    expect(log.oldest).toBe(101);
+    expect(log.more).toBe(true);
+    const again = await readLog(ME, () => log);
+    expect(ids(logRows(again))).toEqual([...ids(first), 40]);
+    expect(reads).toHaveLength(3);
+    expect(ids(logRows(absorb(again, span(100, 1))))).toEqual(ids(span(200, 1)));
   });
 
   it("keeps rows that Show older brought while the read was on its way", async () => {
