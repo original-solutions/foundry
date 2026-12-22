@@ -3028,6 +3028,21 @@ pub(crate) mod tests {
                     serde_json::json!({ "event": "first_prompt", "transcript": "/t.jsonl" }),
                 ),
                 (
+                    TrailEvent::FirstPrompt { transcript: None },
+                    serde_json::json!({ "event": "first_prompt" }),
+                ),
+                (
+                    TrailEvent::State {
+                        to: TrailState::Idle,
+                        waiting_for: None,
+                    },
+                    serde_json::json!({ "event": "state", "to": "idle" }),
+                ),
+                (
+                    TrailEvent::Ended { code: None },
+                    serde_json::json!({ "event": "ended" }),
+                ),
+                (
                     TrailEvent::Prompted,
                     serde_json::json!({ "event": "prompted" }),
                 ),
@@ -3109,6 +3124,43 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_trail_state_this_build_does_not_know_parses_as_unknown_and_keeps_the_event() {
+            let held = record(FactoryBody::ScheduleEvent(schedule_event()));
+            let mut json = serde_json::to_value(&held).unwrap();
+            json["body"]["event"] =
+                serde_json::json!({ "event": "state", "to": "napping", "waiting_for": "a nap" });
+            let read: FactoryRecord = serde_json::from_value(json).unwrap();
+            let FactoryBody::ScheduleEvent(event) = read.body else {
+                panic!("not a schedule event");
+            };
+            assert_eq!(
+                event.event,
+                TrailEvent::State {
+                    to: TrailState::Unknown,
+                    waiting_for: Some("a nap".into()),
+                }
+            );
+        }
+
+        #[test]
+        fn a_kind_of_post_this_build_does_not_know_parses_as_unknown_and_keeps_the_try() {
+            let held = record(FactoryBody::AwayPost(away_post()));
+            let mut json = serde_json::to_value(&held).unwrap();
+            json["body"]["post"] = serde_json::json!({ "kind": "weekly", "week": 51 });
+            let read: FactoryRecord = serde_json::from_value(json).unwrap();
+            let FactoryBody::AwayPost(post) = read.body else {
+                panic!("not an away post");
+            };
+            assert_eq!(
+                post,
+                AwayPost {
+                    post: Posted::Unknown,
+                    ..away_post()
+                }
+            );
+        }
+
+        #[test]
         fn a_post_is_a_digest_or_an_item_and_round_trips() {
             let item = away_post();
             let json = serde_json::to_value(&item).unwrap();
@@ -3126,6 +3178,7 @@ pub(crate) mod tests {
             };
             let json = serde_json::to_value(&digest).unwrap();
             assert_eq!(json["post"]["kind"], "digest", "{json}");
+            assert!(json.get("retry_at").is_none(), "{json}");
             assert_round_trip(&record(FactoryBody::AwayPost(digest)));
         }
 

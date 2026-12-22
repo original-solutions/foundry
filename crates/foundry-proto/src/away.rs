@@ -32,11 +32,15 @@ pub enum TrailEvent {
         on_limit: OnLimit,
     },
     FirstPrompt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
         transcript: Option<String>,
     },
     Prompted,
     State {
         to: TrailState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
         waiting_for: Option<String>,
     },
     OverLimit {
@@ -48,6 +52,8 @@ pub enum TrailEvent {
     },
     StopFailed,
     Ended {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
         code: Option<i32>,
     },
     Archived,
@@ -64,6 +70,8 @@ pub enum TrailState {
     WaitingForYou,
     Stuck,
     Failed,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,12 +79,20 @@ pub struct AwayPost {
     pub at: EpochMs,
     pub post: Posted,
     pub delivered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<EpochMs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Posted {
-    Digest { slot: EpochMs },
-    Item { item: String, raised_at: EpochMs },
+    Digest {
+        slot: EpochMs,
+    },
+    Item {
+        item: String,
+        raised_at: EpochMs,
+    },
+    #[serde(other)]
+    Unknown,
 }
