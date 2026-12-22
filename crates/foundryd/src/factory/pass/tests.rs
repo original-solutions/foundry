@@ -6602,6 +6602,9 @@ mod guarding_a_resumed_run {
     use crate::factory::ledger::testing::put_resume_ask;
 
     fn ask_for(rig: &Rig, run: &RunId, state: ResumeState) {
+        rig.worker.inner.on_resume_session(Err(
+            crate::factory::worker::ResumeRefused::Unreachable("no answer".into()),
+        ));
         put_resume_ask(
             &rig.ledger,
             me(),
@@ -6644,6 +6647,7 @@ mod guarding_a_resumed_run {
     fn a_run_whose_ask_is_starting_is_not_reconciled() {
         let mut rig = Rig::new();
         let run = stuck_mid_stop(&rig);
+        rig.hub.edit(5, |i| i.labels = vec!["factory:stuck".into()]);
         ask_for(&rig, &run, ResumeState::Starting);
         let report = rig.pass();
         assert!(!reconciled(&report, &run), "{report:?}");
@@ -14295,6 +14299,9 @@ mod director {
                 use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeState};
 
                 fn ask_for(rig: &Rig, run: &RunId, state: ResumeState) {
+                    rig.worker.inner.on_resume_session(Err(
+                        crate::factory::worker::ResumeRefused::Unreachable("no answer".into()),
+                    ));
                     put_resume_ask(
                         &rig.ledger,
                         me(),
@@ -14366,13 +14373,13 @@ mod director {
                     assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
 
                     ask_for(&rig, &sends.run, ResumeState::Starting);
-                    rig.hub.edit(5, |issue| issue.labels.clear());
                     rig.clock.advance(SNAPSHOT_EVERY);
                     directed(&mut rig, DIRECTOR);
 
                     assert_eq!(state_of(&rig, &sends.run), Some(("drafted", None)));
 
                     ask_for_version(&rig, &sends.run, ResumeState::Deleted);
+                    rig.hub.edit(5, |issue| issue.labels.clear());
                     rig.clock.advance(SNAPSHOT_EVERY);
                     directed(&mut rig, DIRECTOR);
 
@@ -26476,6 +26483,37 @@ mod a_starting_ask {
         })
     }
 
+    fn replacement_runs(rig: &mut Rig, issue: u64, state: SessionState) {
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(WORKSPACE));
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 1))
+            .held(
+                builder_machine(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .workspace(workspace_record(
+                builder_machine(),
+                workspace,
+                &format!("fac/{issue}-1"),
+            ))
+            .session(session_record(builder_machine(), replacement(), workspace, state).at(2))
+            .turn(SessionTurn {
+                session: replacement(),
+                workspace,
+                project: project_id(),
+                turn: 0,
+                prompts: 1,
+                question: false,
+            })
+            .build();
+    }
+
     fn next_run(run: &RunId) -> RunId {
         RunId::new(REPO, run.issue(), run.attempt() + 1).unwrap()
     }
@@ -26494,6 +26532,7 @@ mod a_starting_ask {
         let mut rig = Rig::new();
         let run = stuck_after_a_pull_request(&rig, 7);
         ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
         rig.worker.inner.on_resume_session(resumed());
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
@@ -26517,6 +26556,10 @@ mod a_starting_ask {
         assert_eq!(seeded(&rig).runs_free(3), 3, "a stuck run holds no slot");
         asked(&rig, &run);
         assert_eq!(seeded(&rig).runs_free(3), 2, "the restart seed");
+        rig.hub.issue(7, &["factory:stuck"]);
+        rig.worker.inner.on_resume_session(Err(
+            crate::factory::worker::ResumeRefused::Unreachable("no answer".into()),
+        ));
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(rig.book.runs_free(3), 2, "the pass");

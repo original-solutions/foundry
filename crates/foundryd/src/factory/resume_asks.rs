@@ -57,6 +57,27 @@ impl ResumeAsks {
             .filter(|held| held.record.state != ResumeState::Deleted))
     }
 
+    pub fn read_any(&self, run: &RunId) -> Result<Option<StoredResumeAsk>, StoreError> {
+        self.lock().resume_ask(run)
+    }
+
+    pub fn finish(&self, ask: &ResumeAsk, state: ResumeState) -> Result<(), ResumeAskError> {
+        let mut store = self.lock();
+        let record = ResumeAsk {
+            state,
+            ..ask.clone()
+        };
+        let (_, applied) =
+            store.write_own_factory(self.me, FactoryBody::ResumeAsk(record.clone()))?;
+        match applied {
+            Applied::Stored => Ok(()),
+            applied => Err(ResumeAskError::NotStored {
+                run: record.run,
+                applied,
+            }),
+        }
+    }
+
     pub fn of_project(&self, repo: &str) -> Result<Vec<StoredResumeAsk>, StoreError> {
         Ok(self
             .lock()

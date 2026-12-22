@@ -38,6 +38,7 @@ pub mod feedback;
 pub mod gating;
 pub mod progress;
 pub mod resume;
+pub mod resumed;
 mod round;
 pub mod ruling;
 pub mod start;

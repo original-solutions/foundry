@@ -229,6 +229,7 @@ use super::runs::progress::{
     Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
 };
 use super::runs::resume::{self, ResumeStep};
+use super::runs::resumed;
 use super::runs::ruling;
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
@@ -1420,9 +1421,31 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
     }
 
+    fn resume_asks(&mut self) -> Result<bool, Ended> {
+        let asks = self
+            .world
+            .ledger
+            .resume_asks()
+            .of_project(&self.world.project.repo)?;
+        let mut moved = false;
+        for held in asks.into_iter().filter(|held| held.record.starting()) {
+            let ask = held.record;
+            let ctx = self.ctx(self.config);
+            let said = match resumed::advance(&ctx, &ask) {
+                Ok(step) => {
+                    moved |= step != resumed::ResumedStep::Waiting;
+                    format!("resumed: {step:?}")
+                }
+                Err(error) => ending(error)?,
+            };
+            self.note(&ask.run, said);
+        }
+        Ok(moved)
+    }
+
     fn go(&mut self) -> Result<(), Ended> {
         let world = self.world;
-        let known = self.known()?;
+        let mut known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
         // project's entry in the book holds theirs.
         let held = Self::holding(
@@ -1455,6 +1478,11 @@ impl<'a, 'w> Pass<'a, 'w> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|run| known.iter().any(|k| k.info.id == *run));
+
+        if self.resume_asks()? {
+            known = self.known()?;
+            self.recount()?;
+        }
 
         // 3 and 4. The claims on issues in `triage` and `building` that no run of the ledger
         // holds: Foundry's are carried on, another factory's are foreign.

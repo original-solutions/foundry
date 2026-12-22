@@ -1,0 +1,319 @@
+use foundry_proto::factory::{
+    DirectorState, DirectorStateName, DirectorStop, ResumeAsk, ResumeAsker, ResumeFailure,
+    ResumeState, RunEvent, RunId, Target,
+};
+
+use super::progress::{Seen, UNREACHABLE_FOR, read_progress};
+use super::round::model_of;
+use super::start::record_approval;
+use super::{RunContext, RunError, STUCK_HEADER, newest_own};
+use crate::factory::director_records::Move;
+use crate::factory::ledger::events::{
+    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
+};
+use crate::factory::lifecycle::State;
+use crate::factory::messages;
+use crate::factory::worker::Resumed;
+use crate::sessions::factory::FactoryStart;
+
+const RESUMED_BY_A_PERSON: &str = "A person resumed the run before the retry was sent.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumedStep {
+    Left,
+    Failed(ResumeFailure),
+    Waiting,
+    Resumed,
+}
+
+fn next_of(run: &RunId) -> Result<RunId, RunError> {
+    RunId::new(run.repo(), run.issue(), run.attempt() + 1).map_err(RunError::Invalid)
+}
+
+fn has(events: &[RunEvent], name: &str) -> bool {
+    events.iter().any(|event| event.event == name)
+}
+
+fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(), RunError> {
+    ctx.ledger
+        .resume_asks()
+        .finish(ask, state)
+        .map_err(|error| RunError::Invalid(error.to_string()))
+}
+
+pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, RunError> {
+    let run = &ask.run;
+    let next = next_of(run)?;
+    let mut events = ctx.ledger.read(&next)?;
+    if events.is_empty() && ctx.ledger.next_attempt(run.repo(), run.issue())? > next.attempt() {
+        finish(ctx, ask, ResumeState::Deleted)?;
+        return Ok(ResumedStep::Left);
+    }
+    let before = ctx.seen(run)?;
+    let session = if has(&events, names::SESSION_LAUNCHED) {
+        None
+    } else {
+        let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
+        if detail.closed || detail.state != Some(State::Stuck) {
+            finish(ctx, ask, ResumeState::Deleted)?;
+            return Ok(ResumedStep::Left);
+        }
+        let start = FactoryStart {
+            project: ctx.project.id,
+            login: ctx.acting_login(&before).to_owned(),
+            model: model_of(ctx, &before),
+            effort: ctx.settings.fleet.effort.clone(),
+            run: Some(next.clone()),
+        };
+        match ctx.worker()?.resume_session(
+            ask.session,
+            start,
+            messages::resume_first(ask.message.as_deref()),
+        ) {
+            Ok(resumed) => Some(resumed),
+            Err(refused) if refused.answered() => {
+                let cause = refused.failure();
+                finish(
+                    ctx,
+                    ask,
+                    ResumeState::Failed {
+                        cause,
+                        reason: Some(ctx.hide(refused.reason())),
+                    },
+                )?;
+                return Ok(ResumedStep::Failed(cause));
+            }
+            Err(refused) => {
+                if lost_for_long(ctx, &before) {
+                    finish(
+                        ctx,
+                        ask,
+                        ResumeState::Failed {
+                            cause: ResumeFailure::Unreachable,
+                            reason: Some(ctx.hide(refused.reason())),
+                        },
+                    )?;
+                    return Ok(ResumedStep::Failed(ResumeFailure::Unreachable));
+                }
+                return Ok(ResumedStep::Waiting);
+            }
+        }
+    };
+    if let Some(resumed) = session {
+        write_ledger(ctx, ask, &before, &next, &mut events, &resumed)?;
+    }
+    finish_on_github(ctx, ask, &before, &next)?;
+    Ok(ResumedStep::Resumed)
+}
+
+fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
+    seen.machine
+        .as_deref()
+        .and_then(|machine| machine.parse::<Target>().ok())
+        .is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
+}
+
+fn write_ledger(
+    ctx: &RunContext<'_>,
+    ask: &ResumeAsk,
+    before: &Seen,
+    next: &RunId,
+    events: &mut Vec<RunEvent>,
+    resumed: &Resumed,
+) -> Result<(), RunError> {
+    let cause = Cause::new(CauseStep::Start, "resumed");
+    let machine = before.machine.clone().unwrap_or_default();
+    let at = read_progress(events);
+    if !at.claimed {
+        ctx.record(
+            next,
+            Event::Claimed {
+                machine,
+                github_user: ctx.acting_login(before).to_owned(),
+            },
+            &cause,
+        )?;
+    }
+    if at.approved_at.is_none()
+        && let Some(approved) = &before.approved_at
+    {
+        record_approval(
+            ctx,
+            next,
+            approved,
+            before.approved_by.as_deref(),
+            CauseStep::Start,
+        )?;
+    }
+    if at.last_pr.is_none()
+        && let Some(pr) = &before.last_pr
+    {
+        ctx.record(
+            next,
+            Event::PrOpened {
+                pr: pr.pr,
+                url: pr.url.clone(),
+            },
+            &cause,
+        )?;
+    }
+    *events = ctx.ledger.read(next)?;
+    if !has(events, names::SESSION_LAUNCHED) {
+        let old = launched_of(ctx, &ask.run)?;
+        ctx.record(
+            next,
+            Event::SessionLaunched {
+                thread_id: resumed.session.to_string(),
+                worktree: before.worktree.clone(),
+                branch: old.branch.clone(),
+                model_instance: None,
+                model: Some(model_of(ctx, before)),
+                model_options: Some(vec![ModelOption {
+                    id: "effort".into(),
+                    value: OptionValue::Text(ctx.settings.fleet.effort.clone()),
+                }]),
+                resumed_from: Some(ResumedFrom {
+                    run: ask.run.to_string(),
+                    branch: old.branch.clone().unwrap_or_default(),
+                }),
+                base: old.base,
+                title: old.title,
+            },
+            &cause,
+        )?;
+    }
+    if !has(events, names::COMMENT_FLOOR) {
+        let at = floor(ctx, ask.run.issue(), before)?;
+        ctx.record(next, Event::CommentFloor { at }, &cause)?;
+    }
+    *events = ctx.ledger.read(next)?;
+    if !has(events, names::STATE_CHANGED) {
+        ctx.record(
+            next,
+            Event::StateChanged {
+                from: State::Stuck,
+                to: State::Building,
+            },
+            &cause,
+        )?;
+    }
+    Ok(())
+}
+
+struct Launched {
+    branch: Option<String>,
+    base: Option<String>,
+    title: Option<String>,
+}
+
+fn launched_of(ctx: &RunContext<'_>, run: &RunId) -> Result<Launched, RunError> {
+    let events = ctx.ledger.read(run)?;
+    let newest = events
+        .iter()
+        .rev()
+        .filter(|event| event.event == names::SESSION_LAUNCHED)
+        .find_map(|event| Event::from_parts(&event.event, &event.data));
+    Ok(match newest {
+        Some(Event::SessionLaunched {
+            branch,
+            base,
+            title,
+            ..
+        }) => Launched {
+            branch,
+            base,
+            title,
+        },
+        _ => Launched {
+            branch: None,
+            base: None,
+            title: None,
+        },
+    })
+}
+
+fn floored(at: &str) -> Option<String> {
+    let moment: jiff::Timestamp = at.parse().ok()?;
+    let earlier = moment
+        .checked_sub(jiff::SignedDuration::from_secs(1))
+        .ok()?;
+    Some(earlier.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+fn floor(ctx: &RunContext<'_>, issue: u64, before: &Seen) -> Result<String, RunError> {
+    if let Some(own) = newest_own(ctx, issue)?.filter(|own| own.body.starts_with(STUCK_HEADER))
+        && let Some(at) = floored(&own.created_at)
+    {
+        return Ok(at);
+    }
+    let ms = before.stuck_ms.or(before.claimed_ms).unwrap_or_default();
+    let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap_or_default())
+        .map_err(|error| RunError::Invalid(error.to_string()))?;
+    Ok(floored(&at.to_string()).unwrap_or_else(|| at.to_string()))
+}
+
+fn finish_on_github(
+    ctx: &RunContext<'_>,
+    ask: &ResumeAsk,
+    before: &Seen,
+    next: &RunId,
+) -> Result<(), RunError> {
+    let issue = ask.run.issue();
+    let at = ctx.seen(next)?;
+    ctx.assign(issue, ctx.acting_login(before))?;
+    ctx.set_state(issue, State::Building)?;
+    let target = before
+        .machine
+        .as_deref()
+        .and_then(|machine| machine.parse::<Target>().ok());
+    let machine = target.map_or_else(
+        || before.machine.clone().unwrap_or_default(),
+        |target| ctx.target_name(target),
+    );
+    let by = match &ask.asked_by {
+        ResumeAsker::Card { machine } => ctx.target_name(Target::Machine(*machine)),
+        ResumeAsker::Comment { login, .. } => login.clone(),
+    };
+    let session = at.thread_id.clone();
+    ctx.upsert_status(
+        issue,
+        &messages::resumed_status(
+            &machine,
+            session.as_deref(),
+            before.last_pr.as_ref().map(|pr| pr.pr),
+            &by,
+        ),
+    )?;
+    clear_draft(ctx, &ask.run);
+    finish(ctx, ask, ResumeState::Deleted)
+}
+
+fn clear_draft(ctx: &RunContext<'_>, run: &RunId) {
+    let Ok(Some(held)) = ctx.director.read(run) else {
+        return;
+    };
+    let record = held.record;
+    if !matches!(record.stop, DirectorStop::StuckRetry { .. })
+        || !matches!(
+            record.state,
+            DirectorState::Waiting
+                | DirectorState::NotDrafted
+                | DirectorState::Drafted
+                | DirectorState::Held
+        )
+    {
+        return;
+    }
+    let from: DirectorStateName = record.state.named();
+    let ended = ctx.director.move_to(
+        run,
+        from,
+        Move {
+            reason: Some(RESUMED_BY_A_PERSON.to_owned()),
+            ..Move::to(DirectorState::Dead)
+        },
+    );
+    if let Err(error) = ended {
+        tracing::warn!(run = %run, "factory: the retry's director record was not ended: {error}");
+    }
+}
