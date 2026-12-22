@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::KeysMode;
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 use tokio::process::Command;
@@ -13,12 +12,13 @@ use tokio::process::Command;
 use super::jobs::Jobs;
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
-use crate::gateway::{stored_gateway, url_now};
 use crate::lock::lock;
 use crate::secrets::redact;
 use crate::session_keys::Refusal;
 use crate::sessions::factory::{GateStart, SendRefused};
-use crate::sessions::{RoundKeys, SessionError, Sessions, refusal_sentence};
+use crate::sessions::{
+    Granted, RoundKeys, SessionError, Sessions, off_the_runtime, refusal_sentence,
+};
 use crate::workspaces::{
     REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_TOKEN_VAR,
     ReviewSetup, WorkspaceError, Workspaces,
@@ -110,17 +110,6 @@ impl RoundKey {
 
 const ROUND_KEY_MIN_TTL: u64 = 3600;
 
-pub(crate) fn round_choice<T>(
-    why: &Refusal,
-    allowed: bool,
-    gateway_secret: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    if !allowed {
-        return Err(refusal_sentence(why).to_owned());
-    }
-    gateway_secret()
-}
-
 fn issue_from(
     found: Option<RoundKeys>,
     round: String,
@@ -160,53 +149,19 @@ fn stop_round(found: Option<RoundKeys>, round: String) {
     });
 }
 
-fn off_the_runtime(done: impl FnOnce() + Send + 'static) {
-    match tokio::runtime::Handle::try_current() {
-        Ok(runtime) => drop(runtime.spawn_blocking(done)),
-        Err(_) => done(),
-    }
-}
-
 fn issue_round(found: RoundKeys, round: String) -> Result<Option<RoundKey>, String> {
-    let RoundKeys {
-        mode,
-        keys,
-        install,
-        secrets,
-    } = found;
-    let url = url_now(install.clone(), secrets.as_deref()).map_err(|error| {
-        tracing::warn!(%error, "the gateway URL cannot be read, so no review round starts");
-        refusal_sentence(&Refusal::Failed { status: None }).to_owned()
-    })?;
-    let Some((base_url, _)) = url else {
-        return Ok(None);
-    };
-    let refused = match keys.start(&base_url, &round, Some(ROUND_KEY_MIN_TTL)) {
-        Ok(key) => {
-            return Ok(Some(RoundKey::Issued {
-                round,
-                base_url,
-                key: key.expose().to_owned(),
-            }));
-        }
-        Err(refused) => refused,
-    };
-    tracing::warn!(%refused, "the gateway did not issue a review round's key");
-    keys.start_failed(&round, &refused);
-    let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
-    let gateway = round_choice(&refused.why, allowed, || {
-        stored_gateway(install, secrets.as_deref())
-            .map_err(|missing| {
-                tracing::warn!("{}", missing.log);
-                missing.said
-            })?
-            .ok_or_else(|| refusal_sentence(&refused.why).to_owned())
-    })?;
-    keys.static_key_began(&round);
-    Ok(Some(RoundKey::Static {
-        round,
-        base_url: gateway.base_url,
-        key: gateway.key,
+    let granted = found.credential(&round, Some(ROUND_KEY_MIN_TTL))?;
+    Ok(granted.map(|granted| match granted {
+        Granted::Issued { base_url, key } => RoundKey::Issued {
+            round,
+            base_url,
+            key: key.expose().to_owned(),
+        },
+        Granted::Static(gateway) => RoundKey::Static {
+            round,
+            base_url: gateway.base_url,
+            key: gateway.key,
+        },
     }))
 }
 
@@ -957,6 +912,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use foundry_proto::factory::KeysMode;
     use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
     use futures::future::BoxFuture;
 
@@ -2375,6 +2331,7 @@ mod tests {
     mod issued_keys {
         use super::*;
         use crate::session_keys::Refusal;
+        use crate::sessions::refused_choice;
 
         pub(super) const ISSUED: &str = "fsk_roundKeyIssuedForThisRoundOnly0123";
         pub(super) const GATEWAY_SECRET: &str = "gateway-secret-for-the-opt-in-4411";
@@ -2543,17 +2500,18 @@ mod tests {
 
         #[test]
         fn a_rounds_choice_with_the_static_key_allowed_takes_the_gateway_secret() {
-            let chosen = round_choice(
-                &Refusal::NotEnrolled,
-                true,
-                || Ok(GATEWAY_SECRET.to_owned()),
-            );
+            let chosen =
+                refused_choice(
+                    &Refusal::NotEnrolled,
+                    true,
+                    || Ok(GATEWAY_SECRET.to_owned()),
+                );
             assert_eq!(chosen.unwrap(), GATEWAY_SECRET);
         }
 
         #[test]
         fn a_rounds_choice_with_the_static_key_not_allowed_refuses_with_the_sentence() {
-            let chosen = round_choice::<String>(&Refusal::Revoked, false, || {
+            let chosen = refused_choice::<String>(&Refusal::Revoked, false, || {
                 panic!("the gateway secret was read for a refused round")
             });
             assert_eq!(chosen.unwrap_err(), SENTENCE);
@@ -2676,7 +2634,6 @@ mod tests {
         impl Live {
             pub(in super::super) fn found(&self) -> Option<RoundKeys> {
                 (self.mode != KeysMode::Static).then(|| RoundKeys {
-                    mode: self.mode,
                     keys: self.keys.clone(),
                     install: self.url.clone(),
                     secrets: Some(self.secrets.clone() as Arc<dyn Secrets>),
@@ -2802,7 +2759,6 @@ mod tests {
                 let secrets = NoUrlReads(MemorySecrets::default());
                 secrets.set(GATEWAY, GATEWAY_SECRET).unwrap();
                 let found = RoundKeys {
-                    mode,
                     keys: live.keys.clone(),
                     install: None,
                     secrets: Some(Arc::new(secrets) as Arc<dyn Secrets>),
@@ -3091,6 +3047,23 @@ mod tests {
             );
             assert!(!keys.static_key_in_use());
             assert!(issuer.revokes().is_empty());
+        }
+
+        #[tokio::test]
+        async fn under_the_opt_in_a_refused_round_with_no_static_key_stored_does_not_run() {
+            let rig = Rig::new(0);
+            let (live, issuer) = live(KeysMode::IssuedOrStatic, Some(URL));
+            live.secrets.set(GATEWAY, "").unwrap();
+            let keys = live.keys.clone();
+            *rig.host.keying.lock().unwrap() = Keying::Live(live);
+            issuer.queue(503, UNAVAILABLE);
+            rig.begin(HEAD, 1);
+            rig.until(HEAD, ReviewState::Lost).await;
+
+            assert_eq!(keys_seen(&rig), ["prepare=".to_owned()]);
+            let why = rig.rounds.read(rig.workspace, HEAD).why.unwrap();
+            assert!(why.contains("the secret gateway is not set"), "{why}");
+            assert!(!keys.static_key_in_use());
         }
 
         #[test]

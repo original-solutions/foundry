@@ -8090,6 +8090,23 @@ pub(super) mod issued_keys {
     }
 
     #[tokio::test]
+    async fn under_the_opt_in_a_refused_start_with_no_static_key_stored_is_refused_and_not_counted()
+    {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
+        f.secrets.set(GATEWAY, "").unwrap();
+        keyed.issuer.queue(503, r#"{"error":"unavailable"}"#);
+
+        assert_eq!(
+            refused(&f).await,
+            "sessions cannot start: the secret gateway is not set (run `foundryd secret set gateway`)"
+        );
+
+        assert!(!keyed.keys.static_key_in_use());
+        assert_eq!(session_records(&f.store, f.me), 0);
+    }
+
+    #[tokio::test]
     async fn under_the_opt_in_a_revoked_start_is_refused_and_uses_no_static_key() {
         let mut f = Fixture::new(HELPED).await;
         let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
@@ -8246,7 +8263,9 @@ pub(super) mod issued_keys {
 
     #[test]
     fn a_starts_choice_with_the_static_key_allowed_gives_the_auth_token_and_no_helper() {
-        let chosen = start_choice(&Refusal::NotEnrolled, true, a_gateway).unwrap();
+        let chosen = refused_choice(&Refusal::NotEnrolled, true, a_gateway)
+            .map(Credential::Static)
+            .unwrap();
 
         assert!(
             chosen
@@ -8259,7 +8278,7 @@ pub(super) mod issued_keys {
     #[test]
     fn a_starts_choice_with_the_static_key_not_allowed_refuses_with_the_sentence() {
         let mut asked = false;
-        let Err(refused) = start_choice(&Refusal::Revoked, false, || {
+        let Err(refused) = refused_choice(&Refusal::Revoked, false, || {
             asked = true;
             a_gateway()
         }) else {
@@ -8344,18 +8363,20 @@ pub(super) mod issued_keys {
 
         #[tokio::test]
         async fn an_adopted_session_that_ends_before_its_helper_runs_sends_one_revoke() {
-            let mut f = Fixture::new(NO_HELPER).await;
-            let before = in_mode(&mut f, KeysMode::Issued).await;
-            let id = f.start().await;
-            seen(&f, id, |seen| seen.contains("STARTED")).await;
-            let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+            for mode in [KeysMode::Issued, KeysMode::Static] {
+                let mut f = Fixture::new(NO_HELPER).await;
+                let before = in_mode(&mut f, KeysMode::Issued).await;
+                let id = f.start().await;
+                seen(&f, id, |seen| seen.contains("STARTED")).await;
+                let after = adopted_on_a_new_port(&mut f, mode).await;
 
-            f.enter(id).await;
+                f.enter(id).await;
 
-            until("the session's files to go", || f.files_gone(id)).await;
-            revoked_once(&after).await;
-            assert_eq!(after.issuer.issues(), 0);
-            assert_eq!(before.issuer.revokes(), 0);
+                until("the session's files to go", || f.files_gone(id)).await;
+                revoked_once(&after).await;
+                assert_eq!(after.issuer.issues(), 0, "{mode:?}");
+                assert_eq!(before.issuer.revokes(), 0, "{mode:?}");
+            }
         }
 
         #[tokio::test]

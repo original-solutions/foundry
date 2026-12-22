@@ -3989,6 +3989,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rewritten_key_curl_config_holds_the_new_url_and_stays_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions").join("s.keycurl");
+        write_key_curl(&path, "http://127.0.0.1:1/hooks/old/key", TOKEN).unwrap();
+        std::fs::write(path.with_extension("keycurl.new"), "left part way").unwrap();
+
+        rewrite_key_curl(&path, URL, TOKEN).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            key_curl_config(URL, TOKEN)
+        );
+        assert_eq!(mode(&path), 0o600);
+        assert!(!path.with_extension("keycurl.new").exists());
+    }
+
+    #[test]
     fn the_token_is_read_back_from_the_curl_config_and_is_none_with_no_bearer_header() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sessions").join("s.curl");

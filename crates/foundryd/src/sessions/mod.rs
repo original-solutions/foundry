@@ -42,7 +42,7 @@ use foundry_proto::factory::KeysMode;
 use crate::gateway::{Gateway, gateway_key, stored_gateway, url_now};
 use crate::lock::lock;
 use crate::secrets::{GATEWAY, Secrets};
-use crate::session_keys::{Refusal, SessionKeys};
+use crate::session_keys::{IssuedKey, Refusal, SessionKeys};
 #[cfg(test)]
 use crate::store::Op;
 use crate::store::{SharedStore, Store, StoreError};
@@ -337,13 +337,7 @@ impl Sessions {
     }
 
     pub(crate) fn round_keys(&self) -> Option<RoundKeys> {
-        let (mode, keys) = self.inner.session_keys()?;
-        (mode != KeysMode::Static).then(|| RoundKeys {
-            mode,
-            keys,
-            install: self.inner.config.gateway_url.clone(),
-            secrets: self.inner.secrets.get().cloned(),
-        })
+        self.inner.round_keys()
     }
 
     pub fn login(&self) -> Arc<claude::Login> {
@@ -1463,55 +1457,25 @@ impl Inner {
     }
 
     async fn issue_now(&self, id: SessionId) -> Result<Option<Credential>, SessionError> {
-        let Some((mode, keys)) = self
-            .session_keys()
-            .filter(|(mode, _)| *mode != KeysMode::Static)
-        else {
+        let Some(keys) = self.round_keys() else {
             return Ok(self.stored_now().await?.map(Credential::Static));
         };
-        let install = self.config.gateway_url.clone();
-        let secrets = self.secrets.get().cloned();
-        let url = blocking(move || url_now(install, secrets.as_deref()))
+        let granted = blocking(move || keys.credential(&id.to_string(), None))
             .await?
-            .map_err(|error| {
-                tracing::warn!(%error, "the gateway URL cannot be read, so no session starts");
-                SessionError::Refused(refusal_sentence(&Refusal::Failed { status: None }).into())
-            })?;
-        let Some((base_url, _)) = url else {
-            return Ok(None);
-        };
-        let issued = {
-            let (keys, base_url, session) = (keys.clone(), base_url.clone(), id.to_string());
-            blocking(move || keys.start(&base_url, &session, None).map(drop)).await?
-        };
-        let refused = match issued {
-            Ok(()) => return Ok(Some(Credential::Issued { base_url })),
-            Err(refused) => refused,
-        };
-        tracing::warn!(session = %id, %refused, "the gateway did not issue a session key");
-        tokio::spawn(blocking({
-            let (keys, session, refused) = (keys.clone(), id.to_string(), refused.clone());
-            move || keys.start_failed(&session, &refused)
-        }));
-        let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
-        let install = self.config.gateway_url.clone();
-        let secrets = self.secrets.get().cloned();
-        let chosen = blocking(move || {
-            start_choice(&refused.why, allowed, || {
-                stored_gateway(install, secrets.as_deref())
-                    .map_err(|missing| {
-                        tracing::warn!("{}", missing.log);
-                        missing.said
-                    })?
-                    .ok_or_else(|| refusal_sentence(&refused.why).to_owned())
-            })
+            .map_err(SessionError::Refused)?;
+        Ok(granted.map(|granted| match granted {
+            Granted::Issued { base_url, .. } => Credential::Issued { base_url },
+            Granted::Static(gateway) => Credential::Static(gateway),
+        }))
+    }
+
+    fn round_keys(&self) -> Option<RoundKeys> {
+        let (mode, keys) = self.session_keys()?;
+        (mode != KeysMode::Static).then(|| RoundKeys {
+            keys,
+            install: self.config.gateway_url.clone(),
+            secrets: self.secrets.get().cloned(),
         })
-        .await?
-        .map_err(SessionError::Refused)?;
-        if matches!(chosen, Credential::Static(_)) {
-            keys.static_key_began(&id.to_string());
-        }
-        Ok(Some(chosen))
     }
 
     /// Starts the terminal, and gives it with the highest version this machine has written
@@ -1920,10 +1884,61 @@ impl Credential {
 }
 
 pub(crate) struct RoundKeys {
-    pub(crate) mode: KeysMode,
     pub(crate) keys: Arc<SessionKeys>,
     pub(crate) install: Option<String>,
     pub(crate) secrets: Option<Arc<dyn Secrets>>,
+}
+
+pub(crate) enum Granted {
+    Issued { base_url: String, key: IssuedKey },
+    Static(Gateway),
+}
+
+impl RoundKeys {
+    pub(crate) fn credential(
+        self,
+        id: &str,
+        min_ttl: Option<u64>,
+    ) -> Result<Option<Granted>, String> {
+        let Self {
+            keys,
+            install,
+            secrets,
+        } = self;
+        let url = url_now(install.clone(), secrets.as_deref()).map_err(|error| {
+            tracing::warn!(session = %id, %error, "the gateway URL cannot be read, so no session or review round starts");
+            refusal_sentence(&Refusal::Failed { status: None }).to_owned()
+        })?;
+        let Some((base_url, _)) = url else {
+            return Ok(None);
+        };
+        let refused = match keys.start(&base_url, id, min_ttl) {
+            Ok(key) => return Ok(Some(Granted::Issued { base_url, key })),
+            Err(refused) => refused,
+        };
+        tracing::warn!(session = %id, %refused, "the gateway did not issue a session key");
+        off_the_runtime({
+            let (keys, id, refused) = (keys.clone(), id.to_owned(), refused.clone());
+            move || keys.start_failed(&id, &refused)
+        });
+        let gateway = refused_choice(&refused.why, keys.static_key_allowed(&refused.why), || {
+            stored_gateway(install, secrets.as_deref())
+                .map_err(|missing| {
+                    tracing::warn!("{}", missing.log);
+                    missing.said
+                })?
+                .ok_or_else(|| refusal_sentence(&refused.why).to_owned())
+        })?;
+        keys.static_key_began(id);
+        Ok(Some(Granted::Static(gateway)))
+    }
+}
+
+pub(crate) fn off_the_runtime(done: impl FnOnce() + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => drop(runtime.spawn_blocking(done)),
+        Err(_) => done(),
+    }
 }
 
 pub(crate) fn refusal_sentence(why: &Refusal) -> &'static str {
@@ -1939,15 +1954,15 @@ pub(crate) fn refusal_sentence(why: &Refusal) -> &'static str {
     }
 }
 
-pub(crate) fn start_choice(
+pub(crate) fn refused_choice<T>(
     why: &Refusal,
     allowed: bool,
-    gateway: impl FnOnce() -> Result<Gateway, String>,
-) -> Result<Credential, String> {
+    static_key: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     if !allowed {
         return Err(refusal_sentence(why).to_owned());
     }
-    gateway().map(Credential::Static)
+    static_key()
 }
 
 async fn end_keys(keys: Option<Arc<SessionKeys>>, id: SessionId) {
