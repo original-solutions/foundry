@@ -6714,6 +6714,7 @@ impl Setup {
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         });
         store.apply(&record, self.me).unwrap();
@@ -7832,6 +7833,7 @@ mod tidy_workspaces {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -8573,6 +8575,7 @@ mod settled_expiry {
                 resumed_from: Some(SessionId::random()),
                 account: None,
                 run: None,
+                origin: None,
             }
         }
 
@@ -8901,6 +8904,7 @@ mod widened_archive {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -9486,6 +9490,7 @@ mod widened_archive {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             });
             store.apply(&ended, t.setup.me).unwrap();

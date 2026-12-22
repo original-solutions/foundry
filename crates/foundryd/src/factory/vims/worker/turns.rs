@@ -442,6 +442,7 @@ pub(super) fn read_session(
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         },
     })
