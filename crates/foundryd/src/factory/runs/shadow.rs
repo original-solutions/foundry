@@ -33,13 +33,54 @@ const TURNS: usize = 2;
 const IDS_KEPT_FOR_ONE_REVIEW: u64 =
     (council::FINDING_LIMIT * CouncilLens::ALL.len() * TURNS) as u64;
 const COMMENT: &str = "the shadow review's comment";
+const NOT_SHOWN: &str = "its workspace is not in the fleet";
 
 #[derive(Debug, Default)]
 pub struct Shadows {
     kept: BTreeMap<String, Kept>,
     faults: BTreeMap<String, String>,
-    chosen: BTreeMap<String, RunId>,
     unseen: BTreeMap<String, u32>,
+    missing: BTreeMap<String, u32>,
+    ended: BTreeMap<String, Archived>,
+}
+
+type Archived = bool;
+
+impl Shadows {
+    pub fn made(&self) -> BTreeSet<String> {
+        self.kept
+            .iter()
+            .filter(|(_, kept)| kept.created)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn making(&mut self, project: foundry_proto::ids::ProjectId, run: &RunId, k: u32) {
+        let start = CouncilReviewStart {
+            project,
+            repo: run.repo().to_owned(),
+            pull_request: 1,
+            run: worker_run(run, k),
+            review: u64::from(k),
+            base: String::new(),
+            head: String::new(),
+            issue_body: String::new(),
+            title: String::new(),
+            pull_request_body: String::new(),
+            findings: Vec::new(),
+            next_free: 1,
+            seats: Vec::new(),
+        };
+        let kept = Kept {
+            run: run.clone(),
+            start,
+            created: true,
+            sent: None,
+            refused: None,
+        };
+        self.kept.insert(gate::shadow_name(run, k), kept);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +141,9 @@ pub fn drive(
     let live = driver.live();
     for shadow in &live {
         driver.settled(&shadow.name, driver.step(shadow))?;
+    }
+    for shadow in driver.hidden(&live) {
+        driver.settled(&shadow.name, driver.unshown(&shadow))?;
     }
     let unfinished: Vec<RunId> = ctx
         .ledger
@@ -260,16 +304,73 @@ impl Driver<'_, '_> {
     fn forget_ended(&self, live: &[Shadow], unfinished: &[RunId]) {
         let shown: BTreeSet<&str> = live.iter().map(|shadow| shadow.name.as_str()).collect();
         let shadows = &mut self.ctx.reads().shadows;
-        shadows
-            .kept
-            .retain(|name, kept| shown.contains(name.as_str()) || unfinished.contains(&kept.run));
-        shadows.faults.retain(|about, _| {
-            shown.contains(about.as_str()) || unfinished.iter().any(|run| run.to_string() == *about)
+        shadows.kept.retain(|name, kept| {
+            kept.created || shown.contains(name.as_str()) || unfinished.contains(&kept.run)
         });
-        shadows.chosen.retain(|_, run| unfinished.contains(run));
+        let kept = &shadows.kept;
+        shadows.faults.retain(|about, _| {
+            shown.contains(about.as_str())
+                || kept.contains_key(about)
+                || unfinished.iter().any(|run| run.to_string() == *about)
+        });
+        shadows.missing.retain(|name, _| {
+            !shown.contains(name.as_str())
+                && (kept.contains_key(name)
+                    || named(self.ctx.repo(), name)
+                        .is_some_and(|(run, _)| unfinished.contains(&run)))
+        });
+        shadows
+            .ended
+            .retain(|name, archived| !*archived || shown.contains(name.as_str()));
         shadows
             .unseen
             .retain(|name, _| shown.contains(name.as_str()));
+    }
+
+    fn hidden(&self, live: &[Shadow]) -> Vec<Shadow> {
+        self.ctx
+            .reads()
+            .shadows
+            .kept
+            .iter()
+            .filter(|(name, kept)| kept.created && !live.iter().any(|shadow| shadow.name == **name))
+            .filter_map(|(name, kept)| {
+                let (run, k) = named(self.ctx.repo(), name)?;
+                Some(Shadow {
+                    name: name.clone(),
+                    run,
+                    k,
+                    head: kept.start.head.clone(),
+                    workspace: None,
+                    machine: None,
+                })
+            })
+            .collect()
+    }
+
+    fn unshown(&self, shadow: &Shadow) -> Result<(), RunError> {
+        {
+            let mut reads = self.ctx.reads();
+            let missing = reads
+                .shadows
+                .missing
+                .entry(shadow.name.clone())
+                .or_default();
+            *missing += 1;
+            if *missing < UNSEEN_PASSES {
+                return Ok(());
+            }
+        }
+        let events = self.ctx.ledger.read(&shadow.run)?;
+        if recorded(&events).iter().any(|(k, _)| *k == shadow.k) {
+            return self.archive(shadow);
+        }
+        let refused = self.kept(&shadow.name).and_then(|kept| kept.refused);
+        self.incomplete(
+            shadow,
+            &read_progress(&events),
+            refused.as_deref().unwrap_or(NOT_SHOWN),
+        )
     }
 
     fn kept(&self, name: &str) -> Option<Kept> {
@@ -284,6 +385,9 @@ impl Driver<'_, '_> {
         let Some(workspace) = shadow.workspace else {
             return Ok(());
         };
+        if self.ctx.reads().shadows.ended.contains_key(&shadow.name) {
+            return self.archive(shadow);
+        }
         let events = self.ctx.ledger.read(&shadow.run)?;
         if recorded(&events).iter().any(|(k, _)| *k == shadow.k) {
             return self.archive(shadow);
@@ -302,10 +406,7 @@ impl Driver<'_, '_> {
         if let Some(reason) = kept.as_ref().and_then(|kept| kept.refused.as_ref()) {
             return could_not(reason);
         }
-        if let Some(reason) = shadow
-            .machine
-            .and_then(|machine| self.ctx.machine_gone(Target::Machine(machine)))
-        {
+        if let Some(reason) = self.machine_gone(shadow) {
             return could_not(&reason);
         }
         if let Some(kept) = kept.as_ref().filter(|kept| kept.sent.is_none()) {
@@ -343,6 +444,13 @@ impl Driver<'_, '_> {
         }
     }
 
+    fn machine_gone(&self, shadow: &Shadow) -> Option<String> {
+        self.ctx.machine_gone(
+            Target::Machine(shadow.machine?),
+            "the shadow review's machine",
+        )
+    }
+
     fn reads_left(&self, shadow: &Shadow) -> bool {
         let mut reads = self.ctx.reads();
         let unseen = reads.shadows.unseen.entry(shadow.name.clone()).or_default();
@@ -355,7 +463,7 @@ impl Driver<'_, '_> {
         let pr = self.pull_request(&seen)?;
         Ok(Kept {
             run: shadow.run.clone(),
-            start: self.start(shadow, pr, &seen)?,
+            start: self.start(shadow, pr, &seen, put(events, shadow.k).map(|put| put.base))?,
             created: true,
             sent: None,
             refused: None,
@@ -394,11 +502,8 @@ impl Driver<'_, '_> {
         kept.created = true;
         self.keep(&shadow.name, kept.clone());
         let given = open_in(&kept.start);
-        let last = put(&self.ctx.ledger.read(&shadow.run)?, shadow.k).filter(|put| {
-            put.workspace == workspace.to_string()
-                && put.base == kept.start.base
-                && put.given == given
-        });
+        let last =
+            put(&self.ctx.ledger.read(&shadow.run)?, shadow.k).filter(|put| put.given == given);
         if last.is_none() {
             let asked = Step::CouncilShadowAsked {
                 k: shadow.k,
@@ -461,11 +566,16 @@ impl Driver<'_, '_> {
                 continue;
             }
             let kept = self.kept(&shadow.name);
-            if kept.is_none() && !self.chosen(&shadow, newest, pr)? {
+            let asked = put(&events, shadow.k).is_some();
+            if kept.is_none() && !asked && !self.chosen(&shadow, &events, newest, pr)? {
                 continue;
             }
             taken.push((shadow.k, shadow.head.clone()));
             if kept.as_ref().is_some_and(|kept| kept.created) {
+                continue;
+            }
+            if asked {
+                self.unshown(&shadow)?;
                 continue;
             }
             if let Some(reason) = kept.and_then(|kept| kept.refused) {
@@ -477,8 +587,19 @@ impl Driver<'_, '_> {
         Ok(())
     }
 
-    fn chosen(&self, shadow: &Shadow, newest: Option<u32>, pr: u64) -> Result<bool, RunError> {
-        if self.ctx.reads().shadows.chosen.contains_key(&shadow.name) {
+    fn chosen(
+        &self,
+        shadow: &Shadow,
+        events: &[RunEvent],
+        newest: Option<u32>,
+        pr: u64,
+    ) -> Result<bool, RunError> {
+        let step = Step::CouncilShadowChosen { k: shadow.k };
+        if events
+            .iter()
+            .filter_map(step_text)
+            .any(|text| Step::parse(&text) == step)
+        {
             return Ok(true);
         }
         if newest != Some(shadow.k) {
@@ -487,14 +608,7 @@ impl Driver<'_, '_> {
         let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), pr)?;
         let current =
             pull.is_some_and(|pull| pull.open && pull.head_sha.eq_ignore_ascii_case(&shadow.head));
-        if current {
-            self.ctx
-                .reads()
-                .shadows
-                .chosen
-                .insert(shadow.name.clone(), shadow.run.clone());
-        }
-        Ok(current)
+        Ok(current && self.write(&shadow.run, &step)?)
     }
 
     fn launch(&self, shadow: &Shadow, pr: u64, seen: &Seen) -> Result<(), RunError> {
@@ -520,7 +634,7 @@ impl Driver<'_, '_> {
         }
         let mut kept = Kept {
             run: shadow.run.clone(),
-            start: self.start(shadow, pr, seen)?,
+            start: self.start(shadow, pr, seen, None)?,
             created: false,
             sent: None,
             refused: None,
@@ -562,7 +676,13 @@ impl Driver<'_, '_> {
         Ok(())
     }
 
-    fn start(&self, shadow: &Shadow, pr: u64, seen: &Seen) -> Result<CouncilReviewStart, RunError> {
+    fn start(
+        &self,
+        shadow: &Shadow,
+        pr: u64,
+        seen: &Seen,
+        base: Option<String>,
+    ) -> Result<CouncilReviewStart, RunError> {
         let record = self
             .ctx
             .council_record(shadow.run.issue(), pr, CouncilKind::Shadow)?;
@@ -571,7 +691,7 @@ impl Driver<'_, '_> {
             review: u64::from(shadow.k),
             issue: shadow.run.issue(),
             pr,
-            base: self.tip(seen)?,
+            base: base.map_or_else(|| self.tip(seen), Ok)?,
             head: shadow.head.clone(),
             next_free: self.next_free(shadow, &record),
         };
@@ -800,6 +920,7 @@ impl Driver<'_, '_> {
         comment: u64,
     ) -> Result<(), RunError> {
         if seen.finished {
+            self.ended(shadow);
             return Ok(());
         }
         let last = Step::CouncilShadow {
@@ -810,16 +931,26 @@ impl Driver<'_, '_> {
         };
         for step in steps.into_iter().chain([last]) {
             if !self.write(&shadow.run, &step)? {
+                self.ended(shadow);
                 return Ok(());
             }
         }
         Ok(())
     }
 
+    fn ended(&self, shadow: &Shadow) {
+        self.ctx
+            .reads()
+            .shadows
+            .ended
+            .insert(shadow.name.clone(), false);
+    }
+
     fn write(&self, run: &RunId, step: &Step) -> Result<bool, RunError> {
         let label = match step {
             Step::CouncilFinding { .. } => "council-finding",
             Step::CouncilSaved { .. } => "council-saved",
+            Step::CouncilShadowChosen { .. } => "council-shadow-chosen",
             Step::CouncilShadowAsked { .. } => "council-shadow-asked",
             Step::CouncilShadowStarted { .. } => "council-shadow-started",
             _ => "council-shadow",
@@ -835,12 +966,18 @@ impl Driver<'_, '_> {
 
     fn archive(&self, shadow: &Shadow) -> Result<(), RunError> {
         if let Some(workspace) = shadow.workspace {
+            if self.machine_gone(shadow).is_some() {
+                return Ok(());
+            }
             self.ctx.archive(workspace)?;
         }
         let shadows = &mut self.ctx.reads().shadows;
         shadows.kept.remove(&shadow.name);
-        shadows.chosen.remove(&shadow.name);
         shadows.unseen.remove(&shadow.name);
+        shadows.missing.remove(&shadow.name);
+        if let Some(archived) = shadows.ended.get_mut(&shadow.name) {
+            *archived = shadow.workspace.is_some();
+        }
         Ok(())
     }
 }

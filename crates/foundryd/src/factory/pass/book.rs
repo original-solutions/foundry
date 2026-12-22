@@ -90,6 +90,7 @@ pub(super) fn stronger(a: &Claimant, b: &Claimant) -> bool {
 pub(super) struct Held {
     pub(super) runs: u32,
     pub(super) gates: u32,
+    pub(super) shadows: BTreeSet<String>,
     pub(super) placing: Vec<Placing>,
     pub(super) queued: Vec<Waited>,
 }
@@ -295,7 +296,11 @@ impl placing::GateRoom for Queueing<'_> {
                 holds.retain(|hold| match &hold.gate {
                     None => true,
                     Some(held) if hold.run.as_ref() == Some(run) => {
-                        held != name && gate::is_shadow(run, held) != shadow
+                        if shadow {
+                            held != name
+                        } else {
+                            gate::is_shadow(run, held)
+                        }
                     }
                     Some(_) => true,
                 });
@@ -477,11 +482,12 @@ impl BookState {
             let Some(run) = &hold.run else {
                 return true;
             };
-            if hold.gate.is_some() {
-                return held
-                    .placing
-                    .iter()
-                    .any(|p| &p.run == run && p.gate == hold.gate);
+            if let Some(name) = &hold.gate {
+                return held.shadows.contains(name)
+                    || held
+                        .placing
+                        .iter()
+                        .any(|p| &p.run == run && p.gate == hold.gate);
             }
             let Some(now) = held.placing.iter().find(|p| &p.run == run) else {
                 return false;

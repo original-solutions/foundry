@@ -1104,8 +1104,10 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn gate_machine_gone(&self, req: &Req) -> Option<String> {
-        self.ctx
-            .machine_gone(Target::Machine(parse_machine(&req.machine)?))
+        self.ctx.machine_gone(
+            Target::Machine(parse_machine(&req.machine)?),
+            "the gate's machine",
+        )
     }
 
     fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
@@ -1820,10 +1822,14 @@ impl RunContext<'_> {
         Ok(hidden)
     }
 
-    pub(in crate::factory::runs) fn machine_gone(&self, target: Target) -> Option<String> {
+    pub(in crate::factory::runs) fn machine_gone(
+        &self,
+        target: Target,
+        role: &str,
+    ) -> Option<String> {
         (self.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER).then(|| {
             format!(
-                "the gate's machine {} was unreachable for {} minutes",
+                "{role} {} was unreachable for {} minutes",
                 self.target_name(target),
                 gate::MACHINE_GONE_AFTER.as_secs() / 60
             )

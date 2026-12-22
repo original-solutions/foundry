@@ -20622,6 +20622,7 @@ mod which_step_acts {
                 None,
                 0,
                 0,
+                BTreeSet::new(),
             )
             .gates
         };
@@ -21471,6 +21472,16 @@ mod gate_queue {
         view: &StoreView,
         run: &RunId,
     ) -> Result<MachineId, Refused> {
+        place_shadow_of(book, ticket, view, run, 2)
+    }
+
+    fn place_shadow_of(
+        book: &Book,
+        ticket: Ticket,
+        view: &StoreView,
+        run: &RunId,
+        k: u32,
+    ) -> Result<MachineId, Refused> {
         Queueing {
             book,
             ticket,
@@ -21482,7 +21493,7 @@ mod gate_queue {
             LOGIN,
             Need::Council,
             run,
-            &crate::factory::gate::shadow_name(run, 2),
+            &crate::factory::gate::shadow_name(run, k),
         )
     }
 
@@ -21750,6 +21761,93 @@ mod gate_queue {
         place_shadow(&book, a, &view, &gate(5)).unwrap();
         place(&book, a, &view, &gate(5), Need::GateSession).unwrap();
         assert_eq!(on_builder(&book, &view), Some(2));
+    }
+
+    fn recorded_with_shadows(run: &RunId, ks: &[u32]) -> Held {
+        Held {
+            shadows: ks
+                .iter()
+                .map(|k| crate::factory::gate::shadow_name(run, *k))
+                .collect(),
+            ..recorded(run)
+        }
+    }
+
+    #[test]
+    fn a_shadow_that_is_placed_is_held_after_its_pass_until_it_ends() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = one_machine(0);
+        place_shadow(&book, a, &view, &gate(5)).unwrap();
+        book.finish(a, recorded_with_shadows(&gate(5), &[2]));
+        assert_eq!(on_builder(&book, &view), Some(1));
+        book.finish(a, recorded_with_shadows(&gate(5), &[3]));
+        assert_eq!(on_builder(&book, &view), None);
+    }
+
+    #[test]
+    fn a_shadow_that_is_placed_is_held_however_its_project_s_next_pass_ends() {
+        let ends: [fn(&mut Rig); 3] = [
+            |_| {},
+            |rig| rig.lease = LeaseState::NoToken,
+            |rig| rig.hub.fail("factory:ready", 1),
+        ];
+        for (n, end) in ends.into_iter().enumerate() {
+            let mut rig = Rig::new();
+            let ticket = begun(&rig.book, project_id());
+            let view = one_machine(0);
+            place_shadow(&rig.book, ticket, &view, &gate(5)).unwrap();
+            rig.memo
+                .reads
+                .lock()
+                .unwrap()
+                .shadows
+                .making(project_id(), &gate(5), 2);
+            end(&mut rig);
+            let report = rig.pass();
+            assert_eq!(report.failed.is_some(), n == 2, "{:?}", report.failed);
+            assert_eq!(on_builder(&rig.book, &view), Some(1), "case {n}");
+        }
+    }
+
+    #[test]
+    fn a_shadow_that_appears_is_counted_until_a_newer_sample_of_its_machine() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(0x91));
+        let session = SessionId(uuid::Uuid::from_u128(0x92));
+        let name = crate::factory::gate::shadow_name(&gate(5), 2);
+        let showing = |sample_at: u64| {
+            StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 1).at(sample_at))
+                .held(builder_machine(), holding(true))
+                .speaks(builder_machine(), foundry_proto::messages::PROTOCOL)
+                .workspace(workspace_record(builder_machine(), workspace, &name))
+                .session(
+                    session_record(builder_machine(), session, workspace, SessionState::Working)
+                        .at(3),
+                )
+                .build()
+        };
+        place_shadow(&book, a, &one_machine(0), &gate(5)).unwrap();
+        book.finish(a, recorded_with_shadows(&gate(5), &[2]));
+        assert_eq!(on_builder(&book, &showing(2)), Some(1));
+        assert_eq!(on_builder(&book, &showing(4)), None);
+    }
+
+    #[test]
+    fn two_shadows_of_one_run_are_both_held() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = one_machine(0);
+        for k in [2, 3, 3] {
+            place_shadow_of(&book, a, &view, &gate(5), k).unwrap();
+        }
+        assert_eq!(on_builder(&book, &view), Some(2));
+        place(&book, a, &view, &gate(5), Need::GateSession).unwrap();
+        assert_eq!(on_builder(&book, &view), Some(3));
     }
 
     #[test]
