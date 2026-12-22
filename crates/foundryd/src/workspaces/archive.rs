@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
+use super::settle::Settled;
 use super::sweep::not_moved;
 use super::tidy::QuietArchive;
-use super::{
-    Dirty, Inner, Removing, WorkspaceError, delete_in_background, legacy_able, remove_any,
-};
+use super::{Dirty, Inner, Removing, WorkspaceError, legacy_able, remove_any};
 use crate::terminals::TerminalError;
 
 impl Inner {
@@ -24,7 +23,14 @@ impl Inner {
         let _held = lock.lock().await;
         let body = self.live(id).await?;
         let clone = self.clone_path(project);
+        let settled = self.settle(id).await;
         let worktree = self.folder(&body).await;
+        if let Settled::Left(why) = settled
+            && !force
+            && !tokio::fs::try_exists(&worktree).await?
+        {
+            return Err(WorkspaceError::Stranded { workspace: id, why });
+        }
         let detached = self.detached(&clone, &body, &worktree).await?;
         if !force {
             let factory_sessions = self.factory_sessions_in(id, running()).await?;
@@ -79,12 +85,9 @@ impl Inner {
                 folder = %worktree.display(),
                 "archive anyway deletes a folder git no longer lists as a worktree, unread"
             );
-            match self.move_aside(id, &worktree).await {
-                Ok(aside) => delete_in_background(aside),
-                Err(error) => {
-                    not_moved(&worktree, &error);
-                    remove_any(&worktree).await?;
-                }
+            if let Err(error) = self.move_aside(id, &worktree).await {
+                not_moved(&worktree, &error);
+                remove_any(&worktree).await?;
             }
         } else if there {
             self.remove_worktree_aside(id, &clone, &worktree, force)
@@ -94,6 +97,7 @@ impl Inner {
         }
         let (project, id) = (body.project, body.id);
         self.write(body, true).await?;
+        self.settle(id).await;
         self.drop_marker(
             project,
             id,
