@@ -3321,6 +3321,17 @@ mod tests {
         }
 
         #[test]
+        fn a_short_name_in_a_linked_folder_leads_to_the_sessions_own_temporary_folder() {
+            let m = machinery();
+            let tmp = private_dir(&m.folder.join(TMP)).unwrap();
+            let deep = private_dir(&m.root.join("a/b/c")).unwrap();
+            symlink(&deep, m.root.join("linked")).unwrap();
+            let short = m.root.join("linked/short");
+            make_short_tmp(&short, &tmp).unwrap();
+            assert_eq!(std::fs::canonicalize(&short).unwrap(), tmp);
+        }
+
+        #[test]
         fn a_short_name_held_by_anything_but_the_sessions_link_is_refused_and_left() {
             let m = machinery();
             let tmp = private_dir(&m.folder.join(TMP)).unwrap();
