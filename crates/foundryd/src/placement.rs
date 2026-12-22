@@ -164,6 +164,31 @@ fn passed_over(
     (!over.is_empty()).then_some(Why::Over(over))
 }
 
+pub(crate) fn why_not(
+    store: &Store,
+    settings: &SharedSettings,
+    online: &BTreeSet<MachineId>,
+    machine: MachineId,
+) -> Result<Option<String>, StoreError> {
+    let newest = store
+        .since(machine, 0)?
+        .into_iter()
+        .filter_map(|record| match record {
+            AnyRecord::MachineSample(sample) if !sample.deleted && sample.owner == machine => {
+                Some(sample)
+            }
+            _ => None,
+        })
+        .max_by_key(|sample| sample.version);
+    let why = match newest {
+        Some(sample) => passed_over(&sample, &settings.limits, online, &settings.paused),
+        None if !online.contains(&machine) => Some(Why::Offline),
+        None if settings.paused.contains(&machine) => Some(Why::Paused),
+        None => None,
+    };
+    Ok(why.map(|why| Reason { machine, why }.text(&settings.machine_name(machine))))
+}
+
 /// The machine a new workspace goes to: among the machines `samples` come from that are
 /// `online` and under every limit `limits` gives them, the one with the lowest load per core,
 /// then the fewest sessions. When none qualifies, one [`Reason`] per machine, in the order of

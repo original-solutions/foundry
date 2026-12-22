@@ -506,6 +506,21 @@ impl Store {
     }
 
     /// Notes that the last link to `peer` spoke `protocol`.
+    pub fn fleet_behind(
+        &self,
+        me: MachineId,
+        needs: u16,
+    ) -> Result<Option<(MachineId, Option<u16>)>, StoreError> {
+        let held = self.settings()?;
+        let mut protocols = BTreeMap::new();
+        for machine in held.machines.iter().filter(|m| m.id != me) {
+            if let Some(speaks) = self.factory_catch_up(machine.id)?.spoke {
+                protocols.insert(machine.id, speaks);
+            }
+        }
+        Ok(held.behind(me, &protocols, needs))
+    }
+
     pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
         self.db.write(Touched::Fleet, |tx| {
             tx.prepare_cached(

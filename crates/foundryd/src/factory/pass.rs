@@ -1146,7 +1146,7 @@ fn count(n: usize) -> u32 {
 }
 
 /// How many sessions `events` record launched, with the workspace and the id of the newest.
-fn launched(
+pub(crate) fn launched(
     events: &[foundry_proto::factory::RunEvent],
 ) -> (usize, Option<(WorkspaceId, SessionId)>) {
     let mut count = 0;
