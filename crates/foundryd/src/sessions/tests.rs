@@ -7960,9 +7960,28 @@ pub(super) mod issued_keys {
         std::fs::remove_file(f.given_file(id)).unwrap();
         assert_eq!(f.secrets.get(GATEWAY).unwrap(), Some(f.key.clone()));
 
-        adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+        let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
 
         assert_eq!(holding(&f, &f.key), Vec::<PathBuf>::new());
+        assert!(!after.keys.static_key_in_use());
+    }
+
+    #[tokio::test]
+    async fn a_static_key_session_adopted_with_its_given_file_missing_or_unreadable_is_counted() {
+        for left in [None, Some("not json"), Some("[]")] {
+            let mut f = Fixture::new(HELPED).await;
+            in_mode(&mut f, KeysMode::Static).await;
+            let id = f.start().await;
+            seen(&f, id, |seen| seen.contains("STARTED")).await;
+            match left {
+                None => std::fs::remove_file(f.given_file(id)).unwrap(),
+                Some(text) => std::fs::write(f.given_file(id), text).unwrap(),
+            }
+
+            let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+
+            assert!(after.keys.static_key_in_use(), "{left:?}");
+        }
     }
 
     #[tokio::test]
@@ -8446,6 +8465,7 @@ pub(super) mod issued_keys {
                 claude_json: f.claude_json(),
                 hook_port: f.port,
                 gateway_url: Some(GATEWAY_AT.into()),
+                sandbox: None,
             };
             let secrets = f.secrets.clone();
             let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;

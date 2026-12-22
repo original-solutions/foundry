@@ -1300,8 +1300,9 @@ impl Inner {
         })
         .await
         .unwrap_or_default();
+        let helped = helper.is_some();
         self.track(id, helper);
-        if self.issued_mode() {
+        if self.issued_mode() && !helped {
             self.count_static(id, given.clone()).await;
         }
         // What the session was given, so it stays hidden though the store has since changed.
@@ -1405,7 +1406,11 @@ impl Inner {
             return;
         };
         let counted = blocking(move || {
-            if claude::given_the_static_key(&given) {
+            let on_static = claude::given_the_static_key(&given).unwrap_or_else(|| {
+                tracing::warn!(session = %id, "the session's given file cannot be read and it has no key helper, so it is counted as on the static gateway key");
+                true
+            });
+            if on_static {
                 keys.static_key_began(&id.to_string());
             }
         })

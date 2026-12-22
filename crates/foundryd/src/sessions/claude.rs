@@ -1865,18 +1865,12 @@ pub fn rewrite_key_curl(path: &Path, url: &str, token: &str) -> Result<(), Sessi
     replace_private(path, "keycurl.new", &key_curl_config(url, token))
 }
 
-pub(super) fn given_the_static_key(path: &Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .filter(|given| given.get(TOKEN_INHERITED).is_none())
-        .and_then(|given| {
-            given
-                .get("ANTHROPIC_AUTH_TOKEN")?
-                .as_str()
-                .map(|key| !key.is_empty())
-        })
-        .unwrap_or(false)
+pub(super) fn given_the_static_key(path: &Path) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let given: Value = serde_json::from_str(&text).ok()?;
+    let given = given.as_object()?;
+    let token = given.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str);
+    Some(!given.contains_key(TOKEN_INHERITED) && token.is_some_and(|token| !token.is_empty()))
 }
 
 /// The bearer token in the curl config [`write_curl_config`] wrote at `path`, or `None` when

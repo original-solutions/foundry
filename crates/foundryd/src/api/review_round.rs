@@ -3212,6 +3212,7 @@ mod tests {
                             claude_json: scratch.join(".claude.json"),
                             hook_port: 9,
                             gateway_url: Some(URL.to_owned()),
+                            sandbox: None,
                         },
                     )
                     .with_session_keys(KeysMode::Issued, keys),

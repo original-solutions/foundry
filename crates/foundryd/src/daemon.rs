@@ -2411,6 +2411,7 @@ mod tests {
                     gateway_url: Some(URL.into()),
                     gateway_keys: keys,
                     clock: clock::system(),
+                    sandbox: None,
                     seams: Seams::default(),
                 })
                 .await
