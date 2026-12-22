@@ -855,7 +855,17 @@ mod tests {
         #[test]
         fn a_council_review_needs_the_protocol_after_the_away_settings_and_this_build_speaks_it() {
             assert_eq!(COUNCIL_REVIEW_SINCE, AWAY_SINCE + 1);
-            assert_eq!(PROTOCOL, COUNCIL_REVIEW_SINCE);
+            const { assert!(PROTOCOL >= COUNCIL_REVIEW_SINCE) };
+        }
+    }
+
+    mod council_merge {
+        use super::super::*;
+
+        #[test]
+        fn the_council_merge_needs_the_protocol_after_a_council_review_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_MERGE_SINCE, COUNCIL_REVIEW_SINCE + 1);
+            assert_eq!(PROTOCOL, COUNCIL_MERGE_SINCE);
         }
     }
 
