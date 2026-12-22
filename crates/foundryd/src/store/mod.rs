@@ -118,6 +118,15 @@ const MIGRATIONS: &[&str] = &[
          ON records (version)
          WHERE kind = 'workspace'
              AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1;",
+    "CREATE INDEX factory_records_away_by_owner
+         ON factory_records (owner, version)
+         WHERE kind = 'away_post';
+     CREATE INDEX factory_records_away_by_post
+         ON factory_records (
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END,
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END
+         )
+         WHERE kind = 'away_post';",
 ];
 
 /// The session row with an id, by the records table's key.
