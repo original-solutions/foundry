@@ -27,6 +27,7 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
+use crate::factory::github::app::{Http, UreqHttp};
 use crate::factory::status::Freshness;
 use crate::gateway;
 use crate::home::port;
@@ -352,6 +353,8 @@ pub(crate) struct Seams {
     pub stop: Option<Stop>,
     #[cfg(test)]
     pub gh: Option<PathBuf>,
+    #[cfg(test)]
+    pub github: Option<Arc<dyn Http>>,
 }
 
 pub(crate) struct Node {
@@ -601,8 +604,12 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     peers.coordinate(coordinator.clone());
     {
-        let (accounts, store) = (home.join("accounts"), store.clone());
-        tokio::task::spawn_blocking(move || crate::accounts::sweep(&accounts, &store)).await?;
+        let (home, store) = (home.clone(), store.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::accounts::sweep(&home.join("accounts"), &store);
+            crate::github_sign_in::sweep(&home);
+        })
+        .await?;
     }
     let sign_ins = crate::accounts::SignIns::new(
         me,
@@ -613,6 +620,22 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         coordinator.clone(),
     );
     let sign_in_reconcile = sign_ins.clone().keep_order();
+    #[cfg(test)]
+    let (gh, github) = (
+        Some(seams.gh.unwrap_or_else(|| home.join("no-gh"))),
+        seams.github,
+    );
+    #[cfg(not(test))]
+    let (gh, github): (Option<PathBuf>, Option<Arc<dyn Http>>) = (None, None);
+    let github_sign_ins = crate::github_sign_in::SignIns::new(
+        me,
+        &home,
+        gh.unwrap_or_else(|| "gh".into()),
+        store.clone(),
+        terminals.clone(),
+        secrets.clone(),
+        github.unwrap_or_else(|| Arc::new(UreqHttp::github())),
+    );
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
     let freshness = Arc::new(Freshness::new(clock.clone()));
@@ -733,8 +756,13 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 Some(tracker)
             })
         }),
+        bot: Some({
+            let trackers = trackers.clone();
+            Arc::new(move |owner: &str| trackers.bot(owner))
+        }),
     });
-    let sign_in_routes = api::accounts::sign_in_bare(sign_ins);
+    let sign_in_routes =
+        api::accounts::sign_in_bare(sign_ins).merge(api::github_sign_in::bare(github_sign_ins));
     let ui = api::app(
         api,
         api::AppParts {

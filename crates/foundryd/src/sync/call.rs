@@ -41,9 +41,9 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FORGET_SINCE, HOSTS_SINCE,
-    ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE,
-    UPDATES_SINCE,
+    ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE,
+    HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
+    SETTLE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -57,6 +57,8 @@ use super::{Conn, Inner, OFFLINE_AFTER, Peers, Unopened, lock, on_store};
 
 #[cfg(doc)]
 use super::TICK;
+
+pub const UNANSWERED: &str = "unanswered";
 
 /// The header that marks a request to this machine's API as a call another machine carried
 /// here: the API runs it only for this machine and never carries it on.
@@ -122,6 +124,8 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
+        ["", "api", "sessions", _, "factory", "resume"]
+        | ["", "api", "factory", "runs", _, "resume"] => FACTORY_RESUME_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         ["", "api", "workspaces", _, "factory", "director"]
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
@@ -419,7 +423,7 @@ pub(super) async fn serve(inner: &Inner, machine: MachineId, call: Call, conn: C
         )
         .await
     } else {
-        refusal(503, "this machine serves no calls".to_owned())
+        refusal_for(503, "this machine serves no calls".to_owned(), UNANSWERED)
     };
     let me = inner.me;
     // This machine stops once the caller has the answer, before it could send the records it
@@ -467,15 +471,16 @@ async fn answer(
 
 /// `builder` as the client a carried call is made to this machine's API with: no proxy,
 /// whatever the environment says, and no redirect, so the call never leaves this machine, and at
-/// most [`CALL_LIMIT`].
+/// most `limit`.
 fn loopback(
     builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    limit: Duration,
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     builder
         .http_status_as_error(false)
         .proxy(None)
         .max_redirects(0)
-        .timeout_global(Some(CALL_LIMIT))
+        .timeout_global(Some(limit))
 }
 
 /// Makes the call to this machine's API at `api` and gives back its status, its body and whether
@@ -487,8 +492,20 @@ async fn run(
     content_type: Option<String>,
     body: Bytes,
 ) -> (u16, Bytes, bool) {
+    run_within(api, path, content_type, body, CALL_LIMIT).await
+}
+
+async fn run_within(
+    api: SocketAddr,
+    path: String,
+    content_type: Option<String>,
+    body: Bytes,
+    limit: Duration,
+) -> (u16, Bytes, bool) {
     let made = tokio::task::spawn_blocking(move || {
-        let agent: ureq::Agent = loopback(ureq::Agent::config_builder()).build().into();
+        let agent: ureq::Agent = loopback(ureq::Agent::config_builder(), limit)
+            .build()
+            .into();
         let mut request = agent
             .post(format!("http://{api}{path}"))
             .header(CARRIED, "1");
@@ -502,22 +519,32 @@ async fn run(
         Ok::<_, ureq::Error>((status, Bytes::from(body), stop))
     })
     .await;
+    answered(made, limit)
+}
+
+fn answered(
+    made: Result<Result<(u16, Bytes, bool), ureq::Error>, tokio::task::JoinError>,
+    limit: Duration,
+) -> (u16, Bytes, bool) {
     match made {
         Ok(Ok(answered)) => answered,
-        Ok(Err(ureq::Error::Timeout(_))) => refusal(
+        Ok(Err(ureq::Error::Timeout(_))) => refusal_for(
             504,
-            format!("this machine's API did not answer within {CALL_LIMIT:?}"),
+            format!("this machine's API did not answer within {limit:?}"),
+            UNANSWERED,
         ),
         Ok(Err(error)) => {
             tracing::warn!("sync: a carried call could not reach this machine's API: {error}");
-            refusal(
+            refusal_for(
                 502,
                 format!("this machine's API could not be reached: {error}"),
+                UNANSWERED,
             )
         }
-        Err(_) => refusal(
+        Err(_) => refusal_for(
             500,
             "the carried call stopped before it answered".to_owned(),
+            UNANSWERED,
         ),
     }
 }
@@ -799,6 +826,76 @@ mod tests {
             format!("/api/workspaces/{id}/factory/arbiter/state"),
         ] {
             assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_factory_resume_needs_factory_resume_since() {
+        use foundry_proto::messages::FACTORY_RESUME_SINCE;
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(
+            needs(&format!("/api/sessions/{id}/factory/resume"), b"{}"),
+            FACTORY_RESUME_SINCE
+        );
+        for other in [
+            format!("/api/sessions/{id}/factory/turn"),
+            format!("/api/sessions/{id}/factory/message"),
+        ] {
+            assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL, "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_factory_resume_call_to_a_peer_below_factory_resume_since_is_older_and_never_dialled()
+    {
+        use foundry_proto::messages::FACTORY_RESUME_SINCE;
+        let (me, old) = (MachineId::random(), MachineId::random());
+        let (_dir, peers, dialed) = listing(me, old);
+        peers.inner.heard_from(old);
+        let (link, _unread) = mpsc::channel(4);
+        let _open = peers.inner.opened(old, FACTORY_RESUME_SINCE - 1, link);
+
+        let path = format!("/api/sessions/{}/factory/resume", uuid::Uuid::new_v4());
+        match peers
+            .call(old, &path, Some("application/json"), b"{}")
+            .await
+        {
+            Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+            other => panic!("not refused as older: {other:?}"),
+        }
+        assert!(lock(&dialed).is_empty(), "a resume call was sent");
+    }
+
+    mod resume_route {
+        use super::*;
+
+        #[test]
+        fn a_factory_run_resume_needs_factory_resume_since() {
+            use foundry_proto::messages::FACTORY_RESUME_SINCE;
+            assert_eq!(
+                needs("/api/factory/runs/rawphp__softfac__8__1/resume", b"{}"),
+                FACTORY_RESUME_SINCE
+            );
+            assert_eq!(
+                needs("/api/factory/runs/rawphp__softfac__8__1/stop", b"{}"),
+                MIN_PROTOCOL
+            );
+        }
+
+        #[tokio::test]
+        async fn an_older_peer_is_not_sent_the_resume() {
+            use foundry_proto::messages::FACTORY_RESUME_SINCE;
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, FACTORY_RESUME_SINCE - 1, link);
+            let path = "/api/factory/runs/rawphp__softfac__8__1/resume";
+            match peers.call(old, path, Some("application/json"), b"{}").await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "a resume call was sent");
         }
     }
 
@@ -1203,6 +1300,59 @@ mod tests {
         }
     }
 
+    mod an_answer_no_route_gave {
+        use super::*;
+
+        async fn asked(owner: &Peers, caller: MachineId) -> (u16, serde_json::Value) {
+            let (mut near, far) = Conn::pair();
+            let accepting = owner.clone();
+            tokio::spawn(async move { accepting.accept(far).await });
+            let open = PeerMessage::Call {
+                protocol: PROTOCOL,
+                machine: caller,
+                call: Call {
+                    path: "/api/nothing".to_owned(),
+                    content_type: None,
+                    body: Hex::of(b""),
+                },
+            };
+            near.send
+                .send(serde_json::to_string(&open).unwrap())
+                .await
+                .unwrap();
+            loop {
+                let text = near.recv.recv().await.expect("an answer");
+                if let Ok(Frame::Answer { status, body, .. }) = serde_json::from_str(&text) {
+                    let json = serde_json::from_slice(&unhex(&body).unwrap()).unwrap();
+                    return (status, json);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_serves_no_calls_says_so_in_its_reason() {
+            let (me, caller) = (MachineId::random(), MachineId::random());
+            let (_dir, owner, _) = listing(me, caller);
+
+            let (status, json) = asked(&owner, caller).await;
+
+            assert_eq!(status, 503, "{json}");
+            assert_eq!(json["reason"], "unanswered", "{json}");
+        }
+
+        #[tokio::test]
+        async fn a_machine_whose_api_cannot_be_reached_says_so_in_its_reason() {
+            let (me, caller) = (MachineId::random(), MachineId::random());
+            let (_dir, owner, _) = listing(me, caller);
+            owner.serve_calls("127.0.0.1:9".parse().unwrap(), |_| true);
+
+            let (status, json) = asked(&owner, caller).await;
+
+            assert_eq!(status, 502, "{json}");
+            assert_eq!(json["reason"], "unanswered", "{json}");
+        }
+    }
+
     #[tokio::test]
     async fn a_carried_call_to_a_route_that_is_not_carried_is_400_with_the_sentence_and_a_reason() {
         let (me, caller) = (MachineId::random(), MachineId::random());
@@ -1341,12 +1491,46 @@ mod tests {
         );
     }
 
+    fn unanswered(answer: (u16, Bytes, bool), status: u16) -> String {
+        assert_eq!((answer.0, answer.2), (status, false));
+        let body: serde_json::Value = serde_json::from_slice(&answer.1).unwrap();
+        assert_eq!(body["reason"], UNANSWERED, "{body}");
+        body["error"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn an_api_that_takes_the_call_and_never_replies_is_an_unanswered_504() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = listener.local_addr().unwrap();
+        let taken = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+            drop(stream);
+        });
+        let limit = Duration::from_millis(300);
+        let answer = run_within(api, "/slow".into(), None, Bytes::new(), limit).await;
+        let said = unanswered(answer, 504);
+        assert!(said.contains("did not answer within 300ms"), "{said}");
+        assert!(!taken.is_finished(), "the call was taken");
+        taken.abort();
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_task_stops_is_an_unanswered_500() {
+        let made = tokio::task::spawn_blocking(|| -> Result<(u16, Bytes, bool), ureq::Error> {
+            panic!("stopped by the test")
+        })
+        .await;
+        let said = unanswered(answered(made, CALL_LIMIT), 500);
+        assert!(said.contains("stopped before it answered"), "{said}");
+    }
+
     /// A proxy in the daemon's environment, or a redirect, would take a carried call off
     /// this machine. The builder starts with a proxy, as one read from the environment would.
     #[test]
     fn the_loopback_call_uses_no_proxy_follows_no_redirect_and_has_a_limit() {
         let proxy = ureq::Proxy::new("http://127.0.0.1:9").unwrap();
-        let config = loopback(ureq::Agent::config_builder().proxy(Some(proxy))).build();
+        let config = loopback(ureq::Agent::config_builder().proxy(Some(proxy)), CALL_LIMIT).build();
         assert!(config.proxy().is_none());
         assert_eq!(config.max_redirects(), 0);
         assert_eq!(config.timeouts().global, Some(CALL_LIMIT));

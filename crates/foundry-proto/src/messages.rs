@@ -86,8 +86,8 @@ pub const MACHINE_PAUSE_SINCE: u16 = 37;
 pub const SCHEDULE_EFFORT_SINCE: u16 = 38;
 pub const COUNCIL_SETTINGS_SINCE: u16 = 39;
 pub const FACTORY_RUN_SINCE: u16 = 40;
-
-pub const AWAY_SINCE: u16 = 41;
+pub const FACTORY_RESUME_SINCE: u16 = 41;
+pub const AWAY_SINCE: u16 = 42;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -828,12 +828,22 @@ mod tests {
         }
     }
 
+    mod factory_resume {
+        use super::super::*;
+
+        #[test]
+        fn a_resume_of_a_stuck_run_needs_the_protocol_after_factory_run_and_this_build_speaks_it() {
+            assert_eq!(FACTORY_RESUME_SINCE, FACTORY_RUN_SINCE + 1);
+            const { assert!(PROTOCOL >= FACTORY_RESUME_SINCE) };
+        }
+    }
+
     mod away {
         use super::super::*;
 
         #[test]
-        fn the_away_settings_need_the_protocol_after_factory_run_and_this_build_speaks_it() {
-            assert_eq!(AWAY_SINCE, FACTORY_RUN_SINCE + 1);
+        fn the_away_settings_need_the_protocol_after_factory_resume_and_this_build_speaks_it() {
+            assert_eq!(AWAY_SINCE, FACTORY_RESUME_SINCE + 1);
             assert_eq!(PROTOCOL, AWAY_SINCE);
         }
     }

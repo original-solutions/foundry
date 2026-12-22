@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
     AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
-    HostSession, MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
+    HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
@@ -50,6 +50,13 @@ fn issue_key_range(repo: &str, issue: u64) -> Option<(String, String, String)> {
     let prefix = &prefix[..prefix.len() - "0".len()];
     let to = format!("{}`", &prefix[..prefix.len() - 1]);
     Some((probe.repo().to_owned(), prefix.to_owned(), to))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredResumeAsk {
+    pub owner: MachineId,
+    pub version: u64,
+    pub record: ResumeAsk,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,6 +505,21 @@ impl Store {
         Ok(links)
     }
 
+    pub fn fleet_behind(
+        &self,
+        me: MachineId,
+        needs: u16,
+    ) -> Result<Option<(MachineId, Option<u16>)>, StoreError> {
+        let held = self.settings()?;
+        let mut protocols = BTreeMap::new();
+        for machine in held.machines.iter().filter(|m| m.id != me) {
+            if let Some(speaks) = self.factory_catch_up(machine.id)?.spoke {
+                protocols.insert(machine.id, speaks);
+            }
+        }
+        Ok(held.behind(me, &protocols, needs))
+    }
+
     /// Notes that the last link to `peer` spoke `protocol`.
     pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
         self.db.write(Touched::Fleet, |tx| {
@@ -542,16 +564,22 @@ impl Store {
             FactoryBody::RunEvent(_) => Touched::RunEvents,
             _ => Touched::Fleet,
         };
-        self.db.write(touched, |tx| {
-            let version = next_own_factory_version(tx)?;
-            let record = FactoryRecord {
-                owner,
-                version,
-                body,
-            };
-            let applied =
-                apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
-            Ok((version, applied))
+        self.db
+            .write(touched, |tx| write_own_in_tx(tx, owner, body))
+    }
+
+    pub fn write_own_run_events(
+        &mut self,
+        owner: MachineId,
+        events: Vec<RunEvent>,
+    ) -> Result<Vec<(u64, Applied)>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        self.db.write(Touched::RunEvents, |tx| {
+            events
+                .into_iter()
+                .map(|event| write_own_in_tx(tx, owner, FactoryBody::RunEvent(event)))
+                .collect()
         })
     }
 
@@ -945,6 +973,65 @@ impl Store {
             };
             if keep(&record.run) {
                 held.push(StoredDirector {
+                    owner,
+                    version,
+                    record,
+                });
+            }
+        }
+        held.sort_by_key(|held| (held.record.generation, held.version));
+        Ok(held)
+    }
+
+    pub fn resume_ask(&self, run: &RunId) -> Result<Option<StoredResumeAsk>, StoreError> {
+        let (from, to) = range(&run.to_string());
+        let mut held = self.newest_resume_asks(&from, &to, |held| held == run)?;
+        Ok(held.pop())
+    }
+
+    pub fn resume_asks(&self, repo: &str) -> Result<Vec<StoredResumeAsk>, StoreError> {
+        let Some((repo, from, to)) = run_key_range(repo) else {
+            return Ok(Vec::new());
+        };
+        self.newest_resume_asks(&from, &to, |run| run.repo() == repo)
+    }
+
+    fn newest_resume_asks(
+        &self,
+        from: &str,
+        to: &str,
+        keep: impl Fn(&RunId) -> bool,
+    ) -> Result<Vec<StoredResumeAsk>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT id, owner, version, record FROM factory_records
+             WHERE kind = 'resume_ask' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    parse_machine(1, &row.get::<_, String>(1)?)?,
+                    from_sql(row.get::<_, i64>(2)?),
+                    row.get::<_, String>(3)?,
+                ),
+            ))
+        })?;
+        let picked = highest_generations(rows, |id| {
+            let (run, generation) = id
+                .rsplit_once('/')
+                .map_or((id, u64::MAX), |(run, generation)| {
+                    (run, generation.parse().unwrap_or(u64::MAX))
+                });
+            (!run.parse::<RunId>().is_ok_and(|run| !keep(&run))).then_some((run, generation))
+        })?;
+        let mut held = Vec::new();
+        for (id, (owner, version, json)) in picked {
+            let record = match decode_row("resume_ask", &id, &json)? {
+                FactoryBody::ResumeAsk(record) => record,
+                other => return Err(wrong_kind_of("resume_ask", &id, &other)),
+            };
+            if keep(&record.run) {
+                held.push(StoredResumeAsk {
                     owner,
                     version,
                     record,
@@ -1534,6 +1621,21 @@ fn remember_ended_host_run(db: &Db, id: &str, version: i64) {
     }
 }
 
+fn write_own_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    owner: MachineId,
+    body: FactoryBody,
+) -> Result<(u64, Applied), StoreError> {
+    let version = next_own_factory_version(tx)?;
+    let record = FactoryRecord {
+        owner,
+        version,
+        body,
+    };
+    let applied = apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
+    Ok((version, applied))
+}
+
 fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
     let version: i64 = tx
         .prepare_cached(
@@ -1561,7 +1663,8 @@ fn apply_factory_in_tx(
         | FactoryBody::Status(FactoryStatus { generation, .. })
         | FactoryBody::HostRun(HostRun { generation, .. })
         | FactoryBody::HostSession(HostSession { generation, .. })
-        | FactoryBody::Director(DirectorRecord { generation, .. }) => {
+        | FactoryBody::Director(DirectorRecord { generation, .. })
+        | FactoryBody::ResumeAsk(ResumeAsk { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
         FactoryBody::Held(_)
@@ -2529,8 +2632,8 @@ mod tests {
 #[cfg(test)]
 mod host_sessions {
     use foundry_proto::factory::{
-        FactoryBody, FactoryRecord, HostSession, Keyboard, ManualWorkspace, Power, SessionSteps,
-        SessionTask,
+        FactoryBody, FactoryRecord, HostSession, Keyboard, ManualWorkspace, Power, RunEvent, RunId,
+        SessionSteps, SessionTask,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
     use foundry_proto::state::SessionState;
@@ -2594,6 +2697,37 @@ mod host_sessions {
                 removed: false,
             }),
         }
+    }
+
+    #[test]
+    fn several_run_events_are_stored_together_or_not_at_all() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let run = RunId::new("o/r", 7, 2).unwrap();
+        let event = |generation: u64, name: &str| RunEvent {
+            run: run.clone(),
+            generation,
+            ts: "1970-01-01T00:00:00.000Z".into(),
+            ms: 0,
+            event: name.into(),
+            data: serde_json::json!({}),
+            cause: None,
+        };
+        assert!(matches!(
+            store.write_own_run_events(owner, vec![event(1, "claimed"), event(1u64 << 63, "late")]),
+            Err(StoreError::TooLarge { .. })
+        ));
+        assert_eq!(store.run_events(&run).unwrap(), Vec::new());
+
+        let both = vec![event(1, "claimed"), event(1, "pr_opened")];
+        let stored = store.write_own_run_events(owner, both.clone()).unwrap();
+        assert!(
+            stored
+                .iter()
+                .all(|(_, applied)| *applied == Applied::Stored)
+        );
+        assert!(stored[0].0 < stored[1].0, "{stored:?}");
+        assert_eq!(store.run_events(&run).unwrap(), both);
     }
 
     #[test]
@@ -3052,6 +3186,136 @@ mod director_records {
         assert!(store.director_record(&run("acme/app", 7, 1)).is_err());
         assert!(store.director_records_of_issue("acme/app", 7).is_err());
         assert!(store.director_records("acme/app").is_err());
+    }
+}
+
+#[cfg(test)]
+mod resume_asks {
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState, RunId,
+    };
+    use foundry_proto::ids::{MachineId, SessionId};
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn run(repo: &str, issue: u64, attempt: u32) -> RunId {
+        RunId::new(repo, issue, attempt).unwrap()
+    }
+
+    fn ask(run: RunId, generation: u64, state: ResumeState) -> ResumeAsk {
+        ResumeAsk {
+            run,
+            generation,
+            session: SessionId::random(),
+            asked_by: ResumeAsker::Card {
+                machine: MachineId::random(),
+            },
+            message: None,
+            state,
+        }
+    }
+
+    fn put(store: &mut Store, owner: MachineId, version: u64, ask: ResumeAsk) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::ResumeAsk(ask),
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    }
+
+    #[test]
+    fn a_runs_resume_ask_is_the_one_of_its_highest_generation() {
+        let (_dir, mut store) = open();
+        let first = MachineId::random();
+        let second = MachineId::random();
+        let stuck = run("acme/app", 7, 1);
+        assert_eq!(store.resume_ask(&stuck).unwrap(), None);
+        put(
+            &mut store,
+            first,
+            9,
+            ask(stuck.clone(), 1, ResumeState::Starting),
+        );
+        let failed = ResumeState::Failed {
+            cause: ResumeFailure::Gone,
+            reason: None,
+        };
+        put(&mut store, second, 2, ask(stuck.clone(), 2, failed.clone()));
+        let read = store.resume_ask(&stuck).unwrap().unwrap();
+        assert_eq!(read.owner, second);
+        assert_eq!(read.version, 2);
+        assert_eq!(read.record.state, failed);
+        assert_eq!(store.resume_ask(&run("acme/app", 7, 2)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_deleted_ask_is_read_as_written_and_its_state_says_so() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let stuck = run("acme/app", 7, 1);
+        put(
+            &mut store,
+            owner,
+            1,
+            ask(stuck.clone(), 1, ResumeState::Starting),
+        );
+        put(
+            &mut store,
+            owner,
+            2,
+            ask(stuck.clone(), 1, ResumeState::Deleted),
+        );
+        let read = store.resume_ask(&stuck).unwrap().unwrap();
+        assert_eq!(read.record.state, ResumeState::Deleted);
+    }
+
+    #[test]
+    fn a_projects_asks_are_listed_by_run_and_no_other_repos() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        put(
+            &mut store,
+            owner,
+            1,
+            ask(run("acme/app", 7, 1), 1, ResumeState::Starting),
+        );
+        put(
+            &mut store,
+            owner,
+            2,
+            ask(run("acme/app", 12, 3), 4, ResumeState::Starting),
+        );
+        put(
+            &mut store,
+            owner,
+            3,
+            ask(run("acme/app-two", 7, 1), 1, ResumeState::Starting),
+        );
+        let mut runs: Vec<String> = store
+            .resume_asks("acme/app")
+            .unwrap()
+            .iter()
+            .map(|held| held.record.run.to_string())
+            .collect();
+        runs.sort();
+        assert_eq!(
+            runs,
+            vec![
+                run("acme/app", 12, 3).to_string(),
+                run("acme/app", 7, 1).to_string()
+            ]
+        );
     }
 }
 
