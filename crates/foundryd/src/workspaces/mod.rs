@@ -841,6 +841,7 @@ struct Inner {
     ahead: Mutex<HashSet<ProjectId>>,
     ahead_slots: tokio::sync::Semaphore,
     kept: Mutex<HashMap<ProjectId, Kept>>,
+    left: Mutex<HashMap<WorkspaceId, String>>,
 }
 
 impl Workspaces {
@@ -896,6 +897,7 @@ impl Workspaces {
                 ahead: Mutex::default(),
                 ahead_slots: tokio::sync::Semaphore::new(FETCH_AHEAD_AT_ONCE),
                 kept: Mutex::default(),
+                left: Mutex::default(),
             }),
         }
     }
