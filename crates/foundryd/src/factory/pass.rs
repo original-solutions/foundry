@@ -3376,6 +3376,7 @@ pub(crate) mod testing {
         pub(crate) issues: BTreeMap<u64, HubIssue>,
         /// `(id, issue, author, body)`.
         pub(crate) comments: Vec<(u64, u64, String, String)>,
+        pub(crate) comment_times: BTreeMap<u64, String>,
         pub(crate) next_comment: u64,
         pub(crate) head: String,
         pub(crate) config: String,
@@ -3476,6 +3477,12 @@ pub(crate) mod testing {
             let id = state.next_comment;
             state.next_comment += 1;
             state.comments.push((id, issue, author.into(), body.into()));
+        }
+
+        pub(crate) fn comment_at(&self, issue: u64, author: &str, body: &str, at: &str) {
+            let id = self.lock().next_comment;
+            self.lock().comment_times.insert(id, at.into());
+            self.comment_as(issue, author, body);
         }
 
         pub(crate) fn fail(&self, needle: &str, times: usize) {
@@ -3756,7 +3763,10 @@ pub(crate) mod testing {
                                 .comments
                                 .iter()
                                 .filter(|row| row.1 == n)
-                                .map(|(id, _, author, body)| json!({"id": id, "user": {"login": author}, "body": body}))
+                                .map(|(id, _, author, body)| {
+                                    let at = state.comment_times.get(id).map_or("2026-01-01T00:00:00Z", String::as_str);
+                                    json!({"id": id, "user": {"login": author}, "body": body, "created_at": at})
+                                })
                                 .collect();
                             Ok(Value::Array(rows).to_string())
                         }

@@ -26956,6 +26956,166 @@ mod a_starting_ask {
         assert_eq!(floor, Some(Event::CommentFloor { at: expected }));
     }
 
+    fn floor_after(comments: &[(&str, &str)]) -> (Option<Event>, u64) {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request_with(
+            &rig,
+            7,
+            vec![Event::Stuck {
+                reason: "it broke".into(),
+                branch: None,
+                commits_ahead: None,
+            }],
+        );
+        for (body, at) in comments {
+            rig.hub
+                .comment_at(7, LOGIN, &format!("{body}\n\n<!-- softfac -->"), at);
+        }
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(resumed());
+        let stuck_ms = rig
+            .ledger
+            .read(&run)
+            .unwrap()
+            .into_iter()
+            .rfind(|event| event.event == "stuck")
+            .expect("run N went stuck")
+            .ms;
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let floor = rig
+            .ledger
+            .read(&next_run(&run))
+            .unwrap()
+            .into_iter()
+            .find(|event| event.event == "comment_floor")
+            .and_then(|event| Event::from_parts(&event.event, &event.data));
+        (floor, stuck_ms)
+    }
+
+    fn second_before(ms: u64) -> String {
+        jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap())
+            .unwrap()
+            .checked_sub(jiff::SignedDuration::from_secs(1))
+            .unwrap()
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    }
+
+    const STUCK_SAID: &str =
+        "The factory could not finish this issue and has released it.\n\nit broke";
+
+    #[test]
+    fn the_comment_floor_is_one_second_before_githubs_time_of_the_stuck_comment() {
+        let (floor, _) = floor_after(&[
+            ("The factory asks a question.", "2031-05-06T07:08:00Z"),
+            (STUCK_SAID, "2031-05-06T07:09:10Z"),
+        ]);
+        assert_eq!(
+            floor,
+            Some(Event::CommentFloor {
+                at: "2031-05-06T07:09:09Z".into()
+            })
+        );
+    }
+
+    #[test]
+    fn the_comment_floor_is_the_ledgers_time_when_the_newest_own_comment_is_not_the_stuck_one() {
+        let (floor, stuck_ms) = floor_after(&[
+            (STUCK_SAID, "2031-05-06T07:09:10Z"),
+            ("The factory asks a question.", "2031-05-06T07:10:00Z"),
+        ]);
+        assert_eq!(
+            floor,
+            Some(Event::CommentFloor {
+                at: second_before(stuck_ms)
+            })
+        );
+    }
+
+    fn mover() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x3))
+    }
+
+    fn moved_to_another_machine() -> Vec<Event> {
+        [
+            format!("resume-machine 1 {}", mover()),
+            format!(
+                "resume-workspace 1 {}",
+                WorkspaceId(uuid::Uuid::from_u128(WORKSPACE))
+            ),
+        ]
+        .map(|step| Event::StepChanged { step })
+        .into()
+    }
+
+    #[test]
+    fn run_n_plus_one_is_claimed_on_the_machine_the_session_is_on() {
+        for (extra, wanted) in [
+            (Vec::new(), builder_machine()),
+            (moved_to_another_machine(), mover()),
+        ] {
+            let mut rig = Rig::new();
+            let run = stuck_after_a_pull_request_with(&rig, 7, extra);
+            ask_with(&rig, &run, None);
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            rig.worker.inner.on_resume_session(resumed());
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let claimed = rig
+                .ledger
+                .read(&next_run(&run))
+                .unwrap()
+                .into_iter()
+                .filter_map(|event| Event::from_parts(&event.event, &event.data))
+                .find_map(|event| match event {
+                    Event::Claimed { machine, .. } => Some(machine),
+                    _ => None,
+                });
+            assert_eq!(claimed, Some(wanted.to_string()));
+            let comments = rig.hub.lock().comments.clone();
+            let status = comments
+                .iter()
+                .find(|(_, issue, _, body)| *issue == 7 && body.contains("- Resumed by: "))
+                .expect("a status comment");
+            let other = [builder_machine(), mover()]
+                .into_iter()
+                .find(|machine| *machine != wanted)
+                .unwrap();
+            assert!(!status.3.contains(&other.to_string()), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn the_quarter_hour_counts_the_machine_the_session_is_on() {
+        for (minutes, failed) in [(14, false), (15, true)] {
+            let mut rig = Rig::new();
+            let run = stuck_after_a_pull_request_with(&rig, 7, moved_to_another_machine());
+            ask_with(&rig, &run, None);
+            rig.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 1))
+                .unreachable(mover(), Duration::from_secs(minutes * 60))
+                .build();
+            rig.worker.inner.on_resume_session(Err(silent()));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(
+                matches!(
+                    ask_state(&rig, &run),
+                    Some(ResumeState::Failed {
+                        cause: ResumeFailure::Unreachable,
+                        ..
+                    })
+                ),
+                failed,
+                "{minutes}"
+            );
+        }
+    }
+
     #[test]
     fn the_first_prompt_carries_the_message() {
         let mut rig = Rig::new();
@@ -27612,7 +27772,9 @@ mod a_starting_ask {
         taken_over(&mut rig);
         rig.worker
             .inner
-            .on_resume_session(Err(crate::factory::worker::ResumeRefused::Gone("gone".into())));
+            .on_resume_session(Err(crate::factory::worker::ResumeRefused::Gone(
+                "gone".into(),
+            )));
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert!(

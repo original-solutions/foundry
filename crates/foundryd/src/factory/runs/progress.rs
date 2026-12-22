@@ -4186,6 +4186,51 @@ mod tests {
         }
 
         #[test]
+        fn live_workspaces_finds_the_resume_workspace_n_was_stuck_in() {
+            let rig = rig_holding(&[("fac/8-1-r1", 0xa11)]);
+            let run = run_id(2);
+            rig.write(&run, launch_event(OLD_WS));
+            let live = live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+            let ids: Vec<WorkspaceId> = live.iter().map(|live| live.id).collect();
+            assert_eq!(ids, [WorkspaceId(uuid::Uuid::from_u128(0xa11))]);
+        }
+
+        #[test]
+        fn live_workspaces_finds_the_first_workspace_after_a_second_resume_in_a_row() {
+            let rig = rig_holding(&[("fac/8-1", 0xa11)]);
+            let run = run_id(3);
+            let Event::SessionLaunched {
+                thread_id,
+                worktree,
+                branch,
+                ..
+            } = launch_event(OLD_WS)
+            else {
+                unreachable!()
+            };
+            rig.write(
+                &run,
+                Event::SessionLaunched {
+                    thread_id,
+                    worktree,
+                    branch,
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: Some(ResumedFrom {
+                        run: run_id(2).to_string(),
+                        branch: "fac/8-1".into(),
+                    }),
+                    base: None,
+                    title: None,
+                },
+            );
+            let live = live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+            let ids: Vec<WorkspaceId> = live.iter().map(|live| live.id).collect();
+            assert_eq!(ids, [WorkspaceId(uuid::Uuid::from_u128(0xa11))]);
+        }
+
+        #[test]
         fn live_workspaces_of_a_branch_resume_hold_its_own_and_not_the_older_ones() {
             let rig = rig_holding(&[("fac/8-1", 0xa11), ("fac/8-2", 0xa22)]);
             let run = run_id(2);

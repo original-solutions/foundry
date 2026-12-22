@@ -2246,6 +2246,25 @@ mod foundry {
         }
 
         #[test]
+        fn a_session_not_shown_yet_in_a_workspace_named_for_another_attempt_is_not_gone() {
+            for name in ["fac/7-1-r1", "fac/7-5"] {
+                let mut rig = Rig::on_fake();
+                let run = resumed_in_place(&rig);
+                rig.view = StoreView::builder()
+                    .online(m1())
+                    .workspace(workspace_record(m1(), old(), name))
+                    .build();
+                let events = rig.events(&run);
+                let seen = read_progress(&events);
+                assert_eq!(
+                    ended(&rig.ctx(), &run, &events, &seen).unwrap(),
+                    None,
+                    "{name}"
+                );
+            }
+        }
+
+        #[test]
         fn orphans_list_n_workspace_once_n_plus_one_has_ended() {
             let rig = Rig::on_fake();
             let run = resumed_in_place(&rig);

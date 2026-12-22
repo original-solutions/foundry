@@ -3918,6 +3918,32 @@ mod tests {
             }
 
             #[test]
+            fn sweep_keeps_the_workspace_a_later_attempt_of_the_chain_runs_in() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                resume_in_place(&rig, &run, &run_id(2));
+                finish(&rig, &run_id(2));
+                resume_in_place(&rig, &run_id(2), &run_id(3));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(pass(&rig, &run_id(2)), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+                finish(&rig, &run_id(3));
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
+            }
+
+            #[test]
+            fn sweep_keeps_the_workspace_a_later_attempt_is_being_resumed_in() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                resume_in_place(&rig, &run, &run_id(2));
+                finish(&rig, &run_id(2));
+                ask_for(&rig, &run_id(2), ResumeState::Starting);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(pass(&rig, &run_id(2)), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
             fn sweep_archives_once_n_plus_one_has_finished() {
                 let (rig, run) = stuck_run();
                 rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
