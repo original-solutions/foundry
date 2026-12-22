@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
 import { ApiError, refusedField } from "./api";
-import { numberIn } from "./dial";
+import { numberIn, stepped } from "./dial";
 import { addLearning, changeLearning, directorCounts, directorCountsKey as countsKey, directorDefaults, directorLearningsKey as learningsKey, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
 import { DefaultHelp, Locked, LockedReason, UseDefault } from "./SettingsFactory";
@@ -65,10 +65,12 @@ const within = (text: string, min: number, max: number) => {
   return Number.isInteger(n) ? String(Math.min(max, Math.max(min, n))) : text;
 };
 
-const compactWithin = (text: string, from: string) => {
-  const steppedBelow = numberIn(from) === COMPACT_MIN && numberIn(text) === COMPACT_MIN - COMPACT_STEP;
-  return within(text, steppedBelow ? COMPACT_MIN : -Infinity, COMPACT_MAX);
+const compactWithin = (text: string, from: string, saved: string) => {
+  const lowered = text === stepped(from, saved, COMPACT_STEP, -1);
+  return within(text, lowered ? COMPACT_MIN : -Infinity, COMPACT_MAX);
 };
+
+const NoEffectYet = () => <p className="mt-1 text-xs text-(--set-muted)">This is saved, but has no effect yet.</p>;
 
 const failed = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
@@ -321,15 +323,17 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
         </Row>
         <Row label={directorCopy.compact_at.label} help={compactAt.help} htmlFor={`${id}-compact`} land="compact_at" {...mark("compact_at")}>
           <Locked access={access}>
-            <Stepper id={`${id}-compact`} name={directorCopy.compact_at.label} value={values.compact_at} saved={now.compact_at} step={COMPACT_STEP} onChange={(value) => set("compact_at", compactWithin(value, values.compact_at))} />
+            <Stepper id={`${id}-compact`} name={directorCopy.compact_at.label} value={values.compact_at} saved={now.compact_at} step={COMPACT_STEP} onChange={(value) => set("compact_at", compactWithin(value, values.compact_at, now.compact_at))} />
             {compactAt.reset}
           </Locked>
+          <NoEffectYet />
         </Row>
         <Row label={directorCopy.days_kept.label} help={daysKept.help} htmlFor={`${id}-days`} land="days_kept" {...mark("days_kept")}>
           <Locked access={access}>
             <Stepper id={`${id}-days`} name={directorCopy.days_kept.label} value={values.days_kept} saved={now.days_kept} step={1} onChange={(value) => set("days_kept", within(value, DAYS_MIN, DAYS_MAX))} />
             {daysKept.reset}
           </Locked>
+          <NoEffectYet />
         </Row>
       </Section>
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
