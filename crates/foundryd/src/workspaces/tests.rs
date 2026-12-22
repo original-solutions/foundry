@@ -13468,6 +13468,52 @@ mod cleanups {
     }
 
     #[tokio::test]
+    async fn the_size_is_stored_before_anything_is_deleted() {
+        let mut setup = Setup::new();
+        let paused = Arc::new(Paused::default());
+        with_mounts(&mut setup, paused.mounts());
+        let folder = put_aside(&setup, WorkspaceId::random());
+        let size = written(&folder.join("old.txt"), 30_000);
+        By::Tidy.settles(&setup.workspaces).await;
+        paused.reached(1).await;
+
+        let store = setup.store.clone();
+        let kept = tokio::task::spawn_blocking(move || {
+            let _busy = store.lock().unwrap();
+            paused.go();
+            std::thread::sleep(Duration::from_millis(300));
+            folder.join("old.txt").exists()
+        })
+        .await
+        .unwrap();
+
+        assert!(kept, "the folder went before its size was stored");
+        assert_eq!(only(&setup).await.bytes, Some(size));
+    }
+
+    #[test]
+    fn a_file_that_goes_while_the_folder_is_measured_fails_nothing() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("shrinking");
+        let mounts: writable::MountsIn = Arc::new(|_| Ok(None));
+        for _ in 0..20 {
+            std::fs::create_dir_all(&folder).unwrap();
+            let files: Vec<_> = (0..500).map(|n| folder.join(n.to_string())).collect();
+            for file in &files {
+                std::fs::write(file, "x").unwrap();
+            }
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for file in &files {
+                        std::fs::remove_file(file).unwrap();
+                    }
+                });
+                writable::make_deletable(&folder, &mounts).unwrap();
+            });
+        }
+    }
+
+    #[tokio::test]
     async fn a_file_moved_aside_is_measured_too() {
         let setup = Setup::new();
         std::fs::create_dir_all(removing(&setup)).unwrap();
