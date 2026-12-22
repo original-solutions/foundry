@@ -26412,6 +26412,104 @@ mod a_starting_ask {
         book
     }
 
+    const WORKSPACE: u128 = 0xa1;
+    const BUILD: u128 = 0xb1;
+    const REPLACEMENT: u128 = 0xc1;
+
+    fn build_session() -> SessionId {
+        SessionId(uuid::Uuid::from_u128(BUILD))
+    }
+
+    fn replacement() -> SessionId {
+        SessionId(uuid::Uuid::from_u128(REPLACEMENT))
+    }
+
+    fn stuck_after_a_pull_request(rig: &Rig, issue: u64) -> RunId {
+        rig.hub.issue(issue, &["factory:stuck"]);
+        let run = rig.run_in(issue, 1, State::Building);
+        let cause = Cause::new(CauseStep::Start, "test");
+        for event in [
+            Event::SessionLaunched {
+                thread_id: build_session().to_string(),
+                worktree: Some(WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)).to_string()),
+                branch: Some(format!("fac/{issue}-1")),
+                model_instance: None,
+                model: Some("sonnet".into()),
+                model_options: None,
+                resumed_from: None,
+                base: Some("main".into()),
+                title: Some("Fix it".into()),
+            },
+            Event::PrOpened {
+                pr: 12,
+                url: format!("https://github.com/{REPO}/pull/12"),
+            },
+            Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            },
+        ] {
+            rig.ledger.write(&run, &event, &cause).unwrap();
+        }
+        rig.ledger
+            .finish(&run, Outcome::Stuck, None, None, &cause, None)
+            .unwrap();
+        run
+    }
+
+    fn ask_with(rig: &Rig, run: &RunId, message: Option<&str>) {
+        rig.ledger
+            .resume_asks()
+            .write(New {
+                run: run.clone(),
+                session: build_session(),
+                asked_by: ResumeAsker::Card { machine: me() },
+                message: message.map(str::to_owned),
+            })
+            .unwrap();
+    }
+
+    fn resumed() -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
+        Ok(crate::factory::worker::Resumed {
+            session: replacement(),
+            terminal: TerminalId(uuid::Uuid::from_u128(0xd1)),
+        })
+    }
+
+    fn next_run(run: &RunId) -> RunId {
+        RunId::new(REPO, run.issue(), run.attempt() + 1).unwrap()
+    }
+
+    fn names(rig: &Rig, run: &RunId) -> Vec<String> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.event)
+            .collect()
+    }
+
+    #[test]
+    fn a_resumed_session_writes_run_n_plus_one_in_order() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        rig.worker.inner.on_resume_session(resumed());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            names(&rig, &next_run(&run)),
+            [
+                "claimed",
+                "step_changed",
+                "pr_opened",
+                "session_launched",
+                "comment_floor",
+                "state_changed"
+            ]
+        );
+    }
+
     #[test]
     fn a_starting_ask_keeps_its_slot_across_a_pass_and_a_restart_seed() {
         let mut rig = Rig::new();
