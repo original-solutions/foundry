@@ -553,6 +553,17 @@ describe("what fills each disk", () => {
   const both = [sample(ME, 1), sample(OTHER, 1)];
   const page = (online: string[], protocols?: Record<string, number>) => renderApp(<Machines machines={live(both, twoMachines, {}, online)} history={{}} here={ME} connected protocols={protocols} />);
   const asked = (reads: { url: string }[]) => reads.map((r) => r.url).filter((url) => url.endsWith("/storage"));
+  function Leave() {
+    const [online, setOnline] = useState([ME, OTHER]);
+    return (
+      <>
+        <button type="button" onClick={() => setOnline([ME])}>
+          laptop leaves
+        </button>
+        <Machines machines={live(both, twoMachines, {}, online)} history={{}} here={ME} connected />
+      </>
+    );
+  }
   afterEach(() => vi.useRealTimers());
 
   it("shows the six parts as a bar and as text with sizes, their age, and the Storage link", async () => {
@@ -594,17 +605,6 @@ describe("what fills each disk", () => {
 
   it("drops the bar, the sizes and their age when a measured machine goes offline, and keeps its free disk and the Storage link", async () => {
     const { reads } = fakeDaemon({ [`POST /api/machines/${OTHER}/storage`]: storage({ measured: measured() }) });
-    function Leave() {
-      const [online, setOnline] = useState([ME, OTHER]);
-      return (
-        <>
-          <button type="button" onClick={() => setOnline([ME])}>
-            laptop leaves
-          </button>
-          <Machines machines={live(both, twoMachines, {}, online)} history={{}} here={ME} connected />
-        </>
-      );
-    }
     await renderApp(<Leave />);
     await within(card("laptop")).findByRole("img", { name: "Disk by what fills it" });
     expect(within(card("laptop")).getByText("Measured 24 min ago")).toBeDefined();
@@ -638,9 +638,51 @@ describe("what fills each disk", () => {
     expect(asked(reads)).toHaveLength(4);
   });
 
+  it("says it is loading until the machine answers, and only on a card that asks", async () => {
+    let answer = (_: Response) => {};
+    const slow = new Promise<Response>((resolve) => (answer = resolve));
+    fakeDaemon({ [`POST /api/machines/${ME}/storage`]: () => slow });
+    await page([ME]);
+    expect((await within(card("studio")).findByRole("status")).textContent).toBe("Loading storage…");
+    expect(within(card("laptop")).queryByText("Loading storage…")).toBeNull();
+    await act(async () => answer(storage({ measured: measured() })()));
+    expect(await within(card("studio")).findByText("Measured 24 min ago")).toBeDefined();
+    expect(within(card("studio")).queryByRole("status")).toBeNull();
+  });
+
   it("says why it could not read a machine's storage", async () => {
     fakeDaemon({ [`POST /api/machines/${ME}/storage`]: () => json(503, { error: "the machine did not answer" }) });
     await page([ME]);
-    expect(await within(card("studio")).findByText("Could not read the storage: the machine did not answer.")).toBeDefined();
+    expect((await within(card("studio")).findByRole("alert")).textContent).toBe("Could not read the storage: the machine did not answer.");
+    expect(within(card("studio")).queryByText("Loading storage…")).toBeNull();
+  });
+
+  it.each([
+    ["the measurement", "Measured 24 min ago", () => measured()],
+    ["Not measured yet", "Not measured yet", () => null],
+  ])("keeps %s when a later read fails, says why, and clears it at the next good read", async (_, held, first) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answer = storage({ measured: first() });
+    fakeDaemon({ [`POST /api/machines/${ME}/storage`]: () => answer() });
+    await page([ME]);
+    expect(await within(card("studio")).findByText(held)).toBeDefined();
+    expect(within(card("studio")).queryByRole("alert")).toBeNull();
+    answer = () => json(503, { error: "the machine did not answer" });
+    await act(() => vi.advanceTimersByTimeAsync(601_000));
+    expect((await within(card("studio")).findByRole("alert")).textContent).toBe("Could not read the storage: the machine did not answer.");
+    expect(within(card("studio")).getByText(first() ? /^Measured 34 min ago$/ : held)).toBeDefined();
+    answer = () => storage({ measured: measured() })();
+    await act(() => vi.advanceTimersByTimeAsync(601_000));
+    expect(await within(card("studio")).findByText("Measured 24 min ago")).toBeDefined();
+    expect(within(card("studio")).queryByRole("alert")).toBeNull();
+  });
+
+  it("drops the failed read when the machine goes offline", async () => {
+    fakeDaemon({ [`POST /api/machines/${OTHER}/storage`]: () => json(503, { error: "the machine did not answer" }) });
+    await renderApp(<Leave />);
+    expect(await within(card("laptop")).findByRole("alert")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "laptop leaves" }));
+    await within(card("laptop")).findByText("offline");
+    expect(within(card("laptop")).queryByText(/Could not read the storage/)).toBeNull();
   });
 });
