@@ -1,4 +1,4 @@
-# 135. A factory session reads its own saved tool output, is denied the names Tailscale gives, and gets a short temporary folder on Linux
+# 135. A factory session reads its own saved tool output, is denied the names Tailscale gives, and reaches its temporary folder by a short name on Linux
 
 Status: accepted, 2026-12-22
 
@@ -16,7 +16,7 @@ The file tools of a build or gate session also wait on SP3's read check, which i
 
 - **Transcripts (amends SP4).** In each `projects` folder the file tools are denied every `*.jsonl`, the session's own included, and everything in every other project's folder. The other folders are listed when the session starts. Each gives a rule for the first character where its name leaves the session's own, so hundreds of folders make a few dozen rules. A folder that cannot be listed is denied whole. The sandbox's `denyRead`, which holds Bash, keeps the whole `projects` folder.
 - **Names (amends SP5).** `deniedDomains` holds each listed machine's address, its name in the machine list, and the names `tailscale status` gives for that address. When Tailscale does not answer, the session starts with the addresses and the machine list's names, and the daemon logs it.
-- **Temporary folder (amends SP2).** On Linux, where the session folder's `tmp/` is too long for the sandbox's sockets, `TMPDIR` is `/tmp/foundry-<session id>`: a real folder, mode 0700, that Bash may write. It is a folder and not a link, because the sandbox binds the path as it is spelled. Something else already at that path refuses the start. The folder goes when the session's folder does.
+- **Temporary folder (how SP2 is met on Linux).** On Linux, where the session folder's `tmp/` is too long for the sandbox's sockets, `TMPDIR` spells it `/tmp/foundry-<session id>`, a link to that same `tmp/`. The files are in the session's folder and Bash gets no write root beyond SP2's. The link is relative because bubblewrap binds the sockets while the machine's root is mounted at `/newroot`, where an absolute link leads nowhere. Something else already at that path refuses the start. The link goes when the session's folder does.
 - **Foundry's own files, until SP3.** Every factory session is denied, for Read and Edit, the secrets file, the store, the terminals folder, and each session's hook token and given files. It is denied, for Edit, the session settings, the clones' hooks and config, the installed versions and `git-askpass`. SP3's check takes these over.
 
 ## Consequences
@@ -25,7 +25,7 @@ The file tools of a build or gate session also wait on SP3's read check, which i
 - A session cannot read the memory folder Claude Code keeps for the project's clone, since that is another project's folder.
 - Claude Code cuts a folder name at 200 characters and adds a hash. For a worktree path that long, every folder that starts with the same 200 characters counts as the session's own.
 - A start does not wait on Tailscale being up, so a session started while it is down can reach a fleet machine by a Tailscale name the machine list lacks. Its address stays denied.
-- Factory sessions on one machine run as one user, so one can read another's `/tmp/foundry-<id>`, as it can the rest of `/tmp`.
+- Moving the data folder leaves an old link pointing at the old place, and a session resumed after that is refused until the link is removed.
 - The rules for Foundry's files are a list of names. A new file that holds a secret needs a new entry until SP3 lands. Other worktrees and other sessions' messages stay readable to the file tools.
 
 ## Code
