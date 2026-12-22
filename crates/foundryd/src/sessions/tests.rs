@@ -2281,7 +2281,11 @@ mod optional_gateway {
 
             assert_eq!(
                 given(&f, id),
-                serde_json::json!({ "ANTHROPIC_AUTH_TOKEN": AUTH, "ANTHROPIC_API_KEY": API })
+                serde_json::json!({
+                    "ANTHROPIC_AUTH_TOKEN": AUTH,
+                    "ANTHROPIC_API_KEY": API,
+                    "auth_token_inherited": true,
+                })
             );
             let held = held(&f, id);
             assert!(held.contains(&AUTH.to_owned()), "{held:?}");

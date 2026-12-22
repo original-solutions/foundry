@@ -6163,7 +6163,11 @@ exec "$agent" "$@""#;
 
                 assert_eq!(
                     given(&f, id),
-                    serde_json::json!({ "ANTHROPIC_AUTH_TOKEN": AUTH, "GH_TOKEN": TOKEN })
+                    serde_json::json!({
+                        "ANTHROPIC_AUTH_TOKEN": AUTH,
+                        "GH_TOKEN": TOKEN,
+                        "auth_token_inherited": true,
+                    })
                 );
                 f.until_turn(id, 1, 0).await;
                 assert_eq!(
