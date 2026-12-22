@@ -467,6 +467,8 @@ pub enum FactoryBody {
     DirectorSummary(DirectorSummary),
     #[serde(rename = "director_saved")]
     DirectorSaved(DirectorSaved),
+    #[serde(rename = "council_settle")]
+    CouncilSettle(CouncilSettleRecord),
 }
 
 impl FactoryBody {
@@ -489,6 +491,7 @@ impl FactoryBody {
             Self::DirectorReply(_) => "director_reply",
             Self::DirectorSummary(_) => "director_summary",
             Self::DirectorSaved(_) => "director_saved",
+            Self::CouncilSettle(_) => "council_settle",
         }
     }
 
@@ -505,6 +508,7 @@ impl FactoryBody {
             | Self::DirectorReply(_)
             | Self::DirectorSummary(_)
             | Self::DirectorSaved(_) => crate::messages::DIRECTOR_THREAD_SINCE,
+            Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -529,7 +533,8 @@ impl FactoryBody {
             | Self::Director(_)
             | Self::ResumeAsk(_)
             | Self::ScheduleEvent(_)
-            | Self::AwayPost(_) => None,
+            | Self::AwayPost(_)
+            | Self::CouncilSettle(_) => None,
         }
     }
 }
@@ -574,6 +579,9 @@ impl FactoryRecord {
                 saved.proposal,
                 self.owner
             ),
+            FactoryBody::CouncilSettle(settle) => {
+                format!("{}/{}/{}", settle.run, settle.finding, self.owner)
+            }
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -680,6 +688,16 @@ impl ResumeFailure {
             Self::Unreachable => "unreachable",
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CouncilSettleRecord {
+    pub run: RunId,
+    pub repo: String,
+    pub pr: u64,
+    pub finding: String,
+    pub reason: String,
+    pub ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3105,6 +3123,11 @@ pub(crate) mod tests {
                 version: 12,
                 body: FactoryBody::AwayPost(away::away_post()),
             },
+            FactoryRecord {
+                owner,
+                version: 13,
+                body: FactoryBody::CouncilSettle(settle_from_foundry::settle()),
+            },
         ]
     }
 
@@ -3779,6 +3802,7 @@ pub(crate) mod tests {
             "resume_ask",
             "schedule_event",
             "away_post",
+            "council_settle",
         ];
         assert_eq!(records().len(), kinds.len());
         for (record, kind) in records().into_iter().zip(kinds) {
@@ -5013,6 +5037,7 @@ pub(crate) mod tests {
                 FactoryBody::ScheduleEvent(_) | FactoryBody::AwayPost(_) => {
                     crate::messages::AWAY_SINCE
                 }
+                FactoryBody::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
                 _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
@@ -7318,6 +7343,71 @@ pub(crate) mod tests {
             let json = serde_json::to_string(&ask()).unwrap();
             parse_error::<ResumeAsk>(&json.replace(r#""starting""#, r#""pondering""#));
             parse_error::<ResumeAsk>(&json.replace(r#""card""#, r#""pigeon""#));
+        }
+    }
+
+    mod settle_from_foundry {
+        use super::super::*;
+        use crate::ids::MachineId;
+        use crate::{assert_round_trip, parse_error};
+
+        pub(super) fn settle() -> CouncilSettleRecord {
+            CouncilSettleRecord {
+                run: RunId::new("original-solutions/foundry", 2098, 2).unwrap(),
+                repo: "original-solutions/foundry".into(),
+                pr: 2101,
+                finding: "c3".into(),
+                reason: "the seat misread the lock".into(),
+                ms: 1_797_000_000_000,
+            }
+        }
+
+        fn written(owner: MachineId) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version: 6,
+                body: FactoryBody::CouncilSettle(settle()),
+            }
+        }
+
+        #[test]
+        fn a_settle_is_written_with_its_pull_request_finding_reason_run_and_time() {
+            let record = written(MachineId::random());
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record).unwrap();
+            assert_eq!(json["kind"], "council_settle", "{json}");
+            assert_eq!(
+                json["body"],
+                serde_json::json!({
+                    "run": "original-solutions__foundry__2098__2",
+                    "repo": "original-solutions/foundry",
+                    "pr": 2101,
+                    "finding": "c3",
+                    "reason": "the seat misread the lock",
+                    "ms": 1_797_000_000_000_u64,
+                })
+            );
+        }
+
+        #[test]
+        fn a_settle_is_keyed_by_its_run_finding_and_owner_so_each_key_has_one_writer() {
+            let owner = MachineId::random();
+            let key = written(owner).key();
+            assert_eq!(key.kind, "council_settle");
+            assert_eq!(
+                key.id,
+                format!("original-solutions__foundry__2098__2/c3/{owner}")
+            );
+            assert_ne!(key, written(MachineId::random()).key());
+        }
+
+        #[test]
+        fn a_settle_without_its_finding_is_refused_and_a_later_builds_field_is_read_past() {
+            let json = serde_json::to_string(&settle()).unwrap();
+            parse_error::<CouncilSettleRecord>(&json.replace(r#""finding":"c3","#, ""));
+            let later = json.replacen('{', r#"{"asked_by":"someone","#, 1);
+            let read: CouncilSettleRecord = serde_json::from_str(&later).unwrap();
+            assert_eq!(read, settle());
         }
     }
 }

@@ -18,8 +18,9 @@ use foundry_proto::director_thread::{
     DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, in_thread_order,
 };
 use foundry_proto::factory::{
-    AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
-    HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId, SessionTurn,
+    AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
+    HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId,
+    SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::Stamp;
@@ -657,6 +658,21 @@ impl Store {
         Ok(thread.into_iter().map(|(_, body)| body).collect())
     }
 
+    pub fn write_own_council_settles(
+        &mut self,
+        owner: MachineId,
+        settles: Vec<CouncilSettleRecord>,
+    ) -> Result<Vec<(u64, Applied)>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        self.db.write(Touched::Fleet, |tx| {
+            settles
+                .into_iter()
+                .map(|settle| write_own_in_tx(tx, owner, FactoryBody::CouncilSettle(settle)))
+                .collect()
+        })
+    }
+
     pub fn runs_with_event(&self, repo: &str, event: &str) -> Result<BTreeSet<RunId>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(BTreeSet::new());
@@ -1002,6 +1018,39 @@ impl Store {
             return Ok(Vec::new());
         };
         self.newest_directors(&from, &to, |run| run.repo() == repo && run.issue() == issue)
+    }
+
+    pub fn council_settles_of_issue(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<CouncilSettleRecord>, StoreError> {
+        const KIND: &str = "council_settle";
+        let Some((repo, from, to)) = issue_key_range(repo, issue) else {
+            return Ok(Vec::new());
+        };
+        let mut query = self.db.read(
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'council_settle' AND id >= ?1 AND id < ?2
+             ORDER BY version, owner",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut settles = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            match decode_row(KIND, &id, &json)? {
+                FactoryBody::CouncilSettle(settle)
+                    if settle.run.repo() == repo && settle.run.issue() == issue =>
+                {
+                    settles.push(settle);
+                }
+                FactoryBody::CouncilSettle(_) => {}
+                other => return Err(wrong_kind_of(KIND, &id, &other)),
+            }
+        }
+        Ok(settles)
     }
 
     pub fn director_records(&self, repo: &str) -> Result<Vec<StoredDirector>, StoreError> {
@@ -1802,7 +1851,8 @@ fn apply_factory_in_tx(
         | FactoryBody::ManualWorkspace(_)
         | FactoryBody::Account(_)
         | FactoryBody::ScheduleEvent(_)
-        | FactoryBody::AwayPost(_) => {}
+        | FactoryBody::AwayPost(_)
+        | FactoryBody::CouncilSettle(_) => {}
     }
     match &record.body {
         FactoryBody::HostSession(HostSession { owner, .. })
@@ -4216,5 +4266,81 @@ mod director_thread {
             .unwrap();
         assert_eq!(next.seq, 7);
         assert_eq!(places(&store), [(7, me)]);
+    }
+}
+
+#[cfg(test)]
+mod settle_from_foundry {
+    use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, FactoryRecord, RunId};
+    use foundry_proto::ids::MachineId;
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn settle(repo: &str, issue: u64, attempt: u32, finding: &str) -> CouncilSettleRecord {
+        CouncilSettleRecord {
+            run: RunId::new(repo, issue, attempt).unwrap(),
+            repo: repo.to_owned(),
+            pr: 41,
+            finding: finding.to_owned(),
+            reason: "out of scope".to_owned(),
+            ms: 1,
+        }
+    }
+
+    fn read(store: &Store, repo: &str, issue: u64) -> Vec<(String, String)> {
+        store
+            .council_settles_of_issue(repo, issue)
+            .unwrap()
+            .into_iter()
+            .map(|settle| (settle.run.to_string(), settle.finding))
+            .collect()
+    }
+
+    #[test]
+    fn an_issues_settles_are_read_across_its_attempts_and_no_other_issues_or_repos() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        for settle in [
+            settle("acme/app", 7, 2, "c2"),
+            settle("acme/app", 7, 1, "c1"),
+            settle("acme/app", 70, 1, "c3"),
+            settle("acme/app", 8, 1, "c4"),
+            settle("acme/apps", 7, 1, "c5"),
+        ] {
+            let (_, applied) = store
+                .write_own_factory(me, FactoryBody::CouncilSettle(settle))
+                .unwrap();
+            assert_eq!(applied, Applied::Stored);
+        }
+        let expected = [("acme__app__7__2", "c2"), ("acme__app__7__1", "c1")]
+            .map(|(run, finding)| (run.to_owned(), finding.to_owned()));
+        assert_eq!(read(&store, "acme/app", 7), expected);
+        assert_eq!(read(&store, "ACME/App", 7), expected);
+        assert_eq!(read(&store, "acme/app", 9), []);
+        assert_eq!(read(&store, "not a repo", 7), []);
+    }
+
+    #[test]
+    fn two_machines_settles_of_one_finding_are_both_kept() {
+        let (_dir, mut store) = open();
+        for owner in [MachineId::random(), MachineId::random()] {
+            let record = FactoryRecord {
+                owner,
+                version: 1,
+                body: FactoryBody::CouncilSettle(settle("acme/app", 7, 1, "c1")),
+            };
+            assert_eq!(
+                store.apply_factory(&record, owner).unwrap(),
+                Applied::Stored
+            );
+        }
+        assert_eq!(read(&store, "acme/app", 7).len(), 2);
     }
 }
