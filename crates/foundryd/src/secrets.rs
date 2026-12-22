@@ -792,6 +792,7 @@ fn known_values<S: Secrets + ?Sized>(secrets: &S) -> Result<Vec<String>, Secrets
 fn is_hidden_name(name: &str) -> bool {
     name == GATEWAY
         || name == GATEWAY_MANAGEMENT
+        || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
@@ -2882,6 +2883,14 @@ mod tests {
         let (_dir, secrets) = file();
         secrets.set(VIMS, "vims-key-3").unwrap();
         assert_eq!(hide_known("a vims-key-3 b", &secrets), "a *** b");
+    }
+
+    #[test]
+    fn hide_known_hides_the_notify_webhook() {
+        let (_dir, secrets) = file();
+        let url = "https://hooks.example/services/T0/hook-path-9";
+        secrets.set(NOTIFY_WEBHOOK, url).unwrap();
+        assert_eq!(hide_known(&format!("a {url} b"), &secrets), "a *** b");
     }
 
     #[test]
