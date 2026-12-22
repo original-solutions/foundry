@@ -2099,6 +2099,64 @@ mod tests {
             );
         }
 
+        mod the_key_mode_reaches_the_review {
+            use super::*;
+
+            const URL: &str = "http://127.0.0.1:9/gateway";
+            const STORED: &str = "gw-stored-key-0123";
+
+            async fn built_with(home: &Path, keys: KeysMode) -> Node {
+                make_home(&home.join("data")).unwrap();
+                let store = secrets::MemorySecrets::default();
+                store.set(GATEWAY, STORED).unwrap();
+                build(NodeConfig {
+                    home: home.join("data"),
+                    port: PORT,
+                    secrets: shared_store(store),
+                    exe: home.join("foundryd"),
+                    holder: home.join("foundry-holder"),
+                    claude_json: home.join(".claude.json"),
+                    gateway_url: Some(URL.into()),
+                    gateway_keys: keys,
+                    clock: clock::system(),
+                    seams: Seams::default(),
+                })
+                .await
+                .unwrap()
+            }
+
+            fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
+                env.iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.as_str())
+            }
+
+            #[tokio::test]
+            async fn an_issued_node_gives_a_review_no_stored_key_and_its_rounds_issued_keys() {
+                let dir = tempfile::tempdir().unwrap();
+                let node = built_with(dir.path(), KeysMode::Issued).await;
+
+                let env = node.api.workspaces.review_env("tok").await.unwrap();
+                assert_eq!(value(&env, "ANTHROPIC_BASE_URL"), Some(URL), "{env:?}");
+                assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(""), "{env:?}");
+                assert!(!env.iter().any(|(_, value)| value == STORED), "{env:?}");
+                assert_eq!(
+                    node.sessions.round_keys().map(|found| found.mode),
+                    Some(KeysMode::Issued)
+                );
+            }
+
+            #[tokio::test]
+            async fn a_static_node_gives_a_review_the_stored_key_and_its_rounds_no_issued_keys() {
+                let dir = tempfile::tempdir().unwrap();
+                let node = built_with(dir.path(), KeysMode::Static).await;
+
+                let env = node.api.workspaces.review_env("tok").await.unwrap();
+                assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(STORED), "{env:?}");
+                assert!(node.sessions.round_keys().is_none());
+            }
+        }
+
         #[test]
         fn the_config_a_start_builds_from_reads_commit_identities_at_github() {
             let dir = tempfile::tempdir().unwrap();

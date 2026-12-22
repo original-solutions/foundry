@@ -2991,6 +2991,64 @@ mod tests {
                 }
             }
         }
+
+        mod the_live_host_with_a_stub_issuer {
+            use super::*;
+
+            fn issued_live_host(scratch: &Path, keys: Arc<SessionKeys>) -> LiveHost {
+                let me = foundry_proto::ids::MachineId::random();
+                let store = Arc::new(Mutex::new(
+                    crate::store::Store::open(scratch.join("foundry.db")).unwrap(),
+                ));
+                let terminals = Arc::new(crate::terminals::Terminals::new(
+                    me,
+                    store.clone(),
+                    scratch,
+                    scratch.join("no-holder"),
+                ));
+                let workspaces = Arc::new(crate::workspaces::Workspaces::new(
+                    me,
+                    store.clone(),
+                    scratch,
+                    terminals.clone(),
+                ));
+                let sessions = Arc::new(
+                    crate::sessions::Sessions::new(
+                        me,
+                        store,
+                        terminals,
+                        scratch,
+                        crate::sessions::Config {
+                            claude: vec!["claude".into()],
+                            claude_json: scratch.join(".claude.json"),
+                            hook_port: 9,
+                            gateway_url: Some(URL.to_owned()),
+                        },
+                    )
+                    .with_session_keys(KeysMode::Issued, keys),
+                );
+                LiveHost::new(workspaces, sessions)
+            }
+
+            #[tokio::test]
+            async fn the_live_host_issues_a_rounds_key_from_the_issuer_and_revokes_it_when_done() {
+                let dir = tempfile::tempdir().unwrap();
+                let (live, issuer) = live(KeysMode::Issued, Some(URL));
+                let host = issued_live_host(dir.path(), live.keys.clone());
+                let round = uuid::Uuid::new_v4().to_string();
+
+                let key = host.issue(round.clone()).await.unwrap().unwrap();
+                assert!(matches!(&key, RoundKey::Issued { .. }), "{:?}", key.round());
+                assert_eq!(key.round(), round);
+                assert_eq!(issuer.issues().len(), 1, "{:?}", issuer.calls());
+                assert!(issuer.revokes().is_empty(), "{:?}", issuer.calls());
+
+                host.key_done(key);
+                until_revoked(&issuer, 1).await;
+                assert_eq!(issuer.issues().len(), 1, "{:?}", issuer.calls());
+                assert_eq!(issuer.revokes().len(), 1, "{:?}", issuer.calls());
+            }
+        }
     }
 
     mod review_base_fetch {
