@@ -5919,6 +5919,44 @@ exit 0
             }
 
             #[test]
+            fn a_failed_second_fetch_of_the_stored_head_logs_the_end_of_its_stderr_redacted_and_the_round_carries_on()
+             {
+                let f = fixture();
+                let base = base(&f);
+                let stored = git(
+                    &f.ws,
+                    &[
+                        "commit-tree",
+                        &format!("{base}^{{tree}}"),
+                        "-p",
+                        &base,
+                        "-m",
+                        "the head before a rebase",
+                    ],
+                );
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &json!({"round": 1, "head": stored, "findings": []}).to_string(),
+                );
+                failing(&f, &format!(" {stored} "));
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(0), "{said}");
+                assert!(
+                    logged_with_its_stderr(&said, "git fetch exited Some(128): "),
+                    "{said}"
+                );
+                assert!(
+                    said.lines().any(|line| line.contains(&format!(
+                        "the fetch of the stored head {stored} from the shared clone failed"
+                    ))),
+                    "{said}"
+                );
+                assert!(!said.contains("hunter2"), "{said}");
+            }
+
+            #[test]
             fn a_rev_parse_that_fails_quietly_keeps_its_plain_line() {
                 let f = fixture();
                 f.done();
