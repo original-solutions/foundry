@@ -7804,10 +7804,8 @@ mod disk_measuring {
         write(folder.join(format!("{gone}.factory")), "{}");
         write(folder.join("notes.txt"), "a file");
         write(worktrees.join("scratch/a"), "a");
-        write(
-            worktrees.join(project.to_string().to_uppercase()).join("a"),
-            "a",
-        );
+        let upper_case = "ABCDEF00-0000-4000-8000-000000000000";
+        write(worktrees.join(upper_case).join("a"), "a");
 
         let found = setup.workspaces.on_disk().await.unwrap();
         let live: Vec<_> = found.workspaces.iter().map(|w| (w.id, &w.folder)).collect();
@@ -7817,7 +7815,7 @@ mod disk_measuring {
         let mut expected = vec![
             format!("{project}/{gone}"),
             format!("{project}/notes.txt"),
-            project.to_string().to_uppercase(),
+            upper_case.to_owned(),
             "scratch".to_owned(),
         ];
         expected.sort();
