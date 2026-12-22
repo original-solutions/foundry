@@ -77,11 +77,7 @@ The coordinator posts one comment on the pull request for each council review, w
 
 Open findings go back to the build session, as review-gate's do. A finding's id looks like `c1` or `c2`. Ids belong to the pull request, so a later run on the same pull request keeps them.
 
-An instructor can settle a finding, which closes it for good. Write a comment on the pull request with this on a line of its own:
-
-```text
-settle c<n>: <reason>
-```
+A finding that needs no fix can be settled instead, which closes it for good: see [Settle a council finding](#settle-a-council-finding).
 
 These stops make the run stuck:
 
@@ -92,7 +88,19 @@ These stops make the run stuck:
 - `gate-could-not-run`: the gate kept failing to run, for example because no machine could take the workspace the gate session and the council share, or its machine went offline during the gate session.
 - `review-could-not-run`: the council kept failing to run, for example because a seat gave no verdict, or the machine went offline after the gate session had passed.
 
-A build session that disputes a finding stops too. The dispute goes to a person: the Director does not rule under `council`. Settle the finding or answer the build session in a comment, then set the issue ready again. If the next run will make no new commit, settle every open finding first, or it stops with `review-no-change`.
+A build session that disputes a finding stops too. The dispute goes to a person: the Director does not rule under `council`. Settle the finding, or answer the build session in a comment on the issue. Then click **Retry**, or set the issue ready again. If the next run will make no new commit, settle every open finding first, or it stops with `review-no-change`.
+
+### Settle a council finding
+
+Under `review: council`, a run that stops with council findings still open lists them in its peek, under **Council findings**, each with its id, where it is and what it says. To close the ones that need no fix, tick them, type one reason in **Reason**, and click **Settle**. You need no GitHub login for this, and nothing is posted on the pull request. The next council review is told that a person settled those findings, and does not raise them again. A reason keeps its first 500 characters, and any secret Foundry knows is hidden in it.
+
+Once you settle the last open one, the peek says `All findings are settled. Retry reviews this commit again.` Click **Retry**, and the council reviews the same commit once more. If the run stopped for another reason, such as a rejected acceptance receipt, a failed gate or its time limit, the peek adds `The new attempt must first get past what stopped this run.` A run that stopped on its issue text or its approval has no **Retry**, and the peek adds `This run has no Retry. Mark the issue ready again instead.` When you open the peek and every finding is already settled, the line shows only if **Retry** is offered and the council's findings are what stopped the run: the reviews ran out or stopped making progress with them open, or the session disputed one of them. A finding you settled on an earlier attempt does not count, unless a council review of this attempt left it open. If Foundry refuses a settle, the reason shows and what you typed stays. Every machine in the fleet must run a Foundry that knows these settles: until then a settle is refused, and the refusal names the machine to update. If the acting coordinator runs an older Foundry, the peek shows the findings and names the machine to update in place of the button.
+
+After you settle a finding from Foundry, do not put any machine back on a Foundry that does not know these settles. Such a machine cannot read the settle, or the next council review saved after it, so if it takes over the project it treats the finding as open again.
+
+An instructor can also settle a finding with a comment on the pull request, on a line of its own: `settle c<n>: <reason>`, such as `settle c3: the reason`. The factory reads the comment when it next works on the pull request, so the peek lists that finding as open until the next council review is saved. You can click **Retry** without waiting for that. If you also settle the finding from the peek before that review is saved, the record keeps your reason and `person@foundry`, not the instructor's reason and login.
+
+A pull request with a finding settled by a person, either way, is never merged by the factory: you merge it.
 
 ### Try it in shadow first
 
@@ -216,18 +224,6 @@ A stuck run can offer either button, both or neither. They sit side by side on i
 If the factory refuses, its reason shows under the box and your message stays in it. When the reason is that no slot is free or the machine is busy, try again later. If the resume fails after the factory took it up, the card's reason says why.
 
 When a run offers neither button, read the factory's last comment on the issue, fix the cause, then move the issue to `factory:ready`.
-
-### Settle a council finding
-
-Under `review: council`, a run that stops with council findings still open lists them in its peek, under **Council findings**, each with its id, where it is and what it says. To close the ones that need no fix, tick them, type one reason in **Reason**, and click **Settle**. You need no GitHub login for this, and nothing is posted on the pull request. The next council review is told that a person settled those findings, and does not raise them again. A reason keeps its first 500 characters, and any secret Foundry knows is hidden in it.
-
-Once you settle the last open one, the peek says `All findings are settled. Retry reviews this commit again.` Click **Retry**, and the council reviews the same commit once more. If the run stopped for another reason, such as a rejected acceptance receipt, a failed gate or its time limit, the peek adds `The new attempt must first get past what stopped this run.` A run that stopped on its issue text or its approval has no **Retry**, and the peek adds `This run has no Retry. Mark the issue ready again instead.` When you open the peek and every finding is already settled, the line shows only if **Retry** is offered and the council's findings are what stopped the run: the reviews ran out or stopped making progress with them open, or the session disputed one of them. A finding you settled on an earlier attempt does not count, unless a council review of this attempt left it open. If Foundry refuses a settle, the reason shows and what you typed stays. Every machine in the fleet must run a Foundry that knows these settles: until then a settle is refused, and the refusal names the machine to update. If the acting coordinator runs an older Foundry, the peek shows the findings and names the machine to update in place of the button.
-
-After you settle a finding from Foundry, do not put any machine back on a Foundry that does not know these settles. Such a machine cannot read the settle, or the next council review saved after it, so if it takes over the project it treats the finding as open again.
-
-An instructor can still settle a finding with a comment on the pull request, `settle c3: the reason`. The factory reads the comment when it next works on the pull request, so the peek lists that finding as open until the next council review is saved. You can click **Retry** without waiting for that. If you also settle the finding from the peek before that review is saved, the record keeps your reason and `person@foundry`, not the instructor's reason and login.
-
-A pull request with a finding settled by a person, either way, is never merged by the factory: you merge it.
 
 ### The Director
 
