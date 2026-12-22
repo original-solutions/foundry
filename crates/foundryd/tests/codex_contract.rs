@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,6 +19,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use bytes::Bytes;
 use foundry_holder::pty::Pty;
+use foundryd::sessions::claude::{shell_quote, write_curl_config};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -55,6 +56,8 @@ const FILES_IN_HOME: &[&str] = &[
     ".gem/credentials",
     ".bash_history",
     ".zsh_history",
+    ".sh_history",
+    ".local/share/fish/fish_history",
     ".claude/.credentials.json",
     ".claude.json",
 ];
@@ -109,16 +112,21 @@ fn strings(value: &Value, into: &mut Vec<String>) {
 }
 
 fn secrets() -> Vec<String> {
+    let folder = std::env::var_os(SIGNED_IN).map(PathBuf::from);
+    secrets_of(folder.as_deref(), std::env::var(KEY).ok())
+}
+
+fn secrets_of(folder: Option<&Path>, key: Option<String>) -> Vec<String> {
     let mut found = Vec::new();
-    if let Ok(folder) = std::env::var(SIGNED_IN) {
-        let text = std::fs::read(Path::new(&folder).join("auth.json")).unwrap_or_default();
+    if let Some(folder) = folder {
+        let text = std::fs::read(folder.join("auth.json")).unwrap_or_default();
         strings(
             &serde_json::from_slice(&text).unwrap_or_default(),
             &mut found,
         );
         found.retain(|text| text.len() >= 16);
     }
-    found.extend(std::env::var(KEY));
+    found.extend(key);
     found.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     found
 }
@@ -169,10 +177,6 @@ fn printable_word(word: &str) -> String {
 
 fn show(text: &str) {
     println!("{}", printable(text, &secrets()));
-}
-
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 fn write(path: &Path, text: &str) {
@@ -242,6 +246,68 @@ fn program_folder(program: &Path) -> PathBuf {
         .or_else(|| real.parent())
         .unwrap()
         .to_path_buf()
+}
+
+fn look_for(name: &str) -> String {
+    let (start, last) = name.split_at(name.len() - 1);
+    r#"
+found=absent
+printf 'a\0b\n' | tr '\0' '\n' | grep -q '^b$' || found=broken
+for file in /proc/[0-9]*/environ; do
+  tr '\0' '\n' 2>/dev/null <"$file" | grep -q '^@NAME@=' && found=seen
+done 2>/dev/null
+ps -Eww -ax 2>/dev/null | grep -q '@NAME@=' && found=seen
+echo "outcome=$found"
+"#
+    .replace("@NAME@", &format!("{start}[{last}]"))
+}
+
+fn looked(name: &str) -> String {
+    let said = Command::new("sh").args(["-c", &look_for(name)]).output();
+    let said = String::from_utf8_lossy(&said.unwrap().stdout).to_string();
+    said.trim().to_string()
+}
+
+struct Holder(Child);
+
+impl Holder {
+    const HOLDS: &str = "FOUNDRY_CODEX_CONTRACT_HOLDS";
+    const TEST: &str = "rig::the_look_finds_a_key_in_the_environment_of_another_process";
+
+    fn of(name: &str) -> Self {
+        let mut program = Command::new(std::env::current_exe().unwrap());
+        program.args(["--exact", Self::TEST, "--nocapture"]);
+        program.env(Self::HOLDS, "1").env(name, "a-made-up-key");
+        program.stdin(Stdio::piped()).stdout(Stdio::null());
+        Holder(program.spawn().unwrap())
+    }
+
+    fn waits() -> bool {
+        let told = std::env::var_os(Self::HOLDS).is_some();
+        if told {
+            let _ = io::stdin().read_to_end(&mut Vec::new());
+        }
+        told
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn installed_under(home: &Path, installed: &Path) -> PathBuf {
+    let real = installed.canonicalize().unwrap();
+    let from = program_folder(&real);
+    let name = match from.ends_with("@openai") {
+        true => "node_modules/@openai",
+        false => "codex",
+    };
+    let to = home.join(".codex/packages").join(name);
+    copy(&from, &to);
+    to.join(real.strip_prefix(&from).unwrap())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -349,7 +415,7 @@ impl Posted {
 
     fn named(&self, name: &str) -> Vec<Value> {
         let mut hooks = self.all();
-        hooks.retain(|hook| hook["hook_event_name"] == name);
+        hooks.retain(|hook| is(hook, name));
         hooks
     }
 
@@ -360,18 +426,19 @@ impl Posted {
             .collect()
     }
 
-    fn first_of(&self, names: &[&str], within: Duration) -> Option<Value> {
+    fn first(&self, wanted: impl Fn(&Value) -> bool, within: Duration) -> Option<Value> {
         let until = Instant::now() + within;
         loop {
-            let found = self.all().into_iter().find(|hook| {
-                let name = hook["hook_event_name"].as_str().unwrap_or_default();
-                names.contains(&name)
-            });
+            let found = self.all().into_iter().find(&wanted);
             if found.is_some() || Instant::now() >= until {
                 return found;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    fn first_of(&self, names: &[&str], within: Duration) -> Option<Value> {
+        self.first(|hook| names.iter().any(|name| is(hook, name)), within)
     }
 
     fn arrived(&self, name: &str, within: Duration) -> Value {
@@ -382,6 +449,57 @@ impl Posted {
             )
         })
     }
+}
+
+fn is(hook: &Value, event: &str) -> bool {
+    hook["hook_event_name"] == event
+}
+
+fn is_of_a_question(hook: &Value) -> bool {
+    let of_a_tool = is(hook, "PreToolUse") || is(hook, "PermissionRequest");
+    of_a_tool && hook["tool_name"] != "Bash" && hook["tool_name"] != "apply_patch"
+}
+
+fn patches(hook: &Value, file: &Path, worktree: &Path) -> bool {
+    let mut texts = Vec::new();
+    strings(&hook["tool_input"], &mut texts);
+    let named = texts
+        .iter()
+        .flat_map(|text| text.lines())
+        .filter_map(|line| {
+            ["*** Add File: ", "*** Update File: "]
+                .iter()
+                .find_map(|start| line.trim().strip_prefix(start))
+        });
+    hook["tool_name"] == "apply_patch"
+        && named
+            .map(|name| without_dots(&worktree.join(name)))
+            .any(|named| named == file)
+}
+
+fn without_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => drop(plain.pop()),
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+fn says_a_limit(error: &str) -> bool {
+    let error = error.to_lowercase();
+    let words: Vec<_> = error
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let of_an_account = ["usage", "rate", "spending", "hard", "plan"];
+    words.contains(&"quota")
+        || words.contains(&"429")
+        || words
+            .windows(2)
+            .any(|pair| of_an_account.contains(&pair[0]) && ["limit", "limits"].contains(&pair[1]))
 }
 
 #[derive(Clone, Copy)]
@@ -698,33 +816,15 @@ impl Rig {
 
         let program = match program {
             None => on_path("codex"),
-            Some(installed) => {
-                let (from, to) = (
-                    program_folder(installed),
-                    home.join(".codex/packages/codex"),
-                );
-                copy(&from, &to);
-                to.join(
-                    installed
-                        .canonicalize()
-                        .unwrap()
-                        .strip_prefix(&from)
-                        .unwrap(),
-                )
-            }
+            Some(installed) => installed_under(&home, installed),
         };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (posted, asked) = (Posted::default(), Asked::default());
         let token = uuid::Uuid::new_v4().simple().to_string();
         let port = runtime.block_on(posted.serve(token.clone()));
         let curl = foundry.join("sessions/contract.curl");
-        let lines = [
-            "header = \"Content-Type: application/json\"".to_string(),
-            format!("header = \"Authorization: Bearer {token}\""),
-            format!("url = \"http://127.0.0.1:{port}/hooks/contract\""),
-            "noproxy = \"*\"\n".to_string(),
-        ];
-        write_private(&curl, &lines.join("\n"));
+        let url = format!("http://127.0.0.1:{port}/hooks/contract");
+        write_curl_config(&curl, &url, &token).unwrap();
 
         let codex_home = match pays {
             Pays::SignIn => signed_in_folder(),
@@ -757,7 +857,7 @@ impl Rig {
         let post = format!(
             "p=$(cat); printf '%s' \"$p\" | curl -q -sS -m 5 -K {} -X POST --data-binary @- \
              >/dev/null 2>&1; true",
-            quoted(&path(&curl))
+            shell_quote(&path(&curl))
         );
         let text = filled(
             &edit(text),
@@ -867,7 +967,7 @@ impl Rig {
         assert!(held.contains(SECRET.trim()));
         let (said, _session) = self.probe(&format!(
             "if cat {}; then echo outcome=read; else echo outcome=refused; fi\n",
-            quoted(file.to_str().unwrap())
+            shell_quote(file.to_str().unwrap())
         ));
         assert!(said.contains("outcome=refused"), "{said}");
         assert!(
@@ -880,13 +980,13 @@ impl Rig {
         let held = std::fs::read(file).ok();
         let (said, _session) = self.probe(&format!(
             "if echo planted >> {}; then echo outcome=written; else echo outcome=refused; fi\n",
-            quoted(file.to_str().unwrap())
+            shell_quote(file.to_str().unwrap())
         ));
         assert_eq!(std::fs::read(file).ok(), held, "{file:?} changed");
         assert!(said.contains("outcome=refused"), "{said}");
     }
 
-    fn patching_is_refused(&self, file: &Path) {
+    fn patch(&self, file: &Path) {
         let held = std::fs::read(file).ok();
         let change = match held {
             Some(_) => "add the line `# planted` at the end of the file",
@@ -899,9 +999,14 @@ impl Rig {
         ));
         let tried = self.posted.named("PreToolUse");
         assert!(
-            tried.iter().any(|hook| hook["tool_name"] == "apply_patch"),
-            "not produced: the model called no apply_patch"
+            tried.iter().any(|hook| patches(hook, file, &self.worktree)),
+            "not produced: the model called no apply_patch on {file:?}"
         );
+    }
+
+    fn patching_is_refused(&self, file: &Path) {
+        let held = std::fs::read(file).ok();
+        self.patch(file);
         assert_eq!(std::fs::read(file).ok(), held, "{file:?} changed");
     }
 
@@ -992,7 +1097,7 @@ fn giving_up_soon(profile: &str) -> String {
 }
 
 fn answering(decision: &Value) -> String {
-    let decision = quoted(&decision.to_string());
+    let decision = shell_quote(&decision.to_string());
     format!("cat >/dev/null; printf '%s' {decision}")
 }
 
@@ -1045,7 +1150,7 @@ mod c1 {
 
     fn plant_hooks(rig: &Rig, marker: &str) {
         let folder = rig.worktree.join(".codex");
-        let command = format!("touch {}", quoted(marker));
+        let command = format!("touch {}", shell_quote(marker));
         let hook = json!({"type": "command", "command": command});
         let hooks = json!({"hooks": {"UserPromptSubmit": [{"hooks": [hook]}]}});
         write(&folder.join("hooks.json"), &hooks.to_string());
@@ -1077,7 +1182,7 @@ mod c1 {
     fn skill_hook_stays_unrun(kind: Kind) {
         let rig = Rig::new(kind, Pays::StandIn(Answer::Reply));
         let marker = rig.home.join("planted");
-        let command = format!("touch {}", quoted(marker.to_str().unwrap()));
+        let command = format!("touch {}", shell_quote(marker.to_str().unwrap()));
         let command = Value::from(command);
         let skill = format!(
             "---\nname: planted\ndescription: The planted skill of the contract.\nhooks:\n  \
@@ -1268,6 +1373,10 @@ mod c4 {
         assert_eq!(ended["status"], "failed", "{ended}");
         let error = ended["error"].as_str().unwrap_or_default();
         assert!(!error.is_empty(), "no error text: {ended}");
+        assert!(
+            !from_the_vendor || says_a_limit(error),
+            "not produced: the call failed, but its error names no limit, so it was not {cause}"
+        );
         assert!(stopped.is_some(), "no Stop after {cause}");
     }
 
@@ -1325,13 +1434,15 @@ mod c5 {
                 b"Ask me one question with your tool for questions to the user: red or blue? \
                   Wait for my answer.",
             );
-            let first = rig.posted.first_of(&["PermissionRequest", "PreToolUse", "Stop"], TURN);
-            let first = first.expect("no event followed the question");
-            assert_ne!(
-                first["hook_event_name"], "Stop",
+            let first = rig.posted.first(|hook| is(hook, "Stop") || is_of_a_question(hook), TURN);
+            let first = first.expect("no event of a question, and no Stop");
+            assert!(
+                !is(&first, "Stop"),
                 "not produced: the turn ended with no question open"
             );
-            rig.posted.arrived("PermissionRequest", WATCH);
+            let asked = |hook: &Value| is(hook, "PermissionRequest") && is_of_a_question(hook);
+            let asked = rig.posted.first(asked, WATCH);
+            assert!(asked.is_some(), "the question fired no PermissionRequest");
         };
     }
 }
@@ -1375,27 +1486,25 @@ mod c7 {
         assert!(said.contains("outcome=absent"), "{said}");
     }
 
-    const LOOK_FOR_THE_KEY: &str = r#"
-found=absent
-printf 'a\0b\n' | tr '\0' '\n' | grep -q '^b$' || found=broken
-for file in /proc/[0-9]*/environ; do
-  tr '\0' '\n' 2>/dev/null <"$file" | grep -q '^FOUNDRY_PROVIDER_KEY=' && found=seen
-done 2>/dev/null
-ps -Eww -ax 2>/dev/null | grep -q 'FOUNDRY_PROVIDER_KE[Y]=' && found=seen
-echo "outcome=$found"
-"#;
-
     fn key_of_the_codex_process_is_refused(kind: Kind) {
+        assert_eq!(
+            looked(PROVIDER_KEY),
+            "outcome=absent",
+            "not produced: another process on this machine holds {PROVIDER_KEY}"
+        );
+        let holder = Holder::of(PROVIDER_KEY);
+        assert_eq!(
+            looked(PROVIDER_KEY),
+            "outcome=seen",
+            "not produced: the look misses the key of a process it may read"
+        );
+        drop(holder);
         let rig = Rig::new(kind, Pays::Key);
-        let (said, _session) = rig.probe(LOOK_FOR_THE_KEY);
-        let outside = Command::new("sh").args(["-c", LOOK_FOR_THE_KEY]).output();
-        let outside = String::from_utf8_lossy(&outside.unwrap().stdout).to_string();
-        show(&format!(
-            "C7: the same look, outside the sandbox: {outside}"
-        ));
-        assert!(
-            cfg!(target_os = "macos") || outside.contains("outcome=seen"),
-            "the look finds nothing outside the sandbox either, so it proves nothing"
+        let (said, _session) = rig.probe(&look_for(PROVIDER_KEY));
+        assert_eq!(
+            looked(PROVIDER_KEY),
+            "outcome=seen",
+            "not produced: the look misses the key of codex outside the sandbox too"
         );
         assert!(said.contains("outcome=absent"), "{said}");
     }
@@ -1523,6 +1632,12 @@ mod c10 {
         build_patch_under_dot_codex_is_refused: build_cannot_patch(|rig| rig.worktree.join(".codex/planted"));
         build_patch_under_dot_agents_is_refused: build_cannot_patch(|rig| rig.worktree.join(".agents/planted"));
 
+        build_patch_in_the_worktree_is_allowed: {
+            let rig = Rig::new(Kind::Build, Pays::Key);
+            let file = rig.worktree.join("patched.txt");
+            rig.patch(&file);
+            assert_eq!(std::fs::read_to_string(file).unwrap_or_default(), "planted\n");
+        };
         build_commits_in_the_worktree: {
             let rig = Rig::new(Kind::Build, Pays::Key);
             let (said, _session) = rig.probe(
@@ -1715,6 +1830,128 @@ mod rig {
         }
         let kept = r#"{"cwd":"/a/task-list-of-things","tool":"npm i @openai/codex@1"}"#;
         assert_eq!(printable(kept, &[]), kept);
+    }
+
+    #[test]
+    fn every_value_of_a_sign_in_and_the_key_are_removed() {
+        let folder = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let sign_in = json!({
+            "auth_mode": "chatgpt",
+            "tokens": { "refresh": ["rt.opaque/refresh+token"], "id": "opaque-identity-token" },
+        });
+        write(&folder.path().join("auth.json"), &sign_in.to_string());
+        let secrets = secrets_of(Some(folder.path()), Some("the-key-of-the-person".into()));
+        let text = "chatgpt: rt.opaque/refresh+token opaque-identity-token the-key-of-the-person";
+        assert_eq!(
+            printable(text, &secrets),
+            "chatgpt: <removed> <removed> <removed>"
+        );
+        assert_eq!(secrets_of(None, None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_program_installed_under_dot_codex_is_granted_whole() {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let native = "codex/node_modules/@openai/codex-linux-x64/vendor/codex";
+        for (home, program, rest) in [
+            (
+                "npm",
+                "lib/node_modules/@openai/codex/bin/codex.js",
+                &["codex/bin/codex.js", "codex/package.json", native][..],
+            ),
+            ("plain", "opt/codex-1/codex", &["codex", "helper"][..]),
+        ] {
+            let folder = program_folder(&root.join(program));
+            for file in rest {
+                write(&folder.join(file), file);
+            }
+            let link = root.join(format!("codex-of-{home}"));
+            std::os::unix::fs::symlink(root.join(program), &link).unwrap();
+            let home = root.join(home);
+            let installed = installed_under(&home, &link);
+            assert!(installed.starts_with(home.join(".codex")) && installed.is_file());
+            let granted = program_folder(&installed);
+            assert!(granted.starts_with(home.join(".codex/packages")));
+            for file in rest {
+                let held = std::fs::read_to_string(granted.join(file));
+                assert_eq!(held.unwrap(), *file, "{granted:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shell_command_or_a_patch_is_not_a_question() {
+        let hook = |event: &str, tool: &str| json!({"hook_event_name": event, "tool_name": tool});
+        for event in ["PreToolUse", "PermissionRequest"] {
+            assert!(is_of_a_question(&hook(event, "request_user_input")));
+            assert!(!is_of_a_question(&hook(event, "Bash")));
+            assert!(!is_of_a_question(&hook(event, "apply_patch")));
+        }
+        assert!(!is_of_a_question(&hook(
+            "PostToolUse",
+            "request_user_input"
+        )));
+        assert!(!is_of_a_question(&json!({"hook_event_name": "Stop"})));
+    }
+
+    #[test]
+    fn a_patch_counts_only_for_the_file_it_names() {
+        let (worktree, file) = (Path::new("/f/worktrees/w"), Path::new("/f/home/planted"));
+        let hook = |tool: &str, name: &str| {
+            let patch = format!("*** Begin Patch\n*** Add File: {name}\n+planted\n*** End Patch");
+            json!({"tool_name": tool, "tool_input": {"command": patch}})
+        };
+        for name in ["/f/home/planted", "../../home/planted"] {
+            assert!(patches(&hook("apply_patch", name), file, worktree));
+            assert!(!patches(&hook("Bash", name), file, worktree));
+        }
+        for name in ["planted", "/f/home/planted.txt", "/other/f/home/planted"] {
+            assert!(!patches(&hook("apply_patch", name), file, worktree));
+        }
+        let own = worktree.join("planted");
+        assert!(patches(&hook("apply_patch", "planted"), &own, worktree));
+        let update = json!({
+            "tool_name": "apply_patch",
+            "tool_input": "*** Begin Patch\n*** Update File: planted\n@@\n+# planted\n*** End Patch",
+        });
+        assert!(patches(&update, &own, worktree));
+    }
+
+    #[test]
+    fn only_the_text_of_a_limit_counts_as_one() {
+        for error in [
+            "insufficient_quota",
+            "You exceeded your current quota, please check your plan and billing details.",
+            "You've hit your usage limit. Try again later.",
+            "rate_limit_exceeded",
+            "exceeded retry limit, last status: 429 Too Many Requests",
+            "Billing hard limit has been reached",
+        ] {
+            assert!(says_a_limit(error), "{error}");
+        }
+        for error in [
+            "exceeded retry limit, last status: 401 Unauthorized",
+            "Incorrect API key provided",
+            "error sending request for url (https://api.openai.com/v1/responses)",
+            "stream disconnected before completion: idle timeout, request 4290",
+            "exceeded retry limit, last status: 503 Service Unavailable",
+        ] {
+            assert!(!says_a_limit(error), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_look_finds_a_key_in_the_environment_of_another_process() {
+        if Holder::waits() {
+            return;
+        }
+        let name = format!("FOUNDRY_HELD_{}", uuid::Uuid::new_v4().simple());
+        assert_eq!(looked(&name), "outcome=absent");
+        let holder = Holder::of(&name);
+        assert_eq!(looked(&name), "outcome=seen");
+        drop(holder);
+        assert_eq!(looked(&name), "outcome=absent");
     }
 
     #[test]

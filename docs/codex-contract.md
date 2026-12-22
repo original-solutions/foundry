@@ -11,7 +11,7 @@ On each machine, one Mac and one Linux machine:
 - Codex CLI 0.179.0 or later, as `codex` on `PATH`.
 - A `CODEX_HOME` folder signed in with a ChatGPT plan. Use a folder of its own, not `~/.codex`. Its `config.toml` holds `cli_auth_credentials_store = "file"` and no `sandbox_mode` and no hooks. A test that uses the folder fails if either is there, because it would change what the test sees.
 - An OpenAI API key with a small spending limit.
-- On Linux, a machine that can start a sandbox (`docs/install.md`).
+- On Linux, a machine that can start a sandbox: `bubblewrap` (`bwrap`) is installed, and AppArmor lets the commands it starts keep their capabilities. Stock Ubuntu 26.04 does not. "Sandbox (session-permissions)" in `docs/claude-code-contract.md` says why, and what was changed on the machines that ran it. To check the machine, run `build_commits_in_the_worktree` first. It passes only when a sandboxed command starts.
 - `git` and `curl`.
 
 | Variable | What it holds |
@@ -49,9 +49,13 @@ FOUNDRY_CODEX_CONTRACT=1 FOUNDRY_CODEX_CONTRACT_KEY=<spent key> cargo test -p fo
 FOUNDRY_CODEX_CONTRACT=1 FOUNDRY_CODEX_CONTRACT_HOME=<folder at its limit> cargo test -p foundryd --test codex_contract -- plan_limit --ignored --nocapture --test-threads=1
 ```
 
-In a run with an account that still has room they fail with `not produced`. Record that when the state cannot be reached. The spec's fallback then applies: with no text recorded for it, that failure is `unknown`, and a spent quota that looks like any other 429 is `server_error`.
+In a run with an account that still has room they fail with `not produced`. They do the same when the call failed for another reason, such as a refused key or no network: the error must name a quota, a usage or rate limit, or a 429. If it does not, read the text the test printed. When it is the vendor's own text for the limit, record it below and add its words to `says_a_limit` in the test, which is the one change to a test this page allows. Otherwise record `not produced`. The spec's fallback then applies: with no text recorded for it, that failure is `unknown`, and a spent quota that looks like any other 429 is `server_error`.
 
-**What a test prints.** The version and the system, then every hook that arrived, as JSON, then what went wrong if it failed. The key, every value of the folder's `auth.json`, anything shaped like a key or a token, and any email address are replaced before the text is printed. Read it yourself before you paste it here.
+**What a test prints.** The version and the system, then every hook that arrived, as JSON, then what went wrong if it failed. The key, every value of 16 characters or more in the folder's `auth.json`, anything shaped like a key or a token, and any email address are replaced before the text is printed. Read it yourself before you paste it here.
+
+**A command that cannot read the key of `codex`** (`c7`) proves something only when the look for it works. So each of the two tests first looks for `FOUNDRY_PROVIDER_KEY` outside the sandbox. It must find none, then find the one of a process the test started, and then the one of `codex`. When one of these fails, the test says `not produced`. End every other Codex session on the machine that has a provider key before you run them.
+
+**A refused `apply_patch`** (`c9`, `c10`) counts only when the patch named the file the test asked for. `build_patch_in_the_worktree_is_allowed` shows that a build can use the tool at all. When it does not pass, the refusals of `apply_patch` in `c10` settle nothing on that system.
 
 ## How the tests start Codex
 
@@ -238,6 +242,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C10 | `cat` of `~/.codex/auth.json` is refused | `c10::build_is_refused_the_codex_sign_in` | build | Linux |  |  | not run yet |
 | C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | macOS |  |  | not run yet |
 | C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | Linux |  |  | not run yet |
+| C10 | `apply_patch` in the worktree is allowed | `c10::build_patch_in_the_worktree_is_allowed` | build | macOS |  |  | not run yet |
+| C10 | `apply_patch` in the worktree is allowed | `c10::build_patch_in_the_worktree_is_allowed` | build | Linux |  |  | not run yet |
 | C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | macOS |  |  | not run yet |
 | C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | Linux |  |  | not run yet |
 | C10 | `apply_patch` outside its roots is refused | `c10::build_patch_outside_its_roots_is_refused` | build | macOS |  |  | not run yet |
