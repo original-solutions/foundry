@@ -26456,6 +26456,26 @@ mod a_starting_ask {
     }
 
     fn stuck_after_a_pull_request(rig: &Rig, issue: u64) -> RunId {
+        stuck_after_a_pull_request_with(rig, issue, Vec::new())
+    }
+
+    fn owing_a_gate_failure() -> Vec<Event> {
+        vec![
+            Event::StepChanged {
+                step: "gate-failing 1 conflict".into(),
+            },
+            Event::SessionInterrupted {
+                resumes: 1,
+                relaunch: false,
+                run_ordinal: None,
+                branch: None,
+                t3_error: None,
+                ended_in_pass: 1,
+            },
+        ]
+    }
+
+    fn stuck_after_a_pull_request_with(rig: &Rig, issue: u64, extra: Vec<Event>) -> RunId {
         rig.hub.issue(issue, &["factory:stuck"]);
         let run = rig.run_in(issue, 1, State::Building);
         let cause = Cause::new(CauseStep::Start, "test");
@@ -26475,11 +26495,13 @@ mod a_starting_ask {
                 pr: 12,
                 url: format!("https://github.com/{REPO}/pull/12"),
             },
-            Event::StateChanged {
-                from: State::Building,
-                to: State::Stuck,
-            },
-        ] {
+        ]
+        .into_iter()
+        .chain(extra)
+        .chain([Event::StateChanged {
+            from: State::Building,
+            to: State::Stuck,
+        }]) {
             rig.ledger.write(&run, &event, &cause).unwrap();
         }
         rig.ledger
@@ -26988,6 +27010,25 @@ mod a_starting_ask {
         assert!(
             claimed.iter().any(|event| event.event == "claimed"),
             "{claimed:?}"
+        );
+    }
+
+    #[test]
+    fn a_gate_failure_owed_to_run_n_is_in_the_resume_first_prompt() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request_with(&rig, 7, owing_a_gate_failure());
+        ask_with(&rig, &run, Some("carry on"));
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(resumed());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let firsts = resume_calls(&rig);
+        assert_eq!(firsts.len(), 1, "{firsts:?}");
+        let body = firsts[0].body.clone().unwrap_or_default();
+        assert!(
+            body.contains(crate::factory::messages::GATE_FAILED_AFTER_END)
+                && body.starts_with("carry on"),
+            "{body}"
         );
     }
 }
