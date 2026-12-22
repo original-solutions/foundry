@@ -150,7 +150,7 @@ impl Inner {
                         continue;
                     };
                     let trail = store
-                        .slot_events(schedule, slot)?
+                        .readable_slot_events(schedule, slot)?
                         .into_iter()
                         .map(|stored| stored.body)
                         .collect();
@@ -317,7 +317,7 @@ impl Inner {
     async fn trail_now(&self, one: &Owned) -> Option<Vec<ScheduleEvent>> {
         let (schedule, slot) = (one.schedule, one.slot);
         match self
-            .on_store(move |store| store.slot_events(schedule, slot))
+            .on_store(move |store| store.readable_slot_events(schedule, slot))
             .await
         {
             Ok(trail) => Some(trail.into_iter().map(|stored| stored.body).collect()),
@@ -348,7 +348,7 @@ impl Inner {
         lock(&self.limit.tries).remove(&body.id);
         lock(&self.limit.given_up).remove(&body.id);
         let trail: Vec<ScheduleEvent> = match self
-            .on_store(move |store| store.slot_events(schedule, slot))
+            .on_store(move |store| store.readable_slot_events(schedule, slot))
             .await
         {
             Ok(trail) => trail.into_iter().map(|stored| stored.body).collect(),
