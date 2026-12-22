@@ -8548,7 +8548,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 None,
                                 0.0,
                                 None,
-                                RULING_STOP_SINCE,
+                                SANDBOX_SINCE,
                             );
                             paused(&mut flow);
                             stops_with(&flow, Ok(RulingStop::BeforePost));
@@ -8609,7 +8609,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         fn a_pause_on_a_worker_before_the_stop_protocol_ends_the_ruling_with_no_answer()
                          {
                             let mut flow = arbitrated();
-                            placed(&mut flow);
+                            placed_before_the_stop_protocol(&mut flow);
                             paused(&mut flow);
                             flow.arbiter
                                 .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
@@ -8675,7 +8675,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 None,
                                 0.0,
                                 None,
-                                RULING_STOP_SINCE,
+                                SANDBOX_SINCE,
                             );
                             finishes(flow);
                             assert_eq!(pass(flow), step, "{cut}");
