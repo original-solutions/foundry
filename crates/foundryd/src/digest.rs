@@ -492,7 +492,7 @@ mod digest {
     use serde_json::{Value, json};
 
     use super::shape::{self, Digest, DigestRun, DigestSlot, SlotEnd, SlotLimit, SlotWedged};
-    use super::{Reads, TRAIL_PAGE, since};
+    use super::{Reads, TRAIL_PAGE, add_slots, since};
     use crate::factory::ledger::testing::{T0, open_store, put};
     use crate::raise::{Item, Kind};
     use crate::store::{SharedStore, Store, StoreError};
@@ -1300,6 +1300,10 @@ mod digest {
                 vec![(BEFORE, stuck()), (AFTER, state(TrailState::Idle, None))],
             ),
             (6, vec![(T0, over())]),
+            (
+                7,
+                vec![(FROM.0, stuck()), (AFTER, state(TrailState::Idle, None))],
+            ),
         ] {
             for (at, event) in events {
                 version += 1;
@@ -1410,6 +1414,35 @@ mod digest {
             night.trail(schedule, slot, AFTER, fired("nightly"));
         }
         assert_eq!(holds(&night), quiet + 5);
+    }
+
+    struct Forgets<'a>(&'a Night);
+
+    impl Reads for Forgets<'_> {
+        fn read<T>(
+            &self,
+            work: impl FnOnce(&Store) -> Result<T, StoreError>,
+        ) -> Result<T, StoreError> {
+            let mut store = self.0.store.lock().unwrap();
+            let read = work(&store);
+            store.forget_away_records_before(EpochMs(u64::MAX)).unwrap();
+            read
+        }
+    }
+
+    #[test]
+    fn a_slot_whose_trail_is_dropped_between_two_holds_is_not_listed() {
+        let night = Night::new();
+        let schedule = night.schedule(night.project("alpha"), "nightly");
+        for slot in 1..=2 {
+            night.trail(schedule, slot, AFTER, fired("nightly"));
+        }
+        let settings = night.store.lock().unwrap().settings().unwrap();
+        let mut digest = night.digest(&[]);
+        assert_eq!(std::mem::take(&mut digest.scheduled).len(), 2);
+        add_slots(&Forgets(&night), &settings, &mut digest).unwrap();
+        let slots: Vec<u64> = digest.scheduled.iter().map(|s| s.slot.0).collect();
+        assert_eq!(slots, [2]);
     }
 
     #[test]

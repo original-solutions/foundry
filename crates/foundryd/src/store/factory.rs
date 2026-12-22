@@ -2701,8 +2701,7 @@ mod run_read_tests {
             put_trail(&mut store, 3, nightly, 7, 102);
             put_trail(&mut store, 4, nightly, 8, 100);
             let changed = store.slots_changed("", EpochMs(100), 9).unwrap();
-            let slots = BTreeSet::from_iter(changed.slots);
-            assert_eq!(slots, [(nightly, EpochMs(7))].into());
+            assert_eq!(changed.slots, [(nightly, EpochMs(7))]);
             assert_eq!(changed.next, None);
             for from in [102, u64::MAX] {
                 let held = store.slots_changed("", EpochMs(from), 9).unwrap();
