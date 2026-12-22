@@ -26950,4 +26950,43 @@ mod a_starting_ask {
             "{code:?}"
         );
     }
+
+    #[test]
+    fn a_ready_label_that_arrives_while_starting_is_removed_when_the_resume_succeeds() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        rig.hub.issue(7, &["factory:stuck", "factory:ready"]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+        assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1);
+        assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    }
+
+    #[test]
+    fn a_ready_label_that_arrives_while_starting_is_claimed_when_the_ask_fails() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        rig.hub.issue(7, &["factory:stuck", "factory:ready"]);
+        rig.worker
+            .inner
+            .on_resume_session(Err(crate::factory::worker::ResumeRefused::Refused(
+                "no".into(),
+            )));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(matches!(
+            ask_state(&rig, &run),
+            Some(ResumeState::Failed { .. })
+        ));
+        assert_eq!(rig.ledger.read(&next_run(&run)).unwrap(), vec![]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let claimed = rig.ledger.read(&next_run(&run)).unwrap();
+        assert!(
+            claimed.iter().any(|event| event.event == "claimed"),
+            "{claimed:?}"
+        );
+    }
 }
