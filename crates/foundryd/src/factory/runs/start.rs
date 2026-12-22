@@ -2083,8 +2083,13 @@ pub(super) fn launched(
     if !untouched(ctx, session) || launch_typed(events) {
         return Ok(StartStep::Started { session });
     }
-    let (base, resumed) = recorded_decision(ctx, run, seen)?;
-    let message = launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen))?;
+    let message = match super::resumed::from(run, events) {
+        Some(from) => super::resumed::first_message(ctx, &from)?,
+        None => {
+            let (base, resumed) = recorded_decision(ctx, run, seen)?;
+            launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen))?
+        }
+    };
     // One line for asks in a row that typed nothing: when the ledger's newest step is this one,
     // the ask before it was refused as busy or its send failed, and nothing has happened since,
     // so a view that stays behind the worker's does not grow the ledger by a line a pass.

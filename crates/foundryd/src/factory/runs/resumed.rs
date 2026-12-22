@@ -3,7 +3,7 @@ use foundry_proto::factory::{
     ResumeState, RunEvent, RunId, Target,
 };
 
-use super::progress::{Seen, UNREACHABLE_FOR, read_progress};
+use super::progress::{Seen, UNREACHABLE_FOR, read_progress, resumed_in_place};
 use super::round::model_of;
 use super::start::record_approval;
 use super::{RunContext, RunError, STUCK_HEADER, newest_own};
@@ -12,7 +12,7 @@ use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
 };
 use crate::factory::lifecycle::State;
-use crate::factory::messages;
+use crate::factory::messages::{self, Message};
 use crate::factory::worker::Resumed;
 use crate::sessions::factory::FactoryStart;
 
@@ -32,6 +32,34 @@ fn next_of(run: &RunId) -> Result<RunId, RunError> {
 
 fn has(events: &[RunEvent], name: &str) -> bool {
     events.iter().any(|event| event.event == name)
+}
+
+pub fn from(run: &RunId, events: &[RunEvent]) -> Option<RunId> {
+    let seen = read_progress(events);
+    let launches = events
+        .iter()
+        .filter(|event| event.event == names::SESSION_LAUNCHED)
+        .count();
+    if seen.finished || launches != 1 {
+        return None;
+    }
+    resumed_in_place(run, &seen)
+}
+
+pub fn owns(run: &RunId, events: &[RunEvent]) -> bool {
+    from(run, events).is_some()
+}
+
+pub fn first_message(ctx: &RunContext<'_>, from: &RunId) -> Result<Message, RunError> {
+    let ask = ctx
+        .ledger
+        .resume_asks()
+        .read_any(from)
+        .map_err(|error| RunError::Invalid(error.to_string()))?;
+    Ok(messages::resume_first(
+        ask.as_ref()
+            .and_then(|stored| stored.record.message.as_deref()),
+    ))
 }
 
 fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(), RunError> {
