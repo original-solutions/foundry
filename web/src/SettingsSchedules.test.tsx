@@ -795,8 +795,8 @@ describe("SettingsSchedules edit", () => {
     mockFetch(listed(paused, active, orphan));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    expect(within(on).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Pause", "Edit", "Remove"]);
-    expect(within(row("Triage the new issues")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Resume", "Edit", "Remove"]);
+    expect(within(on).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Pause", "Edit", "History", "Remove"]);
+    expect(within(row("Triage the new issues")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Resume", "Edit", "History", "Remove"]);
     expect(edit(on)!.getAttribute("aria-label")).toBe("Edit Bump the deps");
     expect(edit(row("Summarise the week"))).toBeNull();
   });
@@ -1088,7 +1088,7 @@ describe("SettingsSchedules effort", () => {
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
     expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · max · 120 min, then end");
-    expect(row("Triage the new issues").querySelectorAll("p")[1].textContent).toBe("demo · Every week on Mon at 08:30 · Australia/Brisbane · opus");
+    expect(row("Triage the new issues").querySelectorAll("p")[1].textContent).toBe("demo · Every week on Mon at 08:30 · Australia/Brisbane · opus · 120 min, then end");
   });
 
   it("opens Edit with a Model picker and the schedule's effort", async () => {
@@ -1300,7 +1300,7 @@ describe("unattended work", () => {
         "Mon 30 Nov, 09:00 fired",
         "Mon 30 Nov, 09:00 placed on worker-one",
         "Mon 30 Nov, 09:01 started with a 10-minute limit, then end",
-        "Mon 30 Nov, 09:01 first prompt /t/se1.jsonl",
+        "Mon 30 Nov, 09:01 first prompt · /t/se1.jsonl",
         "Mon 30 Nov, 09:02 working",
         "Mon 30 Nov, 09:03 waiting for you, waiting for Bash",
         "Mon 30 Nov, 09:11 over its limit after 10 minutes",
@@ -1333,23 +1333,23 @@ describe("unattended work", () => {
     await openHistory(json(200, { slots }));
     const [[, ...events]] = await shown();
     expect(events.slice(2).map((e) => e!.replace(/^.*?:\d\d /, ""))).toEqual(["started with a 90-minute limit, then tell", "first prompt", "prompted by a person", "told at its limit", "could not stop it", "ended", "archived"]);
-    expect(screen.getByRole("group").querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · archived · 1m 0s");
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · archived · 1m 0s");
   });
 
   it("says why a run could not be placed, and names no machine for it", async () => {
     await openHistory(json(200, { slots: [{ slot: MON_9AM, events: [fired, by("hub", MON_9AM, { event: "place_failed", reason: "no room" })] }] }));
     expect(await shown()).toEqual([["Mon 30 Nov, 09:00", "Mon 30 Nov, 09:00 fired", "Mon 30 Nov, 09:00 could not place: no room"]]);
-    expect(screen.getByRole("group").querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · placement failed");
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · placement failed");
   });
 
   it.each([
-    ["gone", "first prompt transcript gone"],
-    ["elsewhere", "first prompt /t/se1.jsonl on w1-name"],
+    ["gone", "first prompt · transcript gone"],
+    ["elsewhere", "first prompt · /t/se1.jsonl on w1-name"],
   ] as const)("shows a transcript that is %s as that", async (transcript, words) => {
     const slot: ScheduleSlot = { slot: MON_9AM, transcript, events: [fired, placed, started, by("w1", MON_9AM + MIN, { event: "first_prompt", transcript: "/t/se1.jsonl" })] };
     await openHistory(json(200, { slots: [slot] }));
     expect((await shown())[0]!.at(-1)).toBe(`Mon 30 Nov, 09:01 ${words}`);
-    expect(screen.getByRole("group").querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · still running");
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · still running");
   });
 
   it("says a schedule has no runs yet, for an orphan too, and hides the list again", async () => {

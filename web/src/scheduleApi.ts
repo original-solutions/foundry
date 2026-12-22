@@ -1,6 +1,6 @@
 import { get, post, refused, type Schedule, type When } from "./api";
 import { safeBranch } from "./branch";
-import type { ScheduleAsk, ScheduleChange, ScheduleSlot } from "./generated/rest";
+import type { ScheduleAsk, ScheduleChange, ScheduleSlot, SlotEnd } from "./generated/rest";
 import type { OnLimit } from "./generated/wire";
 
 export type ListedSchedule = Schedule & { next: number | null };
@@ -112,6 +112,8 @@ function parts(ms: number, zone: string | undefined) {
   const format = new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   return Object.fromEntries(format.formatToParts(ms).map((p) => [p.type, p.value]));
 }
+
+export const endWords: Record<SlotEnd, string> = { not_started: "not started", place_failed: "placement failed", running: "still running", ended: "ended", archived: "archived" };
 
 export function slotText(ms: number, zone: string): string {
   let p: Record<string, string>;
