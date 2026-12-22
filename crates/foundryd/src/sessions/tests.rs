@@ -8127,6 +8127,158 @@ mod scheduled {
     }
 
     #[tokio::test]
+    async fn an_ended_left_unwritten_at_a_restart_keeps_the_time_the_session_ended() {
+        let mut f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        f.store.lock().unwrap().fail(Op::ApplyFactory, usize::MAX);
+        f.enter(id).await;
+        f.until_state(id, SessionState::Finished).await;
+        let finished = f.record(id).unwrap().body.since.unwrap();
+        tokio::time::sleep(Duration::from_millis(RETRIED_FOR_MS)).await;
+        assert!(!f.files_gone(id));
+        assert!(ends(&f).is_empty());
+
+        restart(&mut f).await;
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 0);
+        until("its files to go", || f.files_gone(id)).await;
+        settle().await;
+
+        assert_eq!(
+            times_of(&f, |e| matches!(e, TrailEvent::Ended { .. })),
+            [EpochMs(finished)]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exit_read_and_written_after_an_outage_keeps_the_time_of_the_exit() {
+        let f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        f.store.lock().unwrap().fail(Op::Since, 4);
+        f.store.lock().unwrap().fail(Op::Apply("session"), 4);
+        let exited = crate::wall::system_ms();
+        f.enter(id).await;
+        until("its files to go", || f.files_gone(id)).await;
+        settle().await;
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::Since), 0);
+        let since = f.record(id).unwrap().body.since.unwrap();
+        assert!(since < exited + RETRIED_FOR_MS, "{since} {exited}");
+        assert_eq!(
+            times_of(&f, |e| matches!(e, TrailEvent::Ended { .. })),
+            [EpochMs(since)]
+        );
+    }
+
+    async fn working_and_quiet(f: &Fixture) -> SessionId {
+        let id = start_scheduled(f).await;
+        assert_eq!(
+            loopback_hook(f, id, prompt("conv-1", "go")).await,
+            StatusCode::NO_CONTENT
+        );
+        f.until_state(id, SessionState::Working).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        id
+    }
+
+    #[tokio::test]
+    async fn a_stall_written_on_a_retry_keeps_the_time_the_session_went_quiet() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = working_and_quiet(&f).await;
+
+        tokio::time::pause();
+        settle().await;
+        fail_next_writes(&f, 1);
+        let stalled = crate::wall::system_ms();
+        tokio::time::advance(STUCK_AFTER + Duration::from_secs(1)).await;
+        until_paused("the first stall write to fail", || {
+            f.store.lock().unwrap().failing(Op::Apply("session")) == 0
+        })
+        .await;
+        std::thread::sleep(Duration::from_millis(RETRIED_FOR_MS));
+        for _ in 0..200 {
+            if f.state(id) == Some(SessionState::Stuck) {
+                break;
+            }
+            settle().await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        assert_eq!(f.state(id), Some(SessionState::Stuck));
+        tokio::time::resume();
+
+        let since = f.record(id).unwrap().body.since.unwrap();
+        assert!(since < stalled + RETRIED_FOR_MS, "{since} {stalled}");
+        assert_eq!(
+            times_of(&f, |e| matches!(
+                e,
+                TrailEvent::State {
+                    to: TrailState::Stuck,
+                    ..
+                }
+            )),
+            [EpochMs(since)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_silent_past_the_stuck_wait_writes_one_stuck_state() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = working_and_quiet(&f).await;
+
+        tokio::time::pause();
+        settle().await;
+        tokio::time::advance(STUCK_AFTER + Duration::from_secs(1)).await;
+        until_paused("the session to be stuck", || {
+            f.state(id) == Some(SessionState::Stuck)
+        })
+        .await;
+        tokio::time::resume();
+        settle().await;
+
+        let stuck: Vec<_> = trail(&f)
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    TrailEvent::State {
+                        to: TrailState::Stuck,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(
+            stuck,
+            [TrailEvent::State {
+                to: TrailState::Stuck,
+                waiting_for: None,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ends_writes_an_idle_state() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+
+        for body in [prompt("conv-1", "go"), r#"{"hook_event_name":"Stop"}"#] {
+            assert_eq!(loopback_hook(&f, id, body).await, StatusCode::NO_CONTENT);
+        }
+        f.until_state(id, SessionState::Idle).await;
+
+        assert_eq!(
+            last_state(&f),
+            Some(TrailEvent::State {
+                to: TrailState::Idle,
+                waiting_for: None,
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn an_ended_that_cannot_be_written_is_written_once_the_store_answers() {
         let f = Fixture::new("- wait_input\n- exit: 0\n").await;
         let id = start_scheduled(&f).await;

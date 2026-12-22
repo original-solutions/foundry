@@ -1313,6 +1313,11 @@ impl Inner {
         .await
         .unwrap_or_default();
         self.track(session.id, helper);
+        let at = if session.state.is_ended() {
+            at_or_now(session.since)
+        } else {
+            now()
+        };
         // The child is gone, so no hook can come: nobody holds this token.
         let live = self.adopted(
             session,
@@ -1321,7 +1326,6 @@ impl Inner {
             false,
             real.into_iter().collect(),
         );
-        let at = now();
         if self.event_at(&live, Event::Exited(code), at).await.is_err() {
             let task = tokio::spawn({
                 let (inner, live) = (self.clone(), live.clone());
@@ -2466,7 +2470,7 @@ async fn retry(backoff: &mut Backoff, terminal: TerminalId, error: TerminalError
 async fn exited(inner: &Inner, live: &Arc<Live>, terminal: TerminalId, cursor: &mut u64) {
     // Until the exit is recorded, the store is asked again every `RETRY_AFTER`. A read that
     // fails waits longer each time.
-    let mut backoff = Backoff::new();
+    let (mut backoff, at) = (Backoff::new(), now());
     let code = loop {
         let wait = match inner.exit_of(terminal, cursor).await {
             Ok(Some(code)) => break code,
@@ -2480,7 +2484,7 @@ async fn exited(inner: &Inner, live: &Arc<Live>, terminal: TerminalId, cursor: &
         };
         tokio::time::sleep(wait).await;
     };
-    record_exit(inner, live, code, now()).await;
+    record_exit(inner, live, code, at).await;
 }
 
 /// Reports the child's exit with `code`. The end is not given up on: a session left running
@@ -2518,8 +2522,8 @@ async fn watch_for_stuck(inner: Arc<Inner>, live: Arc<Live>) {
             () = tokio::time::sleep_until(last + STUCK_AFTER) => {
                 // Does nothing unless the session is working. A write that fails is tried
                 // again until it holds or something arrives, which moves the count on.
-                let (mut moved, mut backoff) = (false, Backoff::new());
-                while let Err(error) = inner.event(&live, Event::Stalled).await {
+                let (mut moved, mut backoff, at) = (false, Backoff::new(), now());
+                while let Err(error) = inner.event_at(&live, Event::Stalled, at).await {
                     if backoff.first_failure() {
                         tracing::warn!(session = %live.id, %error, "session stall not recorded; trying again");
                     }
