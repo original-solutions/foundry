@@ -2404,7 +2404,7 @@ mod tests {
                 assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(""), "{env:?}");
                 assert!(!env.iter().any(|(_, value)| value == STORED), "{env:?}");
                 assert_eq!(
-                    node.sessions.round_keys().map(|found| found.mode),
+                    node.sessions.round_keys().map(|found| found.keys.mode()),
                     Some(KeysMode::Issued)
                 );
             }
