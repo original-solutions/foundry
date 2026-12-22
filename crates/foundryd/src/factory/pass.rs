@@ -1422,26 +1422,35 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
     }
 
-    fn resume_asks(&mut self) -> Result<bool, Ended> {
-        let asks = self
+    fn resume_asks(&mut self) -> Result<(bool, BTreeSet<RunId>), Ended> {
+        let mut asks = self
             .world
             .ledger
             .resume_asks()
             .of_project(&self.world.project.repo)?;
+        asks.retain(|held| held.record.starting());
+        self.memo
+            .reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain_unanswered(&asks);
         let mut moved = false;
-        for held in asks.into_iter().filter(|held| held.record.starting()) {
-            let ask = held.record;
+        let mut resumed = BTreeSet::new();
+        for held in asks {
             let ctx = self.ctx(self.config);
-            let said = match resumed::advance(&ctx, &ask) {
+            let said = match resumed::advance(&ctx, &held) {
                 Ok(step) => {
                     moved |= step != resumed::ResumedStep::Waiting;
+                    if step == resumed::ResumedStep::Resumed {
+                        resumed.extend(resumed::next_of(&held.record.run));
+                    }
                     format!("resumed: {step:?}")
                 }
                 Err(error) => ending(error)?,
             };
-            self.note(&ask.run, said);
+            self.note(&held.record.run, said);
         }
-        Ok(moved)
+        Ok((moved, resumed))
     }
 
     fn go(&mut self) -> Result<(), Ended> {
@@ -1480,7 +1489,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|run| known.iter().any(|k| k.info.id == *run));
 
-        if self.resume_asks()? {
+        let (moved, just_resumed) = self.resume_asks()?;
+        if moved {
             known = self.known()?;
             self.recount()?;
         }
@@ -1533,6 +1543,10 @@ impl<'a, 'w> Pass<'a, 'w> {
                     run,
                     "its events cannot be read: nothing was done and it holds a slot",
                 );
+                continue;
+            }
+            if just_resumed.contains(run) {
+                self.note(run, "resumed in this pass: the next one reads its session");
                 continue;
             }
             let stuck = k.info.state == Some(State::Stuck)

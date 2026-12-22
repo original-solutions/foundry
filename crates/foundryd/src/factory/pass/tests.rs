@@ -28136,6 +28136,31 @@ mod a_starting_ask {
         }
 
         #[test]
+        fn a_machine_that_goes_away_before_it_shows_them_has_its_fifteen_minutes() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            let next = next_run(&run);
+            let away = |minutes: u64| {
+                StoreView::builder()
+                    .online(me())
+                    .unreachable(builder_machine(), Duration::from_secs(minutes * 60))
+                    .build()
+            };
+            for minutes in [1, 14] {
+                rig.clock.advance(Duration::from_secs(7 * 60));
+                rig.view = away(minutes);
+                passes(&mut rig);
+                assert_untouched(&rig, &next);
+            }
+            rig.clock.advance(Duration::from_secs(60));
+            rig.view = away(15);
+            passes(&mut rig);
+            assert!(ended(&rig, &next), "{:?}", names(&rig, &next));
+        }
+
+        #[test]
         fn a_session_and_workspace_shown_again_start_the_wait_afresh() {
             let mut rig = Rig::new();
             let run = started(&mut rig, None);

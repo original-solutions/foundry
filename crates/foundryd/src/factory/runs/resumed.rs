@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::ops::Deref;
+use std::sync::PoisonError;
 
 use foundry_proto::factory::{
     DirectorState, DirectorStateName, DirectorStop, FactorySettings, ResumeAsk, ResumeAsker,
@@ -34,6 +35,7 @@ use crate::factory::worker::Resumed;
 use crate::placement::why_not;
 use crate::sessions::expiry::past_window;
 use crate::sessions::factory::FactoryStart;
+use crate::store::factory::StoredResumeAsk;
 use crate::store::{Store, StoreError};
 
 const RESUMED_BY_A_PERSON: &str = "A person resumed the run before the retry was sent.";
@@ -276,7 +278,7 @@ fn machine_allows(
     }))
 }
 
-fn next_of(run: &RunId) -> Result<RunId, RunError> {
+pub fn next_of(run: &RunId) -> Result<RunId, RunError> {
     RunId::new(run.repo(), run.issue(), run.attempt() + 1).map_err(RunError::Invalid)
 }
 
@@ -396,7 +398,8 @@ fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(
         })
 }
 
-pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, RunError> {
+pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedStep, RunError> {
+    let ask = &held.record;
     let run = &ask.run;
     let next = next_of(run)?;
     let events = ctx.ledger.read(&next)?;
@@ -450,7 +453,7 @@ pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, Run
                 return Ok(ResumedStep::Failed(cause));
             }
             Err(refused) => {
-                if lost_for_long(ctx, &before) {
+                if lost_for_long(ctx, &before) || unanswered_for_long(ctx, held) {
                     finish(
                         ctx,
                         ask,
@@ -473,6 +476,14 @@ pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, Run
 
 fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
     placed_on(seen).is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
+}
+
+fn unanswered_for_long(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> bool {
+    ctx.reads
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .unanswered_for(held, ctx.clock.now())
+        >= UNREACHABLE_FOR
 }
 
 fn placed_on(seen: &Seen) -> Option<Target> {

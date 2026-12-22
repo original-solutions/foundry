@@ -287,6 +287,7 @@
 //! - `is not resumed once a relaunch is decided, and nothing is written`
 
 use std::collections::BTreeSet;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
@@ -297,8 +298,8 @@ use foundry_proto::state::SessionState;
 use super::gating::{self, Interrupted};
 use super::progress::{
     self, Current, Seen, UNREACHABLE_FOR, build_workspaces, feedback_name, highest_feedback_round,
-    highest_resumes, parse_machine, pending_relaunch, read_progress, resume_interrupted,
-    resume_name, step_text,
+    highest_resumes, kept_workspace, parse_machine, pending_relaunch, read_progress,
+    resume_interrupted, resume_name, step_text, workspace_machine,
 };
 use super::resumed;
 use super::round::{
@@ -363,6 +364,8 @@ pub const BRANCH_REFUSED: &str = "the pull request's branch is not a plain branc
 /// sleep-counting clock. An owner that runs an older Foundry, or answers with a body that is
 /// not JSON, fails the same way on every pass, and the run would otherwise never be decided.
 pub const TURN_FAILING_FOR: Duration = UNREACHABLE_FOR;
+
+pub const RESTORED_SHOWS_WITHIN: Duration = Duration::from_secs(60);
 
 /// What one pass of [`advance`] or [`placed`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1476,6 +1479,24 @@ fn finish_own_stuck(
     )))
 }
 
+fn not_shown(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<Ended> {
+    let Some(workspace) = kept_workspace(run, seen) else {
+        return Some(Ended::Gone);
+    };
+    let away = workspace_machine(seen, workspace).map_or(Duration::ZERO, |machine| {
+        ctx.view.unreachable_for(Target::Machine(machine))
+    });
+    if away >= UNREACHABLE_FOR {
+        return Some(Ended::Unreachable);
+    }
+    let waited = ctx
+        .reads
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .not_shown_for(run, ctx.clock.now());
+    (away == Duration::ZERO && waited >= RESTORED_SHOWS_WITHIN).then_some(Ended::Gone)
+}
+
 /// How the session ended, when it has: gone from the fleet, finished or failed with no result
 /// line to act on, or on a machine unreachable for 15 minutes. A session that finished with a
 /// `FACTORY-DONE` is `building`'s.
@@ -1489,6 +1510,12 @@ fn ended(
         return Ok(None);
     };
     let session = session_id(thread)?;
+    let shown_now = || {
+        ctx.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_shown(run);
+    };
     let Some(state) = ctx.view.session_state(session) else {
         // A session record syncs apart from its workspace's: one the view does not show while
         // its workspace still does is not gone, only not here yet. A machine that stays away
@@ -1501,10 +1528,14 @@ fn ended(
                 find_workspace(ctx.view, ctx.project.id, run, seen, scan_of(events), id)
             });
         return Ok(match shown {
-            None => Some(Ended::Gone),
-            Some(record) => unreachable_long(ctx, record.owner).then_some(Ended::Unreachable),
+            None => not_shown(ctx, run, seen),
+            Some(record) => {
+                shown_now();
+                unreachable_long(ctx, record.owner).then_some(Ended::Unreachable)
+            }
         });
     };
+    shown_now();
     match state {
         SessionState::Unreachable => {
             // The probe is not asked while the owner is away, which breaks its failures.
