@@ -4,7 +4,7 @@ import type { Draft } from "./composerDraft";
 import { promptOf } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import type { CreateInput } from "./launch";
-import { scheduleStem, type NewSchedule } from "./scheduleApi";
+import { limitChange, limitInRange, limitOf, scheduleStem, type Limit, type NewSchedule } from "./scheduleApi";
 import type { HubSkill } from "./generated/wire";
 import { namedSkill } from "./slashSkills";
 import type { Planned } from "./SplitTasks";
@@ -98,6 +98,7 @@ export function scheduleOf({
   when,
   zone,
   effort,
+  limit = limitOf({}),
 }: {
   project: Project | undefined;
   base: string;
@@ -107,9 +108,10 @@ export function scheduleOf({
   when: When | undefined;
   zone: string;
   effort?: string;
+  limit?: Limit;
 }): NewSchedule | undefined {
-  if (!(project && prompt && name && model.trim() && when)) return undefined;
-  return { project: project.id, base: base.trim(), name, model: model.trim(), prompt, when, zone, ...(effort === undefined ? {} : { effort }) };
+  if (!(project && prompt && name && model.trim() && when && limitInRange(limit))) return undefined;
+  return { project: project.id, base: base.trim(), name, model: model.trim(), prompt, when, zone, ...(effort === undefined ? {} : { effort }), ...limitChange(limitOf({}), limit) };
 }
 
 export interface PlanInput {
@@ -123,6 +125,7 @@ export interface PlanInput {
   scheduled: boolean;
   tooBig: { name: string } | undefined;
   sending: NewSchedule | undefined;
+  limitOff?: string;
   sent: CreateInput[] | undefined;
   project: Project | undefined;
   workspaces: WorkspaceView[];
@@ -140,7 +143,7 @@ function lacking(prompts: (string | undefined)[], repeating: boolean, skills: Pl
   return undefined;
 }
 
-export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, sent, project, workspaces, launch, skills }: PlanInput) {
+export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, limitOff, sent, project, workspaces, launch, skills }: PlanInput) {
   const { task, name, model } = draft;
   const prompt = promptOf(task);
   const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
@@ -169,7 +172,7 @@ export function composerPlan({ draft, machine, repeating, split, attaching, busy
             : !model.trim()
               ? "Name the model to run"
               : !sending
-                ? "Set the time it runs at"
+                ? (limitOff ?? "Set the time it runs at")
                 : undefined
         : missing
           ? missing

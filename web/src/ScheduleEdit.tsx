@@ -5,7 +5,9 @@ import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { EffortPicker } from "./EffortPicker";
 import { button, inlineField } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
-import { clockOf, days, whenOf, type Day } from "./scheduleApi";
+import { LimitFields, limitTyped, typedLimit } from "./ScheduleFields";
+import { clockOf, days, limitChange, limitInRange, limitOf, whenOf, type Day } from "./scheduleApi";
+import { LockedReason } from "./SettingsFactory";
 
 function sameWhen(a: When, b: When): boolean {
   if (a.every !== b.every || a.hour !== b.hour || a.minute !== b.minute) return false;
@@ -16,6 +18,7 @@ export function ScheduleEdit({
   schedule: s,
   pending,
   locked = false,
+  limitLocked,
   defaultEffort,
   onSave,
   onCancel,
@@ -23,6 +26,7 @@ export function ScheduleEdit({
   schedule: Schedule;
   pending: boolean;
   locked?: boolean;
+  limitLocked?: string;
   defaultEffort: string;
   onSave: (change: ScheduleChange) => void;
   onCancel: () => void;
@@ -34,16 +38,19 @@ export function ScheduleEdit({
   const [model, setModel] = useState(s.model);
   const [startedAt] = useState(s.effort ?? defaultEffort);
   const [effort, setEffort] = useState(startedAt);
+  const [typed, setTyped] = useState(() => typedLimit(limitOf(s)));
+  const limit = limitTyped(typed);
+  const limits = limitChange(limitOf(s), limit);
   const when = whenOf(repeat, time, day);
   const trimmed = model.trim();
-  const changed = when !== undefined && (prompt !== s.prompt || trimmed !== s.model || effort !== startedAt || !sameWhen(when, s.when));
-  const ready = prompt.trim() !== "" && when !== undefined && trimmed !== "" && !pending && !locked && changed;
+  const changed = when !== undefined && (prompt !== s.prompt || trimmed !== s.model || effort !== startedAt || !sameWhen(when, s.when) || Object.keys(limits).length > 0);
+  const ready = prompt.trim() !== "" && when !== undefined && trimmed !== "" && limitInRange(limit) && !pending && !locked && changed;
   return (
     <form
       className="space-y-2"
       onSubmit={(event) => {
         event.preventDefault();
-        if (ready) onSave({ model: trimmed, prompt, when, ...(effort === startedAt ? {} : { effort }) });
+        if (ready) onSave({ model: trimmed, prompt, when, ...(effort === startedAt ? {} : { effort }), ...limits });
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || pending || !event.currentTarget.contains(event.target as Node)) return;
@@ -102,6 +109,7 @@ export function ScheduleEdit({
           Effort
           <EffortPicker aria-label="Effort" value={effort} disabled={pending} onChange={setEffort} className={`${inlineField} font-sans`} />
         </span>
+        <LimitFields limit={typed} disabled={pending || limitLocked !== undefined} onLimit={setTyped} />
         <span className="ml-auto flex gap-2">
           <button type="button" onClick={onCancel} disabled={pending} className={button}>
             Cancel
@@ -111,6 +119,7 @@ export function ScheduleEdit({
           </button>
         </span>
       </div>
+      <LockedReason reason={limitLocked} />
     </form>
   );
 }

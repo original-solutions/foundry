@@ -1,6 +1,7 @@
 import { get, post, refused, type Schedule, type When } from "./api";
 import { safeBranch } from "./branch";
-import type { ScheduleAsk, ScheduleChange } from "./generated/rest";
+import type { ScheduleAsk, ScheduleChange, ScheduleSlot } from "./generated/rest";
+import type { OnLimit } from "./generated/wire";
 
 export type ListedSchedule = Schedule & { next: number | null };
 
@@ -30,6 +31,30 @@ export async function changeSchedule(id: string, change: ScheduleChange): Promis
 export async function removeSchedule(id: string): Promise<void> {
   const { status, json } = await post(`/api/schedules/${encodeURIComponent(id)}/remove`);
   if (status !== 204) throw refused(status, json);
+}
+
+export async function scheduleRuns(id: string): Promise<ScheduleSlot[]> {
+  const json = await get(`/api/schedules/${encodeURIComponent(id)}/runs`);
+  return Array.isArray(json.slots) ? (json.slots as ScheduleSlot[]) : [];
+}
+
+export interface Limit {
+  minutes: number | undefined;
+  then: OnLimit;
+}
+
+export const LIMIT_AT_MOST = 1440;
+
+export const limitOf = (s: Pick<Schedule, "limit_minutes" | "on_limit">) => ({ minutes: s.limit_minutes ?? 120, then: s.on_limit ?? "stop" }) satisfies Limit;
+
+export const minutesOf = (typed: string) => (/^\d+$/.test(typed) ? Number(typed) : undefined);
+
+export const limitInRange = ({ minutes }: Limit) => minutes !== undefined && minutes >= 1 && minutes <= LIMIT_AT_MOST;
+
+export const limitOutOfRange = `Stop after is 1 to ${LIMIT_AT_MOST} minutes.`;
+
+export function limitChange(from: Limit, to: Limit): Pick<ScheduleChange, "limit_minutes" | "on_limit"> {
+  return { ...(to.minutes === from.minutes ? {} : { limit_minutes: to.minutes }), ...(to.then === from.then ? {} : { on_limit: to.then }) };
 }
 
 export type Day = Extract<When, { every: "week" }>["day"];

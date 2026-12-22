@@ -155,6 +155,7 @@ export function Composer({
     scheduled: sched.scheduled,
     tooBig,
     sending: sched.sending,
+    limitOff: sched.limitOff,
     sent,
     project,
     workspaces,
