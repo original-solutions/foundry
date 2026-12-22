@@ -5,11 +5,14 @@ import { promptOf } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import type { CreateInput } from "./launch";
 import { scheduleStem, type NewSchedule } from "./scheduleApi";
+import type { HubSkill } from "./generated/wire";
+import { namedSkill } from "./slashSkills";
 import type { Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 
 export const filesNeedTask = "Say what Claude should do with the files";
 export const filesNeedMachine = "Pick a machine to send files with the task";
+export const noSkill = (machine: string, skill: string) => `${machine} has no ${skill} skill. Pick a machine that has it, or let Foundry choose.`;
 export const filesTooBig = (name: string) => `${name} is over ${MAX_CARRIED_FILE >> 20} MB, the most sent to another machine`;
 
 const NAME_WORDS = 5;
@@ -124,9 +127,20 @@ export interface PlanInput {
   project: Project | undefined;
   workspaces: WorkspaceView[];
   launch: { pending: boolean; name: string | undefined };
+  skills?: { all: HubSkill[]; there: { name: string; hub: HubSkill[] } | undefined };
 }
 
-export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, sent, project, workspaces, launch }: PlanInput) {
+function lacking(prompts: (string | undefined)[], repeating: boolean, skills: PlanInput["skills"]): string | undefined {
+  const there = repeating ? undefined : skills?.there;
+  if (!there) return undefined;
+  for (const prompt of prompts) {
+    const skill = prompt ? namedSkill(prompt, skills?.all ?? []) : undefined;
+    if (skill && !there.hub.some((s) => s.name === skill)) return noSkill(there.name, skill);
+  }
+  return undefined;
+}
+
+export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, sent, project, workspaces, launch, skills }: PlanInput) {
   const { task, name, model } = draft;
   const prompt = promptOf(task);
   const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
@@ -138,11 +152,12 @@ export function composerPlan({ draft, machine, repeating, split, attaching, busy
   const branch = repeating ? `${safeBranch(shown)}-YYMMDD-HHMM` : safeBranch(shown);
   const items = listOf(task);
   const plan: Planned[] | undefined = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
+  const missing = lacking(plan ? plan.map((p) => p.prompt) : [prompt], repeating, skills);
   const ready = repeating
     ? sending !== undefined && !busy && !scheduled
     : plan
-      ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose" && machine !== "vims" && !tooBig));
+      ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy && !missing
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && !missing && (!attaching || (Boolean(prompt) && machine !== "choose" && machine !== "vims" && !tooBig));
   const startOff =
     ready || busy || made || !project || scheduled
       ? undefined
@@ -156,16 +171,18 @@ export function composerPlan({ draft, machine, repeating, split, attaching, busy
               : !sending
                 ? "Set the time it runs at"
                 : undefined
-        : attaching && !prompt
-          ? filesNeedTask
-          : attaching && (machine === "choose" || machine === "vims")
-            ? filesNeedMachine
-            : tooBig
-              ? filesTooBig(tooBig.name)
-              : !plan && !chosen
-                ? "Write a task, or name the workspace, to start"
-                : !model.trim()
-                  ? "Name the model to run"
-                  : undefined;
-  return { prompt, suggestions, suggested, chosen, unfree, taken, shown, branch, items, plan, ready, startOff };
+        : missing
+          ? missing
+          : attaching && !prompt
+            ? filesNeedTask
+            : attaching && (machine === "choose" || machine === "vims")
+              ? filesNeedMachine
+              : tooBig
+                ? filesTooBig(tooBig.name)
+                : !plan && !chosen
+                  ? "Write a task, or name the workspace, to start"
+                  : !model.trim()
+                    ? "Name the model to run"
+                    : undefined;
+  return { prompt, suggestions, suggested, chosen, unfree, taken, shown, branch, items, plan, ready, startOff, noSkill: missing };
 }

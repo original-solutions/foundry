@@ -495,7 +495,7 @@ fn pick(
         .collect();
     let mut passing = Vec::new();
     let reasons = loop {
-        match placement::place(&candidates, limits, &online, &settings.paused) {
+        match placement::place(&candidates, limits, &online, &settings.paused, None) {
             Ok(machine) => {
                 passing.push(machine);
                 if !matches!(need, Need::Run) {
@@ -522,7 +522,7 @@ fn pick(
                         Over::Disk { .. } => false,
                     })
             }
-            placement::Why::Offline | placement::Why::Paused => false,
+            placement::Why::Offline | placement::Why::Paused | placement::Why::NoSkill(_) => false,
         });
     let paused = !held_back && paused_or_busy(&reasons);
     for reason in reasons {
@@ -572,7 +572,9 @@ fn paused_or_busy(reasons: &[placement::Reason]) -> bool {
                     }
                 }
             }
-            placement::Why::Over(_) | placement::Why::Offline => return false,
+            placement::Why::Over(_) | placement::Why::Offline | placement::Why::NoSkill(_) => {
+                return false;
+            }
         }
     }
     any_paused

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./api";
-import { composerPlan, machineOf, scheduleOf, taskName, type PlanInput } from "./composerPlan";
+import { composerPlan, machineOf, noSkill, scheduleOf, taskName, type PlanInput } from "./composerPlan";
 import type { WorkspaceView } from "./fleet";
 import type { CreateInput } from "./launch";
 import { whenOf } from "./scheduleApi";
@@ -313,5 +313,79 @@ describe("scheduleOf", () => {
 
   it("makes the plan ready once the time is set", () => {
     expect(composerPlan(input({ repeating: true, sending: scheduleOf(typed) })).ready).toBe(true);
+  });
+});
+
+describe("composerPlan with a skill command", () => {
+  const skill = (name: string) => ({ name, description: "" });
+  const all = [skill("bold-ux-loop"), skill("weekly-deps")];
+  const lacking = { name: "foundry-w3", hub: [skill("weekly-deps")] };
+  const holding = { name: "mac", hub: all };
+  const loop = "/bold-ux-loop --rounds 25";
+
+  it("words the line the way the spec quotes it", () => {
+    expect(noSkill("foundry-w3", "bold-ux-loop")).toBe("foundry-w3 has no bold-ux-loop skill. Pick a machine that has it, or let Foundry choose.");
+  });
+
+  it("keeps Start off, and says why, when the machine picked lacks the skill the prompt names", () => {
+    for (const machine of ["w3", undefined, "vims"]) {
+      const plan = composerPlan(input({ task: loop, machine, skills: { all, there: lacking } }));
+      expect(plan.ready).toBe(false);
+      expect(plan.noSkill).toBe(noSkill("foundry-w3", "bold-ux-loop"));
+      expect(plan.startOff).toBe(noSkill("foundry-w3", "bold-ux-loop"));
+    }
+  });
+
+  it("reads the prompt as it is sent, with the space around it trimmed", () => {
+    const plan = composerPlan(input({ task: "  /bold-ux-loop  ", machine: "w3", skills: { all, there: lacking } }));
+    expect(plan.ready).toBe(false);
+    expect(plan.noSkill).toBe(noSkill("foundry-w3", "bold-ux-loop"));
+  });
+
+  it("starts when the machine picked holds the skill", () => {
+    const plan = composerPlan(input({ task: loop, machine: "mac", skills: { all, there: holding } }));
+    expect(plan.ready).toBe(true);
+    expect(plan.noSkill).toBeUndefined();
+    expect(plan.startOff).toBeUndefined();
+  });
+
+  it("disables nothing when Foundry chooses", () => {
+    const plan = composerPlan(input({ task: loop, machine: "choose", skills: { all, there: undefined } }));
+    expect(plan.ready).toBe(true);
+    expect(plan.noSkill).toBeUndefined();
+  });
+
+  it("disables nothing for a repeating schedule, which runs on any machine with room", () => {
+    const sending = { ...schedule, prompt: loop };
+    const plan = composerPlan(input({ task: loop, repeating: true, sending, skills: { all, there: lacking } }));
+    expect(plan.ready).toBe(true);
+    expect(plan.noSkill).toBeUndefined();
+  });
+
+  it("checks each split task's prompt, and keeps Start off when any names a skill the machine lacks", () => {
+    const list = "- fix the login page\n- /bold-ux-loop --rounds 5\n- /bold-ux-loop --rounds 9";
+    const off = composerPlan(input({ task: list, split: true, machine: "w3", skills: { all, there: lacking } }));
+    expect(off.plan?.map((p) => p.prompt)).toEqual(["fix the login page", "/bold-ux-loop --rounds 5", "/bold-ux-loop --rounds 9"]);
+    expect(off.ready).toBe(false);
+    expect(off.noSkill).toBe(noSkill("foundry-w3", "bold-ux-loop"));
+    expect(off.startOff).toBe(noSkill("foundry-w3", "bold-ux-loop"));
+
+    const on = composerPlan(input({ task: list, split: true, machine: "mac", skills: { all, there: holding } }));
+    expect(on.ready).toBe(true);
+    expect(on.noSkill).toBeUndefined();
+
+    const chosen = composerPlan(input({ task: list, split: true, machine: "choose", skills: { all, there: undefined } }));
+    expect(chosen.ready).toBe(true);
+    expect(chosen.noSkill).toBeUndefined();
+  });
+
+  it("never checks a command no hub holds, on any machine", () => {
+    for (const [machine, there] of [["w3", lacking], [undefined, lacking], ["vims", lacking], ["choose", undefined]] as const) {
+      for (const task of ["/code-review", "/loop 5m", "/Users/x", "Fix the login page."]) {
+        const plan = composerPlan(input({ task, machine, skills: { all, there } }));
+        expect(plan.ready, `${task} on ${machine}`).toBe(true);
+        expect(plan.noSkill).toBeUndefined();
+      }
+    }
   });
 });

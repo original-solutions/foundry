@@ -3,6 +3,7 @@ import type { MachineHeld } from "./api";
 import type { HubSkill } from "./generated/wire";
 
 const TYPING = /^\/([a-z0-9-]*)$/i;
+const NAMED = /^\/([a-z0-9-]+)(\s|$)/;
 
 type Stamp = { seq: number; by: string };
 
@@ -20,6 +21,17 @@ export function hubSkills(held: Record<string, MachineHeld>): HubSkill[] {
     }
   }
   return [...byName.values()];
+}
+
+export function namedSkill(prompt: string, hub: HubSkill[]): string | undefined {
+  const name = NAMED.exec(prompt)?.[1];
+  return name !== undefined && hub.some((s) => s.name === name) ? name : undefined;
+}
+
+export function hubOf(held: Record<string, MachineHeld>, machine: string | undefined, me: string | undefined): HubSkill[] | undefined {
+  if (machine === "choose") return undefined;
+  const id = machine === undefined || machine === "vims" ? me : machine;
+  return id === undefined ? undefined : (held[id]?.hub ?? []);
 }
 
 export function skillMatches(task: string, hub: HubSkill[]): HubSkill[] {
