@@ -4290,6 +4290,49 @@ mod tests {
         }
     }
 
+    mod a_criterion_whose_proof_the_gate_session_cannot_see {
+        use super::*;
+
+        fn body() -> String {
+            gate_session_first(".factory/issue.md", &["`npx vitest run` passes.".to_owned()])
+                .body
+                .unwrap()
+        }
+
+        #[test]
+        fn the_first_message_says_fail_is_only_for_what_this_commit_shows_is_not_met() {
+            let body = body();
+            assert!(
+                body.contains(
+                    "Write `result: fail` only when something you can read at this commit shows the criterion is not met."
+                ),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn the_first_message_says_a_result_that_cannot_be_seen_here_is_not_a_failure() {
+            let body = body();
+            assert!(
+                body.contains(
+                    "A result you cannot see from here is not a failure: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes."
+                ),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn the_first_message_says_to_judge_what_the_tree_shows_and_pass_with_the_unseen_part_named() {
+            let body = body();
+            assert!(
+                body.contains(
+                    "Judge such a criterion by what the tree does show. When nothing there contradicts it, write `result: pass` and a line `reason: not seen here: <what you could not see>`."
+                ),
+                "{body}"
+            );
+        }
+    }
+
     mod a_resumed_stuck_run {
         use super::*;
         use crate::sessions::factory::BODY_PATH;
