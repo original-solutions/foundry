@@ -4,17 +4,19 @@ import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
 import { closable, dismissable, leaveItem, RETRY_SENT, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
+import { resumesHere, settledUntil } from "../fleet";
 import type { HeldDraft, HeldRetry } from "../generated/wire";
 import { plural } from "../labels";
 import { projectSpot } from "../landing";
 import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
 import { ResumeButton, ResumePanel, useRunResume } from "../ResumeRun";
+import { type Context, useTerminalActions } from "../TerminalMenu";
 import { flowAttentionKey } from "./attention";
 import { type Forget, refused, RETRIED, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
 import { look } from "./look";
-import type { FlowCard as Placed, FlowWorkspace } from "./place";
+import { type FlowCard as Placed, type FlowWorkspace, overLimitSession } from "./place";
 import { stripLabel } from "./SlotsStrip";
 
 type Tone = "warn" | "err";
@@ -160,6 +162,7 @@ type Act =
   | { key: string; does: "open"; terminal: string }
   | { key: string; does: "retry" | "close" | "dismiss" | "send" | "edit" | "leave"; item: AttentionItem }
   | { key: string; does: "changes"; workspace: string }
+  | { key: string; does: "resume"; run: () => void }
   | { key: string; does: "goes"; goes: Goes; machine: string; project: string | null };
 
 interface Offered {
@@ -197,7 +200,13 @@ function draftActs(card: Placed, item: AttentionItem, kind: DraftKind): Offered[
   return [send, ...(kind.edits ? [edit] : []), ...(changes ? [changes] : []), leave];
 }
 
-function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft | undefined): Offered[] {
+function resumeAct(item: AttentionItem, at: Context, now: number): Act | undefined {
+  const { machine, session } = overLimitSession(item, at.machines) ?? {};
+  if (!machine || !session || (settledUntil(session) ?? now) <= now || !resumesHere(session, machine.status === "offline", at.resuming)) return undefined;
+  return { key: `resume ${session.id}`, does: "resume", run: () => void at.resume(session.id, session.name) };
+}
+
+function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft | undefined, resumeOf: (item: AttentionItem) => Act | undefined): Offered[] {
   const kind = draftKind(shown);
   if (item && kind && answering(item, shown)) return draftActs(card, item, kind);
   const row = item ? rowOf(item.kind) : undefined;
@@ -205,7 +214,9 @@ function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft 
   const terminal = !item ? card.lead?.terminal : row?.opens === "never" ? undefined : (item.terminal ?? (row?.opens === "lead" ? card.lead?.terminal : undefined));
   const changes = changesAct(card, item);
   const retry = item !== undefined && retryable(item);
-  const otherPrimary = retry || row?.goes !== undefined || changes?.primary === true;
+  const resume = item && resumeOf(item);
+  const otherPrimary = resume !== undefined || retry || row?.goes !== undefined || changes?.primary === true;
+  if (resume) acts.push({ act: resume, primary: true });
   if (terminal) acts.push({ act: { key: "open", does: "open", terminal }, primary: !otherPrimary });
   if (item && retry) acts.push({ act: { key: `retry ${item.id}`, does: "retry", item }, primary: true });
   if (changes) acts.push(changes);
@@ -215,9 +226,9 @@ function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft 
   return acts;
 }
 
-function cardActs(card: Placed, shown: HeldDraft | undefined): Offered[] {
+function cardActs(card: Placed, shown: HeldDraft | undefined, resumeOf: (item: AttentionItem) => Act | undefined): Offered[] {
   const [first, ...rest] = card.items.length > 0 ? card.items : [undefined];
-  const all = [...actsOf(card, first, shown), ...rest.flatMap((item) => actsOf(card, item, shown).map((one) => ({ ...one, primary: false })))];
+  const all = [...actsOf(card, first, shown, resumeOf), ...rest.flatMap((item) => actsOf(card, item, shown, resumeOf).map((one) => ({ ...one, primary: false })))];
   return all.filter((one, at) => all.findIndex((other) => other.act.key === one.act.key) === at);
 }
 
@@ -369,7 +380,8 @@ export function DraftFoot({ card, edit }: { card: Placed; edit: () => void }) {
   );
 }
 
-export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: boolean }) {
+export function NeedActions({ card, now, drafts = true }: { card: Placed; now: number; drafts?: boolean }) {
+  const at = useTerminalActions();
   const { openChanges } = useShell();
   const client = useQueryClient();
   const mutationKey = needKey(card);
@@ -386,7 +398,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
-  const acts = cardActs(card, draft.shown).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave"));
+  const acts = cardActs(card, draft.shown, (item) => at && resumeAct(item, at, now)).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave"));
   const failed = last?.status === "error" ? last.error : null;
   const sent = rows.at(-1)?.retry === true && last?.status === "success";
   const forgetSent = () => {
@@ -432,6 +444,15 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
               openChanges(act.workspace);
             }} className={className} data-primary={primary || undefined}>
             Changes
+          </button>
+        );
+      case "resume":
+        return (
+          <button key={act.key} type="button" onClick={() => {
+              forgetSent();
+              act.run();
+            }} className={className} data-primary={primary || undefined}>
+            Resume
           </button>
         );
       case "send":
