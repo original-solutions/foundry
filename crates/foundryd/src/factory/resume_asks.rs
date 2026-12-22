@@ -125,21 +125,18 @@ impl ResumeAsks {
     }
 }
 
-pub fn count_starting(ledger: &Ledger, repo: &str) -> u32 {
+pub fn count_starting(ledger: &Ledger, repo: &str) -> Result<u32, StoreError> {
     let Ok(asks) = ledger.resume_asks().of_project(repo) else {
-        return 0;
+        return Ok(0);
     };
-    let started = asks
-        .iter()
-        .filter(|held| held.record.starting())
-        .filter(|held| {
-            let run = &held.record.run;
-            ledger
-                .next_attempt(run.repo(), run.issue())
-                .is_ok_and(|next| next <= run.attempt() + 1)
-        })
-        .count();
-    u32::try_from(started).unwrap_or(u32::MAX)
+    let mut started = 0;
+    for held in asks.iter().filter(|held| held.record.starting()) {
+        let run = &held.record.run;
+        if ledger.next_attempt(run.repo(), run.issue())? <= run.attempt() + 1 {
+            started += 1;
+        }
+    }
+    Ok(started)
 }
 
 #[cfg(test)]
@@ -251,5 +248,54 @@ mod the_resume_asks {
             }) => {}
             other => panic!("not superseded: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_new_holder_finishes_an_earlier_holders_ask_under_its_own_generation() {
+        let (_dir, store, old) = asks(1);
+        let ask = old.write(new(run(7, 1), None)).unwrap();
+        let holder = ResumeAsks::new(store, MachineId::random(), 2, old.hide.clone());
+        holder.finish(&ask, ResumeState::Deleted).unwrap();
+        let held = holder.read_any(&run(7, 1)).unwrap().unwrap().record;
+        assert_eq!((held.generation, held.state), (2, ResumeState::Deleted));
+        assert_eq!(holder.read(&run(7, 1)).unwrap(), None);
+    }
+
+    #[test]
+    fn an_ask_a_higher_generation_holds_is_not_finished() {
+        let (_dir, store, old) = asks(1);
+        let ask = old.write(new(run(7, 1), None)).unwrap();
+        let holder = ResumeAsks::new(store, MachineId::random(), 2, old.hide.clone());
+        holder.write(new(run(8, 1), None)).unwrap();
+        holder
+            .finish(
+                &ask,
+                ResumeState::Failed {
+                    cause: ResumeFailure::Gone,
+                    reason: None,
+                },
+            )
+            .unwrap();
+        holder.write(new(run(7, 1), None)).unwrap();
+        match old.finish(&ask, ResumeState::Deleted) {
+            Err(ResumeAskError::Superseded {
+                held: 2, mine: 1, ..
+            }) => {}
+            other => panic!("not superseded: {other:?}"),
+        }
+        assert!(holder.read(&run(7, 1)).unwrap().unwrap().record.starting());
+    }
+
+    #[test]
+    fn asks_that_cannot_be_read_are_an_error_and_never_no_ask() {
+        let (dir, store, old) = asks(1);
+        let ledger = Ledger::new(store.clone(), old.me, 1, old.hide.clone());
+        old.write(new(run(7, 1), None)).unwrap();
+        assert_eq!(count_starting(&ledger, "acme/app").unwrap(), 1);
+        rusqlite::Connection::open(dir.path().join("foundry.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE factory_records")
+            .unwrap();
+        assert!(count_starting(&ledger, "acme/app").is_err());
     }
 }

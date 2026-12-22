@@ -281,6 +281,7 @@ impl HostWorker for Watched {
 
 struct Rig {
     _dir: tempfile::TempDir,
+    me: MachineId,
     store: Arc<Mutex<Store>>,
     ledger: Ledger,
     hub: Arc<Hub>,
@@ -423,6 +424,7 @@ impl Rig {
             },
         );
         Self {
+            me: me(),
             _dir: dir,
             store,
             ledger,
@@ -514,7 +516,7 @@ impl Rig {
             view,
             ledger: &self.ledger,
             store: &self.store,
-            me: me(),
+            me: self.me,
             sending: &self.sending,
             shared: &self.shared,
             book: &self.book,
@@ -529,7 +531,7 @@ impl Rig {
         let statuses = self.store.lock().unwrap().statuses(project_id()).unwrap();
         statuses
             .into_iter()
-            .find(|(writer, _)| *writer == me())
+            .find(|(writer, _)| *writer == self.me)
             .map(|(_, status)| status)
             .expect("a status")
     }
@@ -26551,6 +26553,19 @@ mod a_starting_ask {
     use crate::factory::resume_asks::New;
     use foundry_proto::factory::{ResumeAsker, ResumeFailure, ResumeState};
 
+    fn taken_over(rig: &mut Rig) {
+        rig.me = MachineId(uuid::Uuid::from_u128(0xe1));
+        rig.ledger = Ledger::new(
+            rig.store.clone(),
+            rig.me,
+            2,
+            crate::factory::ledger::testing::shown(),
+        );
+        rig.lease = LeaseState::Held { generation: 2 };
+        rig.guard = Box::new(AlwaysHeld(2));
+        rig.book = Arc::new(seeded(rig));
+    }
+
     fn stuck(rig: &Rig, issue: u64, attempt: u32) -> RunId {
         let run = rig.run_in(issue, attempt, State::Building);
         rig.ledger
@@ -27066,11 +27081,13 @@ mod a_starting_ask {
         );
         assert!(!names(&rig, &next).contains(&"finished".to_string()));
         assert_eq!(rig.hub.labels(7), vec!["factory:stuck".to_string()]);
+        taken_over(&mut rig);
         let second = rig.pass();
         assert_eq!(second.failed, None, "{second:?}");
         assert_eq!(launched_of(&rig, &next).len(), 1);
         assert_eq!(resume_calls(&rig).len(), 1);
         assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
         assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
     }
 
@@ -27083,6 +27100,7 @@ mod a_starting_ask {
         assert!(first.failed.is_some(), "{first:?}");
         assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
         assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        taken_over(&mut rig);
         let second = rig.pass();
         assert_eq!(second.failed, None, "{second:?}");
         assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1);
@@ -27563,7 +27581,7 @@ mod a_starting_ask {
         assert_eq!(before.failed, None, "{before:?}");
         assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
         assert_eq!(rig.ledger.read(&next_run(&run)).unwrap(), vec![]);
-        rig.book = Arc::new(seeded(&rig));
+        taken_over(&mut rig);
         let after = rig.pass();
         assert_eq!(after.failed, None, "{after:?}");
         let next = next_run(&run);
@@ -27583,6 +27601,34 @@ mod a_starting_ask {
         assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
         assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
         assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+    }
+
+    #[test]
+    fn a_new_holder_marks_the_ask_an_earlier_holder_wrote_failed_and_gives_the_slot_back() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        taken_over(&mut rig);
+        rig.worker
+            .inner
+            .on_resume_session(Err(crate::factory::worker::ResumeRefused::Gone("gone".into())));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(
+            matches!(
+                ask_state(&rig, &run),
+                Some(ResumeState::Failed {
+                    cause: ResumeFailure::Gone,
+                    ..
+                })
+            ),
+            "{:?}",
+            ask_state(&rig, &run)
+        );
+        assert_eq!(resume_calls(&rig).len(), 1);
+        rig.pass();
+        assert_eq!(resume_calls(&rig).len(), 1);
     }
 
     mod an_attempt_written_at_once {

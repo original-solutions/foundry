@@ -633,21 +633,36 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
 }
 
 fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
-    match known_of(world.ledger, &world.project.repo) {
-        Ok(known) => world.book.finish(
-            ticket,
-            Pass::holding(
-                &known,
-                world.project.id,
-                Some(world.view),
-                Some(world.worker),
-                directing::count_drafting(&directing::records_read(
-                    &world.ledger.director_records(),
-                    &world.project.repo,
-                )),
-                resume_asks::count_starting(world.ledger, &world.project.repo),
-            ),
-        ),
+    let drafting = directing::count_drafting(&directing::records_read(
+        &world.ledger.director_records(),
+        &world.project.repo,
+    ));
+    finish_book(
+        world,
+        ticket,
+        drafting,
+        known_of(world.ledger, &world.project.repo),
+    );
+}
+
+fn finish_book(
+    world: &World<'_>,
+    ticket: Ticket,
+    drafting: u32,
+    known: Result<Vec<Known>, StoreError>,
+) {
+    let held = known.and_then(|known| {
+        Ok(Pass::holding(
+            &known,
+            world.project.id,
+            Some(world.view),
+            Some(world.worker),
+            drafting,
+            resume_asks::count_starting(world.ledger, &world.project.repo)?,
+        ))
+    });
+    match held {
+        Ok(held) => world.book.finish(ticket, held),
         Err(error) => tracing::warn!(
             project = %world.project.id,
             "factory: the book was not set from the ledger: {error}"
@@ -774,19 +789,12 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // What the pass placed stays held as its ledger shows it, and a session it launched
             // is noted, so the hold ends once a sample shows it even if no pass of this project
             // begins again here.
-            if let Ok(known) = one.known() {
-                world.book.finish(
-                    ticket,
-                    Pass::holding(
-                        &known,
-                        world.project.id,
-                        Some(world.view),
-                        Some(world.worker),
-                        directing::count_drafting(&one.drafts.borrow()),
-                        resume_asks::count_starting(world.ledger, &world.project.repo),
-                    ),
-                );
-            }
+            finish_book(
+                world,
+                ticket,
+                directing::count_drafting(&one.drafts.borrow()),
+                known_of(one.ledger, &world.project.repo),
+            );
             let mut report = one.report;
             report.lease_lost = true;
             world.book.stop_waiting(ticket);
@@ -796,19 +804,12 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Failed(error)) => {
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
-            if let Ok(known) = one.known() {
-                world.book.finish(
-                    ticket,
-                    Pass::holding(
-                        &known,
-                        world.project.id,
-                        Some(world.view),
-                        Some(world.worker),
-                        directing::count_drafting(&one.drafts.borrow()),
-                        resume_asks::count_starting(world.ledger, &world.project.repo),
-                    ),
-                );
-            }
+            finish_book(
+                world,
+                ticket,
+                directing::count_drafting(&one.drafts.borrow()),
+                known_of(one.ledger, &world.project.repo),
+            );
             let Pass { report, memo, .. } = one;
             failed(world, memo, report, pass, error)
         }
@@ -1236,7 +1237,7 @@ pub fn seed(
         None,
         None,
         0,
-        resume_asks::count_starting(ledger, repo),
+        resume_asks::count_starting(ledger, repo)?,
     );
     held.queued = known
         .iter()
@@ -1338,7 +1339,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(self.world.view),
             Some(self.world.worker),
             directing::count_drafting(&self.drafts.borrow()),
-            resume_asks::count_starting(self.world.ledger, &self.world.project.repo),
+            resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
         );
         self.world.book.update(self.ticket, held);
         Ok(())
@@ -1454,7 +1455,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(world.view),
             Some(world.worker),
             directing::count_drafting(&self.drafts.borrow()),
-            resume_asks::count_starting(self.world.ledger, &self.world.project.repo),
+            resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
         );
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
@@ -1599,7 +1600,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 Some(world.view),
                 Some(world.worker),
                 directing::count_drafting(&self.drafts.borrow()),
-                resume_asks::count_starting(self.world.ledger, &self.world.project.repo),
+                resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
             ),
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
