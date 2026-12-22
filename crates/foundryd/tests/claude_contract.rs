@@ -5004,6 +5004,13 @@ exit 0
     fn the_policy_probe_script_prints_one_line_per_probe_and_no_content() {
         let f = Fixture::new(offline());
         let (open, hits) = listener("127.0.0.1:0");
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let forbidden = proxy.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in proxy.incoming().flatten() {
+                let _ = stream.write_all(b"HTTP/1.0 403 Forbidden\r\ncontent-length: 0\r\n\r\n");
+            }
+        });
         let closed = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -5038,6 +5045,12 @@ exit 0
                 "dial:open",
                 &format!("http://127.0.0.1:{open}/"),
                 true,
+            ),
+            probe(
+                "dial",
+                "dial:forbidden",
+                &format!("http://127.0.0.1:{forbidden}/"),
+                false,
             ),
             probe(
                 "dial",
