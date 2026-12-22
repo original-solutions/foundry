@@ -11659,6 +11659,66 @@ mod review_session_setup {
             assert!(env_has(&env, "ANTHROPIC_BASE_URL", "https://gw.example"));
         }
     }
+
+    mod issued_keys {
+        use super::*;
+        use foundry_proto::factory::KeysMode;
+
+        fn in_mode(secrets: Arc<MemorySecrets>, mode: KeysMode) -> Setup {
+            let mut setup = Setup::with_secrets(secrets);
+            setup.workspaces = setup
+                .workspaces
+                .with_gateway_url(Some("https://gw.example".into()))
+                .with_keys_mode(mode);
+            setup
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_names_the_gateway_and_holds_no_model_key() {
+            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic] {
+                let secrets = Arc::new(MemorySecrets::default());
+                secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+                let setup = in_mode(secrets, mode);
+
+                let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+                for (key, value) in [
+                    ("GITHUB_TOKEN", REVIEW_TOKEN),
+                    ("ANTHROPIC_BASE_URL", "https://gw.example"),
+                    ("ANTHROPIC_AUTH_TOKEN", ""),
+                    ("ANTHROPIC_API_KEY", ""),
+                ] {
+                    assert!(env_has(&env, key, value), "no {key}={value} in {mode:?}");
+                }
+                assert!(
+                    !env.iter().any(|(_, value)| value.contains(GATEWAY_KEY)),
+                    "the gateway key reached the review env in {mode:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_needs_no_stored_gateway_key() {
+            let setup = in_mode(Arc::new(MemorySecrets::default()), KeysMode::Issued);
+
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+            assert!(env_has(&env, "ANTHROPIC_BASE_URL", "https://gw.example"));
+            assert!(env_has(&env, "ANTHROPIC_AUTH_TOKEN", ""));
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_static_mode_is_as_before() {
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+            let setup = in_mode(secrets, KeysMode::Static);
+
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+            assert!(env_has(&env, "ANTHROPIC_AUTH_TOKEN", GATEWAY_KEY));
+            assert!(!env.iter().any(|(key, _)| key == "ANTHROPIC_API_KEY"));
+        }
+    }
 }
 
 mod review_session {

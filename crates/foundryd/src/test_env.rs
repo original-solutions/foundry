@@ -177,4 +177,13 @@ mod tests {
             assert!(carried(OsStr::new("FOUNDRY_GATEWAY_KEYS")));
         }
     }
+
+    mod issued_keys {
+        use super::*;
+
+        #[test]
+        fn the_key_helpers_lifetime_is_a_build_sessions_variable() {
+            assert!(carried(OsStr::new("CLAUDE_CODE_API_KEY_HELPER_TTL_MS")));
+        }
+    }
 }

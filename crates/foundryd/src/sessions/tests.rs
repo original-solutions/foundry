@@ -7290,3 +7290,725 @@ mod skills_hub {
         }
     }
 }
+
+pub(super) mod issued_keys {
+    use std::collections::VecDeque;
+
+    use foundry_proto::factory::KeysMode;
+
+    use super::optional_gateway::{own_login, refused};
+    use super::*;
+    use crate::clock::FakeClock;
+    use crate::secrets::{Edit, GATEWAY_MANAGEMENT, GATEWAY_URL};
+    use crate::session_keys::{Answer, Refusal, SessionKeys, Transport, Unreached};
+
+    const GATEWAY_AT: &str = "http://127.0.0.1:9/gateway";
+    const AUTH: &str = "sk-ant-oat-inherited-auth-6631";
+    const API: &str = "sk-ant-api-inherited-key-7742";
+    const NOT_ENROLLED: &str = "sessions cannot start: this machine is not enrolled with the gateway (run `foundryd keys show` and enroll it)";
+    const REVOKED: &str = "sessions cannot start: the gateway has revoked this machine";
+    const STALE: &str =
+        "sessions cannot start: this machine's clock is more than 2 minutes off the gateway's";
+    const NOT_ISSUED: &str =
+        "sessions cannot start: the gateway did not issue a session key; see the daemon log";
+    const HELPED: &str = "
+- hook: {event: SessionStart}
+- print_env: ANTHROPIC_BASE_URL
+- print_env: ANTHROPIC_AUTH_TOKEN
+- print_env: ANTHROPIC_API_KEY
+- print_env: CLAUDE_CODE_API_KEY_HELPER_TTL_MS
+- print: STARTED
+- wait_input
+- key_helper
+- print: FIRST
+- wait_input
+- key_helper
+- print: SECOND
+- wait_input
+";
+
+    #[derive(Default)]
+    pub(in crate::sessions) struct Issuer {
+        urls: Mutex<Vec<String>>,
+        minted: Mutex<Vec<String>>,
+        queued: Mutex<VecDeque<(u16, String)>>,
+    }
+
+    impl Issuer {
+        pub(in crate::sessions) fn queue(&self, status: u16, body: &str) {
+            lock(&self.queued).push_back((status, body.to_owned()));
+        }
+
+        pub(in crate::sessions) fn urls(&self) -> Vec<String> {
+            lock(&self.urls).clone()
+        }
+
+        pub(in crate::sessions) fn issues(&self) -> usize {
+            self.urls()
+                .iter()
+                .filter(|url| url.ends_with("/v0/foundry/session-keys"))
+                .count()
+        }
+
+        pub(in crate::sessions) fn revokes(&self) -> usize {
+            self.urls()
+                .iter()
+                .filter(|url| url.ends_with("/revoke"))
+                .count()
+        }
+
+        pub(in crate::sessions) fn minted(&self) -> Vec<String> {
+            lock(&self.minted).clone()
+        }
+    }
+
+    impl Transport for Issuer {
+        fn post(
+            &self,
+            url: &str,
+            _: &[(&'static str, String)],
+            _: &[u8],
+        ) -> Result<Answer, Unreached> {
+            lock(&self.urls).push(url.to_owned());
+            let answer = |status: u16, body: String| {
+                Ok(Answer {
+                    status,
+                    retry_after: None,
+                    body: body.into_bytes(),
+                })
+            };
+            if url.ends_with("/revoke") {
+                return answer(204, String::new());
+            }
+            if let Some((status, body)) = lock(&self.queued).pop_front() {
+                return answer(status, body);
+            }
+            let key = format!(
+                "fsk_{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            );
+            lock(&self.minted).push(key.clone());
+            answer(
+                200,
+                format!(
+                    r#"{{"key":"{key}","expires_at":"2026-12-20T12:00:00Z","ttl_seconds":3600,"epoch":1}}"#
+                ),
+            )
+        }
+    }
+
+    pub(in crate::sessions) struct Keyed {
+        pub(in crate::sessions) issuer: Arc<Issuer>,
+        pub(in crate::sessions) clock: Arc<FakeClock>,
+        pub(in crate::sessions) keys: Arc<SessionKeys>,
+    }
+
+    pub(in crate::sessions) fn keyed() -> Keyed {
+        let issuer = Arc::new(Issuer::default());
+        let clock = Arc::new(FakeClock::new());
+        let keys = Arc::new(SessionKeys::new(
+            clock.clone(),
+            issuer.clone(),
+            crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
+        ));
+        Keyed {
+            issuer,
+            clock,
+            keys,
+        }
+    }
+
+    async fn serve_on(f: &mut Fixture, listener: tokio::net::TcpListener) {
+        let router = f.sessions.router();
+        f.server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+    }
+
+    async fn rebuild(
+        f: &mut Fixture,
+        config: Config,
+        secrets: Arc<dyn Secrets>,
+        mode: KeysMode,
+    ) -> Keyed {
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let keyed = keyed();
+        f.sessions = Sessions::new(f.me, f.store.clone(), f.terminals.clone(), f.data.path(), config)
+            .with_secrets(secrets)
+            .with_folders(crate::workspaces::folder_in)
+            .with_session_keys(mode, keyed.keys.clone());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
+            .await
+            .unwrap();
+        serve_on(f, listener).await;
+        keyed
+    }
+
+    async fn in_mode(f: &mut Fixture, mode: KeysMode) -> Keyed {
+        let config = f.sessions.inner.config.clone();
+        let secrets = f.secrets.clone();
+        rebuild(f, config, secrets, mode).await
+    }
+
+    async fn adopted_on_a_new_port(f: &mut Fixture, mode: KeysMode) -> Keyed {
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = Config {
+            hook_port: port,
+            ..f.sessions.inner.config.clone()
+        };
+        let keyed = keyed();
+        let new = Sessions::new(f.me, f.store.clone(), f.terminals.clone(), f.data.path(), config)
+            .with_secrets(f.secrets.clone())
+            .with_folders(crate::workspaces::folder_in)
+            .with_session_keys(mode, keyed.keys.clone());
+        drop(std::mem::replace(&mut f.sessions, new));
+        f.sessions.adopt().await;
+        f.port = port;
+        serve_on(f, listener).await;
+        keyed
+    }
+
+    fn keycurl_file(f: &Fixture, id: SessionId) -> PathBuf {
+        f.data
+            .path()
+            .join("sessions")
+            .join(format!("{id}.keycurl"))
+    }
+
+    fn settings(f: &Fixture, id: SessionId) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(f.settings_file(id)).unwrap()).unwrap()
+    }
+
+    async fn seen(f: &Fixture, id: SessionId, done: impl Fn(&str) -> bool) -> String {
+        let terminal = f.record(id).unwrap().body.terminal;
+        let (snapshot, mut output) = f.terminals.attach(terminal).await.unwrap();
+        read_until(&snapshot.bytes, &mut output, done).await
+    }
+
+    fn line_of(seen: &str, name: &str) -> String {
+        seen.lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(&format!("{name}=")) || line.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("no line for {name} in {seen}"))
+            .to_owned()
+    }
+
+    fn lengths(seen: &str) -> Vec<String> {
+        seen.lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("KEY_LENGTH="))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    async fn get_key(url: String, token: Option<String>) -> (u16, String) {
+        tokio::task::spawn_blocking(move || {
+            let mut request = ureq::get(&url);
+            if let Some(token) = token {
+                request = request.header("Authorization", format!("Bearer {token}"));
+            }
+            match request.call() {
+                Ok(mut response) => (
+                    response.status().as_u16(),
+                    response.body_mut().read_to_string().unwrap(),
+                ),
+                Err(ureq::Error::StatusCode(code)) => (code, String::new()),
+                Err(other) => panic!("the request failed: {other}"),
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return found;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_under(&path));
+            } else {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    fn holding(f: &Fixture, value: &str) -> Vec<PathBuf> {
+        files_under(f.data.path())
+            .into_iter()
+            .filter(|path| {
+                std::fs::read(path)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).contains(value))
+                    .unwrap_or(false)
+            })
+            .collect()
+    }
+
+    fn files_left(f: &Fixture) -> usize {
+        ["sessions", "terminals"]
+            .iter()
+            .map(|dir| {
+                std::fs::read_dir(f.data.path().join(dir))
+                    .map(|dir| dir.flatten().count())
+                    .unwrap_or(0)
+            })
+            .sum()
+    }
+
+    async fn to_the_end(f: &Fixture, id: SessionId) {
+        for _ in 0..3 {
+            f.enter(id).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        until("the session's files to go", || f.files_gone(id)).await;
+    }
+
+    #[tokio::test]
+    async fn an_issued_start_gives_the_child_the_url_and_empty_credentials_though_the_daemon_holds_both()
+     {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::Issued).await;
+        f.sessions
+            .set_inherited(&[("ANTHROPIC_AUTH_TOKEN", AUTH), ("ANTHROPIC_API_KEY", API)]);
+
+        let id = f.start().await;
+
+        let seen = seen(&f, id, |seen| seen.contains("STARTED")).await;
+        assert_eq!(line_of(&seen, "ANTHROPIC_BASE_URL"), format!("ANTHROPIC_BASE_URL={GATEWAY_AT}"));
+        assert_eq!(line_of(&seen, "ANTHROPIC_AUTH_TOKEN"), "ANTHROPIC_AUTH_TOKEN=");
+        assert_eq!(line_of(&seen, "ANTHROPIC_API_KEY"), "ANTHROPIC_API_KEY=");
+        assert_eq!(
+            line_of(&seen, "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"),
+            "CLAUDE_CODE_API_KEY_HELPER_TTL_MS=300000"
+        );
+        for secret in [f.key.as_str(), AUTH, API] {
+            assert!(!seen.contains(secret), "{seen}");
+        }
+        assert_eq!(
+            keyed.issuer.urls(),
+            [format!("{GATEWAY_AT}/v0/foundry/session-keys")]
+        );
+        assert_eq!(std::fs::read_to_string(f.given_file(id)).unwrap(), "{}");
+        let given = lock(&f.sessions.inner.live)[&id].given.clone();
+        assert!(given.is_empty(), "{given:?}");
+    }
+
+    #[tokio::test]
+    async fn the_settings_name_the_helper_and_the_keycurl_holds_the_token_and_the_key_route() {
+        let mut f = Fixture::new(HELPED).await;
+        in_mode(&mut f, KeysMode::Issued).await;
+
+        let id = f.start().await;
+
+        let keycurl = keycurl_file(&f, id);
+        let settings = settings(&f, id);
+        assert_eq!(
+            settings["apiKeyHelper"],
+            format!(
+                "curl -q -sS -f -m 10 --retry 3 --retry-connrefused -K {}",
+                claude::shell_quote(&keycurl.to_string_lossy())
+            )
+        );
+        assert_eq!(
+            settings["env"],
+            serde_json::json!({
+                "ANTHROPIC_BASE_URL": GATEWAY_AT,
+                "ANTHROPIC_AUTH_TOKEN": "",
+                "ANTHROPIC_API_KEY": "",
+                "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "300000",
+            })
+        );
+        let text = std::fs::read_to_string(&keycurl).unwrap();
+        assert!(
+            text.contains(&format!("header = \"Authorization: Bearer {}\"", f.token(id))),
+            "{text}"
+        );
+        assert!(text.contains("noproxy = \"*\""), "{text}");
+        assert!(
+            text.contains(&format!("url = \"{}/key\"", f.url(id))),
+            "{text}"
+        );
+        assert_eq!(
+            std::fs::metadata(&keycurl).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[tokio::test]
+    async fn the_helper_gets_the_issued_key_and_no_file_under_the_data_directory_holds_it() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::Issued).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+
+        f.enter(id).await;
+
+        let seen = seen(&f, id, |seen| seen.contains("FIRST")).await;
+        let minted = keyed.issuer.minted();
+        assert_eq!(minted.len(), 1);
+        assert_eq!(lengths(&seen), [format!("KEY_LENGTH={}", minted[0].len())]);
+        assert!(!seen.contains(&minted[0]), "{seen}");
+        assert_eq!(holding(&f, &minted[0]), Vec::<PathBuf>::new());
+        let env_files: Vec<PathBuf> = files_under(&f.data.path().join("terminals"))
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "env"))
+            .collect();
+        assert!(!env_files.is_empty());
+        for path in env_files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains(&minted[0]), "{}", path.display());
+            assert!(!text.contains(&f.key), "{}", path.display());
+        }
+        assert!(!std::fs::read_to_string(f.given_file(id)).unwrap().contains(&f.key));
+    }
+
+    #[tokio::test]
+    async fn the_key_route_answers_only_the_sessions_own_token() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::Issued).await;
+        let one = f.start().await;
+        let other = f.start().await;
+
+        assert_eq!(get_key(format!("{}/key", f.url(one)), Some(f.token(other))).await.0, 403);
+        assert_eq!(get_key(format!("{}/key", f.url(one)), None).await.0, 403);
+        let (status, body) = get_key(format!("{}/key", f.url(one)), Some(f.token(one))).await;
+        assert_eq!(status, 200);
+        assert!(keyed.issuer.minted().contains(&body), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_key_route_refuses_a_static_key_session_and_static_mode_never_asks_the_issuer() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::Static).await;
+
+        let id = f.start().await;
+
+        let seen = seen(&f, id, |seen| seen.contains("STARTED")).await;
+        assert_eq!(
+            line_of(&seen, "ANTHROPIC_AUTH_TOKEN"),
+            format!("ANTHROPIC_AUTH_TOKEN={}", f.key)
+        );
+        assert!(settings(&f, id).get("apiKeyHelper").is_none());
+        assert!(!keycurl_file(&f, id).exists());
+        assert_eq!(get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await.0, 403);
+        f.enter(id).await;
+        let seen = super::issued_keys::seen(&f, id, |seen| seen.contains("FIRST")).await;
+        assert_eq!(lengths(&seen), ["KEY_LENGTH=0"]);
+        to_the_end(&f, id).await;
+        assert_eq!(keyed.issuer.urls(), Vec::<String>::new());
+        assert!(!keyed.keys.static_key_in_use());
+    }
+
+    #[tokio::test]
+    async fn the_key_route_refuses_a_session_with_no_gateway() {
+        let mut f = Fixture::new(HELPED).await;
+        own_login(&mut f, None, "printf '{\"loggedIn\": true}'; exit 0");
+        let config = f.sessions.inner.config.clone();
+        let secrets = f.secrets.clone();
+        let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;
+
+        let id = f.start().await;
+
+        assert!(settings(&f, id).get("apiKeyHelper").is_none());
+        assert_eq!(get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await.0, 403);
+        assert_eq!(keyed.issuer.urls(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_changed_stored_gateway_url_leaves_a_running_session_on_the_gateway_it_started_on() {
+        let mut f = Fixture::new(HELPED).await;
+        let config = Config {
+            gateway_url: None,
+            ..f.sessions.inner.config.clone()
+        };
+        f.secrets.set(GATEWAY_URL, "http://127.0.0.1:9/first").unwrap();
+        let secrets = f.secrets.clone();
+        let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+        f.secrets.set(GATEWAY_URL, "http://127.0.0.1:9/second").unwrap();
+        keyed.clock.advance(Duration::from_secs(3000));
+
+        f.enter(id).await;
+
+        let seen = seen(&f, id, |seen| seen.contains("FIRST")).await;
+        let minted = keyed.issuer.minted();
+        assert_eq!(minted.len(), 2, "{:?}", keyed.issuer.urls());
+        assert_eq!(lengths(&seen), [format!("KEY_LENGTH={}", minted[1].len())]);
+        for url in keyed.issuer.urls() {
+            assert!(url.starts_with("http://127.0.0.1:9/first/"), "{url}");
+        }
+        assert_eq!(settings(&f, id)["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:9/first");
+    }
+
+    #[tokio::test]
+    async fn the_helper_prints_nothing_against_a_503_or_a_403() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::Issued).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+        keyed.issuer.queue(503, "");
+        keyed.clock.advance(Duration::from_secs(3700));
+
+        f.enter(id).await;
+
+        let first = seen(&f, id, |seen| seen.contains("FIRST")).await;
+        assert_eq!(lengths(&first), ["KEY_LENGTH=0"]);
+        let keycurl = keycurl_file(&f, id);
+        let text = std::fs::read_to_string(&keycurl).unwrap();
+        std::fs::write(&keycurl, text.replace(&f.token(id), &"0".repeat(64))).unwrap();
+        f.enter(id).await;
+        let second = seen(&f, id, |seen| seen.contains("SECOND")).await;
+        assert_eq!(lengths(&second), ["KEY_LENGTH=0", "KEY_LENGTH=0"]);
+    }
+
+    #[tokio::test]
+    async fn an_adopting_daemon_rewrites_the_keycurl_sends_no_revoke_and_issues_at_the_next_helper_call()
+     {
+        let mut f = Fixture::new(HELPED).await;
+        let before = in_mode(&mut f, KeysMode::Issued).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+
+        let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+
+        let text = std::fs::read_to_string(keycurl_file(&f, id)).unwrap();
+        assert!(
+            text.contains(&format!("url = \"http://127.0.0.1:{}/hooks/{id}/key\"", f.port)),
+            "{text}"
+        );
+        assert_eq!(before.issuer.revokes(), 0);
+        assert_eq!(after.issuer.urls(), Vec::<String>::new());
+        f.enter(id).await;
+        let seen = seen(&f, id, |seen| seen.contains("FIRST")).await;
+        let minted = after.issuer.minted();
+        assert_eq!(minted.len(), 1);
+        assert_eq!(lengths(&seen), [format!("KEY_LENGTH={}", minted[0].len())]);
+        assert!(!after.keys.static_key_in_use());
+    }
+
+    #[tokio::test]
+    async fn a_sessions_end_sends_one_revoke_and_removes_the_keycurl() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::Issued).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+
+        to_the_end(&f, id).await;
+
+        until("the revoke", || keyed.issuer.revokes() == 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(keyed.issuer.revokes(), 1);
+        assert!(!keycurl_file(&f, id).exists());
+    }
+
+    #[tokio::test]
+    async fn each_refusal_refuses_the_start_with_its_sentence_and_writes_nothing() {
+        let logged = Logged::everywhere();
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::Issued).await;
+        let cases = [
+            (403, r#"{"error":"not-enrolled"}"#, NOT_ENROLLED),
+            (403, r#"{"error":"revoked"}"#, REVOKED),
+            (401, r#"{"error":"stale-request"}"#, STALE),
+            (500, r#"{"error":"body-sentinel-5150"}"#, NOT_ISSUED),
+            (429, r#"{"error":"rate-limited"}"#, NOT_ISSUED),
+        ];
+        for (status, body, sentence) in cases {
+            keyed.issuer.queue(status, body);
+            let before = logged.text().len();
+
+            assert_eq!(refused(&f).await, sentence, "{status} {body}");
+
+            assert_eq!(session_records(&f.store, f.me), 0);
+            assert_eq!(files_left(&f), 0, "{status} {body}");
+            if sentence == NOT_ISSUED {
+                let now = logged.text()[before..].to_owned();
+                assert!(now.contains(&status.to_string()), "{now}");
+            }
+            keyed.clock.advance(Duration::from_secs(31));
+        }
+        assert!(!logged.text().contains("body-sentinel-5150"), "{}", logged.text());
+    }
+
+    #[tokio::test]
+    async fn a_second_start_within_the_back_off_after_revoked_is_refused_as_revoked_with_no_call() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::Issued).await;
+        keyed.issuer.queue(403, r#"{"error":"revoked"}"#);
+
+        assert_eq!(refused(&f).await, REVOKED);
+        keyed.clock.advance(Duration::from_secs(20));
+        assert_eq!(refused(&f).await, REVOKED);
+
+        assert_eq!(keyed.issuer.urls().len(), 1);
+        assert_eq!(session_records(&f.store, f.me), 0);
+    }
+
+    #[tokio::test]
+    async fn issued_or_static_refuses_as_issued_while_the_static_key_is_not_allowed() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
+        keyed.issuer.queue(403, r#"{"error":"not-enrolled"}"#);
+
+        assert_eq!(refused(&f).await, NOT_ENROLLED);
+        assert!(!keyed.keys.static_key_in_use());
+        keyed.clock.advance(Duration::from_secs(31));
+
+        let id = f.start().await;
+        assert!(settings(&f, id).get("apiKeyHelper").is_some());
+    }
+
+    pub(in crate::sessions) struct NoGatewayReads<S>(pub(in crate::sessions) Arc<S>);
+
+    impl<S: Secrets> Secrets for NoGatewayReads<S> {
+        fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
+            if name == GATEWAY || name == GATEWAY_MANAGEMENT {
+                return Err(SecretsError::Unreadable {
+                    path: PathBuf::from("/data/secrets.json"),
+                });
+            }
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), SecretsError> {
+            self.0.set(name, value)
+        }
+        fn update(&self, name: &str, edit: Edit<'_>) -> Result<(), SecretsError> {
+            self.0.update(name, edit)
+        }
+        fn names(&self) -> Result<Vec<String>, SecretsError> {
+            self.0.names()
+        }
+        fn entries(&self) -> Result<std::collections::BTreeMap<String, String>, SecretsError> {
+            self.0.entries()
+        }
+        fn hidden(&self) -> Result<Vec<String>, SecretsError> {
+            self.0.hidden()
+        }
+        fn hider(&self) -> Result<Arc<crate::secrets::Hider>, SecretsError> {
+            self.0.hider()
+        }
+        fn last_gateway_url(&self) -> Option<Option<String>> {
+            self.0.last_gateway_url()
+        }
+        fn hold(&self, holder: &str, values: Vec<String>) {
+            self.0.hold(holder, values);
+        }
+        fn release(&self, holder: &str) {
+            self.0.release(holder);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_read_the_gateway_keys_still_starts_an_issued_session() {
+        let mut f = Fixture::new(HELPED).await;
+        let config = f.sessions.inner.config.clone();
+        let secrets = Arc::new(NoGatewayReads(f.secrets.clone()));
+        let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;
+
+        let id = f.start().await;
+
+        let seen = seen(&f, id, |seen| seen.contains("STARTED")).await;
+        assert_eq!(line_of(&seen, "ANTHROPIC_AUTH_TOKEN"), "ANTHROPIC_AUTH_TOKEN=");
+        assert_eq!(keyed.issuer.issues(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_static_key_session_adopted_in_issued_mode_keeps_its_env_is_counted_and_uncounted_at_its_end()
+     {
+        let mut f = Fixture::new(HELPED).await;
+        in_mode(&mut f, KeysMode::Static).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+
+        let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+
+        assert!(after.keys.static_key_in_use());
+        assert!(settings(&f, id).get("apiKeyHelper").is_none());
+        assert!(!keycurl_file(&f, id).exists());
+        assert_eq!(get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await.0, 403);
+        to_the_end(&f, id).await;
+        until("the static key to be let go", || !after.keys.static_key_in_use()).await;
+        assert_eq!(after.issuer.urls(), Vec::<String>::new());
+    }
+
+    fn a_gateway() -> Result<Gateway, String> {
+        Ok(gateway(GATEWAY_AT.to_owned(), KEY.to_owned()))
+    }
+
+    #[test]
+    fn a_starts_choice_with_the_static_key_allowed_gives_the_auth_token_and_no_helper() {
+        let chosen = start_choice(&Refusal::NotEnrolled, true, a_gateway).unwrap();
+
+        assert!(
+            chosen
+                .env()
+                .contains(&("ANTHROPIC_AUTH_TOKEN".to_owned(), KEY.to_owned()))
+        );
+        assert_eq!(chosen.helper(), None);
+    }
+
+    #[test]
+    fn a_starts_choice_with_the_static_key_not_allowed_refuses_with_the_sentence() {
+        let mut asked = false;
+        let refused = start_choice(&Refusal::Revoked, false, || {
+            asked = true;
+            a_gateway()
+        })
+        .unwrap_err();
+
+        assert_eq!(refused, REVOKED);
+        assert!(!asked, "the gateway secret was read");
+    }
+
+    #[test]
+    fn each_refusal_has_its_sentence() {
+        let cases = [
+            (Refusal::NotEnrolled, NOT_ENROLLED),
+            (Refusal::Revoked, REVOKED),
+            (Refusal::StaleRequest, STALE),
+            (Refusal::BadSignature, NOT_ISSUED),
+            (Refusal::NonceReused, NOT_ISSUED),
+            (Refusal::RateLimited, NOT_ISSUED),
+            (Refusal::Unavailable, NOT_ISSUED),
+            (Refusal::TimedOut, NOT_ISSUED),
+            (Refusal::Failed { status: None }, NOT_ISSUED),
+            (Refusal::Failed { status: Some(500) }, NOT_ISSUED),
+        ];
+        for (why, sentence) in cases {
+            assert_eq!(refusal_sentence(&why), sentence, "{why:?}");
+        }
+    }
+
+    #[test]
+    fn an_issued_credential_gives_the_url_the_ttl_and_empty_credentials_and_names_the_helper() {
+        let chosen = Credential::Issued {
+            base_url: GATEWAY_AT.to_owned(),
+        };
+
+        let env = chosen.env();
+
+        for (name, value) in [
+            ("ANTHROPIC_BASE_URL", GATEWAY_AT),
+            ("ANTHROPIC_AUTH_TOKEN", ""),
+            ("ANTHROPIC_API_KEY", ""),
+            ("CLAUDE_CODE_API_KEY_HELPER_TTL_MS", "300000"),
+        ] {
+            assert!(env.contains(&(name.to_owned(), value.to_owned())), "{env:?}");
+        }
+        assert_eq!(chosen.helper(), Some(GATEWAY_AT));
+    }
+}

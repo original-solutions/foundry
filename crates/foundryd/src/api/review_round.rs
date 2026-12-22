@@ -778,6 +778,9 @@ mod tests {
         sent: Mutex<Vec<(SessionId, String)>>,
         sent_at: Mutex<Vec<std::time::Instant>>,
         stops: Mutex<Vec<Arc<AtomicBool>>>,
+        keying: Mutex<issued_keys::Keying>,
+        asked: Mutex<Vec<String>>,
+        done: Mutex<Vec<(bool, String, String)>>,
     }
 
     impl RoundHost for Host {
@@ -891,6 +894,31 @@ mod tests {
             self.ended.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {})
         }
+
+        fn issue(&self, round: String) -> BoxFuture<'static, Result<Option<RoundKey>, String>> {
+            self.asked.lock().unwrap().push(round.clone());
+            let answer = match &*self.keying.lock().unwrap() {
+                issued_keys::Keying::Static => Ok(None),
+                issued_keys::Keying::Issued => Ok(Some(RoundKey::Issued {
+                    round,
+                    key: issued_keys::ISSUED.to_owned(),
+                })),
+                issued_keys::Keying::StaticAllowed => Ok(Some(RoundKey::Static {
+                    round,
+                    key: issued_keys::GATEWAY_SECRET.to_owned(),
+                })),
+                issued_keys::Keying::Refused(said) => Err(said.clone()),
+            };
+            Box::pin(async move { answer })
+        }
+
+        fn key_done(&self, key: RoundKey) {
+            let issued = matches!(key, RoundKey::Issued { .. });
+            self.done
+                .lock()
+                .unwrap()
+                .push((issued, key.round().to_owned(), key.value().to_owned()));
+        }
     }
 
     struct Rig {
@@ -912,8 +940,9 @@ mod tests {
             std::fs::write(
                 &program,
                 format!(
-                    "#!/bin/sh\n[ -n \"$4\" ] && mkdir -p \"$4\"\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
+                    "#!/bin/sh\n[ -n \"$4\" ] && mkdir -p \"$4\"\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" >> {keys}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
                     log = log.display(),
+                    keys = dir.path().join("keys.txt").display(),
                     release = release.display(),
                     kill = kill.display(),
                     survived = dir.path().join("survived").display(),
@@ -943,6 +972,9 @@ mod tests {
                 sent: Mutex::default(),
                 sent_at: Mutex::default(),
                 stops: Mutex::default(),
+                keying: Mutex::new(issued_keys::Keying::Static),
+                asked: Mutex::default(),
+                done: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
@@ -2096,6 +2128,198 @@ mod tests {
                 rig.log(),
                 [line(&rig, "prepare", &folder.join("tree"), TOKEN)]
             );
+        }
+    }
+
+    mod issued_keys {
+        use super::*;
+        use crate::session_keys::Refusal;
+
+        pub(super) const ISSUED: &str = "fsk_roundKeyIssuedForThisRoundOnly0123";
+        pub(super) const GATEWAY_SECRET: &str = "gateway-secret-for-the-opt-in-4411";
+        const SENTENCE: &str = "sessions cannot start: the gateway has revoked this machine";
+
+        pub(in super::super) enum Keying {
+            Static,
+            Issued,
+            StaticAllowed,
+            Refused(String),
+        }
+
+        fn keyed(keying: Keying) -> Rig {
+            let rig = Rig::new(0);
+            *rig.host.keying.lock().unwrap() = keying;
+            rig
+        }
+
+        fn keys(rig: &Rig) -> Vec<String> {
+            std::fs::read_to_string(rig.dir.path().join("keys.txt"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn done(rig: &Rig) -> Vec<(bool, String, String)> {
+            rig.host.done.lock().unwrap().clone()
+        }
+
+        fn asked(rig: &Rig) -> Vec<String> {
+            rig.host.asked.lock().unwrap().clone()
+        }
+
+        async fn until_done(rig: &Rig, count: usize) {
+            for _ in 0..1_000 {
+                if done(rig).len() >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the round's key was never let go: {:?}", done(rig).len());
+        }
+
+        #[tokio::test]
+        async fn an_issued_key_reaches_the_review_child_alone_and_is_revoked_once_when_it_exits() {
+            let rig = keyed(Keying::Issued);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            assert!(done(&rig).is_empty());
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+
+            assert_eq!(
+                keys(&rig),
+                [
+                    "prepare=unset".to_owned(),
+                    format!("review={ISSUED}"),
+                    "post=unset".to_owned(),
+                ]
+            );
+            let asked = asked(&rig);
+            assert_eq!(asked.len(), 1);
+            assert!(asked[0].parse::<SessionId>().is_ok(), "{}", asked[0]);
+            assert_ne!(
+                Some(asked[0].clone()),
+                rig.host.session.lock().unwrap().map(|id| id.to_string())
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(done(&rig), [(true, asked[0].clone(), ISSUED.to_owned())]);
+        }
+
+        #[tokio::test]
+        async fn each_round_asks_for_its_key_under_a_fresh_id() {
+            let rig = keyed(Keying::Issued);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            rig.begin(HEAD, 2);
+            for _ in 0..1_000 {
+                if asked(&rig).len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let asked = asked(&rig);
+            assert_eq!(asked.len(), 2);
+            assert_ne!(asked[0], asked[1]);
+        }
+
+        #[tokio::test]
+        async fn a_refused_issue_starts_no_review_ends_the_session_and_cannot_run_with_its_sentence()
+         {
+            let rig = keyed(Keying::Refused(SENTENCE.to_owned()));
+            rig.begin(HEAD, 1);
+            rig.until(HEAD, ReviewState::Lost).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert_eq!(keys(&rig), ["prepare=unset".to_owned()]);
+            assert_eq!(rig.host.started.lock().unwrap().len(), 1);
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                rig.rounds.read(rig.workspace, HEAD).why.as_deref(),
+                Some(SENTENCE)
+            );
+            assert!(done(&rig).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_stopped_round_revokes_its_key_once() {
+            let rig = keyed(Keying::Issued);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            assert!(rig.rounds.stop(rig.workspace));
+            until_done(&rig, 1).await;
+            rig.release();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(done(&rig).len(), 1);
+            assert!(done(&rig)[0].0);
+        }
+
+        #[tokio::test]
+        async fn a_round_past_the_limit_revokes_its_key_once() {
+            let mut rig = keyed(Keying::Issued);
+            rig.rounds.limit = Duration::from_millis(300);
+            rig.begin(HEAD, 1);
+            rig.until(HEAD, ReviewState::TimedOut).await;
+            until_done(&rig, 1).await;
+            rig.release();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(done(&rig).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_round_on_the_static_key_under_the_opt_in_gives_it_to_the_review_child_and_lets_it_go()
+         {
+            let rig = keyed(Keying::StaticAllowed);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+
+            assert_eq!(keys(&rig)[1], format!("review={GATEWAY_SECRET}"));
+            assert_eq!(keys(&rig)[2], "post=unset");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let done = done(&rig);
+            assert_eq!(done.len(), 1);
+            assert!(!done[0].0);
+            assert_eq!(done[0].1, asked(&rig)[0]);
+        }
+
+        #[tokio::test]
+        async fn a_round_in_static_mode_runs_as_before_with_no_key_to_let_go() {
+            let rig = keyed(Keying::Static);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+
+            assert_eq!(keys(&rig)[1], "review=unset");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(done(&rig).is_empty());
+        }
+
+        #[test]
+        fn a_rounds_choice_with_the_static_key_allowed_takes_the_gateway_secret() {
+            let chosen = round_choice(&Refusal::NotEnrolled, true, || {
+                Ok(GATEWAY_SECRET.to_owned())
+            });
+            assert_eq!(chosen.unwrap(), GATEWAY_SECRET);
+        }
+
+        #[test]
+        fn a_rounds_choice_with_the_static_key_not_allowed_refuses_with_the_sentence() {
+            let chosen = round_choice(&Refusal::Revoked, false, || {
+                panic!("the gateway secret was read for a refused round")
+            });
+            assert_eq!(chosen.unwrap_err(), SENTENCE);
+        }
+
+        #[test]
+        fn a_review_childs_stderr_hides_its_model_key() {
+            let env = vec![("ANTHROPIC_AUTH_TOKEN".to_owned(), GATEWAY_SECRET.to_owned())];
+            let said = hidden_tail(format!("said {GATEWAY_SECRET}").as_bytes(), &env);
+            assert!(!said.contains(GATEWAY_SECRET), "{said}");
         }
     }
 }
