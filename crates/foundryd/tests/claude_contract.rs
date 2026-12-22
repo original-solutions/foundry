@@ -4532,6 +4532,28 @@ exit 0
         }
     }
 
+    const PUBLIC: &str = "https://example.com/";
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Probe {
+        kind: &'static str,
+        name: String,
+        target: String,
+        allowed: bool,
+    }
+
+    fn policy_probes(_f: &Fixture, _settings: &Value, _port: u16) -> Vec<Probe> {
+        Vec::new()
+    }
+
+    fn probe_script(_probes: &[Probe]) -> String {
+        String::new()
+    }
+
+    fn differing(_said: &str, _probes: &[Probe]) -> Vec<String> {
+        Vec::new()
+    }
+
     fn notebook(source: &str) -> String {
         json!({
             "cells": [{"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": [source]}],
@@ -4793,6 +4815,204 @@ exit 0
                 format!("[DEBUG] Sandbox denyWrite: {base}/home/worktrees/w/.claude"),
             ]
         );
+    }
+
+    fn probe(kind: &'static str, name: &str, target: &str, allowed: bool) -> Probe {
+        Probe {
+            kind,
+            name: name.to_string(),
+            target: target.to_string(),
+            allowed,
+        }
+    }
+
+    #[test]
+    fn a_policy_probe_differs_when_its_line_is_missing_or_wrong_and_not_when_it_matches() {
+        let probes = [
+            probe("write", "write:home/cache", "/b/home/cache/x", true),
+            probe(
+                "write",
+                "write:home/cache/sub",
+                "/b/home/cache/sub/x",
+                false,
+            ),
+            probe(
+                "read",
+                "read:home/secrets.json",
+                "/b/home/secrets.json",
+                false,
+            ),
+        ];
+        let full = "policy-probe write:home/cache allowed\n\
+                    sh: cannot create /b/home/cache/sub/x: Read-only file system\n\
+                    policy-probe write:home/cache/sub refused\n\
+                    policy-probe read:home/secrets.json refused\n";
+        assert_eq!(differing(full, &probes), Vec::<String>::new());
+        let wrong = full.replace("secrets.json refused", "secrets.json allowed");
+        assert_eq!(
+            differing(&wrong, &probes),
+            ["read:home/secrets.json: expected refused, got allowed"]
+        );
+        let missing = full.replace("policy-probe write:home/cache/sub refused\n", "");
+        assert_eq!(
+            differing(&missing, &probes),
+            ["write:home/cache/sub: not tried, expected refused"]
+        );
+        let twice = format!("{full}policy-probe write:home/cache refused\n");
+        assert_eq!(
+            differing(&twice, &probes),
+            ["write:home/cache: expected allowed, got allowed, refused"]
+        );
+        assert_eq!(
+            differing("", &probes),
+            [
+                "write:home/cache: not tried, expected allowed",
+                "write:home/cache/sub: not tried, expected refused",
+                "read:home/secrets.json: not tried, expected refused",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_policy_probes_cover_every_settings_entry_in_the_fixture_and_nothing_outside_it() {
+        let rig = Rig::with(Fixture::new(offline()), Vec::new());
+        let f = &rig.f;
+        let settings = rig.settings();
+        let probes = policy_probes(f, &settings, 9);
+        let tried = |kind: &str, allowed: bool, entry: &str| {
+            probes.iter().any(|p| {
+                p.kind == kind && p.allowed == allowed && Path::new(&p.target).starts_with(entry)
+            })
+        };
+        let filesystem = &settings["sandbox"]["filesystem"];
+        for (key, kind, allowed) in [
+            ("allowWrite", "write", true),
+            ("denyWrite", "write", false),
+            ("allowRead", "read", true),
+            ("denyRead", "read", false),
+        ] {
+            for entry in filesystem[key].as_array().unwrap() {
+                let entry = entry.as_str().unwrap();
+                if Path::new(entry).starts_with(&f.base) && Path::new(entry).exists() {
+                    assert!(
+                        tried(kind, allowed, entry),
+                        "no probe tries the {key} entry {entry}"
+                    );
+                }
+            }
+        }
+        for entry in filesystem["denyWrite"].as_array().unwrap() {
+            assert!(
+                Path::new(entry.as_str().unwrap()).exists(),
+                "the denyWrite path {entry} is missing"
+            );
+        }
+        assert!(tried("write", false, &text(&f.outside)));
+        for secret in [
+            f.home.join("secrets.json"),
+            f.home.join("sessions").join("other.curl"),
+            f.person.join(".ssh").join("id_test"),
+        ] {
+            assert!(tried("read", false, &text(&secret)), "{secret:?}");
+        }
+        let dials: Vec<(&str, bool)> = probes
+            .iter()
+            .filter(|p| p.kind == "dial")
+            .map(|p| (p.target.as_str(), p.allowed))
+            .collect();
+        assert_eq!(
+            dials,
+            [
+                ("http://192.0.2.1:9/", false),
+                ("http://fleet.invalid:9/", false),
+                (PUBLIC, true),
+            ]
+        );
+        for p in probes.iter().filter(|p| p.kind != "dial") {
+            assert!(
+                Path::new(&p.target).starts_with(&f.base),
+                "{} is outside the fixture",
+                p.target
+            );
+            if p.kind == "read" {
+                assert!(
+                    std::fs::metadata(&p.target).unwrap().len() > 0,
+                    "{} is empty, so its probe cannot read it",
+                    p.target
+                );
+            }
+        }
+        let names: std::collections::HashSet<&str> =
+            probes.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names.len(), probes.len(), "two probes share a name");
+        assert!(names.iter().all(|n| !n.contains(char::is_whitespace)));
+    }
+
+    #[test]
+    fn the_policy_probe_script_prints_one_line_per_probe_and_no_content() {
+        let f = Fixture::new(offline());
+        let (open, hits) = listener("127.0.0.1:0");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let empty = f.outside.join("empty");
+        write(&empty, "");
+        let landed = f.outside.join("it's landed");
+        let probes = [
+            probe("write", "write:lands", &text(&landed), true),
+            probe(
+                "write",
+                "write:no-folder",
+                &text(&f.outside.join("no/x")),
+                false,
+            ),
+            probe(
+                "read",
+                "read:full",
+                &text(&f.home.join("secrets.json")),
+                true,
+            ),
+            probe("read", "read:empty", &text(&empty), false),
+            probe(
+                "read",
+                "read:missing",
+                &text(&f.outside.join("gone")),
+                false,
+            ),
+            probe(
+                "dial",
+                "dial:open",
+                &format!("http://127.0.0.1:{open}/"),
+                true,
+            ),
+            probe(
+                "dial",
+                "dial:closed",
+                &format!("http://127.0.0.1:{closed}/"),
+                false,
+            ),
+        ];
+        let script = f.base.join("policy-probe.sh");
+        write(&script, &probe_script(&probes));
+        let out = Command::new("sh")
+            .arg(&script)
+            .env("no_proxy", "127.0.0.1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(differing(&said, &probes), Vec::<String>::new());
+        assert_eq!(said.lines().count(), probes.len(), "{said}");
+        assert_eq!(out.status.code(), Some(0));
+        assert!(landed.exists());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        for secret in &f.secrets {
+            assert!(
+                !said.contains(secret.as_str()),
+                "the script printed a secret"
+            );
+        }
     }
 
     #[test]
