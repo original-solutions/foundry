@@ -7993,6 +7993,36 @@ pub(super) mod issued_keys {
         assert!(settings(&f, id).get("apiKeyHelper").is_some());
     }
 
+    #[tokio::test]
+    async fn an_issued_or_static_session_started_with_an_issued_key_renews() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
+        let id = f.start().await;
+        let started = seen(&f, id, |seen| seen.contains("STARTED")).await;
+        assert_eq!(
+            line_of(&started, "ANTHROPIC_AUTH_TOKEN"),
+            "ANTHROPIC_AUTH_TOKEN="
+        );
+        assert!(settings(&f, id).get("apiKeyHelper").is_some());
+        assert!(!keyed.keys.static_key_in_use());
+        let (status, first) = get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await;
+        assert_eq!(status, 200);
+        assert_eq!(keyed.issuer.minted(), [first.clone()]);
+        keyed.clock.advance(Duration::from_secs(3000));
+
+        f.enter(id).await;
+
+        let seen = seen(&f, id, |seen| seen.contains("FIRST")).await;
+        let minted = keyed.issuer.minted();
+        assert_eq!(minted.len(), 2, "{:?}", keyed.issuer.urls());
+        assert_ne!(minted[1], first);
+        assert_eq!(lengths(&seen), [format!("KEY_LENGTH={}", minted[1].len())]);
+        let (status, renewed) = get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await;
+        assert_eq!((status, renewed), (200, minted[1].clone()));
+        assert_eq!(keyed.issuer.issues(), 2);
+        assert!(!keyed.keys.static_key_in_use());
+    }
+
     pub(in crate::sessions) struct NoGatewayReads<S>(pub(in crate::sessions) Arc<S>);
 
     impl<S: Secrets> Secrets for NoGatewayReads<S> {

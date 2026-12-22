@@ -8257,6 +8257,19 @@ exec "$agent" "$@""#;
             keyed
         }
 
+        async fn adopted(f: &mut Fx, mode: KeysMode, secrets: Arc<dyn Secrets>) -> Keyed {
+            f.server.abort();
+            let _ = (&mut f.server).await;
+            let keyed = keyed();
+            let sessions = f
+                .again_using(Some(secrets))
+                .with_session_keys(mode, keyed.keys.clone());
+            drop(std::mem::replace(&mut f.sessions, sessions));
+            f.sessions.adopt().await;
+            f.server = serve(&f.listener, &f.sessions);
+            keyed
+        }
+
         fn given(f: &Fx, id: SessionId) -> serde_json::Value {
             let given = f.sessions_dir().join(format!("{id}.given"));
             serde_json::from_str(&std::fs::read_to_string(given).unwrap()).unwrap()
@@ -8285,6 +8298,63 @@ exec "$agent" "$@""#;
             )
             .unwrap();
             assert!(settings["apiKeyHelper"].is_string(), "{settings}");
+        }
+
+        #[tokio::test]
+        async fn a_factory_session_adopted_in_issued_mode_holds_gh_token_and_no_model_key() {
+            let mut f = Fx::new(&format!("{IDLE}- wait_input\n")).await;
+            let secrets = f.secrets.clone();
+            let before = in_mode(&mut f, KeysMode::Issued, secrets).await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+
+            let secrets = f.secrets.clone();
+            let after = adopted(&mut f, KeysMode::Issued, secrets).await;
+
+            assert_eq!(given(&f, id), serde_json::json!({ "GH_TOKEN": TOKEN }));
+            assert!(
+                !std::fs::read_to_string(f.sessions_dir().join(format!("{id}.given")))
+                    .unwrap()
+                    .contains(&f.key)
+            );
+            assert_eq!(before.issuer.issues(), 1);
+            assert_eq!(before.issuer.revokes(), 0);
+            assert_eq!(after.issuer.urls(), Vec::<String>::new());
+            assert!(f.secrets.hidden().unwrap().contains(&TOKEN.to_owned()));
+        }
+
+        #[tokio::test]
+        async fn a_held_session_key_in_a_final_message_is_hidden() {
+            let mut f = Fx::new(&format!("{IDLE}- wait_input\n")).await;
+            let secrets = f.secrets.clone();
+            let keyed = in_mode(&mut f, KeysMode::Issued, secrets).await;
+            let other = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            until("the other session to be idle", || {
+                f.state(other) == Some(SessionState::Idle)
+            })
+            .await;
+            let held = keyed.issuer.minted()[0].clone();
+            f.rescript(&format!(
+                "{IDLE}- stop: {{last_assistant_message: \"key {held} end\"}}\n- wait_input\n"
+            ));
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            f.until_turn(id, 1, 0).await;
+
+            assert_eq!(keyed.issuer.issues(), 2);
+            assert_eq!(
+                f.sessions.turn_text(id, 1).await.unwrap().message,
+                "key *** end"
+            );
         }
 
         #[tokio::test]
