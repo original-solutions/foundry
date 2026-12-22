@@ -1823,16 +1823,13 @@ pub fn key_helper(settings: &mut Value, keycurl: &Path, base_url: &str) {
     );
 }
 
-pub fn issued_env(base_url: &str) -> [(String, String); 4] {
-    [
-        ("ANTHROPIC_BASE_URL".to_owned(), base_url.to_owned()),
-        ("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new()),
-        ("ANTHROPIC_API_KEY".to_owned(), String::new()),
-        (
-            super::HELPER_TTL_VAR.to_owned(),
-            super::HELPER_TTL_MS.to_owned(),
-        ),
-    ]
+pub fn issued_env(base_url: &str) -> Vec<(String, String)> {
+    let mut env = crate::gateway::issued_env(base_url, "").to_vec();
+    env.push((
+        super::HELPER_TTL_VAR.to_owned(),
+        super::HELPER_TTL_MS.to_owned(),
+    ));
+    env
 }
 
 pub fn helper_base_url(settings: &Path) -> Option<String> {

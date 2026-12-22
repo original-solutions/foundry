@@ -8559,6 +8559,42 @@ pub(super) mod issued_keys {
             assert_eq!(session_records(&f.store, f.me), 0);
             assert!(!keyed.keys.static_key_in_use());
         }
+
+        #[tokio::test]
+        async fn a_static_key_session_adopted_while_the_url_cannot_be_read_is_counted() {
+            let mut f = Fixture::new(HELPED).await;
+            in_mode(&mut f, KeysMode::Static).await;
+            let id = f.start().await;
+            seen(&f, id, |seen| seen.contains("STARTED")).await;
+            let config = Config {
+                gateway_url: None,
+                ..f.sessions.inner.config.clone()
+            };
+            let secrets = Arc::new(NoUrlReads(f.secrets.clone()));
+            let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;
+
+            f.sessions.adopt().await;
+
+            assert!(keyed.keys.static_key_in_use());
+        }
+
+        #[tokio::test]
+        async fn an_issued_session_adopted_while_the_url_cannot_be_read_is_not_counted() {
+            let mut f = Fixture::new(HELPED).await;
+            in_mode(&mut f, KeysMode::Issued).await;
+            let id = f.start().await;
+            seen(&f, id, |seen| seen.contains("STARTED")).await;
+            let config = Config {
+                gateway_url: None,
+                ..f.sessions.inner.config.clone()
+            };
+            let secrets = Arc::new(NoUrlReads(f.secrets.clone()));
+            let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;
+
+            f.sessions.adopt().await;
+
+            assert!(!keyed.keys.static_key_in_use());
+        }
     }
 
     mod the_key_route_from_another_address {

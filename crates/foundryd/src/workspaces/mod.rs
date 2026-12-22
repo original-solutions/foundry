@@ -129,6 +129,7 @@ mod git;
 mod pr;
 mod restore;
 mod settle;
+mod storage;
 mod sweep;
 #[cfg(test)]
 mod tests;
@@ -138,6 +139,7 @@ mod writable;
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
 pub use restore::{Refusal, Restored};
+pub use storage::{LiveWorktree, OnDisk, Unclaimed};
 
 pub const REVIEW_TOKEN_VAR: &str = "GITHUB_TOKEN";
 
@@ -1786,6 +1788,18 @@ struct Listed {
     head: Option<String>,
     /// The branch it has checked out; none when its `HEAD` is detached.
     branch: Option<String>,
+}
+
+impl Listed {
+    fn folder_of(&self, project: ProjectId) -> Option<&str> {
+        let parent = self.path.parent()?;
+        let ours = parent.file_name() == Some(OsStr::new(&project.to_string()))
+            && parent.parent()?.file_name() == Some(OsStr::new("worktrees"));
+        if !ours {
+            return None;
+        }
+        self.path.file_name()?.to_str()
+    }
 }
 
 /// Each worktree in the output of `git worktree list --porcelain`, one field per line. `-z`

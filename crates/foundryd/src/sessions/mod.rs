@@ -1398,8 +1398,17 @@ impl Inner {
         let install = self.config.gateway_url.clone();
         let secrets = self.secrets.get().cloned();
         let counted = blocking(move || {
-            let gateway = matches!(url_now(install, secrets.as_deref()), Ok(Some(_)));
-            if gateway && claude::given_names_auth_token(&given) {
+            if !claude::given_names_auth_token(&given) {
+                return;
+            }
+            let gateway = url_now(install, secrets.as_deref()).map_or_else(
+                |error| {
+                    tracing::warn!(session = %id, %error, "the gateway URL cannot be read, so the session's token is taken to be the static gateway key");
+                    true
+                },
+                |url| url.is_some(),
+            );
+            if gateway {
                 keys.static_key_began(&id.to_string());
             }
         })
@@ -1863,7 +1872,7 @@ pub(crate) const HELPER_TTL_MS: &str = "300000";
 impl Credential {
     pub(crate) fn env(&self) -> Vec<(String, String)> {
         match self {
-            Self::Issued { base_url } => claude::issued_env(base_url).to_vec(),
+            Self::Issued { base_url } => claude::issued_env(base_url),
             Self::Static(gateway) => gateway.env().to_vec(),
         }
     }

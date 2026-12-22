@@ -584,20 +584,19 @@ async fn run(job: Job) {
             return job.ends(Phase::Lost, &said);
         }
     }
+    let model: Vec<(String, String)> = held
+        .base_url()
+        .zip(held.value())
+        .into_iter()
+        .flat_map(|(base_url, key)| crate::gateway::issued_env(base_url, key))
+        .collect();
     let mut tokenless: Vec<(String, String)> = env
         .iter()
         .filter(|(key, _)| key != REVIEW_TOKEN_VAR)
-        .filter(|(key, _)| {
-            held.value().is_none()
-                || (key != MODEL_KEY_VAR && key != BASE_URL_VAR && key != API_KEY_VAR)
-        })
+        .filter(|(key, _)| !model.iter().any(|(name, _)| name == key))
         .cloned()
         .collect();
-    if let (Some(base_url), Some(key)) = (held.base_url(), held.value()) {
-        tokenless.push((BASE_URL_VAR.to_owned(), base_url.to_owned()));
-        tokenless.push((MODEL_KEY_VAR.to_owned(), key.to_owned()));
-        tokenless.push((API_KEY_VAR.to_owned(), String::new()));
-    }
+    tokenless.extend(model);
     let watcher = Watcher {
         host: host.as_ref(),
         session,
@@ -830,8 +829,6 @@ impl Pinned {
 
 const STDERR_KEPT: usize = 4096;
 const MODEL_KEY_VAR: &str = "ANTHROPIC_AUTH_TOKEN";
-const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
-const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
 async fn child(
     program: &Path,
