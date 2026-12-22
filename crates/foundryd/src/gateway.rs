@@ -248,6 +248,12 @@ enum Key {
 
 type Kept = (Health, Duration);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolReading {
+    pub keys_epoch: u64,
+    pub enrolled_machines: Vec<String>,
+}
+
 /// This machine's reader of the gateway, and the newest health it read.
 pub struct Reader {
     install: Option<String>,
@@ -264,6 +270,7 @@ pub struct Reader {
     pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Option<Kept>>>>,
     /// `None` until the first read ends.
     health: Mutex<Option<(Health, Duration)>>,
+    pool_reading: Mutex<Option<PoolReading>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -281,8 +288,16 @@ impl Reader {
             read_within: READ_EVERY,
             pending: tokio::sync::Mutex::new(None),
             health: Mutex::new(None),
+            pool_reading: Mutex::new(None),
             clock: crate::clock::system(),
         }
+    }
+
+    pub fn pool_reading(&self) -> Option<PoolReading> {
+        self.pool_reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     #[must_use]
@@ -470,10 +485,50 @@ impl Reader {
 
 const CANNOT_CHECK: &str = "The gateway cannot be checked";
 
+const NOT_REVOKED: &str = "Removed machine not revoked at the gateway";
+
 impl Source for Reader {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
+        self.unhealthy(fleet)
+            .into_iter()
+            .chain(self.not_revoked(fleet))
+            .collect()
+    }
+}
+
+impl Reader {
+    fn not_revoked(&self, fleet: &Fleet) -> Vec<Item> {
+        let Some(reading) = self.pool_reading() else {
+            return Vec::new();
+        };
+        let enrolled: Vec<uuid::Uuid> = reading
+            .enrolled_machines
+            .iter()
+            .filter_map(|id| uuid::Uuid::parse_str(id.trim()).ok())
+            .collect();
+        fleet
+            .settings
+            .removed()
+            .filter(|removed| enrolled.contains(&removed.0))
+            .map(|removed| {
+                fleet.item_detailed(
+                    Kind::RemovedMachineNotRevoked,
+                    removed,
+                    fleet.me,
+                    NOT_REVOKED.to_owned(),
+                    format!("machine {removed} was removed but is still enrolled at the gateway"),
+                    format!(
+                        "Revoke machine {removed} on the gateway; this clears at the next pool reading \
+                         that does not list it"
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    fn unhealthy(&self, fleet: &Fleet) -> Option<Item> {
         let (title, detail, todo) = match self.health() {
-            None | Some(Health::Healthy | Health::NotSet) => return Vec::new(),
+            None | Some(Health::Healthy | Health::NotSet) => return None,
             Some(Health::KeyUnreadable) => (
                 CANNOT_CHECK.to_owned(),
                 Some(format!("the secret {GATEWAY_MANAGEMENT} could not be read")),
@@ -531,7 +586,7 @@ impl Source for Reader {
                 )
             }
         };
-        vec![match detail {
+        Some(match detail {
             Some(detail) => fleet.item_detailed(
                 Kind::GatewayUnhealthy,
                 fleet.me,
@@ -541,7 +596,7 @@ impl Source for Reader {
                 todo,
             ),
             None => fleet.item(Kind::GatewayUnhealthy, fleet.me, fleet.me, title, todo),
-        }]
+        })
     }
 }
 
@@ -1333,8 +1388,8 @@ mod tests {
             fn new() -> Self {
                 let machine = Machine::new(Some(KEY));
                 let clock = Arc::new(FakeClock::new());
-                let reader =
-                    Reader::new(Some(refusing()), machine.secrets.clone()).with_clock(clock.clone());
+                let reader = Reader::new(Some(refusing()), machine.secrets.clone())
+                    .with_clock(clock.clone());
                 Self {
                     reader,
                     clock,
@@ -1364,7 +1419,10 @@ mod tests {
                 for id in [self.me, self.kept, self.removed] {
                     settings.stamps.insert(
                         StampKey::Setting(SettingKey::Machine(id)),
-                        Stamp { seq: 1, by: self.me },
+                        Stamp {
+                            seq: 1,
+                            by: self.me,
+                        },
                     );
                 }
                 assert_eq!(settings.removed().collect::<Vec<_>>(), vec![self.removed]);
@@ -1487,10 +1545,11 @@ mod tests {
             let asked = Arc::new(Mutex::new(Vec::new()));
             let heard = asked.clone();
             let app = Router::new().fallback(move |request: axum::extract::Request| {
-                heard
-                    .lock()
-                    .unwrap()
-                    .push(format!("{} {}", request.method(), request.uri().path()));
+                heard.lock().unwrap().push(format!(
+                    "{} {}",
+                    request.method(),
+                    request.uri().path()
+                ));
                 async move {
                     axum::Json(serde_json::json!({
                         "observed_at": "now",
