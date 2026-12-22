@@ -3774,7 +3774,7 @@ pub(crate) mod testing {
                                 .filter(|row| row.1 == n)
                                 .map(|(id, _, author, body)| {
                                     let at = state.comment_times.get(id).map_or("2026-01-01T00:00:00Z", String::as_str);
-                                    json!({"id": id, "user": {"login": author}, "body": body, "created_at": at})
+                                    json!({"id": id, "user": {"login": author}, "body": body, "created_at": at, "updated_at": at})
                                 })
                                 .collect();
                             Ok(Value::Array(rows).to_string())
