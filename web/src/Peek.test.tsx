@@ -613,7 +613,10 @@ describe("the jump palette's preview", () => {
     const stuck = [sample(ME, 1), workspace(ME, "w7", "fac/12-1", { deleted: true }), terminal(ME, "t7", "w7", "exited", { deleted: true }), built()];
 
     it.each([
-      ["Resume and Retry", { sessions: ["s7"], retryable: true }, "Stuck. Resume it, or retry for a fresh run."],
+      ["Resume and Retry", { sessions: ["s7"], retryable: true, approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Resume it, or retry for a fresh run."],
+      ["Resume alone, as it has no recorded stop", { sessions: ["s7"] }, "Stuck. Resume it."],
+      ["Resume alone, as its approval is not recorded", { sessions: ["s7"], retryable: true }, "Stuck. Resume it."],
+      ["Retry alone", { retryable: true, approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Retry for a fresh run."],
       ["neither", { sessions: ["s7"], code: "text-changed-during-build" }, "Stuck. Set factory:ready to start a fresh run."],
     ])("says a stuck run's ended build session is stuck and what can be done, with no resume date, when the run offers %s", async (_, offers, says) => {
       const { dialog, input } = await open(withFactory(fleet(stuck, settings()), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", ...offers } })));

@@ -476,7 +476,7 @@ describe("factory build session", () => {
   const STUCK = "Stuck. Resume it, or retry for a fresh run.";
   const ended = sessionRow("failed", { terminal: "t9", session: "s9", settled: true });
   const stuck = (extra: Partial<Placed>): Placed =>
-    placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], retryable: true }), held: "stuck" }, ...extra });
+    placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], retryable: true, approved_at: "2026-12-01T00:00:00Z" }), held: "stuck" }, ...extra });
 
   it("shows a stuck run's ended build session as a row that says how to start a fresh run, counted with the others", async () => {
     const lead = sessionRow("idle");
@@ -485,6 +485,13 @@ describe("factory build session", () => {
     expect(within(rows()[0]).getByText(STUCK)).toBeDefined();
     expect(within(rows()[1]).queryByText(STUCK)).toBeNull();
     expect(within(drawer).getByText("3 sessions · foundry-studio · login-fix")).toBeDefined();
+  });
+
+  it("names only Resume on a stuck run that offers no Retry", async () => {
+    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"] });
+    await peek(stuck({ terminals: [ended], lead: ended, run: { item, held: "stuck" } }));
+    expect(within(rows()[0]).getByText("Stuck. Resume it.")).toBeDefined();
+    expect(within(rows()[0]).queryByText(STUCK)).toBeNull();
   });
 
   it("says a stuck run that offers neither Resume nor Retry needs factory:ready", async () => {

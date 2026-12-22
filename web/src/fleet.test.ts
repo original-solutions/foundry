@@ -1336,8 +1336,8 @@ describe("a factory build session", () => {
   const factoryOf = (extra: Partial<FactoryStatus>): Record<string, FactoryStatus> => ({ p1: { ...status("p1", 1), ...extra } });
 
   it("lists a stuck run's ended build session whose terminal record is deleted, with its run", () => {
-    expect(listed(factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck", retryable: true })] }))).toEqual([
-      { id: "s1", terminal: "t1", model: "opus", name: "fac/12-1", workspace: "fac/12-1", workspaceId: "w1", state: "failed", since: NOW - 1000, run: RUN, project: "p1", stuck: true },
+    expect(listed(factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck", retryable: true, approved_at: "2026-12-01T00:00:00Z" })] }))).toEqual([
+      { id: "s1", terminal: "t1", model: "opus", name: "fac/12-1", workspace: "fac/12-1", workspaceId: "w1", state: "failed", since: NOW - 1000, run: RUN, project: "p1", stuck: "Stuck. Retry for a fresh run." },
       { id: "s2", terminal: "t2", model: "opus", name: "fac/12-1", workspace: "fac/12-1", workspaceId: "w1", state: "failed", since: NOW - 1000 },
     ]);
   });
@@ -1413,12 +1413,13 @@ describe("a factory build session", () => {
       const record = built("s3", "t1", run, 6);
       return [...records.filter((r) => !(r.kind === "session" && r.body.id === "s1")), { ...record, body: { ...record.body, ...(resumedFrom && { resumed_from: resumedFrom }) } } as AnyRecord];
     };
-    const stuckRun = factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck" })] });
+    const RESUME_ONLY = "Stuck. Resume it.";
+    const stuckRun = factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck", sessions: ["s1"] })] });
     const listedOf = (of: AnyRecord[], statuses: Record<string, FactoryStatus>) => withFactory(fleet(of, settings(), {}, undefined, undefined, { now: NOW }), statuses)[0].settled?.map((s) => [s.id, s.run, s.stuck]);
 
     it("is listed as the stuck run's build session, and its page stays open", () => {
       const of = left(NEXT, "s1");
-      expect(listedOf(of, stuckRun)).toEqual([["s3", RUN, true], ["s2", undefined, undefined]]);
+      expect(listedOf(of, stuckRun)).toEqual([["s3", RUN, RESUME_ONLY], ["s2", undefined, undefined]]);
       expect(buildSessionLetGo(stuckRun)(settledSessions(of, NOW).find((s) => s.id === "s3")!)).toBe(false);
     });
 
@@ -1433,8 +1434,8 @@ describe("a factory build session", () => {
     });
 
     it("is listed under its own run once that attempt is the stuck one", () => {
-      const statuses = factoryOf({ held_up: [heldUp({ run: NEXT, kind: "stuck" })] });
-      expect(listedOf(left(NEXT, "s1"), statuses)).toEqual([["s3", NEXT, true], ["s2", undefined, undefined]]);
+      const statuses = factoryOf({ held_up: [heldUp({ run: NEXT, kind: "stuck", sessions: ["s3"] })] });
+      expect(listedOf(left(NEXT, "s1"), statuses)).toEqual([["s3", NEXT, RESUME_ONLY], ["s2", undefined, undefined]]);
     });
   });
 });
