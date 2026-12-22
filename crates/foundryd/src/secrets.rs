@@ -4229,10 +4229,11 @@ mod tests {
                 format!("foundryd secret set {name}: stored; no restart is needed")
             );
         }
-        assert!(
-            stored_message(GATEWAY_MANAGEMENT).contains("checks the gateway with it next"),
-            "{}",
-            stored_message(GATEWAY_MANAGEMENT)
+        assert_eq!(
+            stored_message(GATEWAY_MANAGEMENT),
+            "foundryd secret set gateway-management: stored; in static key mode a running \
+             foundryd checks the gateway with it next, unless it already holds a key the \
+             gateway takes"
         );
     }
 

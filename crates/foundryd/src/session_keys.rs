@@ -2051,11 +2051,63 @@ mod tests {
             keys.pool_read(GATEWAY, 2, clock.now());
             assert_eq!(keys.start(GATEWAY, "s-1", None).unwrap().expose(), fsk('b'));
             assert_eq!(stub.count(), 2);
-            assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('d'));
+            assert!(keys.key(GATEWAY, "s-2").is_err());
             assert_eq!(stub.count(), 4);
+            clock.advance(secs(29));
+            assert!(keys.key(GATEWAY, "s-2").is_err());
+            assert!(keys.start(GATEWAY, "s-3", None).is_err());
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('b'));
+            assert_eq!(stub.count(), 4);
+            clock.advance(secs(1));
             assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('e'));
             assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('e'));
             assert_eq!(stub.count(), 5);
+        }
+
+        #[test]
+        fn a_start_answered_twice_below_the_known_epoch_is_refused_and_says_why() {
+            let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 1)]);
+            let (keys, clock) = cache(&stub);
+            keys.pool_read(GATEWAY, 2, clock.now());
+            let refused = keys.start(GATEWAY, "s-1", None).unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                "the issuer answered a key from before the last revoke"
+            );
+            assert!(!refused.to_string().contains(&fsk('b')));
+            assert_eq!(stub.count(), 2);
+            let again = keys.start(GATEWAY, "s-1", None).unwrap_err();
+            assert_eq!(again.why, refused.why);
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_second_issue_call_that_fails_is_refused_and_backs_off() {
+            let stub = Stub::answering(vec![at_epoch('a', 1), refusal(503, "unavailable")]);
+            let (keys, clock) = cache(&stub);
+            keys.pool_read(GATEWAY, 2, clock.now());
+            let refused = keys.start(GATEWAY, "s-1", None).unwrap_err();
+            assert_eq!(refused.why, Refusal::Unavailable);
+            assert_eq!(stub.count(), 2);
+            assert!(keys.key(GATEWAY, "s-1").is_err());
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_back_off_holds_and_ends_for_the_gateway_with_or_without_its_slash() {
+            let slashed = format!("{GATEWAY}/");
+            for (first, second) in [(GATEWAY, slashed.as_str()), (slashed.as_str(), GATEWAY)] {
+                let stub = Stub::answering(vec![after(429, "rate-limited", Some(60))]);
+                let (keys, clock) = cache(&stub);
+                keys.start(first, "s-1", None).unwrap_err();
+                let refused = keys.start(second, "s-2", None).unwrap_err();
+                assert_eq!(refused.why, Refusal::RateLimited);
+                assert_eq!(stub.count(), 1);
+                clock.advance(secs(60));
+                stub.queue(vec![issued('a', 3000)]);
+                keys.start(second, "s-2", None).unwrap();
+                assert_eq!(stub.count(), 2);
+            }
         }
 
         #[test]
