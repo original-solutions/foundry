@@ -473,7 +473,7 @@ describe("ended gate session row", () => {
 });
 
 describe("factory build session", () => {
-  const STUCK = "Stuck. Set factory:ready to start a fresh run.";
+  const STUCK = "Stuck. Resume it, or retry for a fresh run.";
   const ended = sessionRow("failed", { terminal: "t9", session: "s9", settled: true });
   const stuck = (extra: Partial<Placed>): Placed =>
     placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, ...extra });
@@ -493,6 +493,17 @@ describe("factory build session", () => {
     expect(within(rows()[0]).getByText(STUCK)).toBeDefined();
     expect(within(drawer).getByText("1 session")).toBeDefined();
     expect(within(drawer).queryByText("No workspace on this fleet")).toBeNull();
+  });
+
+  it("offers Resume with a message box once, and posts it to the run's resume route", async () => {
+    const daemon = fakeDaemon({ "POST /api/factory/runs/:id/resume": () => json(200, { asked: true }) });
+    const held = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"] });
+    const { drawer } = await peek(stuck({ terminals: [ended], lead: ended, run: { item: held, held: "stuck" } }));
+    fireEvent.click(within(drawer).getByTestId("resume-run"));
+    fireEvent.change(within(drawer).getByRole("textbox", { name: "Message for the resumed session" }), { target: { value: "go on" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Resume now" }));
+    await within(drawer).findByText("Resume asked. The factory takes it up on its next pass.");
+    expect(daemon.reads.filter((r) => r.method === "POST")).toEqual([{ url: "/api/factory/runs/o__r__42__1/resume", method: "POST", body: { message: "go on" } }]);
   });
 
   it("counts no rows it does not show", async () => {

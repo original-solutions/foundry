@@ -809,6 +809,18 @@ describe("a stuck run's ended build session", () => {
     expect(c.terminals[1]).not.toHaveProperty("settled");
   });
 
+  it("moves from Need you to building with the new session once its resume is the next attempt", () => {
+    const next = `${RUN.slice(0, RUN.lastIndexOf("__"))}__2`;
+    expect(card(build({ records: ended(), statuses: stuck }), RUN).column).toBe("need");
+    const working = session(ME, "s2", "w1", "t2", "working", { version: 9 });
+    const records = [...ended(), { ...working, body: { ...working.body, run: next, resumed_from: "s1" } } as AnyRecord, terminal(ME, "t2", "w1")];
+    const board = build({ records, statuses: statuses(status("p1", { runs: [liveRun({ run: next, step: "building", workspaces: ["w1"] })] })) });
+    expect(Object.values(board.columns).flat().filter((c) => c.kind === "run").map((c) => c.key)).toEqual([next]);
+    const c = card(board, next);
+    expect(c.column).toBe("building");
+    expect(c.terminals.map((t) => [t.terminal, t.kind === "session" && t.state, t.kind === "session" && t.settled])).toEqual([["t2", "working", undefined]]);
+  });
+
   it("is on the card when its workspace is archived", () => {
     const c = card(build({ records: ended(true), statuses: stuck }), RUN);
     expect(c.workspaces).toEqual([]);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, setIssueLabels, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { ApiError, resumeRun, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, setIssueLabels, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
 import { json } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -24,6 +24,24 @@ describe("archiveWorkspace", () => {
   it("gives back no factory sessions from an owner that does not name them", async () => {
     answer(json(409, { error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false }));
     expect(await archiveWorkspace("w1", false)).toEqual({ error: "archive refused", uncommitted: ["a.txt"], unpushed: [], submodules: [], detached: false, factory_sessions: [] });
+  });
+});
+
+describe("resumeRun", () => {
+  it.each([
+    [undefined, undefined],
+    ["  ", undefined],
+    [" go on ", JSON.stringify({ message: "go on" })],
+  ])("posts %j to the run's resume route as %j", async (message, body) => {
+    const fetched = vi.fn(async (_url: string, _init?: RequestInit) => json(200, { asked: true }));
+    vi.stubGlobal("fetch", fetched);
+    await resumeRun("o__r__1__1", message);
+    expect(fetched.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([["/api/factory/runs/o__r__1__1/resume", "POST", body]]);
+  });
+
+  it("throws the route's refusal", async () => {
+    answer(json(409, { error: "the run was resumed as o__r__1__2" }));
+    await expect(resumeRun("o__r__1__1")).rejects.toMatchObject({ message: "the run was resumed as o__r__1__2", status: 409 });
   });
 });
 

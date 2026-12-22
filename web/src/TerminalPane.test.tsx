@@ -13,7 +13,7 @@ import { refocusTerminal } from "./panes";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
 import { TerminalActions } from "./TerminalMenu";
-import { ME, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, heldUp, ME, settings, terminal, workspace } from "./test-fixtures";
 import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet, type Reply } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
@@ -1724,5 +1724,33 @@ describe("factory build session", () => {
     act(() => socket.end(1000, "exited"));
     expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("offers its stuck run's Retry and Resume, with Clear, under its ended terminal that is still there", async () => {
+    vi.useRealTimers();
+    const run = "o__r__12__1";
+    const retry = { id: `run_stuck:${run}`, kind: "run_stuck", project: "p1", machine: ME, machine_name: "studio", what: "Run stuck", todo: "", terminal: null, issue_url: null, pr_url: null, retryable: true };
+    fakeDaemon({ "GET /api/attention": () => json(200, { items: [retry] }) });
+    const records = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "exited"), built("finished")];
+    const all = factoryStatus("p1", {});
+    const factory = { p1: { ...all.p1, held_up: [heldUp({ run, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true })] } };
+    const state = { ...emptyState, synced: true, records, factory };
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running={false} name="opus" here />
+        </TerminalActions>,
+        { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
+      ),
+      "/terminals/t1",
+    );
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    expect(screen.queryByTestId("resume-run")).toBeNull();
+    act(() => socket.end(1000, "exited"));
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+    expect(screen.getByText("gate red three times")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByTestId("resume-run")).toBeTruthy();
   });
 });

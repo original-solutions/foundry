@@ -612,12 +612,12 @@ describe("the jump palette's preview", () => {
     };
     const stuck = [sample(ME, 1), workspace(ME, "w7", "fac/12-1", { deleted: true }), terminal(ME, "t7", "w7", "exited", { deleted: true }), built()];
 
-    it("says a stuck run's ended build session is stuck and how to start a fresh run, with no Resume", async () => {
+    it("says a stuck run's ended build session is stuck and what can be done, with no resume date", async () => {
       const { dialog, input } = await open(withFactory(fleet(stuck, settings()), factoryStatus("p1", {}, { [RUN]: { kind: "stuck" } })));
       fireEvent.change(input, { target: { value: "fac/12-1" } });
       const peek = within(dialog).getByRole("region", { name: "Preview of fac/12-1" });
-      expect(within(peek).getByText("An opus session. Stuck. Set factory:ready to start a fresh run.")).toBeDefined();
-      expect(within(peek).queryByText(/resume/i)).toBeNull();
+      expect(within(peek).getByText("An opus session. Stuck. Resume it, or retry for a fresh run.")).toBeDefined();
+      expect(within(peek).queryByText(/resume it until/i)).toBeNull();
       expect(within(peek).getByText("Opens its page.")).toBeDefined();
     });
 

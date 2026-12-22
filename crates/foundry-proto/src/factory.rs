@@ -3301,6 +3301,45 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_held_run_with_its_resume_set_round_trips() {
+            for (state, word) in [
+                (HeldResumeState::Starting, "starting"),
+                (HeldResumeState::Failed, "failed"),
+            ] {
+                let held = HeldUp {
+                    resume: Some(HeldResume { state, version: 7 }),
+                    ..bare_held()
+                };
+                assert_round_trip(&held);
+                let json = serde_json::to_value(&held).unwrap();
+                assert_eq!(json["resume"]["state"], word, "{json}");
+                assert_eq!(json["resume"]["version"], 7, "{json}");
+            }
+        }
+
+        #[test]
+        fn a_held_run_without_a_resume_writes_none_and_reads_as_none() {
+            let json = serde_json::to_value(bare_held()).unwrap();
+            assert!(json.get("resume").is_none(), "{json}");
+            let read: HeldUp = serde_json::from_value(json).unwrap();
+            assert_eq!(read.resume, None);
+        }
+
+        #[test]
+        fn a_held_run_whose_resume_state_a_later_build_named_still_parses() {
+            let mut json = serde_json::to_value(bare_held()).unwrap();
+            json["resume"] = serde_json::json!({"state": "queued", "version": 3, "more": true});
+            let read: HeldUp = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                read.resume,
+                Some(HeldResume {
+                    state: HeldResumeState::Unknown,
+                    version: 3
+                })
+            );
+        }
+
+        #[test]
         fn a_status_with_its_typical_minutes_set_round_trips() {
             let status = FactoryStatus {
                 typical_minutes: Some(53),
