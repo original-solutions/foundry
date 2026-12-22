@@ -7370,6 +7370,7 @@ mod scheduled {
 
     fn launch() -> FactoryLaunch {
         FactoryLaunch {
+            id: SessionId::random(),
             project: ProjectId::random(),
             effort: "high".into(),
             env: Vec::new(),
