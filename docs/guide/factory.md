@@ -43,11 +43,77 @@ The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is n
 
 The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle, and its section under **Status** in Settings → Factory says so with the reason (see [What each project shows](#what-each-project-shows)), as does a **Factory idle** card on the Flow board.
 
-With `review_gate: true` in that file, or `review` set to `review-gate`, `council` or `shadow`, a gate that passes does not mark the pull request ready yet. `review` wins over `review_gate`, so `review: off` turns the round off beside `review_gate: true`. The factory first runs one review-gate round on the gated commit, in the gate's own workspace, on the machine that ran the gate. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (10 by default) with findings still open, the run is stuck. A round whose open finding ids are exactly the ids of the last round sent back to the build session, in any order, also sticks the run as no progress. A round with other, fewer or added ids goes back to the build session.
+With `review: review-gate` in that file, or `review_gate: true` and no `review` key, a gate that passes does not mark the pull request ready yet. `review` wins over `review_gate`, so `review: off` turns the round off beside `review_gate: true`. The factory first runs one review-gate round on the gated commit, in the gate's own workspace, on the machine that ran the gate. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (10 by default) with findings still open, the run is stuck. A round whose open finding ids are exactly the ids of the last round sent back to the build session, in any order, also sticks the run as no progress. A round with other, fewer or added ids goes back to the build session. `review: council` and `review: shadow` are in [Review with the council](#review-with-the-council).
+
+## Review with the council
+
+The `review` key in the `factory` block of the default branch's `.dw/config.yml` picks what reviews a pull request after its gate passes:
+
+- `off`: nothing. A gate that passes marks the pull request ready.
+- `review-gate`: a review-gate round, as described above.
+- `council`: the council reviews in review-gate's place.
+- `shadow`: review-gate reviews, and the council runs beside it and decides nothing.
+
+`review` wins over `review_gate`, and `review_gate: true` alone reads as `review-gate`. Until every machine runs a build with the council review, keep `review_gate: true` beside `review`, so an older coordinator still reviews.
+
+### How the council reviews
+
+The council is three read-only sessions, called seats. Each has one lens: correctness, shipping risk or intent. Set each seat's model and effort in **Settings → Council** (see [Council](settings.md#council)). A seat with none set uses the ones in **Settings → Factory**.
+
+The council needs no Python and no review-gate checkout. The seats run in the run's gate workspace on one of your machines, never on Vims, also when the build ran there. That workspace is placed for the gate session, on a machine that can also run the council. Once the gate session has passed the acceptance criteria, the review stays on that machine.
+
+The run waits while the machines that could take the workspace are busy or paused, and a review waits while its machine is paused. When a pause is the cause, the card says `every machine that can take it is paused`. When no machine can take the workspace for another reason, such as being offline or running a build without the council review, the factory tries again after longer and longer waits, and then the run is stuck with `gate-could-not-run`.
+
+What happens when the machine is lost later depends on how far the gate session got:
+
+- The machine goes offline before the gate session has passed the acceptance criteria: the factory places a new gate session after the same waits. If that keeps failing, the run is stuck with `gate-could-not-run`.
+- The machine goes offline after that, or runs too old a build when the review is due: the factory tries the review again on the same machine after the same waits. If that keeps failing, the run is stuck with `review-could-not-run`.
+
+Each seat first reviews on its own. That is turn 1. If every seat says yes with no finding, the review ends there. If not, each seat reads what the others found and answers again, which is turn 2. The council passes only when every seat says yes with no finding. A pass marks the pull request ready. One council review spends one of `limits.review_rounds`, whether it took one turn or two.
+
+The coordinator posts one comment on the pull request for each council review, with each seat's verdict and the findings. It is a record for you to read. Nothing decides from it.
+
+### When the council finds something
+
+Open findings go back to the build session, as review-gate's do. A finding's id looks like `c1` or `c2`. Ids belong to the pull request, so a later run on the same pull request keeps them.
+
+A finding that needs no fix can be settled instead, which closes it for good: see [Settle a council finding](#settle-a-council-finding).
+
+These stops make the run stuck:
+
+- `review-rounds-spent`: findings are still open after `limits.review_rounds` reviews.
+- `review-no-progress`: a review left open exactly the findings the last one sent back.
+- `review-no-change`: a new run came back to a commit the council had already reviewed, and a finding from that review is still open.
+- `gate-no-change`: after findings went back, the build session reported the same commit again.
+- `gate-could-not-run`: the gate kept failing to run, for example because no machine could take the workspace the gate session and the council share, or its machine went offline during the gate session.
+- `review-could-not-run`: the council kept failing to run, for example because a seat gave no verdict, or the machine went offline after the gate session had passed.
+
+A build session that disputes a finding stops too. The dispute goes to a person: the Director does not rule under `council`. Settle the finding, or answer the build session in a comment on the issue. Then click **Retry**, or set the issue ready again. If the next run will make no new commit, settle every open finding first, or it stops with `review-no-change`.
+
+### Settle a council finding
+
+Under `review: council`, a run that stops with council findings still open lists them in its peek, under **Council findings**, each with its id, where it is and what it says. To close the ones that need no fix, tick them, type one reason in **Reason**, and click **Settle**. You need no GitHub login for this, and nothing is posted on the pull request. The next council review is told that a person settled those findings, and does not raise them again. A reason keeps its first 500 characters, and any secret Foundry knows is hidden in it.
+
+Once you settle the last open one, the peek says `All findings are settled. Retry reviews this commit again.` Click **Retry**, and the council reviews the same commit once more. If the run stopped for another reason, such as a rejected acceptance receipt, a failed gate or its time limit, the peek adds `The new attempt must first get past what stopped this run.` A run that stopped on its issue text or its approval has no **Retry**, and the peek adds `This run has no Retry. Mark the issue ready again instead.` When you open the peek and every finding is already settled, the line shows only if **Retry** is offered and the council's findings are what stopped the run: the reviews ran out or stopped making progress with them open, or the session disputed one of them. A finding you settled on an earlier attempt does not count, unless a council review of this attempt left it open. If Foundry refuses a settle, the reason shows and what you typed stays. Every machine in the fleet must run a Foundry that knows these settles: until then a settle is refused, and the refusal names the machine to update. If the acting coordinator runs an older Foundry, the peek shows the findings and names the machine to update in place of the button.
+
+After you settle a finding from Foundry, do not put any machine back on a Foundry that does not know these settles. Such a machine cannot read the settle, or the next council review saved after it, so if it takes over the project it treats the finding as open again.
+
+An instructor can also settle a finding with a comment on the pull request, on a line of its own: `settle c<n>: <reason>`, such as `settle c3: the reason`. The factory reads the comment when it next works on the pull request, so the peek lists that finding as open until the next council review is saved. You can click **Retry** without waiting for that. If you also settle the finding from the peek before that review is saved, the record keeps your reason and `person@foundry`, not the instructor's reason and login.
+
+A pull request with a finding settled by a person, either way, is never merged by the factory: you merge it.
+
+### Try it in shadow first
+
+With `review: shadow`, review-gate stays the review. A council review also runs on every head review-gate reviews, in a workspace of its own. It decides nothing, and changes no label and no step of the run. It posts a comment headed `Shadow council: decides nothing`, with the diff's line count and whether the pull request would have merged.
+
+Use those comments to decide when to go further:
+
+- Before you replace review-gate with `review: council`: 20 pull requests at `factory:pr-open` with shadow reviews.
+- Before you turn on `autonomy: merge`: at least 10 pull requests the council would have merged, and you would have merged every one as it was. One that you would not have merged means not yet. [Let the factory merge](#let-the-factory-merge) says how to turn it on.
 
 ## Let the factory merge
 
-By default a person merges every pull request. A project can let the factory squash-merge the ones a clean council review passed.
+By default a person merges every pull request. A project can let the factory squash-merge the ones [the council](#review-with-the-council) passed cleanly.
 
 To turn it on, set both keys under `factory` in the `.dw/config.yml` on the repo's default branch:
 
@@ -214,18 +280,6 @@ A stuck run can offer either button, both or neither. They sit side by side on i
 If the factory refuses, its reason shows under the box and your message stays in it. When the reason is that no slot is free or the machine is busy, try again later. If the resume fails after the factory took it up, the card's reason says why.
 
 When a run offers neither button, read the factory's last comment on the issue, fix the cause, then move the issue to `factory:ready`.
-
-### Settle a council finding
-
-Under `review: council`, a run that stops with council findings still open lists them in its peek, under **Council findings**, each with its id, where it is and what it says. To close the ones that need no fix, tick them, type one reason in **Reason**, and click **Settle**. You need no GitHub login for this, and nothing is posted on the pull request. The next council review is told that a person settled those findings, and does not raise them again. A reason keeps its first 500 characters, and any secret Foundry knows is hidden in it.
-
-Once you settle the last open one, the peek says `All findings are settled. Retry reviews this commit again.` Click **Retry**, and the council reviews the same commit once more. If the run stopped for another reason, such as a rejected acceptance receipt, a failed gate or its time limit, the peek adds `The new attempt must first get past what stopped this run.` A run that stopped on its issue text or its approval has no **Retry**, and the peek adds `This run has no Retry. Mark the issue ready again instead.` When you open the peek and every finding is already settled, the line shows only if **Retry** is offered and the council's findings are what stopped the run: the reviews ran out or stopped making progress with them open, or the session disputed one of them. A finding you settled on an earlier attempt does not count, unless a council review of this attempt left it open. If Foundry refuses a settle, the reason shows and what you typed stays. Every machine in the fleet must run a Foundry that knows these settles: until then a settle is refused, and the refusal names the machine to update. If the acting coordinator runs an older Foundry, the peek shows the findings and names the machine to update in place of the button.
-
-After you settle a finding from Foundry, do not put any machine back on a Foundry that does not know these settles. Such a machine cannot read the settle, or the next council review saved after it, so if it takes over the project it treats the finding as open again.
-
-An instructor can still settle a finding with a comment on the pull request, `settle c3: the reason`. The factory reads the comment when it next works on the pull request, so the peek lists that finding as open until the next council review is saved. You can click **Retry** without waiting for that. If you also settle the finding from the peek before that review is saved, the record keeps your reason and `person@foundry`, not the instructor's reason and login.
-
-A pull request with a finding settled by a person, either way, is never merged by the factory: you merge it.
 
 ### The Director
 
