@@ -832,6 +832,7 @@ struct Inner {
     /// markers on disk at the start, then kept by [`Inner::mark`] and [`Inner::drop_marker`].
     factory: Mutex<HashMap<WorkspaceId, ProjectId>>,
     gateway_url: Option<String>,
+    keys_mode: foundry_proto::factory::KeysMode,
     review_link: Option<PathBuf>,
     review_program: PathBuf,
     clock: Arc<dyn Clock>,
@@ -886,6 +887,7 @@ impl Workspaces {
                 mounts: writable::system_mounts(),
                 factory,
                 gateway_url: None,
+                keys_mode: foundry_proto::factory::KeysMode::Static,
                 review_link: None,
                 review_program: std::env::current_exe().unwrap_or_else(|_| "foundryd".into()),
                 clock: crate::clock::system(),
@@ -902,6 +904,13 @@ impl Workspaces {
         Arc::get_mut(&mut self.inner)
             .expect("set before the workspaces are shared")
             .gateway_url = url;
+        self
+    }
+
+    pub fn with_keys_mode(mut self, mode: foundry_proto::factory::KeysMode) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the workspaces are shared")
+            .keys_mode = mode;
         self
     }
 
