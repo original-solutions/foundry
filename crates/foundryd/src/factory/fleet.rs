@@ -429,6 +429,7 @@ fn arbiter_state_read(answer: &Answer) -> Result<RulingRead, WorkerError> {
     })?;
     Ok(RulingRead {
         result: read.result.map(|result| crate::secrets::redact(&result)),
+        transcript: read.transcript.map(|path| crate::secrets::redact(&path)),
         ..read
     })
 }
@@ -511,8 +512,10 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                     text,
                     citations,
                     learnings,
+                    transcript,
                 } => DirectorResult::Answer {
                     text: redact(&text),
+                    transcript: transcript.map(|path| redact(&path)),
                     citations: citations
                         .into_iter()
                         .map(|cited| match cited {

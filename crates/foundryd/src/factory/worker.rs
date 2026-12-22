@@ -202,6 +202,8 @@ pub struct RulingRead {
     pub head: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
 }
 
 impl From<RulingState> for RulingRead {
@@ -211,6 +213,7 @@ impl From<RulingState> for RulingRead {
             result: None,
             head: String::new(),
             status: Vec::new(),
+            transcript: None,
         }
     }
 }
@@ -504,6 +507,8 @@ pub enum DirectorResult {
         citations: Vec<DirectorCitation>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         learnings: Vec<foundry_proto::factory::DirectorLearning>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcript: Option<String>,
     },
     Person {
         reason: String,
@@ -5296,7 +5301,11 @@ mod tests {
 
             let older: RulingRead = serde_json::from_str(r#"{"state":"done"}"#).unwrap();
             assert_eq!(older.transcript, None);
-            assert!(!serde_json::to_string(&older).unwrap().contains("transcript"));
+            assert!(
+                !serde_json::to_string(&older)
+                    .unwrap()
+                    .contains("transcript")
+            );
         }
     }
 

@@ -46,6 +46,8 @@ pub(crate) trait DirectorHost: Send + Sync + 'static {
 
     fn look(&self, session: SessionId) -> BoxFuture<'static, Look>;
 
+    fn transcript(&self, session: SessionId) -> Option<String>;
+
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
@@ -100,6 +102,10 @@ impl DirectorHost for LiveHost<Director> {
 
     fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
         self.look_session(session)
+    }
+
+    fn transcript(&self, session: SessionId) -> Option<String> {
+        self.transcript_of(session)
     }
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -190,6 +196,7 @@ fn result(outcome: Outcome) -> DirectorResult {
             text,
             citations: citations.into_iter().map(citation).collect(),
             learnings: Vec::new(),
+            transcript: None,
         },
         Outcome::Person { reason } => DirectorResult::Person { reason },
     }
@@ -415,6 +422,7 @@ impl Job {
             }
         };
         let looked = tokio::time::timeout(self.limit, self.watch(session)).await;
+        let path = self.host.transcript(session);
         ending.end().await;
         let message = match looked {
             Err(_) => return failed("timed-out"),
@@ -440,9 +448,11 @@ impl Job {
                 if let DirectorResult::Answer {
                     citations,
                     learnings,
+                    transcript,
                     ..
                 } = &mut result
                 {
+                    *transcript = path;
                     for cited in citations.iter() {
                         let DirectorCitation::Learning(number) = cited else {
                             continue;

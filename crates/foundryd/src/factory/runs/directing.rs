@@ -1468,6 +1468,7 @@ impl Drafter<'_> {
                         text,
                         citations,
                         learnings,
+                        transcript: _,
                     } => (
                         DirectorState::Drafted,
                         None,

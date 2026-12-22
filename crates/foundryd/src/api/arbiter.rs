@@ -53,6 +53,8 @@ pub(crate) trait ArbiterHost: Send + Sync + 'static {
 
     fn look(&self, session: SessionId) -> BoxFuture<'static, Look>;
 
+    fn transcript(&self, session: SessionId) -> Option<String>;
+
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
@@ -107,6 +109,10 @@ impl ArbiterHost for LiveHost<Arbiter> {
 
     fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
         self.look_session(session)
+    }
+
+    fn transcript(&self, session: SessionId) -> Option<String> {
+        self.transcript_of(session)
     }
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
@@ -170,6 +176,20 @@ async fn held(worktree: &Path, head: &str, run: &str) -> bool {
 
 fn first_lines(head: &str, run: &str) -> String {
     format!("head {head}\nrun {run}\n")
+}
+
+const TRANSCRIPT: &str = "transcript ";
+
+pub(crate) fn without_transcript(result: &str) -> (String, Option<String>) {
+    let mut path = None;
+    let mut rest = String::with_capacity(result.len());
+    for line in result.split_inclusive('\n') {
+        match line.strip_prefix(TRANSCRIPT) {
+            Some(named) => path = Some(named.trim_end_matches('\n').to_owned()),
+            None => rest.push_str(line),
+        }
+    }
+    (rest, path)
 }
 
 pub(crate) fn names_head(result: &str, head: &str) -> bool {
@@ -481,6 +501,11 @@ impl Job {
             }
         };
         let looked = tokio::time::timeout(self.limit, self.watch(session)).await;
+        if let Some(path) = self.host.transcript(session)
+            && path.lines().count() == 1
+        {
+            result.push_str(&format!("{TRANSCRIPT}{path}\n"));
+        }
         self.host.end(workspace).await;
         let message = match looked {
             Err(_) => return Some("timed-out"),
@@ -946,7 +971,10 @@ mod tests {
             let (plain, path) = without_transcript(&text);
             assert_eq!(path.as_deref(), Some("/t/newest.jsonl"), "{text}");
             assert!(!plain.contains("newest"), "{plain}");
-            assert!(plain.contains("ruling f1 wrong: b is used by a\n"), "{plain}");
+            assert!(
+                plain.contains("ruling f1 wrong: b is used by a\n"),
+                "{plain}"
+            );
             assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
         }
 
