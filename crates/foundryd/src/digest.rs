@@ -71,18 +71,25 @@ pub(crate) fn since(
     Ok(digest)
 }
 
-fn readable<T>(read: Result<T, StoreError>, what: impl Display) -> Result<Option<T>, StoreError> {
+pub(crate) fn unreadable(error: &StoreError) -> bool {
     use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType};
+    matches!(
+        error,
+        StoreError::Json(_)
+            | StoreError::Sqlite(FromSqlConversionFailure(..) | InvalidColumnType(..))
+    )
+}
+
+pub(crate) fn readable<T>(
+    read: Result<T, StoreError>,
+    what: impl Display,
+) -> Result<Option<T>, StoreError> {
     match read {
-        Ok(read) => Ok(Some(read)),
-        Err(
-            error @ (StoreError::Json(_)
-            | StoreError::Sqlite(FromSqlConversionFailure(..) | InvalidColumnType(..))),
-        ) => {
-            tracing::warn!(%what, %error, "a record could not be read, so the digest leaves this out");
+        Err(error) if unreadable(&error) => {
+            tracing::warn!(%what, %error, "a record could not be read, so this is left out");
             Ok(None)
         }
-        Err(error) => Err(error),
+        read => read.map(Some),
     }
 }
 
@@ -195,7 +202,7 @@ fn add_runs(
 fn add_run(project: &Project, run: &RunId, events: &[RunEvent], digest: &mut Digest) {
     let told: Vec<(&RunEvent, Event)> = events
         .iter()
-        .filter_map(|e| Some((e, Event::from_parts(&e.event, &e.data)?)))
+        .filter_map(|e| Some((e, decoded(e)?)))
         .collect();
     let after = || {
         let new = told.iter().rev().filter(|(e, _)| e.ms > digest.from.0);
@@ -206,9 +213,9 @@ fn add_run(project: &Project, run: &RunId, events: &[RunEvent], digest: &mut Dig
         project_name: project.name.clone(),
         run: run.clone(),
         issue: run.issue(),
-        title: title(&told),
+        title: title(events),
         issue_url: issue_url(run.repo(), run.issue()),
-        pr_url: pr_url(&told),
+        pr_url: pr_url(events),
         code: None,
         reason: None,
         squash: None,
@@ -264,27 +271,30 @@ fn recorded_merge(told: &[(&RunEvent, Event)]) -> Option<Option<String>> {
     })
 }
 
-fn title(told: &[(&RunEvent, Event)]) -> Option<String> {
-    told.iter().find_map(|(_, event)| match event {
-        Event::SessionLaunched { title, .. } => Some(title.as_deref().map(redact)),
-        _ => None,
-    })?
+fn decoded(event: &RunEvent) -> Option<Event> {
+    Event::from_parts(&event.event, &event.data)
 }
 
-fn pr_url(told: &[(&RunEvent, Event)]) -> Option<String> {
-    let newest = |name: &str, pick: fn(&Event) -> Option<String>| {
-        let named = told.iter().rev().filter(|(e, _)| e.event == name);
-        named.map(|(_, event)| pick(event)).next().flatten()
-    };
-    newest(names::FINISHED, |event| match event {
-        Event::Finished { pr_url, .. } => pr_url.clone(),
+fn title(events: &[RunEvent]) -> Option<String> {
+    let first = events.iter().find(|e| e.event == names::SESSION_LAUNCHED)?;
+    match decoded(first)? {
+        Event::SessionLaunched { title, .. } => title.as_deref().map(redact),
         _ => None,
-    })
-    .or_else(|| {
-        newest(names::PR_OPENED, |event| match event {
-            Event::PrOpened { url, .. } => Some(url.clone()),
-            _ => None,
-        })
+    }
+}
+
+fn pr_url(events: &[RunEvent]) -> Option<String> {
+    let newest = |name: &'static str| events.iter().rev().filter(move |e| e.event == name);
+    let finished = newest(names::FINISHED).next().and_then(decoded);
+    if let Some(Event::Finished {
+        pr_url: Some(url), ..
+    }) = finished
+    {
+        return Some(url);
+    }
+    newest(names::PR_OPENED).find_map(|e| match decoded(e) {
+        Some(Event::PrOpened { url, .. }) => Some(url),
+        _ => None,
     })
 }
 
@@ -479,7 +489,9 @@ mod digest {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
-    use foundry_proto::factory::{FactoryBody, FactoryRecord, FactoryStatus, RunId, StuckCode};
+    use foundry_proto::factory::{
+        FactoryBody, FactoryRecord, FactoryStatus, RunEvent, RunId, StuckCode,
+    };
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::{
         MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId,
@@ -494,6 +506,7 @@ mod digest {
 
     use super::shape::{self, Digest, DigestRun, DigestSlot, SlotEnd, SlotLimit, SlotWedged};
     use super::{Reads, TRAIL_PAGE, add_slots, since};
+    use crate::factory::ledger::list::summaries;
     use crate::factory::ledger::testing::{T0, open_store, put};
     use crate::raise::{Item, Kind};
     use crate::store::{SharedStore, Store, StoreError};
@@ -598,11 +611,15 @@ mod digest {
         }
 
         fn damage(&self, key: &str, record: &str) {
+            self.damage_cell(key, "record", record);
+        }
+
+        fn damage_cell(&self, key: &str, column: &str, cell: impl rusqlite::ToSql) {
             let db = rusqlite::Connection::open(self._data.path().join("foundry.db")).unwrap();
             let changed = db
                 .execute(
-                    "UPDATE factory_records SET record = ?1 WHERE id LIKE ?2",
-                    (record, format!("{key}/%")),
+                    &format!("UPDATE factory_records SET {column} = ?1 WHERE id LIKE ?2"),
+                    (cell, format!("{key}/%")),
                 )
                 .unwrap();
             assert_eq!(changed, 1);
@@ -1512,12 +1529,33 @@ mod digest {
 
     #[test]
     fn a_slot_whose_trail_cannot_be_read_is_left_out_with_a_warning_and_all_else_is_listed() {
-        for record in [
-            "not json hunter2",
-            "{}",
-            r#"{"kind":"schedule_event","body":{}}"#,
-            r#"{"kind":"schedule_event","body":{"at":"hunter2"}}"#,
+        use rusqlite::types::Value as Cell;
+        let text = |text: &str| Cell::Text(text.into());
+        let another_kind = FactoryBody::RunEvent(RunEvent {
+            run: run_of("alpha", 9, 1),
+            generation: 1,
+            ts: "hunter2".into(),
+            ms: AFTER,
+            event: "stuck".into(),
+            data: json!({ "reason": "hunter2" }),
+            cause: None,
+        });
+        for (column, cell) in [
+            ("record", text("not json hunter2")),
+            ("record", text("{}")),
+            ("record", text(r#"{"kind":"schedule_event","body":{}}"#)),
+            (
+                "record",
+                text(r#"{"kind":"schedule_event","body":{"at":"hunter2"}}"#),
+            ),
+            (
+                "record",
+                Cell::Text(serde_json::to_string(&another_kind).unwrap()),
+            ),
+            ("record", Cell::Blob(b"hunter2".to_vec())),
+            ("owner", text("hunter2")),
         ] {
+            let told = format!("{column} {cell:?}");
             let night = Night::new();
             let project = night.project("alpha");
             let schedule = night.schedule(project, "nightly");
@@ -1525,7 +1563,7 @@ mod digest {
             night.run(&run, AFTER, "stuck", json!({ "reason": "why" }));
             let failed = || state(TrailState::Failed, None);
             night.trail(schedule, 1, BEFORE, failed());
-            night.damage(&format!("{schedule}/1"), record);
+            night.damage_cell(&format!("{schedule}/1"), column, cell);
             night.trail(schedule, 1, AFTER, failed());
             night.trail(schedule, 2, AFTER, failed());
             let origin = Origin::Scheduled {
@@ -1542,19 +1580,97 @@ mod digest {
                 let _capture = logged.capture();
                 night.digest(&[waiting])
             };
-            assert_eq!(issues(&digest.wedged_runs), [("alpha", 7, 1)], "{record}");
+            assert_eq!(issues(&digest.wedged_runs), [("alpha", 7, 1)], "{told}");
             let slots: Vec<u64> = digest.scheduled.iter().map(|s| s.slot.0).collect();
-            assert_eq!(slots, [2], "{record}");
+            assert_eq!(slots, [2], "{told}");
             let wedged: Vec<u64> = digest.wedged_slots.iter().map(|s| s.slot.slot.0).collect();
-            assert_eq!(wedged, [2], "{record}");
+            assert_eq!(wedged, [2], "{told}");
             assert_eq!(digest.needs_you.len(), 1);
             assert_eq!(digest.needs_you[0].waiting_for, None);
             let warnings = logged.warnings();
-            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert_eq!(warnings.len(), 2, "{told} {warnings:?}");
             for warning in warnings {
                 assert!(warning.contains(&schedule.to_string()), "{warning}");
                 assert!(!warning.contains("hunter2"), "{warning}");
             }
+        }
+    }
+
+    #[test]
+    fn a_runs_title_and_pull_request_are_the_ones_its_run_summary_shows() {
+        let launched = |title: Value| {
+            (
+                "session_launched",
+                json!({ "thread_id": "s", "title": title }),
+            )
+        };
+        let opened = |url: &str| ("pr_opened", json!({ "pr": 1, "url": url }));
+        let finished = |url: Value| {
+            let data = json!({
+                "outcome": "stuck", "total_ms": 1, "gate_attempts": 0, "review_cycles": 0,
+                "pr_url": url, "pr_end": "closed",
+            });
+            ("finished", data)
+        };
+        let undecodable = ("session_launched", json!({ "title": "Undecodable" }));
+        let later = || launched(json!("Later title"));
+        for (events, title, pr_url) in [
+            (vec![undecodable, later()], None, None),
+            (vec![launched(Value::Null), later()], None, None),
+            (
+                vec![launched(json!("First title")), later()],
+                Some("First title"),
+                None,
+            ),
+            (vec![], None, None),
+            (
+                vec![later(), opened("https://pr/1"), opened("https://pr/2")],
+                Some("Later title"),
+                Some("https://pr/2"),
+            ),
+            (
+                vec![
+                    opened("https://pr/1"),
+                    ("pr_opened", json!({ "url": "https://pr/2" })),
+                ],
+                None,
+                Some("https://pr/1"),
+            ),
+            (
+                vec![opened("https://pr/1"), finished(Value::Null)],
+                None,
+                Some("https://pr/1"),
+            ),
+            (
+                vec![opened("https://pr/1"), finished(json!("https://pr/3"))],
+                None,
+                Some("https://pr/3"),
+            ),
+            (
+                vec![
+                    opened("https://pr/1"),
+                    finished(json!("https://pr/3")),
+                    ("finished", json!({ "pr_url": 5 })),
+                ],
+                None,
+                Some("https://pr/1"),
+            ),
+        ] {
+            let night = Night::new();
+            night.project("alpha");
+            let run = run_of("alpha", 7, 1);
+            let told = format!("{events:?}");
+            for (event, data) in events {
+                night.run(&run, BEFORE, event, data);
+            }
+            night.run(&run, AFTER, "stuck", json!({ "reason": "why" }));
+            let digest = night.digest(&[]);
+            let listed = &digest.wedged_runs[0];
+            let shown = &summaries(&night.store, "o/alpha").unwrap()[0];
+            assert_eq!(listed.title.as_deref(), title, "{told}");
+            assert_eq!(listed.pr_url.as_deref(), pr_url, "{told}");
+            assert_eq!(listed.title, shown.title, "{told}");
+            assert_eq!(listed.pr_url, shown.pr_url, "{told}");
         }
     }
 

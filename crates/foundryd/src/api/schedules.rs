@@ -45,10 +45,11 @@ use super::actions::check_effort;
 use super::digest::{blocking, hidden};
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
+use crate::digest::{readable, unreadable};
 use crate::schedule;
 use crate::secrets::{Secrets, redact};
-use crate::store::Store;
 use crate::store::factory::StoredScheduleEvent;
+use crate::store::{Store, StoreError};
 use crate::wall::{SystemWall, WallClock as _};
 use crate::workspaces::{branch_refused, safe_branch};
 
@@ -129,7 +130,7 @@ async fn runs(
     })?;
     let me = schedules.me;
     let (settings, held) = on_store(&schedules.store, move |store| {
-        Ok((store.settings()?, store.schedule_events(id)?))
+        Ok((store.settings()?, trail_of(store, id)?))
     })
     .await?;
     let slots = blocking(move || {
@@ -138,6 +139,19 @@ async fn runs(
     })
     .await?;
     hidden(schedules.secrets.clone(), &ScheduleRuns { slots }).await
+}
+
+fn trail_of(store: &Store, id: ScheduleId) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+    match store.schedule_events(id) {
+        Err(error) if unreadable(&error) => {}
+        read => return read,
+    }
+    let mut held = Vec::new();
+    for slot in store.slots_of(id)?.into_iter().rev() {
+        let what = format_args!("slot {} of schedule {id}", slot.0);
+        held.extend(readable(store.slot_events(id, slot), what)?.unwrap_or_default());
+    }
+    Ok(held)
 }
 
 fn run_of(settings: &SharedSettings, me: MachineId, trail: &[StoredScheduleEvent]) -> ScheduleSlot {
@@ -1396,6 +1410,7 @@ mod tests {
         use foundry_proto::settings::OnLimit;
 
         use super::*;
+        use crate::test_log::Logged;
 
         fn put(
             served: &Served,
@@ -1519,6 +1534,56 @@ mod tests {
             assert_eq!(last[2]["writer"], json!(studio));
             assert_eq!(last[2]["writer_name"], "studio");
             assert!(held[2].get("transcript").is_none(), "{answered}");
+        }
+
+        #[tokio::test]
+        async fn a_row_that_cannot_be_read_costs_only_its_own_slot_with_a_warning() {
+            use rusqlite::types::Value as Cell;
+            let logged = Logged::everywhere();
+            for (column, cell) in [
+                ("record", Cell::Text("{}".into())),
+                ("record", Cell::Text("not json hunter2".into())),
+                ("record", Cell::Blob(b"hunter2".to_vec())),
+                ("owner", Cell::Text("hunter2".into())),
+            ] {
+                let told = format!("{column} {cell:?}");
+                let served = Served::new(|_, _| {}).await;
+                let id = ScheduleId::random();
+                let other = ScheduleId::random();
+                for (version, slot) in [(1, 100), (2, 200), (3, 300)] {
+                    put(&served, served.me, version, (id, slot, 1), fired());
+                }
+                put(&served, machine(1), 1, (id, 200, 2), TrailEvent::Archived);
+                put(&served, machine(1), 2, (id, 300, 2), TrailEvent::Archived);
+                put(&served, served.me, 4, (other, 200, 1), fired());
+                let whole = slots(&served, id).await;
+                let db = rusqlite::Connection::open(served._data.path().join("foundry.db"));
+                let changed = db.unwrap().execute(
+                    &format!(
+                        "UPDATE factory_records SET {column} = ?1
+                         WHERE id LIKE ?2 AND version = 2 AND owner = ?3"
+                    ),
+                    (cell, format!("{id}/200/%"), served.me.to_string()),
+                );
+                assert_eq!(changed.unwrap(), 1);
+
+                let answered = slots(&served, id).await;
+                assert_eq!(whole["slots"].as_array().unwrap().len(), 3);
+                let left = json!([whole["slots"][0], whole["slots"][2]]);
+                assert_eq!(answered["slots"], left, "{told}");
+                let mut warnings = logged.warnings();
+                warnings.retain(|line| line.contains(&id.to_string()));
+                assert_eq!(warnings.len(), 1, "{told} {warnings:?}");
+                assert!(warnings[0].contains(&format!("slot 200 of schedule {id}")));
+                assert!(!warnings[0].contains("hunter2"), "{warnings:?}");
+                assert_eq!(
+                    slots(&served, other).await["slots"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
         }
 
         #[tokio::test]

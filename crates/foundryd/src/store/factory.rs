@@ -242,10 +242,16 @@ fn decode_row(kind: &str, key: &str, json: &str) -> Result<FactoryBody, StoreErr
 }
 
 fn slot_of_key(key: &str) -> Option<(ScheduleId, EpochMs)> {
-    let mut parts = key.split('/');
-    let schedule = ScheduleId(parts.next()?.parse().ok()?);
-    let slot = EpochMs(parts.next()?.parse().ok()?);
-    Some((schedule, slot))
+    let named = || {
+        let mut parts = key.split('/');
+        let schedule = ScheduleId(parts.next()?.parse().ok()?);
+        Some((schedule, EpochMs(parts.next()?.parse().ok()?)))
+    };
+    let slot = named();
+    if slot.is_none() {
+        tracing::warn!(%key, "a schedule's trail holds a row whose key names no slot");
+    }
+    slot
 }
 
 fn newer_or_unreadable(json: &str, from: EpochMs) -> bool {
@@ -1357,6 +1363,17 @@ impl Store {
         Ok(held)
     }
 
+    pub fn slots_of(&self, schedule: ScheduleId) -> Result<BTreeSet<EpochMs>, StoreError> {
+        let (from, to) = range(&schedule.to_string());
+        let mut query = self.db.read(
+            "SELECT id FROM factory_records
+             WHERE kind = 'schedule_event' AND id >= ?1 AND id < ?2",
+        )?;
+        let keys = query.query_map(params![from, to], |row| row.get::<_, String>(0))?;
+        let slots = keys.map(|key| Ok(slot_of_key(&key?).map(|(_, slot)| slot)));
+        slots.filter_map(Result::transpose).collect()
+    }
+
     pub fn slots_changed(
         &self,
         after: &str,
@@ -1383,14 +1400,8 @@ impl Store {
         let mut slots = Vec::new();
         let mut rows = query.query(params![after, last, from])?;
         while let Some(row) = rows.next()? {
-            let id = row.get::<_, String>(0)?;
-            match slot_of_key(&id) {
-                Some(slot) if slots.last() != Some(&slot) => slots.push(slot),
-                Some(_) => {}
-                None => {
-                    tracing::warn!(%id, "a schedule's trail holds a row whose key names no slot")
-                }
-            }
+            let slot = slot_of_key(&row.get::<_, String>(0)?);
+            slots.extend(slot.filter(|slot| slots.last() != Some(slot)));
         }
         Ok(ChangedSlots {
             slots,
@@ -2862,6 +2873,25 @@ mod run_read_tests {
             put_raw_trail(&dir, &format!("{nightly}/soon/someone/1"), "{}");
             let changed = store.slots_changed("", EpochMs(100), 9).unwrap().slots;
             assert_eq!(changed, [(nightly, EpochMs(7))]);
+        }
+
+        #[test]
+        fn a_schedules_slots_are_named_once_from_the_keys_whatever_the_rows_hold() {
+            let (_dir, mut store) = open();
+            let (mine, other) = (ScheduleId::random(), ScheduleId::random());
+            for (version, schedule, slot) in
+                [(1, mine, 9), (2, mine, 10), (3, mine, 9), (4, other, 7)]
+            {
+                put_trail(&mut store, version, schedule, slot, 1);
+            }
+            let damage = "UPDATE factory_records SET record = '{}', owner = 'nobody'";
+            store.db.conn().execute(damage, []).unwrap();
+            let held = store.slots_of(mine).unwrap();
+            assert_eq!(held, BTreeSet::from([EpochMs(9), EpochMs(10)]));
+            assert_eq!(
+                store.slots_of(ScheduleId::random()).unwrap(),
+                BTreeSet::new()
+            );
         }
 
         #[test]
