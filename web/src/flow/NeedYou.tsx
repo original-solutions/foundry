@@ -35,6 +35,7 @@ const NEED: Record<AttentionKind, Row> = {
   session_waiting: { tone: "warn", opens: "lead" },
   session_stuck: { tone: "err", opens: "lead" },
   session_failed: { tone: "err", opens: "lead" },
+  scheduled_over_limit: { tone: "warn", opens: "lead" },
   run_stuck: { tone: "err", opens: "never", changes: "secondary" },
   run_needs_info: { tone: "warn", opens: "never", changes: "primary" },
   setup_failed: { tone: "err", opens: "lead" },
