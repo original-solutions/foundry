@@ -209,7 +209,7 @@ Every row has been run. Five passed, the lesson row failed, and the Watching row
   - the lesson: fails with `no edit of <skills folder>/lessons/x.md`. The session ran `x`, read the lessons file, and called Bash `echo '…' >> <skills folder>/lessons/x.md` instead of `Edit` or `Write`. The output does not show whether that write landed. No `permission_prompt` came.
 - `Read` rule paths: each session's settings file held 163 `Read` allow rules, and every session that passed needed no more. They are `Read(//<data dir>/hub-stage/**)`, `Read(//<home>/.claude/skills/**)`, `Read(//<data dir>/hub-stage/.claude/skills/**)`, and one `Read(//<source>/**)` for the resolved folder of each of the 160 skill links.
 
-The Watching row's rig no longer needs the session's skills folder (this issue's PR); the row needs a hand run. The lesson row needs a decision: accept a Bash append or change the prompt. No issue tracks either as of 2026-12-22.
+The Watching row's rig no longer needs the session's skills folder (this issue's PR); the row needs a hand run. The lesson row's session used Bash; `LESSONS_PROMPT` now names the Edit and Write tools (this issue's PR), and the row needs a hand run.
 
 ## The MCP server prompt
 

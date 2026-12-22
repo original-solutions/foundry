@@ -58,9 +58,10 @@ pub const LESSONS_PROMPT: &str = "For any skill `<name>` that has a file \
      skill, read it in full if it exists, and apply it. When the skill's run ends, append a \
      lesson there only if it will improve the next run of this skill on any project. A lesson \
      about this repo, its product or its stack does not belong there. Write each lesson as one \
-     dated bullet starting at column 0 with `- `, at the end of the file. Do not edit or delete \
-     lines already in the file. This file is the skill's lessons path even where the skill's own \
-     text names `references/field-lessons.md` or any other path.";
+     dated bullet starting at column 0 with `- `, at the end of the file. Append it with the Edit \
+     tool, or the Write tool when the file does not exist yet, never with a shell command. Do not \
+     edit or delete lines already in the file. This file is the skill's lessons path even where \
+     the skill's own text names `references/field-lessons.md` or any other path.";
 
 pub fn lessons_prompt(folder: &Path) -> String {
     LESSONS_PROMPT.replace("<session folder>", &folder.to_string_lossy())
@@ -2726,9 +2727,11 @@ mod tests {
                  exists, and apply it. When the skill's run ends, append a lesson there only if it \
                  will improve the next run of this skill on any project. A lesson about this repo, \
                  its product or its stack does not belong there. Write each lesson as one dated \
-                 bullet starting at column 0 with `- `, at the end of the file. Do not edit or \
-                 delete lines already in the file. This file is the skill's lessons path even where \
-                 the skill's own text names `references/field-lessons.md` or any other path."
+                 bullet starting at column 0 with `- `, at the end of the file. Append it with the \
+                 Edit tool, or the Write tool when the file does not exist yet, never with a shell \
+                 command. Do not edit or delete lines already in the file. This file is the skill's \
+                 lessons path even where the skill's own text names `references/field-lessons.md` \
+                 or any other path."
             );
             assert!(!text.contains("/foundry"));
             assert!(!text.contains('\n'));
