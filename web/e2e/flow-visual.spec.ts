@@ -53,7 +53,7 @@ function appUrl(): string {
   return url;
 }
 
-const VERSIONS: Record<Frame, string> = { pipeline: "v5", peek: "v6" };
+const VERSIONS: Record<Frame, string> = { pipeline: "v6", peek: "v7" };
 
 function referenceHtml(frame: Frame): string {
   const html = readFileSync(path.join(references, `${frame}-${VERSIONS[frame]}.html`), "utf8");
@@ -253,7 +253,7 @@ test("a test whose page makes a request the fixture does not answer fails when i
 });
 
 test("the fixture's terminal bytes draw the reference's live tail, line for line and colour for colour", () => {
-  const html = readFileSync(path.join(references, "peek-v6.html"), "utf8");
+  const html = readFileSync(path.join(references, "peek-v7.html"), "utf8");
   const tail = [...html.matchAll(/data-pencil-name="Tail Line"\s+style='[^']*?color: (#[0-9A-Fa-f]{6});[^']*'\s*>\s*([^<]*?)\s*</g)].map(([, color, text]) => ({ color: color.toLowerCase(), text }));
   const css = readFileSync(path.resolve(import.meta.dirname, "../src/flow/flow.css"), "utf8");
   const plain = /--flow-term-text: (#[0-9A-Fa-f]{6});/.exec(css)?.[1].toLowerCase();
@@ -524,7 +524,7 @@ test.describe("on a phone", () => {
     await phoneBoard(page, guard);
     const bar = page.getByRole("navigation", { name: "Foundry" });
     await expect(bar.getByRole("link", { name: "Foundry" })).toBeVisible();
-    for (const name of ["Flow", "Machines", "Settings"]) await expect(bar.getByRole("link", { name, exact: true })).toBeHidden();
+    for (const name of ["Flow", "Machines", "Director", "Settings"]) await expect(bar.getByRole("link", { name, exact: true })).toBeHidden();
     for (const name of ["Jump to", "New task"]) {
       const button = page.getByRole("button", { name, exact: true });
       await expect(button).toBeVisible();
