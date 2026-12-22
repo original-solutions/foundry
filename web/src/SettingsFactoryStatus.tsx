@@ -1,12 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef } from "react";
 import type { AnyRecord, FactoryOverview, PoolLine, PoolMode, ToRemove as ToRemoveItem } from "./api";
-import { leaseHolder } from "./factory";
 import { poolLine, readFactory, type Shown, type Standing, type Todo } from "./factoryReadout";
-import { liveMachines, machineName, type FleetState, type LiveMachine, type MachineView } from "./fleet";
+import { liveMachines, machineName, shortId, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
 import { projectSpot, readStatusSpot, STATUS_SPOT, useLanding } from "./landing";
 import { Section } from "./SettingsRow";
+import { Dotted, OffNames, RunningMap, sharedLines } from "./StatusFleet";
 
 export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 | 6 }) {
   const Heading = `h${level}` as const;
@@ -107,16 +107,7 @@ function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => str
           <TodoLine todo={problem.todo} name={name} known={known} />
         </div>
       ))}
-      {facts.routine.length > 0 && (
-        <p className={`flex flex-wrap gap-x-1.5 text-xs text-(--set-dim) ${facts.problems.length > 0 ? "mt-2.5 border-t border-(--set-border) pt-2" : ""}`}>
-          {facts.routine.map((line, i) => (
-            <span key={line} className="flex gap-x-1.5">
-              {i > 0 && <span aria-hidden>·</span>}
-              <span>{line}</span>
-            </span>
-          ))}
-        </p>
-      )}
+      {facts.routine.length > 0 && <Dotted lines={facts.routine} className={facts.problems.length > 0 ? "mt-2.5 border-t border-(--set-border) pt-2" : ""} />}
     </>
   );
 }
@@ -132,41 +123,6 @@ function Card({ shown, name, known }: { shown: Shown } & Names) {
         <span className={`ml-auto shrink-0 text-xs ${todo > 0 ? "font-medium text-(--set-warn)" : "text-(--set-dim)"}`}>{todo > 0 ? `${todo} to do` : "Nothing to do"}</span>
       </div>
       <Lines shown={shown} name={name} known={known} />
-    </section>
-  );
-}
-
-function Row({ shown, name, known, note }: { shown: Shown; note: string | undefined } & Names) {
-  return (
-    <section aria-label={shown.entry.name} data-land={projectSpot(shown.entry.id)} className="border-t border-(--set-border) first:border-t-0">
-      <details className="group">
-        <summary className="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 text-sm hover:bg-(--set-raised) [&::-webkit-details-marker]:hidden">
-          <span aria-hidden className="size-2 shrink-0 rounded-full bg-(--set-ok)" />
-          <h5 className="min-w-0 truncate text-(--set-text)">{shown.entry.name}</h5>
-          {note && <span className="ml-auto shrink-0 text-xs text-(--set-dim)">{note}</span>}
-          <span aria-hidden className={`shrink-0 text-xs text-(--set-dim) transition-transform group-open:rotate-90 ${note ? "" : "ml-auto"}`}>
-            ›
-          </span>
-        </summary>
-        <div className="px-3 pb-2.5 pl-[1.625rem]">
-          <Lines shown={shown} name={name} known={known} />
-        </div>
-      </details>
-    </section>
-  );
-}
-
-function Off({ shown, mode, poolShared }: { shown: Shown; mode: PoolMode; poolShared: boolean }) {
-  const pool = !poolShared && shown.status?.pool ? [poolLine(shown.status.pool, mode)] : [];
-  return (
-    <section aria-label={shown.entry.name} data-land={projectSpot(shown.entry.id)} className="flex items-center gap-2.5 border-t border-(--set-border) px-3 py-2 text-sm first:border-t-0">
-      <span aria-hidden className="size-2 shrink-0 rounded-full border border-(--set-dim)" />
-      <h5 className="min-w-0 truncate text-(--set-muted)">{shown.entry.name}</h5>
-      <span className="ml-auto flex shrink-0 flex-col items-end text-xs text-(--set-dim)">
-        {["Factory off", ...pool].map((line) => (
-          <span key={line}>{line}</span>
-        ))}
-      </span>
     </section>
   );
 }
@@ -188,10 +144,13 @@ function Fleet({ line, todo, name, known }: { line: string; todo: Todo | undefin
   );
 }
 
-function Group({ label, children, plain = false }: { label: string; children: ReactNode; plain?: boolean }) {
+function Group({ label, note = [], children, plain = false }: { label: string; note?: string[]; children: ReactNode; plain?: boolean }) {
   return (
     <div className="mt-5">
-      <h4 className="text-[0.6875rem] font-medium tracking-wide text-(--set-dim) uppercase">{label}</h4>
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <h4 className="text-[0.6875rem] font-medium tracking-wide text-(--set-dim) uppercase">{label}</h4>
+        {note.length > 0 && <Dotted lines={note} />}
+      </div>
       <div className={plain ? "mt-2 space-y-2" : "mt-2 overflow-hidden rounded-lg border border-(--set-border) bg-(--set-card)"}>{children}</div>
     </div>
   );
@@ -199,21 +158,18 @@ function Group({ label, children, plain = false }: { label: string; children: Re
 
 export function SettingsFactoryStatus({ state, machines, overview }: { state: FleetState; machines: MachineView[]; overview: FactoryOverview | undefined }) {
   const telemetry = useTelemetry();
-  const name = machineName(machines, state.settings);
-  const known = (id: string) => name(id) !== id;
+  const listed = machineName(machines, state.settings);
+  const known = (id: string) => listed(id) !== id;
+  const name = (id: string) => (known(id) ? listed(id) : `machine ${shortId(id)}`);
   const projects = overview?.projects ?? [];
   const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);
   const root = useRef<HTMLDivElement>(null);
   useLanding(root, "factory-status", readStatusSpot);
-  const { shown, pool, mode } = readFactory(overview, state.factory, state.settings, name);
+  const { shown, pool } = readFactory(overview, state.factory, state.settings, name);
   const of = (standing: Standing) => shown.filter((s) => s.standing === standing);
   const attention = of("attention").sort((a, b) => Number(b.facts.todo > 0) - Number(a.facts.todo > 0));
   const running = of("running");
   const off = of("off");
-  const holder = (s: Shown) => {
-    const at = s.status && leaseHolder(s.entry, s.status);
-    return at ? `on ${name(at)}` : undefined;
-  };
   return (
     <div ref={root}>
       <Section title="Status" land={STATUS_SPOT} className="mt-8 pb-8">
@@ -227,17 +183,13 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
           </Group>
         )}
         {running.length > 0 && (
-          <Group label={`Running · ${running.length}`}>
-            {running.map((s) => (
-              <Row key={s.entry.id} shown={s} name={name} known={known} note={holder(s)} />
-            ))}
+          <Group label={`Running · ${running.length}`} note={sharedLines(running)}>
+            <RunningMap running={running} name={name} known={known} />
           </Group>
         )}
         {off.length > 0 && (
           <Group label={`Factory off · ${off.length}`}>
-            {off.map((s) => (
-              <Off key={s.entry.id} shown={s} mode={mode} poolShared={!!pool} />
-            ))}
+            <OffNames off={off} />
           </Group>
         )}
         {refused.length > 0 && (

@@ -197,7 +197,7 @@ describe("SettingsFactoryStatus", () => {
       overview({ name: "foundry", status: status({ credential: { kind: "login", login: "bot" } }) }, { name: "other", status: status({ credential: { kind: "app", slug: "foundry-app", text: "app foundry-app (installation 4)" } }) }),
     );
     expect(within(await project(region, "foundry")).getByText("GitHub credential: login bot")).toBeDefined();
-    expect(within(await project(region, "other")).getByText("GitHub credential: app foundry-app (installation 4)")).toBeDefined();
+    expect(within(region).getByText("GitHub credential: app foundry-app (installation 4)")).toBeDefined();
   });
 
   it("shows the model pool line only when the status has one", async () => {
@@ -360,16 +360,55 @@ describe("SettingsFactoryStatus", () => {
 describe("the Status list's groups", () => {
   const running = (extra: Partial<FactoryStatus> = {}) => status({ credential: APP, pool: { state: "free" }, ...extra });
 
-  it("keeps a running project to one quiet row naming its machine, its full lines folded behind it", async () => {
-    const region = await show(overview({ id: "p1", name: "foundry", status: running() }));
+  it("groups running projects under the machine that holds each lease, one line each with its lease generation and nothing folded", async () => {
+    const region = await show(
+      overview({ id: "p1", name: "foundry", status: running() }, { id: "p2", name: "shop", writer: OTHER, status: running({ generation: 4 }) }, { id: "p3", name: "blog", status: running({ generation: 2 }) }),
+    );
+    const names = within(region)
+      .getAllByRole("region")
+      .map((r) => r.getAttribute("aria-label"));
+    expect(names).toEqual(["foundry", "blog", "shop"]);
     const foundry = await project(region, "foundry");
-    const fold = foundry.querySelector("details");
-    expect(fold).not.toBeNull();
-    expect(fold!.open).toBe(false);
-    expect(within(foundry).getByText("on studio")).toBeDefined();
-    expect(within(fold!).getByText("Holds the lease at generation 7, on studio")).toBeDefined();
-    expect(within(fold!).getByText("GitHub credential: app foundry-app")).toBeDefined();
-    expect(within(fold!).getByText("Model pool: free · not held back (Settings → Factory)")).toBeDefined();
+    expect(foundry.querySelector("details")).toBeNull();
+    expect(within(foundry).getByText("generation 7")).toBeDefined();
+    expect(foundry.textContent).not.toContain("on studio");
+    expect(within(region).getByRole("link", { name: "studio" }).getAttribute("href")).toBe(`/settings/machines/${ME}`);
+    expect(within(region).getByRole("link", { name: "laptop" }).getAttribute("href")).toBe(`/settings/machines/${OTHER}`);
+    expect(within(region).getByText("· 2")).toBeDefined();
+    expect(within(region).getByText("· 1")).toBeDefined();
+  });
+
+  it("says a line every running project shares once, beside the Running heading, even for one project, and keeps differing ones on each line", async () => {
+    const same = await show(overview({ name: "foundry", status: running() }, { name: "shop", status: running() }));
+    expect(within(same).getAllByText("GitHub credential: app foundry-app")).toHaveLength(1);
+    expect((await project(same, "foundry")).textContent).not.toContain("GitHub credential");
+    cleanup();
+    const other = { kind: "app" as const, slug: "foundry-app", text: "app foundry-app (installation 4)" };
+    const differ = await show(overview({ name: "foundry", status: running() }, { name: "shop", status: running({ credential: other }) }));
+    expect((await project(differ, "foundry")).textContent).toContain("GitHub credential: app foundry-app");
+    expect((await project(differ, "shop")).textContent).toContain("GitHub credential: app foundry-app (installation 4)");
+    cleanup();
+    const alone = await show(overview({ name: "foundry", status: running() }));
+    expect(within(alone).getAllByText("GitHub credential: app foundry-app")).toHaveLength(1);
+    expect((await project(alone, "foundry")).textContent).not.toContain("GitHub credential");
+  });
+
+  it("names a machine the page does not know as machine and the start of its id, unlinked, with the whole id on hover", async () => {
+    const stranger = "5a0c9e2e-0000-4000-8000-00000000beef";
+    const region = await show(overview({ name: "shop", writer: stranger, status: running() }, { name: "docs", status: running({ holds: false, not_holding: { kind: "held_by", machine: stranger, generation: 9 }, credential: null }) }));
+    expect(within(await project(region, "docs")).getByText("Idle here: machine 5a0c9e2e holds the lease at generation 9")).toBeDefined();
+    const label = within(region).getByText("machine 5a0c9e2e", { selector: "span" });
+    expect(label.getAttribute("title")).toBe(stranger);
+    expect(within(region).queryByRole("link", { name: "machine 5a0c9e2e" })).toBeNull();
+  });
+
+  it("lays the projects that are off out as one list of names, each still a region reading Factory off", async () => {
+    const region = await show(overview({ name: "demo", factory: OFF, status: null }, { name: "old", factory: OFF, status: null }));
+    expect(within(region).getByRole("heading", { name: "Factory off · 2" })).toBeDefined();
+    const list = within(region).getByRole("list", { name: "Factory off" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(await project(region, "demo")).getByText("Factory off")).toBeDefined();
+    expect(within(await project(region, "old")).getByText("Factory off")).toBeDefined();
   });
 
   it("counts a project as needing a look for each exception, and leaves it unfolded", async () => {
@@ -409,7 +448,7 @@ describe("the Status list's groups", () => {
   it("keeps each project's own pool line when the pools differ, and counts one that is not free as needing a look", async () => {
     const region = await show(overview({ name: "foundry", status: running({ pool: { state: "spent" } }) }, { name: "shop", status: running() }));
     expect(within(await project(region, "foundry")).getByText("Model pool: spent · capacity time unknown · not held back (Settings → Factory)")).toBeDefined();
-    expect(within(await project(region, "shop")).getByText("Model pool: free · not held back (Settings → Factory)")).toBeDefined();
+    expect(within(region).getByText("Model pool: free · not held back (Settings → Factory)")).toBeDefined();
     expect(within(region).queryByText("Fleet")).toBeNull();
     expect(within(region).getByRole("heading", { name: "Needs a look · 1" })).toBeDefined();
   });
@@ -474,7 +513,7 @@ describe("what each problem asks of the reader", () => {
 
   it("names a machine it does not know without linking it", async () => {
     const foundry = await card({ holds: false, not_holding: { kind: "held_by", machine: "m-gone", generation: 9 } });
-    expect(foundry.textContent).toContain("Nothing to do here while m-gone runs it.");
+    expect(foundry.textContent).toContain("Nothing to do here while machine m-gone runs it.");
     expect(within(foundry).queryByRole("link")).toBeNull();
   });
 
