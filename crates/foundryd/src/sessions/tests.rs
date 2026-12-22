@@ -8350,4 +8350,50 @@ pub(super) mod issued_keys {
             assert_eq!(session_records(&f.store, f.me), 0);
         }
     }
+
+    mod the_key_route_from_another_address {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_key_call_from_a_non_loopback_address_is_refused_and_gives_no_key() {
+            let mut f = Fixture::new(HELPED).await;
+            let keyed = in_mode(&mut f, KeysMode::Issued).await;
+            let id = f.start().await;
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "authorization",
+                HeaderValue::from_str(&format!("Bearer {}", f.token(id))).unwrap(),
+            );
+
+            let call = |peer: &str| {
+                let answered = hooks::key(
+                    State(f.sessions.inner.clone()),
+                    ConnectInfo(peer.parse::<SocketAddr>().unwrap()),
+                    UrlPath(id.to_string()),
+                    headers.clone(),
+                );
+                async move {
+                    let answer = answered.await;
+                    let status = answer.status();
+                    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8(body.to_vec()).unwrap())
+                }
+            };
+
+            for peer in ["100.64.0.7:40000", "[2001:db8::1]:40000"] {
+                let (status, body) = call(peer).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{peer}");
+                assert_eq!(body, "", "{peer}");
+                for minted in keyed.issuer.minted() {
+                    assert!(!body.contains(&minted), "{peer}");
+                }
+            }
+
+            let (status, body) = call("[::ffff:127.0.0.1]:40000").await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(keyed.issuer.minted().contains(&body), "{body}");
+        }
+    }
 }
