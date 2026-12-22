@@ -35,6 +35,7 @@ use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
 const MARK: &str = "factory";
+const MARK_KIND: &str = "factory-kind";
 const DIRECTOR_OWNER: &str = "director";
 
 /// The name of the file beside the mark that holds the session's workspace.
@@ -162,17 +163,23 @@ impl Mark {
         }
     }
 
-    fn read(text: &str) -> Option<Self> {
-        let mut lines = text.lines().map(str::trim);
-        let owner = match lines.next()? {
+    fn read(owner: &str, kind: Option<&str>) -> Option<Self> {
+        let owner = match owner.trim() {
             DIRECTOR_OWNER => MarkOwner::Director,
             project => MarkOwner::Project(ProjectId(uuid::Uuid::parse_str(project).ok()?)),
         };
-        let word = lines.next();
+        let word = kind.map(str::trim);
         let kind = MarkKind::ALL
             .into_iter()
             .find(|kind| Some(kind.word()) == word);
         Some(Self { owner, kind })
+    }
+
+    fn write(self, folder: &Path) -> Result<(), SessionError> {
+        if let Some(kind) = self.kind {
+            claude::write_new_private(&folder.join(MARK_KIND), kind.word().as_bytes())?;
+        }
+        claude::write_new_private(&folder.join(MARK), self.owner.to_string().as_bytes())
     }
 
     pub fn project(self) -> Option<ProjectId> {
@@ -192,14 +199,12 @@ impl Mark {
     }
 }
 
-impl std::fmt::Display for Mark {
+impl std::fmt::Display for MarkOwner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.owner {
-            MarkOwner::Project(project) => writeln!(f, "{project}")?,
-            MarkOwner::Director => writeln!(f, "{DIRECTOR_OWNER}")?,
+        match self {
+            Self::Project(project) => write!(f, "{project}"),
+            Self::Director => f.write_str(DIRECTOR_OWNER),
         }
-        self.kind
-            .map_or(Ok(()), |kind| writeln!(f, "{}", kind.word()))
     }
 }
 
@@ -318,7 +323,7 @@ pub(super) fn write_files(
     if gate {
         claude::write_new_private(&folder.join(GATE), b"gate")?;
     }
-    claude::write_new_private(&folder.join(MARK), mark.to_string().as_bytes())?;
+    mark.write(folder)?;
     claude::write_new_private(&folder.join(WORKSPACE), workspace.to_string().as_bytes())?;
     body.map(|body| write_body(folder, &hider.hide_body(body)?))
         .transpose()
@@ -1651,9 +1656,10 @@ impl Inner {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let session = uuid::Uuid::parse_str(&name).map(SessionId);
                 let gate = entry.path().join(GATE).is_file();
+                let kind = std::fs::read_to_string(entry.path().join(MARK_KIND)).ok();
                 let mark = std::fs::read_to_string(&mark)
                     .ok()
-                    .and_then(|text| Mark::read(&text));
+                    .and_then(|owner| Mark::read(&owner, kind.as_deref()));
                 match (session, mark) {
                     (Ok(session), Some(mark)) => {
                         // Without it the session is simply never swept.
@@ -7215,14 +7221,26 @@ exec "$agent" "$@""#;
                 .unwrap()
         }
 
-        fn written(f: &Fx, id: SessionId) -> String {
-            std::fs::read_to_string(f.mark_file(id)).unwrap()
+        fn kind_file(f: &Fx, id: SessionId) -> std::path::PathBuf {
+            f.mark_file(id).with_file_name(MARK_KIND)
         }
 
-        fn mark(f: &Fx, id: SessionId, text: &str) {
+        fn written(f: &Fx, id: SessionId) -> (String, Option<String>) {
+            (
+                std::fs::read_to_string(f.mark_file(id)).unwrap(),
+                std::fs::read_to_string(kind_file(f, id)).ok(),
+            )
+        }
+
+        fn mark(f: &Fx, id: SessionId, owner: &str, kind: &str) {
             let folder = f.sessions_dir().join(id.to_string());
             std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join(MARK), text).unwrap();
+            std::fs::write(folder.join(MARK), owner).unwrap();
+            std::fs::write(folder.join(MARK_KIND), kind).unwrap();
+        }
+
+        fn as_a_build_from_before_the_kind_reads(owner: &str) -> Option<ProjectId> {
+            uuid::Uuid::parse_str(owner.trim()).ok().map(ProjectId)
         }
 
         fn held(f: &Fx, id: SessionId) -> Option<Mark> {
@@ -7253,8 +7271,11 @@ exec "$agent" "$@""#;
                         owner,
                         kind: Some(kind),
                     };
-                    assert_eq!(mark.to_string(), format!("{named}\n{word}\n"));
-                    assert_eq!(Mark::read(&mark.to_string()), Some(mark));
+                    let dir = tempfile::tempdir().unwrap();
+                    mark.write(dir.path()).unwrap();
+                    let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap();
+                    assert_eq!((read(MARK), read(MARK_KIND)), (named.clone(), word.into()));
+                    assert_eq!(Mark::read(&named, Some(word)), Some(mark));
                 }
             }
         }
@@ -7266,11 +7287,13 @@ exec "$agent" "$@""#;
                 owner: MarkOwner::Project(project),
                 kind: None,
             });
-            assert_eq!(Mark::read(&project.to_string()), plain);
-            assert_eq!(Mark::read(&format!("{project}\n")), plain);
-            assert_eq!(Mark::read(&format!("{project}\nseance\n")), plain);
-            for junk in ["", "\n", "draft", "not a project\ndraft\n"] {
-                assert_eq!(Mark::read(junk), None, "{junk:?}");
+            assert_eq!(Mark::read(&project.to_string(), None), plain);
+            assert_eq!(Mark::read(&format!("{project}\n"), None), plain);
+            for later in ["", "seance", "draft\nseance"] {
+                assert_eq!(Mark::read(&project.to_string(), Some(later)), plain);
+            }
+            for junk in ["", "\n", "draft", "not a project"] {
+                assert_eq!(Mark::read(junk, Some("draft")), None, "{junk:?}");
             }
         }
 
@@ -7292,18 +7315,20 @@ exec "$agent" "$@""#;
                 .unwrap();
             let (draft, ruling) = (draft(&f, project).await, ruling(&f, project).await);
 
-            for (id, kind) in [
-                (build, MarkKind::Build),
-                (gated, MarkKind::Gate),
-                (review, MarkKind::Review),
-                (draft, MarkKind::Draft),
-                (ruling, MarkKind::Ruling),
+            for (id, kind, word) in [
+                (build, MarkKind::Build, "build"),
+                (gated, MarkKind::Gate, "gate"),
+                (review, MarkKind::Review, "review"),
+                (draft, MarkKind::Draft, "draft"),
+                (ruling, MarkKind::Ruling, "ruling"),
             ] {
                 let mark = Mark {
                     owner: MarkOwner::Project(project),
                     kind: Some(kind),
                 };
-                assert_eq!(written(&f, id), mark.to_string());
+                let (owner, named) = written(&f, id);
+                assert_eq!(as_a_build_from_before_the_kind_reads(&owner), Some(project));
+                assert_eq!(named.as_deref(), Some(word));
                 assert_eq!(held(&f, id), Some(mark));
                 assert_eq!(f.sessions.is_factory(id), Some(project));
             }
@@ -7326,7 +7351,7 @@ exec "$agent" "$@""#;
                 .await
                 .unwrap();
 
-            assert_eq!(written(&f, seat), format!("{project}\n"));
+            assert_eq!(written(&f, seat), (project.to_string(), None));
             assert_eq!(f.sessions.is_factory(seat), Some(project));
         }
 
@@ -7336,9 +7361,9 @@ exec "$agent" "$@""#;
             let project = ProjectId::random();
             let drafted = draft(&f, project).await;
             let old = f.start_factory(WorkspaceId::random(), project).await;
-            std::fs::write(f.mark_file(old), project.to_string()).unwrap();
+            std::fs::remove_file(kind_file(&f, old)).unwrap();
             let own = SessionId::random();
-            mark(&f, own, "director\nconversation\n");
+            mark(&f, own, "director", "conversation");
 
             f.restart().await;
 
