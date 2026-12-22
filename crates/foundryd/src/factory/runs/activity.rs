@@ -182,6 +182,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::LaunchResent { .. }
         | Step::LaunchTaken { .. }
         | Step::LaunchEndingSessions
+        | Step::SandboxWaiting
         | Step::ClaimAssigning
         | Step::ClaimMoved { .. }
         | Step::RoundArchiving { .. }
@@ -348,6 +349,7 @@ mod tests {
                 Some(RunActivity::SettingUp),
             ),
             ("launch-sending", Some(RunActivity::SettingUp)),
+            ("sandbox-waiting", Some(RunActivity::SettingUp)),
             (
                 "launch-sending resumed-from fac/7-1",
                 Some(RunActivity::SettingUp),
