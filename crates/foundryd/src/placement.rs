@@ -686,7 +686,7 @@ impl Queue {
             .samples
             .iter()
             .filter(|s| !benched.contains_key(&s.owner) && !tried.contains(&s.owner))
-            .filter(|s| scheduled && !speaks_away(view, s.owner))
+            .filter(|s| scheduled && view.online.contains(&s.owner) && !speaks_away(view, s.owner))
             .map(|s| s.owner)
             .collect();
         let candidates: Vec<Record<MachineSample>> = view
@@ -2924,6 +2924,7 @@ mod scheduled {
         protocols: BTreeMap<MachineId, u16>,
         answer: Answer,
         created: Mutex<Vec<(String, MachineId, WorkspaceId)>>,
+        asked: Mutex<Vec<MachineId>>,
         started: Mutex<Vec<Scheduling>>,
     }
 
@@ -2943,6 +2944,7 @@ mod scheduled {
             _: &'a str,
             name: &'a str,
         ) -> BoxFuture<'a, Result<Created, CallError>> {
+            lock(&self.asked).push(machine);
             if matches!(self.answer, Answer::Down) {
                 return Box::pin(async { Err(CallError::Down("link down".into())) });
             }
@@ -3000,6 +3002,7 @@ mod scheduled {
                 .collect(),
             answer,
             created: Mutex::new(Vec::new()),
+            asked: Mutex::new(Vec::new()),
             started: Mutex::new(Vec::new()),
         }
     }
@@ -3193,6 +3196,69 @@ mod scheduled {
         let listed = queue.list();
         assert_eq!(listed[0].state, Phase::Waiting);
         assert_eq!(listed[0].reasons, ["mac: its link is down"]);
+        assert!(events(&api).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_offline_machine_is_named_offline_not_older_for_a_scheduled_request() {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac, w3] = [
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        ];
+        let mut fleet = fleet(
+            data.path(),
+            &[
+                (mac, "mac", 0.1, Some(AWAY_SINCE - 1)),
+                (w3, "foundry-w3", 0.2, None),
+            ],
+            Answer::Starts,
+        );
+        fleet.online = BTreeSet::from([w3]);
+        let api = Arc::new(fleet);
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("nightly", Some(origin())), Vec::new());
+        round(&queue, &api).await;
+        assert!(lock(&api.asked).is_empty());
+        let listed = queue.list();
+        assert_eq!(listed[0].state, Phase::Waiting);
+        assert_eq!(
+            listed[0].reasons,
+            ["mac: offline".to_owned(), format!("foundry-w3: {OLDER}")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_request_whose_machine_is_unreachable_is_not_sent_on_to_an_older_one() {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac, w3] = [
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        ];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[
+                (mac, "mac", 0.8, Some(AWAY_SINCE)),
+                (w3, "foundry-w3", 0.1, Some(AWAY_SINCE - 1)),
+            ],
+            Answer::Down,
+        ));
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("nightly", Some(origin())), Vec::new());
+        round(&queue, &api).await;
+        assert_eq!(*lock(&api.asked), [mac]);
+        assert!(lock(&api.started).is_empty());
+        let listed = queue.list();
+        assert_eq!(listed[0].state, Phase::Waiting);
+        assert_eq!(
+            listed[0].reasons,
+            [
+                format!("foundry-w3: {OLDER}"),
+                "mac: its link is down".to_owned()
+            ]
+        );
         assert!(events(&api).is_empty());
     }
 
