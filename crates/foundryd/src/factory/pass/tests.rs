@@ -6612,7 +6612,9 @@ mod a_run_whose_end_is_wound_up {
 }
 
 mod guarding_a_resumed_run {
-    use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeFailure, ResumeState};
+    use foundry_proto::factory::{
+        HeldResume, HeldResumeState, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState,
+    };
     use foundry_proto::ids::SessionId;
 
     use super::*;
@@ -6716,6 +6718,62 @@ mod guarding_a_resumed_run {
         assert_eq!(card_reason(&mut rig, &run), own);
         failed_ask(&rig, &run, ResumeState::Deleted);
         assert_eq!(card_reason(&mut rig, &run), own);
+    }
+
+    fn card_resume(rig: &mut Rig, run: &RunId) -> Option<HeldResume> {
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        rig.status()
+            .held_up
+            .into_iter()
+            .find(|held| held.run == *run)
+            .unwrap_or_else(|| panic!("{run} is not held up"))
+            .resume
+    }
+
+    #[test]
+    fn the_card_of_a_stuck_run_carries_its_ask_state_and_version() {
+        for (state, shown) in [
+            (ResumeState::Starting, HeldResumeState::Starting),
+            (
+                ResumeState::Failed {
+                    cause: ResumeFailure::Gone,
+                    reason: None,
+                },
+                HeldResumeState::Failed,
+            ),
+        ] {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            let run =
+                super::the_held_up_runs_of_the_status::held_up_run(&rig, 5, 1, State::Stuck, "one");
+            ask_for(&rig, &run, state);
+            let version = rig
+                .ledger
+                .resume_asks()
+                .read(&run)
+                .unwrap()
+                .expect("the ask is stored")
+                .version;
+            assert_eq!(
+                card_resume(&mut rig, &run),
+                Some(HeldResume {
+                    state: shown,
+                    version
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn the_card_of_a_stuck_run_with_no_live_ask_carries_no_resume() {
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:stuck"]);
+        let run =
+            super::the_held_up_runs_of_the_status::held_up_run(&rig, 5, 1, State::Stuck, "one");
+        assert_eq!(card_resume(&mut rig, &run), None);
+        ask_for(&rig, &run, ResumeState::Deleted);
+        assert_eq!(card_resume(&mut rig, &run), None);
     }
 
     #[test]
@@ -15670,6 +15728,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -15696,6 +15755,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "questions_posted"),
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -15725,6 +15785,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: None,
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -16508,6 +16569,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 300".into()),
+                resume: None,
             }]
         );
     }

@@ -1,0 +1,31 @@
+import { type Mutation, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+
+export const RETRIED = "flow-retried";
+
+const holders = new WeakMap<QueryClient, Map<string, number>>();
+
+export type Forget = (m: Mutation<unknown, Error, unknown>) => boolean;
+
+export const refused: Forget = (m) => m.state.status === "error";
+
+export function useForgetRefused(mutationKey: string[], forget: Forget = refused) {
+  const client = useQueryClient();
+  const id = JSON.stringify(mutationKey);
+  useEffect(() => {
+    const held = holders.get(client) ?? new Map<string, number>();
+    holders.set(client, held);
+    held.set(id, (held.get(id) ?? 0) + 1);
+    return () => {
+      const left = (held.get(id) ?? 1) - 1;
+      if (left > 0) {
+        held.set(id, left);
+        return;
+      }
+      held.delete(id);
+      client.removeQueries({ queryKey: [RETRIED, ...(JSON.parse(id) as string[])], exact: true });
+      const cache = client.getMutationCache();
+      for (const m of cache.findAll({ mutationKey: JSON.parse(id) as string[], exact: true, predicate: forget })) cache.remove(m);
+    };
+  }, [client, id, forget]);
+}
