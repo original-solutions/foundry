@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: draft. See [docs/specs/README.md](README.md) for build status. Written from issue #2097, against `main` at `7dd25e0d3`; every name was checked again at `8199ad2dd`. This is phase 3 of [onboarding-personas.md](onboarding-personas.md) and step 2 of [optional-gateway.md](optional-gateway.md). Vendor pages were read on 2026-12-22. Tom approves it by merging the pull request.
+Status: approved by Tom on 2026-12-23, by merging #2102. See [docs/specs/README.md](README.md) for build status. Written from issue #2097, against `main` at `7dd25e0d3`; every name was checked again at `8199ad2dd`. This is phase 3 of [onboarding-personas.md](onboarding-personas.md) and step 2 of [optional-gateway.md](optional-gateway.md). Vendor pages were read on 2026-12-22.
 
 ## Why
 
@@ -301,7 +301,7 @@ Read on 2026-12-22. The question for each is whether a subscription may run with
 - [Acceptable Use Policy][xa-aup], effective 2026-08-14, forbids "Accessing the Services through unauthorized automated or non-human means, whether through a bot, script, or otherwise".
 - [Grok Build, enterprise][gk-ent] gives browser sign-in for "Interactive terminals with a browser" and an API key for "Scripts, CI/CD, headless automation".
 
-**Factory work on a Grok plan: the terms do not say.** The policy forbids "unauthorized" automation and does not say whether xAI's own CLI on a plan is authorized. It is AP-Q3. Until it is answered, the answer is no.
+**Factory work on a Grok plan: the terms do not say.** The policy forbids "unauthorized" automation and does not say whether xAI's own CLI on a plan is authorized. It is AP-Q3, and the answer is no.
 
 ## Testing
 
@@ -410,22 +410,21 @@ Made by the build issues, not by this spec. This pull request changes only [READ
 
 | # | Question | Decision |
 |---|---|---|
+| AP-Q1 | Should factory work ever run on a ChatGPT plan, under OpenAI's exception for trusted private automation? | No. A key is what OpenAI recommends, and the exception needs one job at a time and no public repository. |
+| AP-Q2 | Do Google's words permit `agy` on a personal plan with nobody at the terminal? | Read them as yes for the unmodified CLI, and confirm it when Antigravity's own spec is written. It is blocked today for other reasons. |
+| AP-Q3 | May a Grok plan run unattended? The terms do not say. | No. Take an API key only, unless xAI says otherwise in writing. |
+| AP-Q4 | Should Foundry check a key with the vendor when it is added? | No. Foundry calls no model API, and a wrong key shows itself in the first session. |
+| AP-Q5 | Is a typed label good enough to say that two sign-ins are one account? | Yes, for Codex. The other way is to read `auth.json`, which ADR 0112 forbids. A key needs no such answer: its identity is a random id. |
+| AP-Q6 | Should the person's existing `~/.codex` sign-in be listed, as Claude's default login is (A13)? | No. Foundry would write files into it, and one more sign-in is cheap. |
+| AP-Q7 | Should a manual Codex session be allowed to write the clone's git folders, so that a commit does not ask? | Not in step 1. It would let a session write outside its worktree without asking. |
+| AP-Q8 | One agent for all builds, or one for each project? | One for the fleet, as `model` and `effort` are. A project's own value can be added later without a new shape. |
+| AP-Q9 | Should a Claude key be allowed for factory work? | Yes. Anthropic's documentation gives a key for direct API access, and a person with no plan has no other way to run the factory. A Claude build on a key holds that key in its own commands' environment, as a build on a gateway holds the gateway key today (AP-Q11). |
+| AP-Q10 | Should a person's own worktree load the repo's `.codex/` settings and hooks, as Claude loads `.claude/`? | Not in the first version. No worktree is trusted (AP14), which needs no record of who made a workspace. Trust for a person's own worktrees can be added later without undoing anything. |
 | AP-Q11 | Should provider API keys be stored anywhere in a fleet that runs factory builds? | Yes, with a vendor spending limit on every key. What this accepts: code that a factory build runs can read a provider key on any machine of the fleet and send it out, or lead a later session, a person's own included, to do it. Session-permissions accepts the same today for the gateway key and the GitHub tokens, and its Harms table is the list (Risks, "A factory build can reach the fleet's provider keys") |
 
 ## Open questions for Tom
 
-Each has a recommended answer, and the spec is written to it.
-
-- **AP-Q1. Should factory work ever run on a ChatGPT plan, under OpenAI's exception for trusted private automation?** Recommended: no. A key is what OpenAI recommends, and the exception needs one job at a time and no public repository.
-- **AP-Q2. Do Google's words permit `agy` on a personal plan with nobody at the terminal?** Recommended: read them as yes for the unmodified CLI, and confirm it when Antigravity's own spec is written. It is blocked today for other reasons.
-- **AP-Q3. May a Grok plan run unattended?** The terms do not say. Recommended: no. Take an API key only, unless xAI says otherwise in writing.
-- **AP-Q4. Should Foundry check a key with the vendor when it is added?** Recommended: no. Foundry calls no model API, and a wrong key shows itself in the first session.
-- **AP-Q5. Is a typed label good enough to say that two sign-ins are one account?** Recommended: yes, for Codex. The other way is to read `auth.json`, which ADR 0112 forbids. A key needs no such answer: its identity is a random id.
-- **AP-Q6. Should the person's existing `~/.codex` sign-in be listed, as Claude's default login is (A13)?** Recommended: no. Foundry would write files into it, and one more sign-in is cheap.
-- **AP-Q7. Should a manual Codex session be allowed to write the clone's git folders, so that a commit does not ask?** Recommended: not in step 1. It would let a session write outside its worktree without asking.
-- **AP-Q8. One agent for all builds, or one for each project?** Recommended: one for the fleet, as `model` and `effort` are. A project's own value can be added later without a new shape.
-- **AP-Q9. Should a Claude key be allowed for factory work?** Recommended: yes. Anthropic's documentation gives a key for direct API access, and a person with no plan has no other way to run the factory. A Claude build on a key holds that key in its own commands' environment, as a build on a gateway holds the gateway key today (AP-Q11).
-- **AP-Q10. Should a person's own worktree load the repo's `.codex/` settings and hooks, as Claude loads `.claude/`?** Recommended: not in the first version. No worktree is trusted (AP14), which needs no record of who made a workspace. Trust for a person's own worktrees can be added later without undoing anything.
+None.
 
 ## The cut
 
