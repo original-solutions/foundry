@@ -8989,10 +8989,19 @@ mod view_tests {
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_fleet_with_a_machine_below_the_resume_protocol_is_refused() {
-            let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
             let holder = &fleet[0];
             ready(holder);
-            let other = fleet[1].me;
+            let other = MachineId::random();
+            configure(holder, |settings| {
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: other,
+                    name: "machine-unlinked".into(),
+                    address: "100.64.0.9".into(),
+                    key: Default::default(),
+                });
+            });
+            refused(holder, "not known").await;
             holder
                 .store
                 .lock()
