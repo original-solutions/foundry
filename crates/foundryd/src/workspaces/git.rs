@@ -543,8 +543,7 @@ impl Inner {
         project: ProjectId,
         repo: &str,
     ) -> Result<PathBuf, WorkspaceError> {
-        let parent = self.data.join("clones");
-        let bare = parent.join(format!("{project}.git"));
+        let bare = self.clone_path(project);
         if tokio::fs::try_exists(&bare).await? {
             if self.origin_url(&bare).await? != repo {
                 let old = self
@@ -563,8 +562,9 @@ impl Inner {
             }
             return Ok(bare);
         }
+        let parent = bare.parent().unwrap_or(&self.data);
         let partial = self
-            .partial_bare(&parent, &project.to_string(), true)
+            .partial_bare(parent, &project.to_string(), true)
             .await?;
         self.git(&partial, "remote", ["add", "--", "origin", repo])
             .await?;
