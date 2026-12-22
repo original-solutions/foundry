@@ -14767,6 +14767,7 @@ mod director {
             use crate::factory::{Leased, Leases};
 
             const NO_LEASE: &str = "this machine lost the lease of rawphp/softfac, so the draft was left as it stood; try again";
+            const APP_BOT: &str = "original-solutions-foundry[bot]";
 
             struct Reaching {
                 hub: Arc<Hub>,
@@ -14792,8 +14793,9 @@ mod director {
                     )
                 }
 
-                fn bot(&self, _: &str) -> Option<String> {
-                    None
+                fn bot(&self, owner: &str) -> Option<String> {
+                    REPO.starts_with(&format!("{owner}/"))
+                        .then(|| APP_BOT.to_string())
                 }
             }
 
@@ -15031,20 +15033,22 @@ mod director {
                 }
 
                 #[test]
-                fn a_post_made_as_the_stored_director_login_does_not_stop_the_counters_label_move()
-                {
-                    let mut rig = Rig::new();
-                    let (run, hand) = counted(&mut rig);
-                    hand.named.set(LOGIN).unwrap();
-                    hand.faults().after_post = Some(Box::new(|hub| {
-                        hub.comment_as(5, DIRECTOR, &crate::factory::director::marker(5, 1));
-                    }));
+                fn a_post_made_as_the_stored_director_login_or_the_app_does_not_stop_the_counters_label_move()
+                 {
+                    for author in [DIRECTOR, APP_BOT] {
+                        let mut rig = Rig::new();
+                        let (run, hand) = counted(&mut rig);
+                        hand.named.set(LOGIN).unwrap();
+                        hand.faults().after_post = Some(Box::new(move |hub| {
+                            hub.comment_as(5, author, &crate::factory::director::marker(5, 1));
+                        }));
 
-                    let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+                        let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
 
-                    assert_eq!(sent, Ok(()));
-                    assert_eq!(state_of(&rig, &run), Some(("readied", None)));
-                    assert_eq!(hand.moves(), 1);
+                        assert_eq!(sent, Ok(()), "{author}");
+                        assert_eq!(state_of(&rig, &run), Some(("readied", None)), "{author}");
+                        assert_eq!(hand.moves(), 1, "{author}");
+                    }
                 }
             }
 
