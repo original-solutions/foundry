@@ -31,6 +31,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use serde_json::Value;
 
+use super::start::known_apps;
 use super::{RunContext, RunError, StuckCode, TextAnswer};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
@@ -230,6 +231,7 @@ pub struct Seen {
     pub approved_at: Option<String>,
     /// The instructor on that step's cause (`actor`), who applied the label; `None` when the line names none.
     pub approved_by: Option<String>,
+    pub director_accepted: Option<RunId>,
     /// From the last `state_changed`; `None` before any.
     pub state: Option<State>,
     /// The `session_launched` line's thread.
@@ -815,6 +817,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         seen.approved_by = cause_text(&event.cause, "actor")
                             .filter(|actor| !actor.is_empty())
                             .map(str::to_owned);
+                    }
+                    Step::DirectorAccepted { run } if seen.director_accepted.is_none() => {
+                        seen.director_accepted = Some(run.clone());
                     }
                     Step::GateFailing { attempt, kind } => {
                         failing.insert(*attempt, kind.clone());
@@ -2130,7 +2135,7 @@ pub(super) fn text_stop(
         issue,
         approved_at,
         &ctx.config.instructors,
-        ctx.project.bot.as_deref(),
+        &known_apps(ctx, seen)?,
     )?;
     Ok(match check {
         TextCheck::Unchanged => None,
@@ -6264,6 +6269,69 @@ mod tests {
                 text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(),
                 Some((StuckCode::TextChangedDuringBuild, CHANGED_DURING_BUILD))
             );
+        }
+
+        #[test]
+        fn the_first_director_accepted_step_names_the_stopped_run() {
+            assert_eq!(read_progress(&read_lines(&[])).director_accepted, None);
+            let events = read_lines(&[
+                step(0, &format!("director-accepted {}", run_of(8))),
+                step(1, &format!("director-accepted {}", run_of(9))),
+            ]);
+            assert_eq!(read_progress(&events).director_accepted, Some(run_of(8)));
+        }
+
+        fn answered_with_the_app_recorded(rig: &Rig) -> RunId {
+            let stopped = run_of(ISSUE);
+            rig.ctx()
+                .director
+                .write(crate::factory::director_records::New {
+                    run: stopped.clone(),
+                    stop: foundry_proto::factory::DirectorStop::NeedsInfo {
+                        mode: foundry_proto::settings::NeedsInfoMode::Draft,
+                    },
+                    title: "Fix it",
+                    body: "Do the thing.",
+                    approved_at: LABELED_AT,
+                    approved_by: "tom",
+                    apps: &[APP_BOT.into()],
+                    state: foundry_proto::factory::DirectorState::Waiting,
+                    reason: None,
+                })
+                .unwrap();
+            stopped
+        }
+
+        #[test]
+        fn stands_after_the_recorded_app_s_edit_only_in_a_run_the_director_answered() {
+            for (accepted, editor, stands) in [
+                (true, APP_SLUG, true),
+                (false, APP_SLUG, false),
+                (true, "another-app", false),
+            ] {
+                let rig = Rig::new();
+                let stopped = answered_with_the_app_recorded(&rig);
+                rig.sim.set_approval(
+                    approval_answer(
+                        "2026-10-04T12:00:00Z",
+                        "tom",
+                        &[("2026-10-04T10:30:00Z", APP_SLUG)],
+                    )
+                    .replace(
+                        &format!(r#""__typename":"User","login":"{APP_SLUG}""#),
+                        &format!(r#""__typename":"Bot","login":"{editor}""#),
+                    ),
+                );
+                let seen = Seen {
+                    director_accepted: accepted.then_some(stopped),
+                    ..seen()
+                };
+                assert_eq!(
+                    text_stop(&rig.ctx(), ISSUE, &seen).unwrap().is_none(),
+                    stands,
+                    "{accepted} {editor}"
+                );
+            }
         }
     }
 

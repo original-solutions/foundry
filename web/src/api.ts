@@ -69,6 +69,8 @@ import type {
   ProjectHostAsk,
   PullRequest,
   Room,
+  RunFinding,
+  RunFindings,
   SessionStartAsk,
   Shipping,
   SkippedProject,
@@ -134,6 +136,8 @@ export type {
   ProjectFactorySaved,
   PullRequest,
   Room,
+  RunFinding,
+  RunFindings,
   Shipping,
   SkippedProject,
   Step,
@@ -476,6 +480,21 @@ export async function stopRun(run: string): Promise<string> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/stop`);
   if (status !== 200) throw refused(status, json);
   return typeof json.message === "string" && !unreadable(json) ? json.message : "Stop recorded.";
+}
+
+const findingsOf = (json: Record<string, unknown>): RunFindings => ({
+  findings: Array.isArray(json.findings) ? (json.findings as RunFinding[]) : [],
+  council_stop: json.council_stop === true,
+});
+
+export async function runFindings(run: string): Promise<RunFindings> {
+  return findingsOf(await get(`/api/factory/runs/${encodeURIComponent(run)}/findings`));
+}
+
+export async function settleFindings(run: string, ids: string[], reason: string): Promise<RunFindings> {
+  const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/settle`, { ids, reason });
+  if (status !== 200) throw refused(status, json);
+  return unreadable(json) ? runFindings(run) : findingsOf(json);
 }
 
 export async function mergeRun(run: string): Promise<void> {

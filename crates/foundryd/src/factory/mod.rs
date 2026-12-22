@@ -1698,7 +1698,9 @@ impl Host for Daemon {
         );
         let poster: github::Posting = Arc::new(move || trackers.review_poster(&repo, &logins));
         let arbiter = self.trackers.arbiter_posting(&watched.director);
-        let director = self.trackers.director_posting(&watched.director);
+        let director = self
+            .trackers
+            .director_posting(&watched.repo, &watched.logins);
         Some((
             Arc::new(
                 github::Hiding::new(Arc::new(gh), self.hide())
@@ -7028,6 +7030,67 @@ mod tests {
                 .sum()
         }
 
+        mod project_connection {
+            use super::*;
+
+            fn posted_as(rig: &Rig, logins: &[&str]) -> String {
+                let posting = rig.trackers.director_posting(REPO, &names(logins));
+                posting.could_post().unwrap();
+                let poster = posting.poster().unwrap();
+                poster.post_comment(REPO, 6, "x").unwrap();
+                poster.login().to_owned()
+            }
+
+            #[test]
+            fn an_app_that_reaches_the_repo_posts_the_directors_text_as_its_bot() {
+                let rig = Rig::new(true, true);
+                rig.secrets
+                    .set("github:foundry-director", "ghp_directorTokenValue01234567")
+                    .unwrap();
+                for logins in [&["rawphp"][..], &["tomkaczocha"], &[]] {
+                    assert_eq!(posted_as(&rig, logins), "original-solutions-foundry[bot]");
+                }
+                assert_eq!(rig.ran_with(), ["ghs_1", "ghs_1", "ghs_1"]);
+                assert_eq!(counted(&rig, "app:original-solutions"), 3);
+                assert_eq!(counted(&rig, "rawphp"), 0);
+            }
+
+            #[test]
+            fn an_app_that_does_not_reach_the_repo_leaves_the_projects_login() {
+                let rig = Rig::new(true, false);
+                assert_eq!(posted_as(&rig, &["rawphp"]), "rawphp");
+                assert_eq!(rig.ran_with(), [LOGIN_TOKEN]);
+                assert_eq!(counted(&rig, "rawphp"), 1);
+            }
+
+            #[test]
+            fn an_app_that_cannot_mint_now_leaves_the_login_and_with_none_waits() {
+                let rig = Rig::new(true, true);
+                rig.github.mint.store(500, Ordering::SeqCst);
+                assert_eq!(posted_as(&rig, &["rawphp"]), "rawphp");
+                let posting = rig
+                    .trackers
+                    .director_posting(REPO, &names(&["tomkaczocha"]));
+                let Err(github::NoPoster::Later(error)) = posting.could_post() else {
+                    panic!("an App that may mint again is no reason to give up");
+                };
+                assert!(error.to_string().contains("original-solutions"), "{error}");
+                assert!(matches!(posting.poster(), Err(github::NoPoster::Later(_))));
+            }
+
+            #[test]
+            fn an_app_that_does_not_reach_the_repo_beside_no_login_token_never_posts() {
+                let rig = Rig::new(true, false);
+                let posting = rig
+                    .trackers
+                    .director_posting(REPO, &names(&["tomkaczocha"]));
+                assert!(matches!(
+                    posting.could_post(),
+                    Err(github::NoPoster::Never(_))
+                ));
+            }
+        }
+
         #[test]
         fn an_app_that_reaches_the_repo_is_the_credential_and_counts_in_its_own_budget() {
             let rig = Rig::new(true, true);
@@ -7896,7 +7959,7 @@ mod tests {
             use super::*;
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-            async fn the_daemons_tracker_posts_as_the_watched_director_login_and_shows_no_token() {
+            async fn the_daemons_tracker_posts_as_the_projects_login_and_shows_no_token() {
                 let dir = tempfile::tempdir().unwrap();
                 let host = holding_three_logins(dir.path());
                 host.secrets
@@ -7907,9 +7970,9 @@ mod tests {
                         .tracker(&director_watched("foundry-director"))
                         .expect("a tracker for the held login");
                     let poster = tracker.director_poster().unwrap();
-                    assert_eq!(poster.login(), "foundry-director");
+                    assert_eq!(poster.login(), "softfac-bot");
                     let shown = format!("{poster:?}");
-                    assert!(!shown.contains("ghp_directorTokenValue01234567"), "{shown}");
+                    assert!(!shown.contains("ghp_loginTokenValue0123456789"), "{shown}");
                 })
                 .await
                 .unwrap();
@@ -7933,17 +7996,14 @@ mod tests {
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-            async fn the_daemons_tracker_for_a_project_naming_no_director_never_posts() {
+            async fn the_daemons_tracker_for_a_project_naming_no_director_posts_as_its_login() {
                 let dir = tempfile::tempdir().unwrap();
                 let host = holding_three_logins(dir.path());
                 tokio::task::spawn_blocking(move || {
                     let (tracker, _) = host
                         .tracker(&director_watched(""))
                         .expect("a tracker for the held login");
-                    assert!(matches!(
-                        tracker.director_poster(),
-                        Err(github::NoPoster::Never(_))
-                    ));
+                    assert_eq!(tracker.director_poster().unwrap().login(), "softfac-bot");
                 })
                 .await
                 .unwrap();

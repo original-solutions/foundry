@@ -39,8 +39,8 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AWAY_SINCE, DIRECTOR_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE,
-    HOSTS_SINCE, PROTOCOL, PeerMessage,
+    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_SINCE, FACTORY_RESUME_SINCE,
+    HOST_SESSIONS_SINCE, HOSTS_SINCE, PROTOCOL, PeerMessage,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -118,7 +118,7 @@ pub(super) async fn versions(
 
 pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
 
-const HELD_BACK: [(&str, u16); 8] = [
+const HELD_BACK: [(&str, u16); 9] = [
     ("host_run", CATCH_UP_SINCE),
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
@@ -127,6 +127,7 @@ const HELD_BACK: [(&str, u16); 8] = [
     ("resume_ask", FACTORY_RESUME_SINCE),
     ("schedule_event", AWAY_SINCE),
     ("away_post", AWAY_SINCE),
+    ("council_settle", COUNCIL_SETTLE_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1378,6 +1379,7 @@ mod tests {
                 }),
                 super::away::schedule_event(7).body,
                 super::away::away_post(8).body,
+                super::settle_from_foundry::settle(MachineId::random(), 9).body,
             ];
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
@@ -1707,6 +1709,8 @@ mod tests {
                     comment: None,
                     decision: None,
                     decided: None,
+                    posted_by: None,
+                    apps: Vec::new(),
                 }),
             }
         }
@@ -1931,6 +1935,82 @@ mod tests {
             .unwrap();
             assert!(stored(&peers, owner).is_empty());
             assert_eq!(stored(&peers, peer).len(), 1);
+        }
+    }
+
+    mod settle_from_foundry {
+        use foundry_proto::factory::{CouncilSettleRecord, RunId};
+        use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
+
+        use super::*;
+
+        pub(super) fn settle(owner: MachineId, version: u64) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::CouncilSettle(CouncilSettleRecord {
+                    run: RunId::new("acme/app", 7, 1).unwrap(),
+                    repo: "acme/app".into(),
+                    pr: 41,
+                    finding: format!("c{version}"),
+                    reason: "out of scope".into(),
+                    ms: 1,
+                }),
+            }
+        }
+
+        fn peers(
+            records: impl FnOnce(MachineId) -> Vec<FactoryRecord>,
+        ) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records(me) {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        fn by(owner: MachineId, record: FactoryRecord) -> FactoryRecord {
+            FactoryRecord { owner, ..record }
+        }
+
+        #[tokio::test]
+        async fn a_link_below_the_constant_is_sent_no_settle_and_its_cursor_moves_past() {
+            let (_data, peers) =
+                peers(|me| vec![by(me, event(1, 10)), settle(me, 2), by(me, event(3, 10))]);
+            assert_eq!(
+                sent_to(&peers, COUNCIL_SETTLE_SINCE - 1).await,
+                (vec![1, 3], 3)
+            );
+            assert_eq!(
+                sent_to(&peers, COUNCIL_SETTLE_SINCE).await,
+                (vec![1, 2, 3], 3)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_settle_that_arrives_on_a_link_below_the_constant_is_dropped() {
+            let (_data, peers) = peers(|_| Vec::new());
+            let peer = MachineId::random();
+            let held = || {
+                lock(&peers.inner.store)
+                    .council_settles_of_issue("acme/app", 7)
+                    .unwrap()
+                    .into_iter()
+                    .map(|settle| settle.finding)
+                    .collect::<Vec<_>>()
+            };
+            for (speak, version, expected) in [
+                (COUNCIL_SETTLE_SINCE - 1, 1, vec![]),
+                (COUNCIL_SETTLE_SINCE, 2, vec!["c2"]),
+            ] {
+                take(&peers.inner, peer, speak, vec![settle(peer, version)])
+                    .await
+                    .unwrap();
+                assert_eq!(held(), expected, "{speak}");
+            }
         }
     }
 

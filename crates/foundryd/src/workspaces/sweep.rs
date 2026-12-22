@@ -1,27 +1,30 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 
 use super::{
-    FILES, Inner, Listed, READS, REMOVING, WorkspaceError, delete_in_background, fold, same_folder,
-    worktrees_in,
+    FILES, Inner, Listed, READS, REMOVING, WorkspaceError, Workspaces, delete_in_background, fold,
+    same_folder, worktrees_in,
 };
 
 impl Inner {
-    pub(super) async fn sweep(&self, within: Duration) -> Result<(), WorkspaceError> {
+    pub(super) async fn sweep(self: &Arc<Self>, within: Duration) -> Result<(), WorkspaceError> {
         let deadline = tokio::time::Instant::now() + within;
         self.delete_left_reads().await;
-        if tokio::time::timeout_at(deadline, self.delete_moved_aside())
-            .await
-            .is_err()
-        {
+        let workspaces = Workspaces {
+            inner: Arc::clone(self),
+        };
+        let reached =
+            tokio::time::timeout_at(deadline, workspaces.settle_removing(Some(deadline))).await;
+        if !reached.unwrap_or(false) {
             tracing::warn!(
                 folder = %self.data.join(REMOVING).display(),
                 "the sweep ran out of time settling removing/; what is left there waits for the \
-                 next start"
+                 next tidy"
             );
         }
         if tokio::time::timeout_at(deadline, self.sweep_files())
@@ -163,29 +166,21 @@ impl Inner {
         let list = self
             .git(&clone, "worktree", ["list", "--porcelain"])
             .await?;
-        let project_folder = project.to_string();
-        for Listed {
-            path: listed,
-            branch,
-            ..
-        } in worktrees_in(&list)
-        {
-            let parent = listed.parent();
-            if parent.and_then(Path::file_name) != Some(OsStr::new(&project_folder))
-                || parent.and_then(Path::parent).and_then(Path::file_name)
-                    != Some(OsStr::new("worktrees"))
-            {
-                continue;
-            }
-            let Some(folder) = listed.file_name().and_then(OsStr::to_str) else {
+        for found in worktrees_in(&list) {
+            let Some(folder) = found.folder_of(project) else {
                 continue;
             };
+            let Listed {
+                path: listed,
+                branch,
+                ..
+            } = &found;
             let worktree = listed.display();
             let branch = branch.as_deref();
-            if self.named(project, &listed, folder, branch, mine).await {
+            if self.named(project, listed, folder, branch, mine).await {
                 continue;
             }
-            if self.named(project, &listed, folder, branch, others).await {
+            if self.named(project, listed, folder, branch, others).await {
                 tracing::warn!(
                     %worktree,
                     "a worktree only another owner's workspace record names, another machine's or \
@@ -195,15 +190,15 @@ impl Inner {
             }
             let detached = false;
             let checked = match self
-                .refuse_dirty(&clone, &listed, branch.unwrap_or(folder), detached)
+                .refuse_dirty(&clone, listed, branch.unwrap_or(folder), detached)
                 .await
             {
-                Ok(()) => self.ignored(&listed).await,
+                Ok(()) => self.ignored(listed).await,
                 Err(error) => Err(error),
             };
             match checked {
                 Ok(ignored) if ignored.is_empty() => {
-                    match self.remove_worktree(&clone, &listed, false).await {
+                    match self.remove_worktree(&clone, listed, false).await {
                         Ok(_) => tracing::info!(
                             %worktree,
                             "removed a worktree no live workspace record names; its branch is \
@@ -265,7 +260,7 @@ impl Inner {
         Ok(paths)
     }
 
-    async fn named(
+    pub(super) async fn named(
         &self,
         project: ProjectId,
         listed: &Path,
@@ -327,14 +322,12 @@ impl Inner {
             }
             return Err(refused);
         }
-        delete_in_background(aside);
         Ok(())
     }
 
     pub(super) async fn move_aside(&self, id: WorkspaceId, folder: &Path) -> io::Result<PathBuf> {
-        let removing = self.data.join(REMOVING);
-        let aside = removing.join(id.to_string());
-        tokio::fs::create_dir_all(&removing).await?;
+        let aside = self.aside(id);
+        tokio::fs::create_dir_all(self.data.join(REMOVING)).await?;
         tokio::fs::rename(folder, &aside).await?;
         Ok(aside)
     }
@@ -349,70 +342,6 @@ impl Inner {
             ),
             _ => {}
         }
-    }
-
-    async fn delete_moved_aside(&self) {
-        let mut entries = match tokio::fs::read_dir(self.data.join(REMOVING)).await {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            Err(error) => {
-                tracing::warn!(%error, "the folder of archived worktrees could not be read");
-                return;
-            }
-        };
-        loop {
-            match entries.next_entry().await {
-                Ok(Some(entry)) => self.settle_moved_aside(entry.path()).await,
-                Ok(None) => return,
-                Err(error) => {
-                    tracing::warn!(%error, "the folder of archived worktrees could not be read");
-                    return;
-                }
-            }
-        }
-    }
-
-    async fn settle_moved_aside(&self, aside: PathBuf) {
-        let left = |why: &str| {
-            tracing::warn!(folder = %aside.display(), "{why}, so it is left in removing/");
-        };
-        let Some(id) = aside
-            .file_name()
-            .and_then(OsStr::to_str)
-            .and_then(|name| uuid::Uuid::parse_str(name).ok())
-            .map(WorkspaceId)
-        else {
-            return left("a folder names no workspace");
-        };
-        let record = match self.with_store(move |store| store.workspace(id)).await {
-            Ok(record) => record,
-            Err(error) => return left(&format!("its workspace could not be read: {error}")),
-        };
-        let body = match record {
-            Some(record) if !record.deleted => record.body,
-            _ => return delete_in_background(aside),
-        };
-        let back = match self
-            .registered_either(&self.clone_path(body.project), &body)
-            .await
-        {
-            Ok(Some((listed, _))) => listed,
-            Ok(None) => self.id_folder(body.project, body.id),
-            Err(error) => {
-                return left(&format!(
-                    "the worktrees of a live workspace's project could not be read: {error}"
-                ));
-            }
-        };
-        if !matches!(tokio::fs::try_exists(&back).await, Ok(false)) {
-            return left("a live workspace's folder is already where it belongs");
-        }
-        if let Err(error) = tokio::fs::rename(&aside, &back).await {
-            return left(&format!(
-                "a live workspace's folder could not be put back: {error}"
-            ));
-        }
-        tracing::info!(workspace = %id, folder = %back.display(), "a live workspace's folder was put back");
     }
 }
 

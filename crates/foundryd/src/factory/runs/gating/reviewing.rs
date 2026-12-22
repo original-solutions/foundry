@@ -26,9 +26,8 @@ use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    CouncilDone, CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart,
-    CouncilSeatDone, CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target,
-    WorkerError,
+    CouncilDone, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart,
+    FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::ReviewSetup;
@@ -1755,27 +1754,6 @@ impl Gate<'_, '_> {
     }
 }
 
-pub(in crate::factory::runs) fn council_findings(
-    record: &council::Record,
-) -> Vec<CouncilFindingHeld> {
-    (1..record.next_free())
-        .filter_map(|n| record.get(&format!("c{n}")))
-        .filter_map(|held| {
-            let state = match held.state {
-                council::State::Open => CouncilFindingState::Open,
-                council::State::Settled => CouncilFindingState::Settled,
-                council::State::Pending | council::State::Closed => return None,
-            };
-            Some(CouncilFindingHeld {
-                id: held.id.clone(),
-                site: council::council_site(&held.site),
-                text: held.text.clone(),
-                state,
-            })
-        })
-        .collect()
-}
-
 pub(in crate::factory::runs) type SeatsSaid = (Vec<CouncilSeatEnd>, Vec<council::Verdict>);
 
 pub(in crate::factory::runs) struct Reviewed {
@@ -1867,7 +1845,7 @@ impl RunContext<'_> {
             issue_body: tracker.issue(self.repo(), of.issue)?.body,
             title,
             pull_request_body,
-            findings: council_findings(record),
+            findings: record.standing(),
             next_free: of.next_free,
             seats: self.council_seats(shared),
         })
@@ -1883,7 +1861,7 @@ impl RunContext<'_> {
         let comments = self.tracker()?.typed_comments(self.repo(), pr)?;
         let identity = self.project.identity();
         let mut never = identity.logins;
-        never.extend(identity.bot);
+        never.extend(identity.bots);
         never.push(self.settings.project.director.clone());
         never.retain(|login| !login.is_empty());
         let settles = council::settles(&comments, &self.config.instructors, &never, &record);

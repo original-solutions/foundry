@@ -81,12 +81,13 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
-use foundry_proto::record::{AnyRecord, Session, Terminal};
+use foundry_proto::record::{AnyRecord, Origin, Session, Terminal};
 use foundry_proto::settings::{
     AwaySettings, CouncilLens, CouncilSettings, Day, DirectorSettings, Edit, Project, SettingKey,
     SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::EpochMs;
 
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
@@ -420,6 +421,25 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                 };
                 let mut item = fleet.item(kind, session.id, r.owner, what, todo.to_owned());
                 item.terminal = Some(session.terminal);
+                item.raised_at = session.since.map(EpochMs);
+                item.sentence = session.origin.as_ref().map(|origin| {
+                    let schedule = match origin {
+                        Origin::Scheduled { schedule, .. } => {
+                            fleet.settings.schedules.get(schedule)
+                        }
+                        Origin::Unknown => None,
+                    };
+                    format!(
+                        "The scheduled session of {} on {} {}",
+                        schedule.map_or("a removed schedule", |schedule| schedule.name.as_str()),
+                        fleet.name(r.owner),
+                        match kind {
+                            Kind::SessionWaiting => "is waiting for you",
+                            Kind::SessionStuck => "is stuck",
+                            _ => "failed",
+                        }
+                    )
+                });
                 items.push(item);
             }
             AnyRecord::Workspace(r) if !r.deleted && !work.workspace(r.body.id) => {
@@ -780,6 +800,16 @@ fn factory_items(
                 .session
                 .and_then(|id| sessions.get(&id).copied())
                 .filter(|&terminal| !closed(terminal));
+            item.raised_at = held.held_since.map(EpochMs);
+            item.sentence = Some(format!(
+                "The factory's run of {} in {} {}",
+                issue(&held.run),
+                project.name,
+                match held.kind {
+                    HeldUpKind::Stuck => "is stuck",
+                    HeldUpKind::NeedsInfo => "asked questions",
+                }
+            ));
             items.push(item);
         }
         for run in &status.unreadable {
@@ -8726,6 +8756,227 @@ mod tests {
                      the edit made on this-mac"
                 )
             );
+        }
+    }
+
+    mod notify_webhook {
+        use foundry_proto::factory::GateInfraDetail;
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::record::Origin;
+        use foundry_proto::settings::{Hour, Minute, Schedule, When};
+
+        use super::*;
+        use crate::placement::{Queue, Want};
+
+        const SINCE: u64 = 1_790_000_000_000;
+        const MARK: &str = "planted-by-the-run";
+
+        fn sentence(item: &Item) -> Option<&str> {
+            item.sentence.as_deref()
+        }
+
+        fn schedule(world: &mut World, name: &str) -> ScheduleId {
+            let id = ScheduleId::random();
+            world.settings.schedules.insert(
+                id,
+                Schedule {
+                    id,
+                    project: ProjectId::random(),
+                    base: None,
+                    name: name.into(),
+                    model: "opus".into(),
+                    prompt: MARK.into(),
+                    when: When::Day {
+                        hour: Hour::new(9).unwrap(),
+                        minute: Minute::new(0).unwrap(),
+                    },
+                    zone: "Australia/Brisbane".into(),
+                    paused: false,
+                    armed: EpochMs(100),
+                    fired: None,
+                    effort: None,
+                    limit_minutes: None,
+                    on_limit: None,
+                    limit_stamp: Stamp::default(),
+                },
+            );
+            id
+        }
+
+        fn scheduled(schedule: ScheduleId) -> Origin {
+            Origin::Scheduled {
+                schedule,
+                slot: EpochMs(SINCE - 60_000),
+            }
+        }
+
+        fn raised(world: &mut World, state: SessionState, origin: Option<Origin>) -> Item {
+            let mut body = world.session(world.peer, state);
+            body.since = Some(SINCE);
+            body.origin = origin;
+            body.name = Some(MARK.into());
+            let id = body.id;
+            world.put_session(world.peer, body, false);
+            let items = world.items();
+            let mut found = items
+                .into_iter()
+                .filter(|item| item.id.ends_with(&id.to_string()));
+            let item = found.next().unwrap();
+            assert_eq!(found.next(), None);
+            item
+        }
+
+        const STATES: [(SessionState, Kind, &str); 3] = [
+            (
+                SessionState::WaitingForYou,
+                Kind::SessionWaiting,
+                "is waiting for you",
+            ),
+            (SessionState::Stuck, Kind::SessionStuck, "is stuck"),
+            (SessionState::Failed, Kind::SessionFailed, "failed"),
+        ];
+
+        #[test]
+        fn a_scheduled_sessions_items_carry_since_and_a_sentence_of_its_schedule_and_machine() {
+            for (state, kind, ending) in STATES {
+                let mut world = World::new();
+                let nightly = schedule(&mut world, "nightly triage");
+                let item = raised(&mut world, state, Some(scheduled(nightly)));
+                assert_eq!(item.kind, kind);
+                assert_eq!(item.raised_at, Some(EpochMs(SINCE)), "{kind}");
+                assert_eq!(
+                    item.sentence,
+                    Some(format!(
+                        "The scheduled session of nightly triage on trilogy-mac {ending}"
+                    ))
+                );
+            }
+        }
+
+        #[test]
+        fn a_schedule_no_longer_in_the_settings_reads_a_removed_schedule() {
+            for origin in [scheduled(ScheduleId::random()), Origin::Unknown] {
+                let mut world = World::new();
+                schedule(&mut world, "another schedule");
+                let item = raised(&mut world, SessionState::Stuck, Some(origin));
+                assert_eq!(
+                    sentence(&item),
+                    Some("The scheduled session of a removed schedule on trilogy-mac is stuck")
+                );
+            }
+        }
+
+        #[test]
+        fn a_session_with_no_origin_has_a_raise_time_and_no_sentence() {
+            for (state, kind, _) in STATES {
+                let mut world = World::new();
+                schedule(&mut world, "nightly triage");
+                let item = raised(&mut world, state, None);
+                assert_eq!(item.kind, kind);
+                assert_eq!(item.raised_at, Some(EpochMs(SINCE)), "{kind}");
+                assert_eq!(item.sentence, None, "{kind}");
+            }
+        }
+
+        #[test]
+        fn a_session_record_with_no_since_raises_with_no_raise_time() {
+            let mut world = World::new();
+            world.session(world.peer, SessionState::Stuck);
+            let items = world.of(Kind::SessionStuck);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].raised_at, None);
+        }
+
+        #[test]
+        fn a_held_up_run_carries_held_since_and_a_sentence_with_nothing_the_run_wrote() {
+            for (kind, raises, ending) in [
+                (HeldUpKind::Stuck, Kind::RunStuck, "is stuck"),
+                (HeldUpKind::NeedsInfo, Kind::RunNeedsInfo, "asked questions"),
+            ] {
+                let mut world = World::new();
+                let project = world.factory_project(true);
+                let mut status = holding(project, 3, 7);
+                status.held_up.push(HeldUp {
+                    held_since: Some(SINCE),
+                    title: Some(MARK.into()),
+                    machine: Some(Target::Machine(world.me)),
+                    ..held_up(12, kind, MARK)
+                });
+                world.status(world.peer, status);
+                let items = world.of(raises);
+                assert_eq!(items.len(), 1, "{items:?}");
+                assert!(items[0].what.contains(MARK), "{}", items[0].what);
+                assert_eq!(items[0].raised_at, Some(EpochMs(SINCE)));
+                assert_eq!(
+                    items[0].sentence,
+                    Some(format!(
+                        "The factory's run of o/foundry#12 in foundry {ending}"
+                    ))
+                );
+            }
+        }
+
+        #[test]
+        fn a_held_up_run_an_older_daemon_wrote_has_a_sentence_and_no_raise_time() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.held_up.push(held_up(12, HeldUpKind::Stuck, MARK));
+            world.status(world.peer, status);
+            let items = world.of(Kind::RunStuck);
+            assert_eq!(items[0].raised_at, None);
+            assert_eq!(
+                sentence(&items[0]),
+                Some("The factory's run of o/foundry#12 in foundry is stuck")
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_item_of_any_other_source_has_neither() {
+            let mut world = World::new();
+            let project = world.factory_project(true);
+            let mut status = holding(project, 3, 7);
+            status.gate_infra.push(run(30));
+            status.gate_infra_detail.push(GateInfraDetail {
+                run: run(30),
+                reason: MARK.into(),
+                failures: 1,
+                passes_left: 4,
+            });
+            status.director_token_missing.push(run(31));
+            status.unreadable.push(run(32));
+            world.status(world.peer, status);
+            let queue = Queue::new(world.me);
+            queue.wait(
+                Want {
+                    project,
+                    base: "main".into(),
+                    name: "fix login".into(),
+                    model: "opus".into(),
+                    prompt: None,
+                    effort: None,
+                },
+                vec![],
+            );
+            tokio::time::advance(Duration::from_secs(301)).await;
+            let mut items = world.items();
+            let fleet = Fleet {
+                me: world.me,
+                records: world.records.clone(),
+                settings: world.settings.clone(),
+                online: world.online.clone(),
+            };
+            items.extend(queue.items(&fleet));
+            for kind in [
+                Kind::GateInfra,
+                Kind::DirectorTokenMissing,
+                Kind::RunStuck,
+                Kind::PlacementWaiting,
+            ] {
+                let of: Vec<&Item> = items.iter().filter(|item| item.kind == kind).collect();
+                assert_eq!(of.len(), 1, "{kind}: {items:?}");
+                assert_eq!((of[0].raised_at, sentence(of[0])), (None, None), "{kind}");
+            }
         }
     }
 }

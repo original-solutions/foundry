@@ -1238,6 +1238,117 @@ mod settling {
     }
 }
 
+mod settle_from_foundry {
+    use foundry_proto::factory::CouncilSettleRecord;
+
+    use super::*;
+    use crate::factory::ledger::steps::PERSON_AT_FOUNDRY;
+
+    fn settles(flow: &Flow, id: &str) {
+        let asked = CouncilSettleRecord {
+            run: flow.run.clone(),
+            repo: REPO.into(),
+            pr: 12,
+            finding: id.into(),
+            reason: "that is intended".into(),
+            ms: 1,
+        };
+        assert_eq!(flow.rig.ctx().ledger.settle_council(&[asked]).unwrap(), 1);
+    }
+
+    fn held(flow: &Flow) -> Vec<(String, CouncilFindingState)> {
+        flow.starts()
+            .last()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|held| (held.id.clone(), held.state))
+            .collect()
+    }
+
+    fn last_saved(flow: &Flow) -> (Vec<String>, Vec<CouncilSettle>) {
+        let saved = flow.saved();
+        let Some(Step::CouncilSaved { open, settled, .. }) = saved.last() else {
+            panic!("{saved:?}");
+        };
+        (open.clone(), settled.clone())
+    }
+
+    fn by_a_person(id: &str) -> CouncilSettle {
+        CouncilSettle {
+            id: id.into(),
+            login: PERSON_AT_FOUNDRY.into(),
+            reason: "that is intended".into(),
+        }
+    }
+
+    #[test]
+    fn a_stuck_runs_settled_finding_gets_one_more_review_of_the_same_head_and_is_not_raised() {
+        let mut flow = begin(Review::Council);
+        flow.rig.config.limits.review_rounds = 1;
+        let step = flow.reviewed(finds(&["c1"]));
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        settles(&flow, "c1");
+        let mut flow = flow.second_run(HEAD);
+        flow.started();
+        assert_eq!(flow.starts().len(), 2);
+        assert_eq!(
+            held(&flow),
+            [("c1".to_owned(), CouncilFindingState::Settled)]
+        );
+        flow.rig.worker.on_council_state(Ok(holds(&["c1"])));
+        flow.go();
+        assert_eq!(last_saved(&flow), (Vec::new(), vec![by_a_person("c1")]));
+    }
+
+    #[test]
+    fn a_settle_asked_while_the_council_runs_is_applied_before_its_result_is_saved() {
+        let mut flow = begin(Review::Council);
+        flow.sent_back(&["c1"]);
+        flow.pushes(NEXT);
+        flow.started();
+        assert_eq!(held(&flow), [("c1".to_owned(), CouncilFindingState::Open)]);
+        settles(&flow, "c1");
+        flow.rig.worker.on_council_state(Ok(holds(&["c1"])));
+        flow.go();
+        assert_eq!(last_saved(&flow), (Vec::new(), vec![by_a_person("c1")]));
+        assert_eq!(sends(&flow.rig).len(), 1);
+    }
+
+    #[test]
+    fn a_finding_settled_by_a_comment_and_from_foundry_is_settled_once_with_the_foundry_reason() {
+        let mut flow = begin(Review::Council);
+        flow.sent_back(&["c1"]);
+        flow.pushes(NEXT);
+        flow.started();
+        let at = flow.after_now();
+        flow.says("tom", "User", at, "settle c1: the comment's reason");
+        settles(&flow, "c1");
+        flow.rig.worker.on_council_state(Ok(holds(&["c1"])));
+        flow.go();
+        assert_eq!(last_saved(&flow), (Vec::new(), vec![by_a_person("c1")]));
+    }
+
+    #[test]
+    fn a_project_whose_only_instructor_is_its_factory_login_settles_from_foundry_alone() {
+        let mut flow = begin(Review::Council);
+        flow.rig.config.instructors = vec![LOGIN.into()];
+        flow.sent_back(&["c1", "c2"]);
+        let at = flow.after_now();
+        flow.says(LOGIN, "User", at, "settle c1: that is intended");
+        settles(&flow, "c2");
+        flow.pushes(NEXT);
+        flow.started();
+        assert_eq!(
+            held(&flow),
+            [
+                ("c1".to_owned(), CouncilFindingState::Open),
+                ("c2".to_owned(), CouncilFindingState::Settled),
+            ]
+        );
+    }
+}
+
 mod record {
     use super::*;
 

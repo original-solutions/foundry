@@ -593,7 +593,7 @@ describe("SettingsProjects", () => {
   describe("director", () => {
     const DIR = "foundry-director";
     const director = (name: string) => input(`Director login for ${name}`);
-    const help = "The GitHub login the Director posts answers, retries and rulings under. It needs write access to the repo. It must not be one of the project's GitHub logins or an instructor.";
+    const help = "Only for rulings on review-gate findings: the GitHub login the Director posts them under. Answers and retries need no login. It needs write access to the repo. It must not be one of the project's GitHub logins or an instructor.";
 
     it("shows a Director column after GitHub logins with what it does, and each project's login, blank for none", async () => {
       await show({ factory: { ...both, p1: { ...both.p1, director: DIR } } });

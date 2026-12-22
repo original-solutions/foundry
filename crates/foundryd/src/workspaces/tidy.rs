@@ -7,7 +7,7 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{ArchiveRefused, Record, Terminal};
 use foundry_proto::state::{SessionState, TerminalState};
 
-use super::{Inner, PrState, WorkspaceError, Workspaces, delete_in_background};
+use super::{Inner, PrState, WorkspaceError, Workspaces};
 use crate::clock::Clock;
 use crate::secrets::redact;
 use crate::store::{Store, StoreError};
@@ -107,6 +107,7 @@ impl Tidy {
 
     pub async fn pass(&mut self) {
         self.running.expire_settled().await;
+        self.workspaces.settle_removing(None).await;
         let found = match self.quiet_workspaces().await {
             Ok(found) => found,
             Err(error) => {
@@ -372,14 +373,15 @@ impl Workspaces {
                     continue;
                 }
                 inner.refuse_used(id, last_change).await?;
-                match inner.move_aside(WorkspaceId::random(), &folder).await {
-                    Ok(aside) => {
+                let deleting = inner.deleting_anew();
+                match inner.move_aside(deleting.name(), &folder).await {
+                    Ok(_) => {
                         tracing::info!(
                             workspace = %id,
                             folder = %folder.display(),
                             "deleting a build cache of a workspace quiet for 12 hours"
                         );
-                        delete_in_background(aside);
+                        inner.delete_aside(deleting);
                     }
                     Err(error) => kept.push(format!("{ignored} ({error})")),
                 }
@@ -444,10 +446,7 @@ impl Inner {
     pub(super) async fn refuse_ignored(&self, worktree: &Path) -> Result<(), WorkspaceError> {
         let mut kept = Vec::new();
         for ignored in self.ignored(worktree).await? {
-            let made_again = MADE_AGAIN
-                .iter()
-                .any(|name| ignored == *name || ignored.ends_with(&format!("/{name}")));
-            if !made_again && !is_cache(&worktree.join(&ignored)).await {
+            if !made_again(&ignored) && !is_cache(&worktree.join(&ignored)).await {
                 kept.push(ignored);
             }
         }
@@ -469,7 +468,13 @@ fn last_change(
     Ok(terminal.max(session).unwrap_or_default())
 }
 
-async fn is_cache(folder: &Path) -> bool {
+pub(super) fn made_again(ignored: &str) -> bool {
+    MADE_AGAIN
+        .iter()
+        .any(|name| ignored == *name || ignored.ends_with(&format!("/{name}")))
+}
+
+pub(super) async fn is_cache(folder: &Path) -> bool {
     match tokio::fs::symlink_metadata(folder).await {
         Ok(meta) if meta.is_dir() => {}
         _ => return false,

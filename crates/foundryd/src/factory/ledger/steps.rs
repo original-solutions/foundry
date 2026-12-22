@@ -248,8 +248,14 @@ fn council_outcome(text: &str) -> Option<CouncilOutcome> {
     let settles_ok = outcome
         .settled
         .iter()
-        .all(|settle| is_login(&settle.login) && !settle.reason.is_empty());
+        .all(|settle| settled_by(&settle.login) && !settle.reason.is_empty());
     settles_ok.then_some(outcome)
+}
+
+pub const PERSON_AT_FOUNDRY: &str = "person@foundry";
+
+fn settled_by(login: &str) -> bool {
+    login == PERSON_AT_FOUNDRY || is_login(login)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3539,6 +3545,42 @@ mod tests {
                 assert_eq!(parsed, step, "{text:?}");
                 assert_eq!(parsed.to_string(), text);
                 assert_eq!(step.to_string(), text);
+            }
+        }
+
+        mod settle_from_foundry {
+            use super::*;
+
+            fn saved_by(login: &str) -> Step {
+                Step::CouncilSaved {
+                    pr: 7,
+                    kind: CouncilKind::Review,
+                    review: 2,
+                    head: HEAD.to_owned(),
+                    base: BASE.to_owned(),
+                    clean: true,
+                    open: Vec::new(),
+                    closed: Vec::new(),
+                    settled: vec![CouncilSettle {
+                        id: "c1".to_owned(),
+                        login: login.to_owned(),
+                        reason: "out of scope".to_owned(),
+                    }],
+                }
+            }
+
+            #[test]
+            fn a_finding_settled_from_foundry_round_trips_in_a_saved_step() {
+                let step = saved_by("person@foundry");
+                assert_eq!(Step::parse(&step.to_string()), step);
+            }
+
+            #[test]
+            fn no_other_text_that_is_no_login_is_read_as_one() {
+                for login in ["person@foundr", "Person@Foundry", "x@foundry", "@", ""] {
+                    let text = saved_by(login).to_string();
+                    assert_eq!(Step::parse(&text), Step::Unknown(text.clone()), "{login:?}");
+                }
             }
         }
 
