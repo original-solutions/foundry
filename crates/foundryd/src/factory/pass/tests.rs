@@ -27441,6 +27441,29 @@ mod a_starting_ask {
         }
 
         #[test]
+        fn an_attempt_that_finished_before_a_launch_asks_the_worker_nothing() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            let next = next_run(&run);
+            written(&rig, &next, &resumed_events(&next, None)[..1]);
+            rig.ledger
+                .finish(
+                    &next,
+                    Outcome::Stuck,
+                    None,
+                    None,
+                    &Cause::new(CauseStep::Start, "test"),
+                    None,
+                )
+                .unwrap();
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(resume_calls(&rig), vec![]);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+            assert_eq!(rig.hub.labels(7), vec!["factory:stuck".to_string()]);
+        }
+
+        #[test]
         fn an_attempt_that_has_finished_gets_nothing_more() {
             let mut rig = Rig::new();
             let run = started(&mut rig, None);

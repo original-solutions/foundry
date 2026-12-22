@@ -135,7 +135,9 @@ pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, Run
         finish(ctx, ask, ResumeState::Deleted)?;
         return Ok(ResumedStep::Left);
     }
-    if has(&events, names::SESSION_LAUNCHED) && !resumes(&events, run) {
+    if has(&events, names::FINISHED)
+        || (has(&events, names::SESSION_LAUNCHED) && !resumes(&events, run))
+    {
         finish(ctx, ask, ResumeState::Deleted)?;
         return Ok(ResumedStep::Left);
     }
@@ -208,9 +210,6 @@ fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 }
 
 fn resumes(events: &[RunEvent], run: &RunId) -> bool {
-    if has(events, names::FINISHED) {
-        return false;
-    }
     let first = events
         .iter()
         .find(|event| event.event == names::SESSION_LAUNCHED)
