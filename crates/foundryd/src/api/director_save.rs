@@ -161,7 +161,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use foundry_proto::director_thread::{DirectorSummary, ProposedLearning};
+    use foundry_proto::director_thread::{DirectorSaved, DirectorSummary, ProposedLearning};
     use foundry_proto::factory::FactoryBody;
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::{MachineId, ProjectId};
@@ -436,6 +436,33 @@ mod tests {
         assert_eq!(served.press(summary, 0).await.0, 200);
 
         assert_eq!(served.learnings(), []);
+    }
+
+    #[tokio::test]
+    async fn a_proposal_another_coordinator_recorded_as_saved_is_not_added_by_a_press_here() {
+        let served = Served::new().await;
+        let summary = served.summarised(&["Name the file.", "Run one test."]);
+        served
+            .store
+            .lock()
+            .unwrap()
+            .write_own_factory(
+                served.me,
+                FactoryBody::DirectorSaved(DirectorSaved {
+                    summary,
+                    proposal: 0,
+                }),
+            )
+            .unwrap();
+
+        assert_eq!(
+            served.press(summary, 0).await,
+            (200, json!({ "saved": true }))
+        );
+        assert_eq!(served.learnings(), []);
+
+        assert_eq!(served.press(summary, 1).await.0, 200);
+        assert_eq!(served.learnings(), only(1, "Run one test."));
     }
 
     #[tokio::test]
