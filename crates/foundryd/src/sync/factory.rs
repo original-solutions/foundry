@@ -1364,6 +1364,7 @@ mod tests {
                 host_workspace(4).body,
                 super::accounts::account(5).body,
                 super::director::director(6).body,
+                super::settle_from_foundry::settle(MachineId::random(), 7).body,
             ];
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
@@ -1770,7 +1771,7 @@ mod tests {
 
         use super::*;
 
-        fn settle(owner: MachineId, version: u64) -> FactoryRecord {
+        pub(super) fn settle(owner: MachineId, version: u64) -> FactoryRecord {
             FactoryRecord {
                 owner,
                 version,

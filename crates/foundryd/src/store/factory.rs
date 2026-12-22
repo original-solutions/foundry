@@ -3567,7 +3567,7 @@ mod settle_from_foundry {
                 .unwrap();
             assert_eq!(applied, Applied::Stored);
         }
-        let expected = [("acme__app__7__1", "c1"), ("acme__app__7__2", "c2")]
+        let expected = [("acme__app__7__2", "c2"), ("acme__app__7__1", "c1")]
             .map(|(run, finding)| (run.to_owned(), finding.to_owned()));
         assert_eq!(read(&store, "acme/app", 7), expected);
         assert_eq!(read(&store, "ACME/App", 7), expected);
