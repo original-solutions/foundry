@@ -2,7 +2,7 @@
 
 Product: Foundry. Each machine shows what its disk holds, cleans up what its work left behind, and keeps a log of every cleanup.
 
-Status: draft 2026-12-22, awaiting Tom's approval. Tom agreed the shape in chat. Reviewed over four council rounds (Claude, Gemini, Grok, Sol, GLMu): four seats ended ready to approve, and Sol did not (see "Dissent"). See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom 2026-12-22. Reviewed over four council rounds (Claude, Gemini, Grok, Sol, GLMu): four seats ended ready to approve, and Sol did not (see "Dissent"). See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
