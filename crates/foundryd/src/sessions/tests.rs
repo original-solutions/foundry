@@ -7624,6 +7624,64 @@ mod scheduled {
     }
 
     #[tokio::test]
+    async fn a_background_tasks_notice_is_no_prompt_and_still_sets_the_session_to_work() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        let stop = r#"{"hook_event_name":"Stop","session_id":"conv-1"}"#;
+        for body in [prompt("conv-1", "first"), stop] {
+            assert_eq!(loopback_hook(&f, id, body).await, StatusCode::NO_CONTENT);
+        }
+        f.until_state(id, SessionState::Idle).await;
+
+        let notice = "<task-notification>\n<task-id>bt5c8fuom</task-id>\n</task-notification>";
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", notice)).await,
+            StatusCode::NO_CONTENT
+        );
+        f.until_state(id, SessionState::Working).await;
+        assert_eq!(prompts(&f), [first_prompt()]);
+
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "mine now")).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(prompts(&f), [first_prompt(), TrailEvent::Prompted]);
+    }
+
+    #[tokio::test]
+    async fn a_slot_with_a_row_this_build_cannot_read_still_takes_its_prompt_and_its_end() {
+        let f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+        limit::spoil_slot(&f, SCHEDULE, SLOT);
+
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "first")).await,
+            StatusCode::NO_CONTENT
+        );
+        f.until_state(id, SessionState::Working).await;
+        assert_eq!(readable(&f, prompted_or_first), [first_prompt()]);
+
+        f.enter(id).await;
+        until("its files to go", || f.files_gone(id)).await;
+        let ended = |e: &TrailEvent| matches!(e, TrailEvent::Ended { .. });
+        assert_eq!(readable(&f, ended), [TrailEvent::Ended { code: Some(0) }]);
+    }
+
+    fn prompted_or_first(event: &TrailEvent) -> bool {
+        matches!(event, TrailEvent::FirstPrompt { .. } | TrailEvent::Prompted)
+    }
+
+    fn readable(f: &Fixture, wanted: impl Fn(&TrailEvent) -> bool) -> Vec<TrailEvent> {
+        let store = f.store.lock().unwrap();
+        let held = store.readable_slot_events(SCHEDULE, SLOT).unwrap();
+        held.into_iter()
+            .map(|held| held.body.event)
+            .filter(wanted)
+            .collect()
+    }
+
+    #[tokio::test]
     async fn a_first_prompt_that_cannot_be_written_is_written_once_the_store_answers() {
         let f = Fixture::new("- wait_input\n").await;
         let id = start_scheduled(&f).await;
@@ -11029,7 +11087,7 @@ mod limit {
         assert_eq!(run.f.state(run.id), Some(SessionState::Working));
     }
 
-    fn spoil_slot(f: &Fixture, schedule: ScheduleId, slot: EpochMs) {
+    pub(super) fn spoil_slot(f: &Fixture, schedule: ScheduleId, slot: EpochMs) {
         let stranger = foundry_proto::ids::MachineId::random();
         let conn = rusqlite::Connection::open(f.data.path().join("foundry.db")).unwrap();
         conn.busy_timeout(Duration::from_secs(5)).unwrap();

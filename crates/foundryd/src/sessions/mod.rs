@@ -1685,6 +1685,7 @@ impl Inner {
         live: &Arc<Live>,
         conversation: &str,
         transcript: Option<&str>,
+        notice: bool,
         at: EpochMs,
     ) -> Result<SessionState, SessionError> {
         let event = Event::Hook(Hook::UserPromptSubmit);
@@ -1703,6 +1704,9 @@ impl Inner {
         let answer = self.apply(live, &mut body, event, unwritten, at).await;
         if answer.is_err() {
             *body = kept;
+            return answer;
+        }
+        if notice {
             return answer;
         }
         let event = if first {
@@ -1725,7 +1729,7 @@ impl Inner {
             return Ok(false);
         };
         let held = self
-            .on_store(move |store| store.slot_events(schedule, slot))
+            .on_store(move |store| store.readable_slot_events(schedule, slot))
             .await?;
         Ok(held.iter().any(|held| found(&held.body.event)))
     }
@@ -1760,17 +1764,14 @@ impl Inner {
             .await
     }
 
-    async fn note(&self, origin: Option<Origin>, at: EpochMs, event: TrailEvent) {
+    async fn note(&self, origin: Option<Origin>, at: EpochMs, event: TrailEvent) -> bool {
         let Some(event) = Self::schedule_event(origin, at, event) else {
-            return;
+            return false;
         };
         let me = self.me;
-        let _ = self
-            .on_store(move |store| {
-                store.note_trail(me, event);
-                Ok(())
-            })
-            .await;
+        self.on_store(move |store| Ok(store.note_trail(me, event)))
+            .await
+            .unwrap_or(false)
     }
 
     async fn ended(

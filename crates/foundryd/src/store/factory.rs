@@ -676,10 +676,14 @@ impl Store {
             .map(|_| ())
     }
 
-    pub fn note_trail(&mut self, owner: MachineId, event: ScheduleEvent) {
+    pub fn note_trail(&mut self, owner: MachineId, event: ScheduleEvent) -> bool {
         let (schedule, slot) = (event.schedule, event.slot);
-        if let Err(error) = self.write_trail(owner, event) {
-            tracing::warn!(%schedule, slot = slot.0, "the trail of a scheduled run was not written: {error}");
+        match self.write_trail(owner, event) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%schedule, slot = slot.0, "the trail of a scheduled run was not written: {error}");
+                false
+            }
         }
     }
 
@@ -1449,8 +1453,6 @@ impl Store {
         schedule: ScheduleId,
         slot: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
-        #[cfg(test)]
-        self.fault(super::Op::SlotEvents)?;
         let (from, to) = range(&format!("{schedule}/{}", slot.0));
         let mut held = self.schedule_events_in(&from, &to, Unreadable::Fail)?;
         held.sort_by_key(|e| (e.owner, e.version));
@@ -1462,6 +1464,8 @@ impl Store {
         schedule: ScheduleId,
         slot: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::SlotEvents)?;
         let (from, to) = range(&format!("{schedule}/{}", slot.0));
         let mut held = self.schedule_events_in(&from, &to, Unreadable::Skip)?;
         held.sort_by_key(|e| (e.owner, e.version));

@@ -37,7 +37,7 @@ use std::time::Duration;
 use foundry_proto::away::{ScheduleEvent, TrailEvent};
 use foundry_proto::factory::MachineHeld;
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
-use foundry_proto::messages::AWAY_SINCE;
+use foundry_proto::messages::SCHEDULED_STARTS_SINCE;
 use foundry_proto::record::{AnyRecord, MachineSample, Origin, Record};
 use foundry_proto::settings::{Limits, OnLimit, SharedSettings};
 use foundry_proto::units::EpochMs;
@@ -686,7 +686,11 @@ impl Queue {
             .samples
             .iter()
             .filter(|s| !benched.contains_key(&s.owner) && !tried.contains(&s.owner))
-            .filter(|s| scheduled && view.online.contains(&s.owner) && !speaks_away(view, s.owner))
+            .filter(|s| {
+                scheduled
+                    && view.online.contains(&s.owner)
+                    && !takes_scheduled_starts(view, s.owner)
+            })
             .map(|s| s.owner)
             .collect();
         let candidates: Vec<Record<MachineSample>> = view
@@ -1099,10 +1103,10 @@ impl Queue {
     }
 }
 
-fn speaks_away(view: &View, machine: MachineId) -> bool {
+fn takes_scheduled_starts(view: &View, machine: MachineId) -> bool {
     view.protocols
         .get(&machine)
-        .is_some_and(|protocol| *protocol >= AWAY_SINCE)
+        .is_some_and(|protocol| *protocol >= SCHEDULED_STARTS_SINCE)
 }
 
 /// Stops counting each kept create whose machine has sent a second sample since it was kept;
@@ -3059,7 +3063,7 @@ mod scheduled {
         let api = Arc::new(fleet(
             data.path(),
             &[
-                (mac, "mac", 0.1, Some(AWAY_SINCE - 1)),
+                (mac, "mac", 0.1, Some(SCHEDULED_STARTS_SINCE - 1)),
                 (w3, "foundry-w3", 0.2, None),
             ],
             Answer::Starts,
@@ -3084,7 +3088,7 @@ mod scheduled {
         let [hub, mac] = [MachineId::random(), MachineId::random()];
         let api = Arc::new(fleet(
             data.path(),
-            &[(mac, "mac", 0.1, Some(AWAY_SINCE - 1))],
+            &[(mac, "mac", 0.1, Some(SCHEDULED_STARTS_SINCE - 1))],
             Answer::Starts,
         ));
         let queue = Arc::new(Queue::new(hub));
@@ -3101,8 +3105,8 @@ mod scheduled {
     }
 
     #[tokio::test]
-    async fn a_placed_scheduled_request_goes_to_a_machine_that_speaks_away_since_and_writes_placed()
-    {
+    async fn a_placed_scheduled_request_goes_to_a_machine_that_takes_scheduled_starts_and_writes_placed()
+     {
         let data = tempfile::tempdir().unwrap();
         let [hub, mac, w3] = [
             MachineId::random(),
@@ -3112,8 +3116,8 @@ mod scheduled {
         let api = Arc::new(fleet(
             data.path(),
             &[
-                (mac, "mac", 0.8, Some(AWAY_SINCE)),
-                (w3, "foundry-w3", 0.1, Some(AWAY_SINCE - 1)),
+                (mac, "mac", 0.8, Some(SCHEDULED_STARTS_SINCE)),
+                (w3, "foundry-w3", 0.1, Some(SCHEDULED_STARTS_SINCE - 1)),
             ],
             Answer::Starts,
         ));
@@ -3157,7 +3161,7 @@ mod scheduled {
         let [hub, mac] = [MachineId::random(), MachineId::random()];
         let api = Arc::new(fleet(
             data.path(),
-            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            &[(mac, "mac", 0.1, Some(SCHEDULED_STARTS_SINCE))],
             Answer::Refuses("the gateway is down"),
         ));
         let queue = Arc::new(Queue::new(hub));
@@ -3185,7 +3189,7 @@ mod scheduled {
         let [hub, mac] = [MachineId::random(), MachineId::random()];
         let api = Arc::new(fleet(
             data.path(),
-            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            &[(mac, "mac", 0.1, Some(SCHEDULED_STARTS_SINCE))],
             Answer::Down,
         ));
         let queue = Arc::new(Queue::new(hub));
@@ -3208,7 +3212,7 @@ mod scheduled {
         let mut fleet = fleet(
             data.path(),
             &[
-                (mac, "mac", 0.1, Some(AWAY_SINCE - 1)),
+                (mac, "mac", 0.1, Some(SCHEDULED_STARTS_SINCE - 1)),
                 (w3, "foundry-w3", 0.2, None),
             ],
             Answer::Starts,
@@ -3238,8 +3242,8 @@ mod scheduled {
         let api = Arc::new(fleet(
             data.path(),
             &[
-                (mac, "mac", 0.8, Some(AWAY_SINCE)),
-                (w3, "foundry-w3", 0.1, Some(AWAY_SINCE - 1)),
+                (mac, "mac", 0.8, Some(SCHEDULED_STARTS_SINCE)),
+                (w3, "foundry-w3", 0.1, Some(SCHEDULED_STARTS_SINCE - 1)),
             ],
             Answer::Down,
         ));
@@ -3271,7 +3275,7 @@ mod scheduled {
         ];
         let api = Arc::new(fleet(
             data.path(),
-            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            &[(mac, "mac", 0.1, Some(SCHEDULED_STARTS_SINCE))],
             Answer::Refuses("the gateway is down"),
         ));
         let idle = Arc::new(Queue::new(other));
@@ -3290,7 +3294,7 @@ mod scheduled {
         let [hub, mac] = [MachineId::random(), MachineId::random()];
         let api = Arc::new(fleet(
             data.path(),
-            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            &[(mac, "mac", 0.1, Some(SCHEDULED_STARTS_SINCE))],
             Answer::Starts,
         ));
         lock(&api.store).fail(crate::store::Op::ApplyFactory, 1);
@@ -3309,7 +3313,7 @@ mod scheduled {
         let [hub, mac] = [MachineId::random(), MachineId::random()];
         let api = Arc::new(fleet(
             data.path(),
-            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            &[(mac, "mac", 0.1, Some(SCHEDULED_STARTS_SINCE))],
             Answer::Refuses("the gateway is down"),
         ));
         lock(&api.store).fail(crate::store::Op::ApplyFactory, 1);
