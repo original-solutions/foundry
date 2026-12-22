@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, HeldUp } from "./api";
 import { emptyState, fleet } from "./fleet";
+import { fieldLook } from "./Modal";
 import { TerminalActions } from "./TerminalMenu";
 import { TerminalPane } from "./TerminalPane";
 import { factoryStatus, heldUp, ME, settings, terminal, workspace } from "./test-fixtures";
@@ -74,6 +75,15 @@ describe("a stuck build session's page", () => {
     expect(resume().disabled).toBe(true);
   });
 
+  it("gives the message box the page's own field look and focus outline", async () => {
+    fakeDaemon({ [FEED]: feed });
+    await page([stuck()]);
+    fireEvent.click(resume());
+    const box = screen.getByRole("textbox", { name: "Message for the resumed session" });
+    expect(box.className).toContain(fieldLook);
+    expect(box.className).not.toContain("outline-none");
+  });
+
   it("shows a refusal and can ask again", async () => {
     const reason = "no run slot is free, so the resume was not asked; try again once one is";
     fakeDaemon({ [FEED]: feed, [RESUME]: () => json(409, { error: reason }) });
@@ -106,6 +116,15 @@ describe("a stuck build session's page", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     await screen.findByText("Retry sent. The factory takes the issue up on its next pass.");
     expect(posts(daemon).map((r) => decodeURIComponent(r.url))).toEqual([`/api/attention/run_stuck:${RUN}/retry`]);
+  });
+
+  it("shows why a Retry was refused, and leaves Retry on", async () => {
+    fakeDaemon({ [FEED]: feed, "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
+    await page([stuck()]);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("the run already moved on");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Retry" }).disabled).toBe(false);
+    expect(screen.queryByText(/^Retry sent\./)).toBeNull();
   });
 
   it("resumes the stuck run on the page of the attempt that replaced it", async () => {

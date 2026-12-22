@@ -60,7 +60,7 @@ const cardOf = (held: HeldUp, items: AttentionItem[] = [retry]): Placed => ({
 
 let swap: (card: Placed) => void = () => {};
 
-function Swappable({ first, times }: { first: Placed; times: number }) {
+function Swappable({ first, times, onPick }: { first: Placed; times: number; onPick?: () => void }) {
   const [card, setCard] = useState(first);
   useEffect(() => {
     swap = setCard;
@@ -68,13 +68,13 @@ function Swappable({ first, times }: { first: Placed; times: number }) {
   return (
     <Shell.Provider value={shell}>
       {Array.from({ length: times }, (_, at) => (
-        <FlowCard key={at} card={card} now={1_800_000_000_000} projects={[{ id: "p0", name: "foundry", repo: "https://github.com/o/r" }]} machines={[]} typical={undefined} />
+        <FlowCard key={at} card={card} now={1_800_000_000_000} projects={[{ id: "p0", name: "foundry", repo: "https://github.com/o/r" }]} machines={[]} typical={undefined} onPick={onPick} />
       ))}
     </Shell.Provider>
   );
 }
 
-const show = (card: Placed, times = 1) => renderApp(<Swappable first={card} times={times} />, "/");
+const show = (card: Placed, times = 1, onPick?: () => void) => renderApp(<Swappable first={card} times={times} onPick={onPick} />, "/");
 const give = (held: HeldUp) => act(() => swap(cardOf(held)));
 
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
@@ -114,10 +114,17 @@ describe("resume on a stuck run's card", () => {
   it.each([
     ["a stuck run with no session", stuck({ sessions: [] })],
     ["a run that needs information", stuck({ kind: "needs_info" })],
+    ["a stuck run that cannot be retried and says why", stuck({ retryable: false, code: "text-changed-during-build" })],
   ])("is not offered on %s", async (_, held) => {
     fakeDaemon({});
     await show(cardOf(held));
     expect(screen.queryByTestId("resume-run")).toBeNull();
+  });
+
+  it("is offered on a stuck run that says why and can be retried", async () => {
+    fakeDaemon({});
+    await show(cardOf(stuck({ code: "gate-no-change" })));
+    expect(actions()).toEqual(["Retry", "Resume"]);
   });
 
   it("is not offered when the run's build session has no conversation to resume, and Retry still is", async () => {
@@ -144,9 +151,19 @@ describe("resume on a stuck run's card", () => {
     expect(resume().getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(box());
     expect(daemon.reads.filter((r) => r.method === "POST")).toEqual([]);
+    for (const name of ["Resume now", "Cancel"]) expect(button(name).className).toContain(look(false));
     fireEvent.click(button("Cancel"));
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(document.activeElement).toBe(resume());
+  });
+
+  it("does not open the run's preview when the box's label is pressed", async () => {
+    fakeDaemon({});
+    const onPick = vi.fn();
+    await show(cardOf(stuck()), 1, onPick);
+    open();
+    fireEvent.click(screen.getByText("Message for the resumed session"));
+    expect(onPick).not.toHaveBeenCalled();
   });
 
   it("posts the message to the run's resume route, never to unsettle", async () => {
@@ -232,13 +249,18 @@ describe("resume on a stuck run's card", () => {
     expect(button("Retry").disabled).toBe(false);
   });
 
-  it("closes an open box when another viewer's ask starts", async () => {
+  it("closes an open box when another viewer's ask starts, and keeps its message for the next time it is opened", async () => {
     fakeDaemon({});
     await show(cardOf(stuck()));
     open();
+    fireEvent.change(box(), { target: { value: "use the new key" } });
     give(stuck({ resume: { state: "starting", version: 3 } }));
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(resume().disabled).toBe(true);
+    give(stuck({ reason: FAILED, resume: { state: "failed", version: 4 } }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    open();
+    expect(box().value).toBe("use the new key");
   });
 
   it("shows a failed ask's cause with Resume and Retry both on", async () => {
