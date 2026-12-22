@@ -24,8 +24,11 @@ mod db;
 pub mod factory;
 #[cfg(test)]
 mod settings_tests;
+mod storage;
 #[cfg(test)]
 mod tests;
+
+pub use storage::{Measurement, NamedSize, WorkspaceSize};
 
 /// The schema, one step per entry. A file's `user_version` counts the steps it has had, so
 /// a step once released is never edited: a change is a new step at the end.
@@ -118,6 +121,10 @@ const MIGRATIONS: &[&str] = &[
          ON records (version)
          WHERE kind = 'workspace'
              AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1;",
+    "CREATE TABLE storage (
+         only INTEGER PRIMARY KEY CHECK (only = 1),
+         measurement TEXT NOT NULL
+     );",
     "CREATE TABLE own_thread_count (
          only INTEGER PRIMARY KEY CHECK (only = 1),
          count INTEGER NOT NULL
