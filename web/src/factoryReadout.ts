@@ -105,9 +105,9 @@ function idleTodo(reason: string): Todo {
   return act("Fix what it names; the factory starts again on its next pass.");
 }
 
-export function poolTodo(state: PoolState, mode: PoolMode): Todo | undefined {
+export function poolTodo(state: PoolState, mode: PoolMode, fleet = false): Todo | undefined {
   if (state === "free") return undefined;
-  if (state === "no_accounts") return act("Enable an account on the gateway of the machine holding the lease.");
+  if (state === "no_accounts") return act(`Enable an account on the gateway of ${fleet ? "each machine holding a lease" : "the machine holding the lease"}.`);
   if (state === "unknown") return wait("Nothing to do here: a gateway that cannot be read raises Gateway unhealthy.");
   if (mode === "defer_bulk") return wait("Nothing to do: issues without priority:high are claimed again once capacity returns.");
   return wait("Nothing to do; it frees up on its own. To hold back issues without priority:high meanwhile, set When the model pool is spent above.");
@@ -165,7 +165,7 @@ export function readFactory(overview: FactoryOverview | undefined, live: Record<
     const poolShared = !!shared && !!status?.pool && poolLine(status.pool, mode) === shared.line;
     return { entry, status, factory, standing: standing(factory.on, status, poolShared), facts: readout({ entry, status, factory }, mode, poolShared, name) };
   });
-  return { shown, mode, pool: shared && { line: shared.line, todo: poolTodo(poolState(shared.pool), mode) } };
+  return { shown, mode, pool: shared && { line: shared.line, todo: poolTodo(poolState(shared.pool), mode, true) } };
 }
 
 export function todoCount({ shown, pool }: Reading): number {

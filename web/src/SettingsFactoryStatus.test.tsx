@@ -633,7 +633,7 @@ describe("what each problem asks of the reader", () => {
     const empty = { state: "no_accounts" as const };
     const answer = overview({ name: "foundry", status: running({ pool: empty }) }, { name: "shop", status: running({ pool: empty, owner_ignored: true }) });
     const region = await show(answer);
-    expect(within(region).getByText("Enable an account on the gateway of the machine holding the lease.")).toBeDefined();
+    expect(within(region).getByText("Enable an account on the gateway of each machine holding a lease.")).toBeDefined();
     const counts = within(region)
       .getAllByText(/^\d+ to do$/)
       .map((el) => parseInt(el.textContent ?? "", 10));

@@ -67,6 +67,17 @@ describe("Term", () => {
     expect(shown()).toBeNull();
   });
 
+  it("keeps its definition up when the page scrolls the focused word into view, and drops it when a scroll moves a hovered one", () => {
+    render(<Term word="generation" definition={GENERATION} />);
+    act(() => term().focus());
+    fireEvent.scroll(window);
+    expect(shown()?.textContent).toBe(GENERATION);
+    act(() => term().blur());
+    fireEvent.pointerEnter(term(), { pointerType: "mouse" });
+    fireEvent.scroll(window);
+    expect(shown()).toBeNull();
+  });
+
   it("toggles its definition on a tap, and a tap elsewhere hides it", () => {
     render(
       <>

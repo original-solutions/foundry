@@ -40,14 +40,15 @@ export function Term({ word, definition, tabStop = true }: { word: string; defin
     if (!open) return;
     const away = (e: Event) => e.target instanceof Node && !trigger.current?.contains(e.target) && !tip.current?.contains(e.target) && hide();
     const escape = (e: KeyboardEvent) => e.key === "Escape" && hide();
+    const moved = () => (trigger.current && document.activeElement === trigger.current ? setPlace(placeBy(trigger.current)) : hide());
     document.addEventListener("pointerdown", away);
     document.addEventListener("keydown", escape);
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", moved, true);
     window.addEventListener("resize", hide);
     return () => {
       document.removeEventListener("pointerdown", away);
       document.removeEventListener("keydown", escape);
-      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("scroll", moved, true);
       window.removeEventListener("resize", hide);
     };
   }, [open]);
