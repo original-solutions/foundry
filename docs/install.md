@@ -358,6 +358,17 @@ sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('directo
 
 Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched, and a peer that already has the rows keeps them. The machine keeps the last count it gave an entry in its own table, `own_thread_count`, which the command leaves alone, so entries it writes on a later release go on from that count and never replace one a peer holds.
 
+A factory session's mark, `<home>/sessions/<session>/factory`, names a project and, on a second line, the session's kind. A release from before the kind reads only the project, so a daemon that stops because an older version was put in its place cuts each project's mark to its first line. If the daemon was killed instead of stopped, a session still running can keep a two-line mark, and the older version logs a warning and does not take it as a factory session. Cut the marks with the daemon stopped, then start it:
+
+```sh
+for mark in <home>/sessions/*/factory; do
+  owner=$(head -n 1 "$mark")
+  [ "$owner" = director ] || printf '%s' "$owner" > "$mark"
+done
+```
+
+A mark that was cut has lost its kind, so a newer version that takes the session back does not keep its transcript.
+
 ## Uninstall
 
 ```sh
