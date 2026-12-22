@@ -885,3 +885,269 @@ mod council {
         assert_eq!((entry.attempt, entry.since), (2, 5));
     }
 }
+
+#[cfg(test)]
+mod director_thread {
+    use foundry_proto::factory::MachineHeld;
+    use foundry_proto::ids::TerminalId;
+    use foundry_proto::messages::DIRECTOR_THREAD_SINCE;
+    use foundry_proto::record::{MachineSample, Record, Session};
+    use foundry_proto::settings::Limits;
+    use foundry_proto::state::SessionState;
+    use foundry_proto::units::Bytes;
+
+    use super::*;
+    use crate::factory::worker::{FleetViewBuilder, StoreView};
+
+    fn sampled(machine: MachineId, version: u64) -> FleetViewBuilder {
+        StoreView::builder()
+            .sample(Record {
+                owner: machine,
+                version,
+                deleted: false,
+                body: MachineSample {
+                    load_per_core: 0.1,
+                    free_memory: Bytes(8_000_000_000),
+                    free_data_volume: Bytes(100_000_000_000),
+                    sessions: 0,
+                    ..MachineSample::fixture()
+                },
+            })
+            .held(
+                machine,
+                MachineHeld {
+                    logins: vec!["tom".to_owned()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .online(machine)
+            .speaks(machine, DIRECTOR_THREAD_SINCE)
+    }
+
+    fn settings(machine: MachineId, max_gates: u32) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings
+            .factory
+            .get_or_insert_with(Default::default)
+            .max_gates = max_gates;
+        settings.limits.insert(
+            machine,
+            Limits {
+                max_sessions: 4,
+                max_load_per_core: 1.0,
+                min_free_disk: Bytes(10_000_000_000),
+            },
+        );
+        settings
+    }
+
+    fn begun(book: &Book, gates: u32) -> Ticket {
+        let ticket = book.ticket(ProjectId::random());
+        assert!(book.begin(
+            ticket,
+            Held {
+                gates,
+                ..Held::default()
+            }
+        ));
+        ticket
+    }
+
+    fn no_slot() -> placing::ThreadRefused {
+        placing::ThreadRefused {
+            reasons: vec!["no gate slot is free".to_owned()],
+            paused: false,
+        }
+    }
+
+    fn waiting(book: &Book, project: ProjectId, room: bool) {
+        book.lock().queue.push(Queued {
+            project,
+            run: RunId::new("o/r", 5, 1).unwrap(),
+            attempt: 1,
+            need: placing::Need::Gate,
+            room,
+            login: "tom".to_owned(),
+            since: 1,
+            pass: Some(1),
+            seen: BTreeMap::new(),
+        });
+    }
+
+    #[test]
+    fn a_hand_off_takes_a_gate_slot_a_projects_gate_then_finds_taken() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let gate = begun(&book, 0);
+        assert_eq!(
+            book.place_thread(&view, &settings(machine, 1), machine, true),
+            Ok(machine)
+        );
+        assert!(!book.take_gate(gate, 1, None));
+        assert!(book.take_gate(gate, 2, None));
+    }
+
+    #[test]
+    fn a_hand_off_waits_while_a_projects_gate_holds_the_last_slot() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let gate = begun(&book, 1);
+        let one = settings(machine, 1);
+        assert_eq!(
+            book.place_thread(&view, &one, machine, true),
+            Err(no_slot())
+        );
+        book.give_gate(gate);
+        assert_eq!(book.place_thread(&view, &one, machine, true), Ok(machine));
+        assert_eq!(
+            book.place_thread(&view, &one, machine, true),
+            Err(no_slot())
+        );
+    }
+
+    #[test]
+    fn a_conversation_takes_no_gate_slot_and_waits_for_none() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let gate = begun(&book, 0);
+        let one = settings(machine, 1);
+        assert_eq!(book.place_thread(&view, &one, machine, false), Ok(machine));
+        assert!(book.take_gate(gate, 1, None));
+        assert_eq!(book.place_thread(&view, &one, machine, false), Ok(machine));
+    }
+
+    #[test]
+    fn a_paused_fleet_is_said_before_a_slot_is_and_takes_none() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let gate = begun(&book, 0);
+        let mut paused = settings(machine, 1);
+        paused.paused.insert(machine);
+        let refused = book
+            .place_thread(&view, &paused, machine, true)
+            .unwrap_err();
+        assert!(refused.paused);
+        assert!(book.take_gate(gate, 1, None));
+        assert!(
+            book.place_thread(&view, &paused, machine, true)
+                .unwrap_err()
+                .paused
+        );
+    }
+
+    #[test]
+    fn a_hand_off_whose_start_failed_gives_its_slot_back_once() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let two = settings(machine, 2);
+        for _ in 0..2 {
+            assert_eq!(book.place_thread(&view, &two, machine, true), Ok(machine));
+        }
+        let session = SessionId::random();
+        assert!(book.starting_thread(machine));
+        assert!(book.starting_thread(machine));
+        assert!(!book.starting_thread(machine));
+        book.thread_started(machine, WorkspaceId::random(), session);
+        book.thread_not_started(machine);
+        assert_eq!(book.thread_slots(), 1);
+        book.thread_not_started(machine);
+        assert_eq!(book.thread_slots(), 1);
+        book.thread_ended(session);
+        book.thread_ended(session);
+        assert_eq!(book.thread_slots(), 0);
+        assert!(!book.starting_thread(machine));
+    }
+
+    #[test]
+    fn a_hand_off_goes_behind_the_gates_already_waiting_for_a_slot() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let project = ProjectId::random();
+        waiting(&book, project, false);
+        assert_eq!(
+            book.place_thread(&view, &settings(machine, 1), machine, true),
+            Err(no_slot())
+        );
+        assert_eq!(
+            book.place_thread(&view, &settings(machine, 2), machine, true),
+            Ok(machine)
+        );
+        book.lock().queue[0].seen.insert(ProjectId::random(), 2);
+        assert_eq!(
+            book.place_thread(&view, &settings(machine, 2), machine, true),
+            Ok(machine)
+        );
+    }
+
+    #[test]
+    fn a_machine_a_gate_session_waits_for_is_kept_from_a_hand_off_and_not_a_conversation() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        waiting(&book, ProjectId::random(), true);
+        book.lock().queue[0].need = placing::Need::Arbiter;
+        let two = settings(machine, 2);
+        let refused = book.place_thread(&view, &two, machine, true).unwrap_err();
+        assert_eq!(refused.reasons.len(), 1);
+        assert!(
+            refused.reasons[0].ends_with(": kept for a waiting gate"),
+            "{refused:?}"
+        );
+        assert_eq!(book.place_thread(&view, &two, machine, false), Ok(machine));
+        book.lock().queue[0].need = placing::Need::Gate;
+        assert_eq!(book.place_thread(&view, &two, machine, true), Ok(machine));
+    }
+
+    #[test]
+    fn a_hand_off_counts_on_its_machine_until_a_newer_sample_counts_its_session() {
+        let machine = MachineId::random();
+        let book = Book::default();
+        let before = sampled(machine, 1).build();
+        assert_eq!(
+            book.place_thread(&before, &settings(machine, 1), machine, true),
+            Ok(machine)
+        );
+        let on = |view: &StoreView| book.lock().counted(view).get(&machine).copied();
+        assert_eq!(on(&before), Some(1));
+        let (workspace, session) = (WorkspaceId::random(), SessionId::random());
+        assert!(book.starting_thread(machine));
+        book.thread_started(machine, workspace, session);
+        assert_eq!(on(&sampled(machine, 2).build()), Some(1));
+        let record = Record {
+            owner: machine,
+            version: 3,
+            deleted: false,
+            body: Session {
+                id: session,
+                workspace,
+                terminal: TerminalId::random(),
+                model: "fable".to_owned(),
+                state: SessionState::Working,
+                name: None,
+                since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
+                account: None,
+                run: None,
+                origin: None,
+            },
+        };
+        assert_eq!(
+            on(&sampled(machine, 2).session(record.clone()).build()),
+            Some(1)
+        );
+        assert_eq!(on(&sampled(machine, 4).session(record).build()), None);
+        assert_eq!(book.thread_slots(), 1);
+        book.thread_ended(session);
+        assert_eq!(on(&before), None);
+    }
+}
