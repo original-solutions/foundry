@@ -346,8 +346,6 @@ fn say(text: &str) {
     let _ = out.flush();
 }
 
-/// Runs each command hook registered for `event`, with the payload on its stdin, and waits for
-/// it. A command that fails is reported on stderr and the script carries on.
 fn helper_key_length(settings: &serde_json::Value) -> usize {
     let Some(helper) = settings["apiKeyHelper"].as_str() else {
         return 0;
@@ -362,6 +360,8 @@ fn helper_key_length(settings: &serde_json::Value) -> usize {
         .unwrap_or(0)
 }
 
+/// Runs each command hook registered for `event`, with the payload on its stdin, and waits for
+/// it. A command that fails is reported on stderr and the script carries on.
 fn fire(settings: &serde_json::Value, event: &str, extra: BTreeMap<String, serde_json::Value>) {
     let mut payload = serde_json::Map::new();
     payload.insert("hook_event_name".into(), event.into());
