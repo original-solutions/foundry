@@ -3271,3 +3271,76 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
         assert!(check_reads(&hub) > 0);
     }
 }
+
+mod first_message_lists_what_the_attempt_is_gated_on {
+    use super::gate_session_in_ci::{gsession, starts};
+    use super::*;
+
+    fn first_body(rig: &Rig) -> String {
+        let [Call::StartGateSession { first, .. }] = &starts(rig)[..] else {
+            panic!("expected one gate session in {:?}", calls(rig));
+        };
+        first.body.clone().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_ci_attempt_lists_the_required_checks_by_name_and_no_command() {
+        let (rig, run, _hub) = super::gate_session_in_ci::on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let body = first_body(&rig);
+        assert!(body.contains("\ncheck: lint\ncheck: test\n"), "{body}");
+        assert!(!body.contains("command: "), "{body}");
+    }
+
+    #[test]
+    fn a_local_attempt_lists_the_gate_commands_and_not_the_required_checks() {
+        let (mut rig, run, _hub) = super::local_gate_session::on();
+        assert!(!rig.config.required_checks.is_empty());
+        assert_eq!(
+            super::local_gate_session::setup_exits(&mut rig, &run, 0, PASS_TAIL),
+            GateStep::Running
+        );
+        let body = first_body(&rig);
+        assert!(body.contains("\ncommand: cargo test\n"), "{body}");
+        assert!(!body.contains("check: "), "{body}");
+    }
+
+    #[test]
+    fn a_local_fallback_while_gate_in_ci_is_on_lists_the_gate_commands() {
+        let (mut rig, run, hub) = super::local_gate_session::on();
+        rig.config.gate_in_ci = true;
+        hub.set_changed(&[(".github/workflows/x.yml", None)]);
+        assert_eq!(
+            super::local_gate_session::setup_exits(&mut rig, &run, 0, PASS_TAIL),
+            GateStep::Running
+        );
+        let body = first_body(&rig);
+        assert!(body.contains("\ncommand: cargo test\n"), "{body}");
+        assert!(!body.contains("check: "), "{body}");
+    }
+
+    #[test]
+    fn a_local_attempt_lists_the_provision_commands_first_with_each_held_secret_hidden() {
+        const HELD: &str = "zq9heldsecretvalue";
+        let (mut rig, run, hub) = super::local_gate_session::on();
+        rig.config.provision = vec!["npm ci".into()];
+        rig.config.gate = vec![format!("cargo test --token {HELD}")];
+        rig.tracker = Hiding::new(
+            hub.clone(),
+            Arc::new(|text: &str| text.replace(HELD, "***")),
+        );
+        assert_eq!(
+            super::local_gate_session::setup_exits(&mut rig, &run, 0, PASS_TAIL),
+            GateStep::Running
+        );
+        let body = first_body(&rig);
+        let provision = body.find("\ncommand: npm ci\n").expect(&body);
+        let gate = body
+            .find("\ncommand: cargo test --token ***\n")
+            .expect(&body);
+        assert!(provision < gate, "{body}");
+        assert!(!body.contains(HELD), "{body}");
+    }
+}
