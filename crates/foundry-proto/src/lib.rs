@@ -1,3 +1,4 @@
+pub mod director_thread;
 pub mod factory;
 pub mod hex;
 pub mod ids;

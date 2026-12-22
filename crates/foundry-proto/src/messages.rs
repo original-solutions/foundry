@@ -822,7 +822,18 @@ mod tests {
         fn a_start_naming_its_run_needs_the_protocol_after_council_settings_and_this_build_speaks_it()
          {
             assert_eq!(FACTORY_RUN_SINCE, COUNCIL_SETTINGS_SINCE + 1);
-            assert_eq!(PROTOCOL, FACTORY_RUN_SINCE);
+            const { assert!(PROTOCOL >= FACTORY_RUN_SINCE) };
+        }
+    }
+
+    mod director_thread {
+        use super::super::*;
+
+        #[test]
+        fn the_director_thread_needs_the_protocol_after_a_start_naming_its_run_and_this_build_speaks_it()
+         {
+            assert_eq!(DIRECTOR_THREAD_SINCE, FACTORY_RUN_SINCE + 1);
+            assert_eq!(PROTOCOL, DIRECTOR_THREAD_SINCE);
         }
     }
 
