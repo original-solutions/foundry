@@ -253,7 +253,7 @@ mod settings_files {
     fn a_machine_session_s_settings_are_unchanged() {
         assert_eq!(claude::settings_json(Path::new(CURL)), plain(POST));
         assert_eq!(
-            claude::factory_settings_json(Path::new(CURL)),
+            claude::factory_settings_json(Path::new(CURL), None),
             factory(POST)
         );
     }
@@ -262,7 +262,10 @@ mod settings_files {
     fn both_settings_files_are_built_around_any_hook_command() {
         let command = "echo any > /dev/null; true";
         assert_eq!(claude::settings_around(command), plain(command));
-        assert_eq!(claude::factory_settings_around(command), factory(command));
+        assert_eq!(
+            claude::factory_settings_around(command, None),
+            factory(command)
+        );
     }
 
     #[test]
@@ -286,6 +289,8 @@ mod settings_files {
         };
         let settings = settings(&kind, "/root/.foundry/s", REPO);
         assert_eq!(settings, factory(&command("/root/.foundry/s", REPO)));
+        assert!(settings.get("sandbox").is_none());
+        assert!(settings.get("permissions").is_none());
         assert_eq!(settings["skipDangerousModePermissionPrompt"], json!(true));
         assert_eq!(settings["enableAllProjectMcpServers"], json!(false));
         assert_eq!(

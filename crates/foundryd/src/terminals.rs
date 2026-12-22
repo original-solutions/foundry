@@ -36,7 +36,7 @@ const RECONNECT_AT_MOST: Duration = Duration::from_secs(30);
 /// How long a holder has to answer a request before the request fails.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
-const HELD: &str = "held";
+pub(crate) const HELD: &str = "held";
 
 /// How long a holder has to serve its socket before the process started for it is killed.
 /// Unless a holder serves the socket by then, the start fails.
