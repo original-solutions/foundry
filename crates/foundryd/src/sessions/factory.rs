@@ -374,6 +374,10 @@ impl Identities {
             return known.clone();
         }
         match self.http.get().map(|http| read_account(&**http, token)) {
+            Some(Ok(account)) if !account.login.eq_ignore_ascii_case(login) => tracing::warn!(
+                "the token of {login} is the GitHub account {}'s, so this build commits as {login}",
+                account.login
+            ),
             Some(Ok(account)) => {
                 let identity = Identity::from(account);
                 lock(&self.known).insert(login.to_owned(), identity.clone());
@@ -390,6 +394,9 @@ impl Identities {
         }
     }
 }
+
+const OWNER_CONFIG_OFF: &str = "'author.name=' 'author.email=' 'committer.name=' \
+     'committer.email=' 'commit.gpgsign=false' 'tag.gpgsign=false' 'tag.forcesignannotated=false'";
 
 fn read_account(http: &dyn Http, token: &str) -> Result<Account, String> {
     let reply = http.send(&Request {
@@ -413,8 +420,8 @@ fn read_account(http: &dyn Http, token: &str) -> Result<Account, String> {
 /// `identities`: `GIT_CONFIG_COUNT` pins `user.name` and `user.email` after one empty
 /// `credential.helper`, which resets the list of helpers. `GIT_ALLOW_PROTOCOL=https` is read from
 /// [`GitAuth`] so a repository's config cannot reach ssh, an inherited `GIT_CONFIG_PARAMETERS`
-/// (read after `GIT_CONFIG_COUNT`) emptied, and the other GitHub tokens that `gh` and git's
-/// helpers read blanked, the ones [`git_auth::helpers_off_env`] blanks.
+/// (read after `GIT_CONFIG_COUNT`) replaced by [`OWNER_CONFIG_OFF`], and the other GitHub tokens
+/// that `gh` and git's helpers read blanked, the ones [`git_auth::helpers_off_env`] blanks.
 ///
 /// What the askpass cannot cover is a setup of the owner's that answers github.com before git
 /// asks it: a URL rewrite, an `extraHeader`, a user name in the `origin` remote's URL or push URL, a netrc entry. A
@@ -454,7 +461,7 @@ fn factory_env(
         ("GIT_CONFIG_VALUE_1".into(), name),
         ("GIT_CONFIG_KEY_2".into(), "user.email".into()),
         ("GIT_CONFIG_VALUE_2".into(), email),
-        ("GIT_CONFIG_PARAMETERS".into(), String::new()),
+        ("GIT_CONFIG_PARAMETERS".into(), OWNER_CONFIG_OFF.into()),
         protocols,
     ];
     env.extend(
@@ -2269,10 +2276,11 @@ exec "$agent" "$@""#;
             "GITHUB_TOKEN=",
             "GH_ENTERPRISE_TOKEN=",
             "GITHUB_ENTERPRISE_TOKEN=",
-            "GIT_CONFIG_PARAMETERS=",
         ] {
             assert_eq!(value(&seen, blank).as_deref(), Some(""), "{blank} {seen}");
         }
+        let parameters = value(&seen, "GIT_CONFIG_PARAMETERS=").unwrap();
+        assert!(parameters.starts_with("'author.name=' "), "{seen}");
         assert_eq!(
             value(&seen, "GIT_ALLOW_PROTOCOL=").as_deref(),
             Some("https")
