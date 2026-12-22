@@ -7295,8 +7295,9 @@ exec "$agent" "$@""#;
                 .input(f.terminal_of(id), bytes::Bytes::from_static(b"\n"))
                 .await
                 .unwrap();
-            until("the second prompt's conversation", || {
+            until("the second prompt's conversation and turn", || {
                 kept(&f, id).conversation.as_deref() == Some("conv-b")
+                    && f.turn_of(id).is_some_and(|t| t.prompts == 2)
             })
             .await;
 
