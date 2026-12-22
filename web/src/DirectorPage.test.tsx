@@ -217,14 +217,13 @@ describe("DirectorPage work", () => {
   });
 
   it("keeps the work it has read when it is opened again and the machine has gone offline", async () => {
-    const { answer, reads } = await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }] }) });
+    const { answer, client } = await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }] }) });
     await showWork();
     await screen.findByText("I will read the spec.");
     answer("POST /api/machines/:id/director/work", () => json(503, { error: "laptop is offline", reason: "offline" }));
     fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
     await showWork();
-    await waitFor(() => expect(reads.filter((read) => read.method === "POST")).toHaveLength(2));
-    await act(async () => {});
+    await waitFor(() => expect(client.getQueryCache().find({ queryKey: ["director-work"], exact: false })?.state.status).toBe("error"));
     expect(screen.getByText("I will read the spec.")).toBeDefined();
     expect(screen.queryByText(/which is offline/)).toBeNull();
   });
