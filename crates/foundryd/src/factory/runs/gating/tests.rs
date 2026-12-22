@@ -969,6 +969,7 @@ mod placement;
 mod recovery;
 mod review_sessions;
 mod review_stages;
+mod shadow;
 
 use gate_local::gate_a_failed_attempt_goes_back_into_the_session;
 use gate_sessions::gate_session_in_ci;

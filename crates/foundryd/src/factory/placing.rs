@@ -27,7 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ARBITER_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE,
+    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_SINCE, GATE_SESSION_SINCE,
+    REVIEW_SESSION_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -660,7 +661,8 @@ fn not_held(
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
         Need::Council => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
-                .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE")),
+                .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
+                .or_else(|| below(speaks, COUNCIL_REVIEW_SINCE, "COUNCIL_REVIEW_SINCE")),
         ),
         Need::Run | Need::Gate => {}
     }
@@ -2959,7 +2961,9 @@ mod tests {
         use super::*;
         use crate::sessions::claude::OLDEST_PASSING;
         use foundry_proto::factory::ClaudeCode;
-        use foundry_proto::messages::{CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, PROTOCOL};
+        use foundry_proto::messages::{
+            COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, GATE_SESSION_SINCE, PROTOCOL,
+        };
 
         fn plain() -> MachineHeld {
             holds(&[LOGIN], false)
@@ -3093,7 +3097,21 @@ mod tests {
                     CREATE_LOGIN_SINCE - 1
                 )])
             );
-            let view = one(mac, 0, plain(), CREATE_LOGIN_SINCE);
+        }
+
+        #[test]
+        fn a_machine_below_council_review_since_takes_no_seat_and_is_named_with_it() {
+            let (mac, _, settings) = two();
+            let view = one(mac, 0, plain(), COUNCIL_REVIEW_SINCE - 1);
+            assert_eq!(
+                seat(&view, &settings).map_err(|r| r.reasons),
+                Err(vec![format!(
+                    "mac: speaks protocol {}, below COUNCIL_REVIEW_SINCE",
+                    COUNCIL_REVIEW_SINCE - 1
+                )])
+            );
+            assert!(could_take(&view, &BTreeSet::new(), LOGIN, Need::Council).is_empty());
+            let view = one(mac, 0, plain(), COUNCIL_REVIEW_SINCE);
             assert_eq!(seat(&view, &settings), Ok(mac));
         }
 
