@@ -14263,7 +14263,8 @@ mod director {
                 }
 
                 #[test]
-                fn a_stuck_run_whose_ask_is_starting_is_not_retried_and_is_once_the_ask_is_deleted() {
+                fn a_stuck_run_whose_ask_is_starting_is_not_retried_and_is_once_the_ask_is_deleted()
+                {
                     let mut rig = Rig::new();
                     let sends = sends(&mut rig);
                     ask_for(&rig, &sends.run, ResumeState::Starting);
