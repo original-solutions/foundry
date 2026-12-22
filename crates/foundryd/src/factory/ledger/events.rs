@@ -124,6 +124,9 @@ pub enum Event {
     CommentForwarded {
         comment_id: String,
     },
+    CommentFloor {
+        at: String,
+    },
     SessionInterrupted {
         resumes: u32,
         relaunch: bool,
@@ -292,6 +295,7 @@ pub mod names {
     pub const ANSWER_RECEIVED: &str = "answer_received";
     pub const SESSION_LAUNCHED: &str = "session_launched";
     pub const COMMENT_FORWARDED: &str = "comment_forwarded";
+    pub const COMMENT_FLOOR: &str = "comment_floor";
     pub const SESSION_INTERRUPTED: &str = "session_interrupted";
     pub const SESSION_RATE_LIMITED: &str = "session_rate_limited";
     pub const SESSION_PAUSED: &str = "session_paused";
@@ -331,6 +335,7 @@ impl Event {
             Event::AnswerReceived { .. } => names::ANSWER_RECEIVED,
             Event::SessionLaunched { .. } => names::SESSION_LAUNCHED,
             Event::CommentForwarded { .. } => names::COMMENT_FORWARDED,
+            Event::CommentFloor { .. } => names::COMMENT_FLOOR,
             Event::SessionInterrupted { .. } => names::SESSION_INTERRUPTED,
             Event::SessionRateLimited { .. } => names::SESSION_RATE_LIMITED,
             Event::SessionPaused { .. } => names::SESSION_PAUSED,
@@ -380,8 +385,8 @@ impl Event {
     }
 }
 
-/// The 33 events, each with the names of its `data` fields in the order the runner writes them.
-pub const FIELDS: [(&str, &[&str]); 33] = [
+/// The 34 events, each with the names of its `data` fields in the order the runner writes them.
+pub const FIELDS: [(&str, &[&str]); 34] = [
     (names::CLAIMED, &["machine", "github_user"]),
     (names::TRIAGE_RESULT, &["passed", "reasons"]),
     (names::QUESTIONS_POSTED, &["questions"]),
@@ -401,6 +406,7 @@ pub const FIELDS: [(&str, &[&str]); 33] = [
         ],
     ),
     (names::COMMENT_FORWARDED, &["comment_id"]),
+    (names::COMMENT_FLOOR, &["at"]),
     (
         names::SESSION_INTERRUPTED,
         &[
@@ -746,13 +752,13 @@ mod tests {
     }
 
     #[test]
-    fn the_field_table_names_the_33_events_once_each() {
-        assert_eq!(FIELDS.len(), 33);
+    fn the_field_table_names_the_34_events_once_each() {
+        assert_eq!(FIELDS.len(), 34);
         let mut names: Vec<&str> = FIELDS.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 33);
-        assert_eq!(fields("finished").unwrap(), FIELDS[32].1);
+        assert_eq!(names.len(), 34);
+        assert_eq!(fields("finished").unwrap(), FIELDS[33].1);
         assert_eq!(fields("merged"), None);
         assert_eq!(
             CAUSE_FIELDS,
@@ -1033,6 +1039,7 @@ mod tests {
                 names::ANSWER_RECEIVED,
                 names::SESSION_LAUNCHED,
                 names::COMMENT_FORWARDED,
+                names::COMMENT_FLOOR,
                 names::SESSION_INTERRUPTED,
                 names::SESSION_RATE_LIMITED,
                 names::SESSION_PAUSED,
@@ -1063,6 +1070,26 @@ mod tests {
             ];
             let written: Vec<&str> = FIELDS.iter().map(|(name, _)| *name).collect();
             assert_eq!(constants.to_vec(), written);
+        }
+    }
+
+    mod comment_floor {
+        use serde_json::json;
+
+        use super::super::{Event, fields, names};
+
+        #[test]
+        fn a_comment_floor_is_written_as_its_name_and_the_second_it_holds() {
+            let floor = Event::CommentFloor {
+                at: "2026-12-21T09:59:59Z".into(),
+            };
+            assert_eq!(floor.name(), names::COMMENT_FLOOR);
+            assert_eq!(names::COMMENT_FLOOR, "comment_floor");
+            assert_eq!(
+                serde_json::to_value(&floor).unwrap(),
+                json!({"event": "comment_floor", "data": {"at": "2026-12-21T09:59:59Z"}})
+            );
+            assert_eq!(fields("comment_floor"), Some(&["at"][..]));
         }
     }
 }

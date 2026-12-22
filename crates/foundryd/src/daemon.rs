@@ -756,6 +756,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 Some(tracker)
             })
         }),
+        bot: Some({
+            let trackers = trackers.clone();
+            Arc::new(move |owner: &str| trackers.bot(owner))
+        }),
     });
     let sign_in_routes =
         api::accounts::sign_in_bare(sign_ins).merge(api::github_sign_in::bare(github_sign_ins));
