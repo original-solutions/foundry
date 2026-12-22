@@ -72,6 +72,41 @@ pub enum CouncilKind {
     Shadow,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeHeld {
+    Condition { condition: usize, words: String },
+    Refused { message: String },
+    Lost,
+}
+
+pub const MERGE_CONDITIONS: usize = 11;
+
+impl MergeHeld {
+    fn parse(text: &str) -> Option<MergeHeld> {
+        match text.split_once(' ') {
+            None => (text == "lost").then_some(MergeHeld::Lost),
+            Some(("refused", message)) => Some(MergeHeld::Refused {
+                message: message.to_owned(),
+            }),
+            Some((condition, words)) => Some(MergeHeld::Condition {
+                condition: canonical::<usize>(condition)
+                    .filter(|condition| (1..=MERGE_CONDITIONS).contains(condition))?,
+                words: Some(words).filter(|words| !words.is_empty())?.to_owned(),
+            }),
+        }
+    }
+}
+
+impl fmt::Display for MergeHeld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MergeHeld::Condition { condition, words } => write!(f, "{condition} {words}"),
+            MergeHeld::Refused { message } => write!(f, "refused {message}"),
+            MergeHeld::Lost => f.write_str("lost"),
+        }
+    }
+}
+
 impl CouncilKind {
     fn parse(text: &str) -> Option<CouncilKind> {
         match text {
@@ -493,6 +528,27 @@ pub enum Step {
         head: String,
         complete: bool,
         comment: u64,
+    },
+    MergeWaiting {
+        head: String,
+        wait: String,
+    },
+    MergeUnknown {
+        head: String,
+    },
+    MergeHeld {
+        head: String,
+        held: MergeHeld,
+    },
+    MergeSent {
+        head: String,
+    },
+    MergeRecorded {
+        head: String,
+        sha: String,
+    },
+    MergeCommented {
+        head: String,
     },
     RulingUnseen {
         k: u32,
@@ -1508,6 +1564,36 @@ fn parse_gate(text: &str) -> Option<Step> {
                 comment: canonical::<u64>(comment).filter(|comment| *comment > 0)?,
             })
         }
+        ("merge-waiting", Some(rest)) => {
+            let (head, wait) = rest.split_once(' ')?;
+            Some(Step::MergeWaiting {
+                head: commit(head)?,
+                wait: Some(wait).filter(|wait| !wait.is_empty())?.to_owned(),
+            })
+        }
+        ("merge-unknown", Some(head)) => Some(Step::MergeUnknown {
+            head: commit(head)?,
+        }),
+        ("merge-held", Some(rest)) => {
+            let (head, held) = rest.split_once(' ')?;
+            Some(Step::MergeHeld {
+                head: commit(head)?,
+                held: MergeHeld::parse(held)?,
+            })
+        }
+        ("merge-sent", Some(head)) => Some(Step::MergeSent {
+            head: commit(head)?,
+        }),
+        ("merge-recorded", Some(rest)) => {
+            let (head, sha) = rest.split_once(' ')?;
+            Some(Step::MergeRecorded {
+                head: commit(head)?,
+                sha: commit(sha)?,
+            })
+        }
+        ("merge-commented", Some(head)) => Some(Step::MergeCommented {
+            head: commit(head)?,
+        }),
         ("council-saved", Some(rest)) => {
             let part: Vec<&str> = rest.splitn(6, ' ').collect();
             let [pr, kind, review, head, base, json] = part[..] else {
@@ -1583,6 +1669,10 @@ fn parse_round(name: &str, rest: &str) -> Option<Step> {
         "sending" => Some(Step::RoundSending { kind, k }),
         _ => None,
     }
+}
+
+fn commit(text: &str) -> Option<String> {
+    is_commit_id(text).then(|| text.to_owned())
 }
 
 fn session(text: &str) -> Option<SessionId> {
@@ -2060,6 +2150,12 @@ impl fmt::Display for Step {
                 let outcome = if *complete { "complete" } else { "incomplete" };
                 write!(f, "council-shadow {k} {head} {outcome} {comment}")
             }
+            Step::MergeWaiting { head, wait } => write!(f, "merge-waiting {head} {wait}"),
+            Step::MergeUnknown { head } => write!(f, "merge-unknown {head}"),
+            Step::MergeHeld { head, held } => write!(f, "merge-held {head} {held}"),
+            Step::MergeSent { head } => write!(f, "merge-sent {head}"),
+            Step::MergeRecorded { head, sha } => write!(f, "merge-recorded {head} {sha}"),
+            Step::MergeCommented { head } => write!(f, "merge-commented {head}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -2963,7 +3059,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 121);
+            assert_eq!(named.len(), 127);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());

@@ -1884,7 +1884,13 @@ impl Log {
             | Step::CouncilShadowAsked { .. }
             | Step::CouncilShadowChosen { .. }
             | Step::CouncilShadowStarted { .. }
-            | Step::CouncilShadow { .. } => {}
+            | Step::CouncilShadow { .. }
+            | Step::MergeWaiting { .. }
+            | Step::MergeUnknown { .. }
+            | Step::MergeHeld { .. }
+            | Step::MergeSent { .. }
+            | Step::MergeRecorded { .. }
+            | Step::MergeCommented { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,

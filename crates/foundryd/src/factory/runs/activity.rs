@@ -298,6 +298,12 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingSaved { .. }
         | Step::RulingGateRequested { .. }
         | Step::CouncilFinding { .. }
+        | Step::MergeWaiting { .. }
+        | Step::MergeUnknown { .. }
+        | Step::MergeHeld { .. }
+        | Step::MergeSent { .. }
+        | Step::MergeRecorded { .. }
+        | Step::MergeCommented { .. }
         | Step::CouncilSaved { .. }
         | Step::CouncilShadowAsked { .. }
         | Step::CouncilShadowChosen { .. }
