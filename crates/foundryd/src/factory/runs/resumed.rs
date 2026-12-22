@@ -17,10 +17,12 @@ use super::progress::{
 };
 use super::round::model_of;
 use super::start::approval;
-use super::{RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, recorded_code};
+use super::{
+    RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, own_comments, recorded_code,
+};
 use crate::factory::config;
 use crate::factory::director_records::Move;
-use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github::{OwnComment, Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
@@ -576,6 +578,12 @@ fn missing(
         let at = floor(ctx, ask.run.issue(), before)?;
         missing.push((Event::CommentFloor { at }, cause.clone()));
     }
+    if let ResumeAsker::Comment { id, .. } = &ask.asked_by {
+        let comment_id = id.to_string();
+        if !read_progress(events).forwarded.contains(&comment_id) {
+            missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
+        }
+    }
     if !has(events, names::STATE_CHANGED) {
         missing.push((
             Event::StateChanged {
@@ -628,8 +636,23 @@ fn floored(at: &str) -> Option<String> {
     Some(earlier.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
+pub(crate) fn stuck_comment(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    seen: &Seen,
+) -> Result<Option<OwnComment>, RunError> {
+    let is_stuck = |own: &OwnComment| own.body.starts_with(STUCK_HEADER);
+    let Some(above) = seen.stuck_commenting else {
+        return Ok(newest_own(ctx, issue)?.filter(is_stuck));
+    };
+    Ok(own_comments(ctx, issue)?
+        .into_iter()
+        .filter(|own| own.id > above && is_stuck(own))
+        .max_by_key(|own| own.id))
+}
+
 fn floor(ctx: &RunContext<'_>, issue: u64, before: &Seen) -> Result<String, RunError> {
-    if let Some(own) = newest_own(ctx, issue)?.filter(|own| own.body.starts_with(STUCK_HEADER))
+    if let Some(own) = stuck_comment(ctx, issue, before)?
         && let Some(at) = floored(&own.created_at)
     {
         return Ok(at);

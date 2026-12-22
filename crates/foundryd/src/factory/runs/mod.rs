@@ -59,7 +59,7 @@ use foundry_proto::settings::{DirectorSettings, Machine};
 use super::config::ProjectConfig;
 use super::github::read::factory_state;
 use super::github::{
-    Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
+    self, Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
     SnapshotIssue, TrackerError, as_posted_body,
 };
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
@@ -1334,6 +1334,15 @@ pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
         "{}\n\n{MARKER}",
         text::for_comment(&ctx.hide(said))
     ))
+}
+
+pub(crate) fn own_comments(ctx: &RunContext<'_>, issue: u64) -> Result<Vec<OwnComment>, RunError> {
+    Ok(github::own_comments(
+        ctx.tracker()?,
+        ctx.repo(),
+        issue,
+        &ctx.project.identity(),
+    )?)
 }
 
 /// The id of the newest comment of the factory with the marker, 0 when there is none.
