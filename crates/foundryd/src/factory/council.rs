@@ -697,6 +697,14 @@ impl Record {
         }
     }
 
+    pub fn after(&self, steps: &[Step]) -> Record {
+        let mut record = self.clone();
+        for step in steps {
+            record.fold(step, 0);
+        }
+        record
+    }
+
     fn mark<'a>(&mut self, ids: impl Iterator<Item = &'a str>, state: State) {
         for id in ids {
             if let Some(held) = council_number(id).and_then(|n| self.held.get_mut(&n))
@@ -984,6 +992,44 @@ pub struct Posted<'a> {
     pub passed: bool,
 }
 
+fn shown(text: &str, hide: &dyn Fn(&str) -> String) -> String {
+    for_github(&cut(&hide(text))).replace(['\r', '\n'], " ")
+}
+
+fn seat_lines(text: &mut String, seats: &[CouncilSeatEnd], hide: &dyn Fn(&str) -> String) {
+    for seat in seats {
+        text.push_str(&format!(
+            "\n- {} (model {}): COUNCIL-READY {}, WIN {}, RISK {}",
+            seat.lens.as_str(),
+            shown(&seat.model, hide),
+            if seat.ready { "yes" } else { "no" },
+            seat.win.map_or("not given", Win::as_str),
+            seat.risk.map_or("not given", Risk::as_str),
+        ));
+    }
+}
+
+fn open_lines(text: &mut String, open: &[&Held], hide: &dyn Fn(&str) -> String) {
+    if open.is_empty() {
+        text.push_str("No open findings.");
+        return;
+    }
+    text.push_str("Open findings:\n");
+    for (at, held) in open.iter().enumerate() {
+        let line = format!(
+            "\n- {} | {} | {}",
+            held.id,
+            shown(&site_text(&held.site), hide),
+            shown(&held.text, hide)
+        );
+        if text.len() + line.len() > RECORD_LIMIT {
+            text.push_str(&format!("\n- and {} more", open.len() - at));
+            break;
+        }
+        text.push_str(&line);
+    }
+}
+
 pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String {
     let commit = |sha: &str| {
         format!(
@@ -992,48 +1038,151 @@ pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String
             crate::factory::commit_url(posted.repo, sha)
         )
     };
-    let shown = |text: &str| for_github(&cut(&hide(text))).replace(['\r', '\n'], " ");
     let mut text = format!(
         "**Council review {}** of commit {}, against base commit {}.\n",
         posted.review,
         commit(posted.head),
         commit(posted.base)
     );
-    for seat in posted.seats {
-        text.push_str(&format!(
-            "\n- {} (model {}): COUNCIL-READY {}, WIN {}, RISK {}",
-            seat.lens.as_str(),
-            shown(&seat.model),
-            if seat.ready { "yes" } else { "no" },
-            seat.win.map_or("not given", Win::as_str),
-            seat.risk.map_or("not given", Risk::as_str),
-        ));
-    }
+    seat_lines(&mut text, posted.seats, hide);
     text.push_str("\n\n");
-    if posted.open.is_empty() {
-        text.push_str("No open findings.");
-    } else {
-        text.push_str("Open findings:\n");
-        for (at, held) in posted.open.iter().enumerate() {
-            let line = format!(
-                "\n- {} | {} | {}",
-                held.id,
-                shown(&site_text(&held.site)),
-                shown(&held.text)
-            );
-            if text.len() + line.len() > RECORD_LIMIT {
-                text.push_str(&format!("\n- and {} more", posted.open.len() - at));
-                break;
-            }
-            text.push_str(&line);
-        }
-    }
+    open_lines(&mut text, posted.open, hide);
     text.push_str(match (posted.passed, posted.open.is_empty()) {
         (true, _) => "\n\nOutcome: the council passed this commit.",
         (false, true) => "\n\nOutcome: the council did not pass this commit.",
         (false, false) => "\n\nOutcome: the council found open findings.",
     });
     text
+}
+
+pub const SHADOW_HEADING: &str = "Shadow council: decides nothing";
+const WOULD_MERGE: &str = "Would merge with review: council and autonomy: merge:";
+const COUNTED_BY_THE_SHADOW: [usize; 6] = [1, 2, 4, 5, 6, 7];
+const NOT_READ: &str = "not read by the shadow";
+const UNREAD: &str = "could not be read";
+
+pub fn shadow_marker(run: &RunId, k: u32, head: &str) -> String {
+    format!(
+        "<!-- foundry-council-shadow {}-{} s{k} {head} -->",
+        run.issue(),
+        run.attempt()
+    )
+}
+
+pub fn shadow_incomplete_text(reason: &str, hide: &dyn Fn(&str) -> String) -> String {
+    format!(
+        "{SHADOW_HEADING}\nThis shadow review could not run: {}.",
+        shown(reason, hide).trim_end_matches('.')
+    )
+}
+
+pub fn shadow_text(
+    facts: &MergeFacts,
+    seats: &[CouncilSeatEnd],
+    open: &[&Held],
+    hide: &dyn Fn(&str) -> String,
+) -> String {
+    let files = facts
+        .diff_facts
+        .as_deref()
+        .and_then(|raw| diff_facts(raw).ok());
+    let lines = match &files {
+        Some(files) => format!("This change is {} lines.", line_total(files)),
+        None => "This change's line count could not be read.".to_owned(),
+    };
+    let mut text = format!(
+        "{SHADOW_HEADING}\n{lines}\n{WOULD_MERGE} {}\nAs they stood:\n{}\n\nThe seats:\n",
+        would_merge(facts, hide),
+        as_they_stood(facts, hide)
+    );
+    seat_lines(&mut text, seats, hide);
+    text.push_str("\n\n");
+    open_lines(&mut text, open, hide);
+    text
+}
+
+fn would_merge(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+    let marked_ready = MergeFacts {
+        draft: Some(false),
+        ..facts.clone()
+    };
+    let all = conditions(&marked_ready);
+    let failing: Vec<String> = COUNTED_BY_THE_SHADOW
+        .iter()
+        .filter_map(|n| match &all[n - 1] {
+            Condition::Fails(words) => Some(hide(words.strip_prefix(NOT_MERGED).unwrap_or(words))),
+            Condition::Holds | Condition::Waits(_) => None,
+        })
+        .collect();
+    if failing.is_empty() {
+        "yes.".to_owned()
+    } else {
+        format!("no. {}", failing.join(" "))
+    }
+}
+
+fn as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+    let stood = |value: Option<bool>, yes: &'static str, no: &'static str| match value {
+        Some(true) => yes,
+        Some(false) => no,
+        None => UNREAD,
+    };
+    let checks = if facts.ci_attempt == Some(false) {
+        String::new()
+    } else {
+        format!(" Required checks: {}.", checks_as_they_stood(facts, hide))
+    };
+    let mergeable = match facts.mergeable {
+        Some(Mergeable::Clean) => "yes",
+        Some(Mergeable::Conflicting) => "no, it conflicts",
+        Some(Mergeable::Unknown { .. }) => "GitHub has not said",
+        None => UNREAD,
+    };
+    [
+        format!(
+            "- 3. Gated in CI: {}.{checks} Built on Vims: {}. The checks' workflow runs: \
+             {NOT_READ}.",
+            stood(facts.ci_attempt, "yes", "no"),
+            stood(facts.built_on_vims, "yes", "no"),
+        ),
+        format!(
+            "- 8. The default branch is still the reviewed base: {}. Its rulesets: {NOT_READ}. \
+             Who can bypass them: {NOT_READ}.",
+            stood(facts.base_is_tip, "yes", "no"),
+        ),
+        format!("- 9. Mergeable: {mergeable}."),
+        format!("- 10. Review threads: {NOT_READ}. Reviews: {NOT_READ}."),
+        format!(
+            "- 11. The factory pause: {}. The project's Factory switch: {}. The pause on this \
+             machine: {}.",
+            stood(facts.factory_paused, "on", "off"),
+            stood(facts.factory_switch_on, "on", "off"),
+            stood(facts.coordinator_paused, "on", "off"),
+        ),
+    ]
+    .join("\n")
+}
+
+fn checks_as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+    let Some(checks) = &facts.checks else {
+        return UNREAD.to_owned();
+    };
+    if checks.is_empty() {
+        return "none is set".to_owned();
+    }
+    let told: Vec<String> = checks
+        .iter()
+        .map(|check| {
+            let state = match check.state {
+                Some(CheckState::Green) => "passed",
+                Some(CheckState::Pending { .. }) => "pending",
+                Some(CheckState::Red) => "failed",
+                None => "not reported",
+            };
+            format!("{} {state}", shown(&check.name, hide))
+        })
+        .collect();
+    told.join(", ")
 }
 
 pub const NOT_MERGED: &str = "Not merged by the factory: ";
@@ -1309,18 +1458,22 @@ fn condition_5(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
     }
 }
 
-fn condition_6(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
-    let Some(files) = files else {
-        return unread(WHAT_FILES);
-    };
-    let total: u64 = files
+fn line_total(files: &[FileFact]) -> u64 {
+    files
         .iter()
         .map(|file| {
             file.additions
                 .unwrap_or(0)
                 .saturating_add(file.deletions.unwrap_or(0))
         })
-        .fold(0, u64::saturating_add);
+        .fold(0, u64::saturating_add)
+}
+
+fn condition_6(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
+    let Some(files) = files else {
+        return unread(WHAT_FILES);
+    };
+    let total = line_total(files);
     if total > facts.max_lines {
         return fail(
             &TOO_MANY_LINES
