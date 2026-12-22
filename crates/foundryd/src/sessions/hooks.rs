@@ -486,7 +486,6 @@ impl Paths<'_> {
 
     fn globbed(&self, path: Option<&serde_json::Value>, pattern: &str) -> Result<(), String> {
         let from = self.searched(path)?;
-        let climbs = pattern.split(['/', '{', '}', ',']).any(|part| part == "..");
         let inside = |pattern: &String| {
             let head = match pattern.strip_prefix('/') {
                 Some(rest) => format!("/{}", literal_head(rest)),
@@ -495,7 +494,7 @@ impl Paths<'_> {
             !head.starts_with('~')
                 && resolve(&from.join(head)).is_some_and(|path| self.in_read_roots(&path))
         };
-        if !climbs && alternatives_of(pattern).is_ok_and(|each| each.iter().all(inside)) {
+        if !climbs(pattern) && alternatives_of(pattern).is_ok_and(|each| each.iter().all(inside)) {
             Ok(())
         } else {
             Err(self.unread(pattern))
@@ -784,8 +783,7 @@ fn stays_inside(
         Some(serde_json::Value::String(pattern)) => pattern,
         _ => return Err(format!("A search whose {key} is not text was refused.")),
     };
-    let climbs = pattern.split(['/', '{', '}', ',']).any(|part| part == "..");
-    if pattern.starts_with(['/', '~']) || climbs {
+    if pattern.starts_with(['/', '~']) || climbs(pattern) {
         return Err(format!(
             "The {key} {pattern} reaches outside this seat's workspace, so this read was refused."
         ));
@@ -1120,6 +1118,10 @@ enum Over {
     Bytes,
     Braces,
     Alternatives,
+}
+
+fn climbs(pattern: &str) -> bool {
+    pattern.split(['/', '{', '}', ',']).any(|part| part == "..")
 }
 
 fn alternatives_of(pattern: &str) -> Result<Vec<String>, Over> {
