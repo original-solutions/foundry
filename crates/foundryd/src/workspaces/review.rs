@@ -17,6 +17,7 @@ use foundryd::workspaces::review_result::{
 };
 use foundryd::workspaces::{
     REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
+    stderr_tail,
 };
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -38,7 +39,6 @@ const RESULT: &str = REVIEW_RESULT;
 const REVIEWED: &str = REVIEW_REVIEWED;
 const STATE: &str = REVIEW_STATE;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
-const STDERR_TAIL: usize = 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";
 
@@ -1335,20 +1335,6 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
         stdout,
         stderr,
     })
-}
-
-fn stderr_tail(text: &str) -> String {
-    let said = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" / ");
-    let mut from = said.len().saturating_sub(STDERR_TAIL);
-    while !said.is_char_boundary(from) {
-        from += 1;
-    }
-    said[from..].to_string()
 }
 
 fn exited(child: &Child) -> io::Result<bool> {

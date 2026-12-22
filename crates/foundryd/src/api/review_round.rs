@@ -110,17 +110,10 @@ impl RoundHost for LiveHost {
     ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
         let workspaces = self.workspaces.clone();
         Box::pin(async move {
-            if !review.base_sha.is_empty() {
-                let fetched = match workspaces.factory_project(workspace) {
-                    Some(project) => workspaces
-                        .fetch_unless_held(project, &review.base_sha)
-                        .await
-                        .map_err(|error| redact(&error.to_string())),
-                    None => Err("the workspace is not the factory's".to_owned()),
-                };
-                if let Err(why) = fetched {
-                    tracing::warn!(%workspace, base = %redact(&review.base_sha), why = %why, "the review's base commit could not be fetched");
-                }
+            if !review.base_sha.is_empty()
+                && let Err(why) = workspaces.fetch_base(workspace, &review.base_sha).await
+            {
+                tracing::warn!(%workspace, base = %redact(&review.base_sha), why = %why, "the review's base commit could not be fetched");
             }
             let writer = workspaces.clone();
             workspaces
