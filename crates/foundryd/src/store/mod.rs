@@ -20,6 +20,7 @@ use foundry_proto::settings::SharedSettings;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+pub mod cleanups;
 mod db;
 pub mod factory;
 #[cfg(test)]
@@ -134,6 +135,21 @@ const MIGRATIONS: &[&str] = &[
              CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END
          )
          WHERE kind = 'away_post';",
+    "CREATE TABLE cleanups (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         at INTEGER NOT NULL,
+         ended INTEGER,
+         project TEXT,
+         workspace TEXT,
+         name TEXT,
+         kind TEXT NOT NULL,
+         reason TEXT NOT NULL,
+         folder TEXT,
+         state TEXT NOT NULL,
+         bytes INTEGER,
+         tries INTEGER NOT NULL,
+         error TEXT
+     );",
     "CREATE INDEX factory_records_schedule_event_name
          ON factory_records (
              CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END,

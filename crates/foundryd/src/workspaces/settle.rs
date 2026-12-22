@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 use foundry_proto::ids::WorkspaceId;
 use tokio::time::Instant;
 
-use super::writable::make_deletable;
+use super::cleanups::{Cause, no_record};
+use super::writable::{make_deletable, why};
 use super::{Inner, REMOVING, WorkspaceError, Workspaces, lock, remove_any};
+use crate::store::cleanups::Cleaned;
 
 pub(super) struct Deleting {
     names: Arc<Mutex<HashSet<WorkspaceId>>>,
@@ -64,7 +66,7 @@ impl Workspaces {
             };
             let inner = Arc::clone(&self.inner);
             let settled: Result<_, WorkspaceError> = self
-                .locked(id, async move { Ok(inner.settle(id).await) })
+                .locked(id, async move { Ok(inner.settle(id, Cause::Left).await) })
                 .await;
             if let Err(error) = settled {
                 tracing::warn!(
@@ -97,7 +99,7 @@ impl Inner {
         }
     }
 
-    pub(super) async fn settle(&self, id: WorkspaceId) -> Settled {
+    pub(super) async fn settle(&self, id: WorkspaceId, cause: Cause) -> Settled {
         let aside = self.aside(id);
         let left = |why: String| {
             tracing::warn!(folder = %aside.display(), "{why}, so it is left in removing/");
@@ -118,7 +120,7 @@ impl Inner {
         let Some(record) = record else {
             return match self.deleting(id) {
                 Some(deleting) => {
-                    self.delete_aside(deleting);
+                    self.delete_aside(deleting, no_record()).await;
                     Settled::Clear
                 }
                 None => Settled::Left("a folder is being deleted under its name".into()),
@@ -129,7 +131,8 @@ impl Inner {
             let renamed = self.aside(deleting.name());
             return match tokio::fs::rename(&aside, &renamed).await {
                 Ok(()) => {
-                    self.delete_aside(deleting);
+                    self.delete_aside(deleting, cause.cleans(&record.body))
+                        .await;
                     Settled::Clear
                 }
                 Err(error) => left(format!(
@@ -170,9 +173,11 @@ impl Inner {
         Settled::Clear
     }
 
-    pub(super) fn delete_aside(&self, deleting: Deleting) {
+    pub(super) async fn delete_aside(&self, deleting: Deleting, cleaned: Cleaned) {
         let folder = self.aside(deleting.name());
         let mounts = Arc::clone(&self.mounts);
+        let log = self.cleanup_log();
+        let row = log.start(deleting.name(), cleaned).await;
         tokio::spawn(async move {
             let _deleting = deleting;
             let tree = folder.clone();
@@ -180,16 +185,20 @@ impl Inner {
                 .await
                 .unwrap_or_else(|error| Err(io::Error::other(error)));
             let deleted = match made {
-                Ok(()) => remove_any(&folder).await,
+                Ok(bytes) => {
+                    log.measured(row, bytes).await;
+                    remove_any(&folder).await
+                }
                 Err(error) => Err(error),
             };
-            if let Err(error) = deleted {
+            if let Err(error) = &deleted {
                 tracing::warn!(
                     folder = %folder.display(),
                     %error,
                     "a folder moved aside could not be deleted; the next tidy tries again"
                 );
             }
+            log.ended(row, deleted.err().map(|error| why(&error))).await;
         });
     }
 }
