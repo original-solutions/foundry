@@ -115,6 +115,8 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<ProjectHostEdit>();
     collect.visit::<Start>();
     collect.visit::<Create>();
+    collect.visit::<crate::digest::shape::Digest>();
+    collect.visit::<crate::api::schedules::ScheduleRuns>();
     collect.visit::<crate::api::schedules::Change>();
     collect.visit::<crate::raise::Item>();
     collect
