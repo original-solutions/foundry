@@ -119,6 +119,12 @@ describe("RunMessage", () => {
     expect(body.textContent).toBe("A **half and a `tick");
   });
 
+  it("does not make code of two backticks on different lines", () => {
+    const { body } = draw("run `npm\nci` again");
+    expect(body.querySelector("code")).toBeNull();
+    expect(body.textContent).toBe("Run `npm\nci` again");
+  });
+
   it("keeps a single line break inside a paragraph", () => {
     const { body } = draw("first line\nsecond line");
     const paragraphs = [...body.querySelectorAll("p")];
