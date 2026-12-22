@@ -822,7 +822,33 @@ mod tests {
         fn a_start_naming_its_run_needs_the_protocol_after_council_settings_and_this_build_speaks_it()
          {
             assert_eq!(FACTORY_RUN_SINCE, COUNCIL_SETTINGS_SINCE + 1);
-            assert_eq!(PROTOCOL, FACTORY_RUN_SINCE);
+            const { assert!(PROTOCOL >= FACTORY_RUN_SINCE) };
+        }
+    }
+
+    mod settle_from_foundry {
+        use super::super::*;
+
+        #[test]
+        fn a_council_settle_needs_the_protocol_after_the_factory_run_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_SETTLE_SINCE, FACTORY_RUN_SINCE + 1);
+            assert_eq!(PROTOCOL, COUNCIL_SETTLE_SINCE);
+        }
+
+        #[test]
+        fn a_machine_takes_a_council_settle_from_the_council_settle_protocol() {
+            assert!(!Capabilities::of(COUNCIL_SETTLE_SINCE - 1).council_settle);
+            assert!(Capabilities::of(COUNCIL_SETTLE_SINCE).council_settle);
+        }
+
+        #[test]
+        fn council_settle_is_sent_only_when_taken_and_parses_when_absent() {
+            let older = serde_json::to_value(Capabilities::of(COUNCIL_SETTLE_SINCE - 1)).unwrap();
+            assert!(older.get("council_settle").is_none(), "{older}");
+            let newer = serde_json::to_value(Capabilities::of(COUNCIL_SETTLE_SINCE)).unwrap();
+            assert_eq!(newer["council_settle"], serde_json::json!(true), "{newer}");
+            let parsed: Capabilities = serde_json::from_value(older).unwrap();
+            assert!(!parsed.council_settle);
         }
     }
 
@@ -1148,6 +1174,7 @@ mod tests {
             machine_settings,
             hosts,
             start_choices: false,
+            council_settle: false,
         };
         assert_eq!(Capabilities::of(6), both(false, false));
         assert_eq!(
@@ -1160,6 +1187,7 @@ mod tests {
             Capabilities::of(PROTOCOL),
             Capabilities {
                 start_choices: true,
+                council_settle: true,
                 ..both(true, true)
             }
         );
