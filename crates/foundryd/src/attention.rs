@@ -1551,9 +1551,6 @@ fn over_limit_item(
         _ => None,
     });
     let session = started.or(record.map(|r| r.body.id))?;
-    if record.is_some_and(|r| r.deleted) {
-        return None;
-    }
     let resumed = fleet.records.iter().any(
         |record| matches!(record, AnyRecord::Session(r) if r.body.resumed_from == Some(session)),
     );
@@ -1576,11 +1573,7 @@ fn over_limit_item(
         return None;
     }
     let owner = record.map_or(over.owner, |r| r.owner);
-    let ended = holds(|e| matches!(e, TrailEvent::Ended { .. }))
-        || record.is_some_and(|r| r.body.state.is_ended());
-    if !ended && !fleet.online.contains(&owner) {
-        return None;
-    }
+    let ended = holds(|e| matches!(e, TrailEvent::Ended { .. }));
     let name = events
         .iter()
         .find_map(|e| match &e.body.event {
@@ -1613,7 +1606,6 @@ fn over_limit_item(
     };
     let todo = match (action, ended) {
         (OnLimit::Stop, true) => "Resume it from its card, or archive its workspace",
-        (OnLimit::Notify, true) => "Open its card to see what it did, or archive its workspace",
         _ => "Open its terminal and see what it is doing",
     };
     let terminal = record.map(|r| r.body.terminal).filter(|id| {
@@ -9308,46 +9300,47 @@ mod tests {
         }
 
         #[test]
-        fn the_item_stays_cleared_when_the_resumed_session_is_resumed_again() {
+        fn a_deleted_session_record_alone_does_not_clear_the_item() {
             let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
             case.over(OnLimit::Stop);
             case.ended(SessionState::Finished);
-            let me = case.world.me;
-            let mut first = case.world.session(me, SessionState::Working);
-            first.resumed_from = Some(case.session.id);
-            case.world.put_session(me, first.clone(), false);
-            let stopped = case.session.clone();
-            case.world.put_session(me, stopped, true);
-            assert_eq!(case.items(), []);
-            let mut second = case.world.session(me, SessionState::Working);
-            second.resumed_from = Some(first.id);
-            first.resumed_from = None;
-            case.world.put_session(me, first, true);
-            case.world.put_session(me, second, false);
-            assert_eq!(case.items(), []);
-        }
-
-        #[test]
-        fn the_item_clears_when_the_session_record_is_deleted_by_forget_or_expiry() {
-            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
-            case.over(OnLimit::Stop);
-            case.ended(SessionState::Finished);
-            assert_eq!(case.items().len(), 1);
             let (owner, mut gone) = (case.owner, case.session.clone());
             gone.resumed_from = None;
             case.world.put_session(owner, gone, true);
-            assert_eq!(case.items(), []);
+            assert_eq!(
+                case.detail(),
+                "nightly-deps on this-mac: stopped after 120 minutes; Resume it to carry on"
+            );
         }
 
         #[test]
-        fn notify_that_ran_past_and_ended_points_at_its_card_not_its_terminal() {
+        fn notify_that_ran_past_and_ended_points_at_its_terminal() {
             let mut case = Case::of(false, SessionState::Working, OnLimit::Notify);
             case.over(OnLimit::Notify);
             case.ended(SessionState::Finished);
             assert_eq!(
                 case.only().todo,
-                "Open its card to see what it did, or archive its workspace"
+                "Open its terminal and see what it is doing"
             );
+        }
+
+        #[test]
+        fn a_record_that_ended_with_no_ended_in_the_trail_is_read_as_running() {
+            for (action, outcome) in [
+                (OnLimit::Stop, "stopping it after 120 minutes"),
+                (OnLimit::Notify, "still running past 120 minutes"),
+            ] {
+                let mut case = Case::of(false, SessionState::Working, action);
+                case.over(action);
+                case.session.state = SessionState::Finished;
+                let (owner, body) = (case.owner, case.session.clone());
+                case.world.put_session(owner, body, false);
+                assert_eq!(
+                    case.detail(),
+                    format!("nightly-deps on this-mac: {outcome}"),
+                    "{action:?}"
+                );
+            }
         }
 
         fn offline(case: &mut Case) {
@@ -9364,16 +9357,19 @@ mod tests {
         }
 
         #[test]
-        fn an_offline_peers_session_not_known_to_have_ended_raises_nothing_until_it_is_back() {
-            for action in [OnLimit::Stop, OnLimit::Notify] {
+        fn an_offline_peers_session_is_raised_from_its_trail() {
+            for (action, outcome) in [
+                (OnLimit::Stop, "stopping it after 120 minutes"),
+                (OnLimit::Notify, "still running past 120 minutes"),
+            ] {
                 let mut case = Case::of(true, SessionState::Working, action);
                 case.over(action);
-                let held = case.world.records.clone();
                 offline(&mut case);
-                assert_eq!(case.items(), [], "{action:?}");
-                case.world.records = held;
-                case.world.online.insert(case.world.peer);
-                assert_eq!(case.items().len(), 1, "{action:?}");
+                assert_eq!(
+                    case.detail(),
+                    format!("nightly-deps on trilogy-mac: {outcome}"),
+                    "{action:?}"
+                );
             }
         }
 
