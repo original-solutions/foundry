@@ -388,7 +388,7 @@ fn layout(text: &str) -> String {
         .to_string()
 }
 
-fn fence(text: &str) -> String {
+pub(crate) fn fence(text: &str) -> String {
     let text = layout(text);
     let fence = "~".repeat(SHORTEST_FENCE.max(longest_tilde_run(&text) + 1));
     format!("{fence} unverified\n{text}\n{fence}")
