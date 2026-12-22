@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(test)]
 use foundry_proto::factory::FactoryRecord;
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{CouncilSettleRecord, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
@@ -364,6 +364,39 @@ impl Ledger {
         };
         self.write(run, &event, cause)
     }
+
+    pub fn settle_council(&self, asked: &[CouncilSettleRecord]) -> Result<usize, StoreError> {
+        let mut store = self.lock();
+        let issues: BTreeSet<(&str, u64)> = asked
+            .iter()
+            .map(|settle| (settle.run.repo(), settle.run.issue()))
+            .collect();
+        let mut held = Vec::new();
+        for (repo, issue) in issues {
+            held.extend(store.council_settles_of_issue(repo, issue)?);
+        }
+        let mut fresh: Vec<CouncilSettleRecord> = Vec::new();
+        for settle in asked {
+            if !held
+                .iter()
+                .chain(&fresh)
+                .any(|other| same_finding(other, settle))
+            {
+                fresh.push(settle.clone());
+            }
+        }
+        if fresh.is_empty() {
+            return Ok(0);
+        }
+        Ok(store.write_own_council_settles(self.me, fresh)?.len())
+    }
+}
+
+fn same_finding(one: &CouncilSettleRecord, other: &CouncilSettleRecord) -> bool {
+    one.run.repo() == other.run.repo()
+        && one.run.issue() == other.run.issue()
+        && one.pr == other.pr
+        && one.finding == other.finding
 }
 
 /// The attempt of `event` when it is a `gate_command` that reads whole as its typed event, as
