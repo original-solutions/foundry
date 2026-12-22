@@ -1,4 +1,4 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorLearning, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, TerminalId } from "./wire";
+import type { AwaySettings, CouncilSettings, Day, DirectorLearning, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, TerminalId, TrailEvent, TrailState } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -29,6 +29,18 @@ export type ConfigProposed = { url: string, number: number, };
 export type CouncilFindingState = "open" | "settled";
 
 export type CouncilSaved = { settings: CouncilSettings, };
+
+export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
+
+export type DigestHeld = { project: ProjectId, project_name: string, issue: number, title: string, reason: string, };
+
+export type DigestNeed = { item: AttentionItem, waiting_for?: string, };
+
+export type DigestRun = { project: ProjectId, project_name: string, run: RunId, issue: number, title?: string, issue_url: string, pr_url?: string, code?: string, reason?: string, squash?: string, };
+
+export type DigestSlot = { schedule: ScheduleId, name: string, project?: ProjectId, project_name?: string, slot: EpochMs, machine?: MachineId, machine_name?: string, session?: SessionId, terminal?: TerminalId, end: SlotEnd, last_state?: TrailState, waiting_for?: string, code?: number, place_failed?: string, limit?: SlotLimit, fired_at?: EpochMs, started_at?: EpochMs, ended_at?: EpochMs, };
+
+export type DigestWedgedSlot = { slot: DigestSlot, why: SlotWedged, };
 
 export type DirectorCount = { decided: number, unchanged: number, };
 
@@ -106,6 +118,10 @@ export type ScheduleAsk = { project: ProjectId, base?: string, name: string, mod
 
 export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, effort?: string, };
 
+export type ScheduleRuns = { slots: Array<ScheduleSlot>, };
+
+export type ScheduleSlot = { slot: EpochMs, events: Array<SlotEvent>, transcript?: TranscriptKept, };
+
 export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
@@ -116,9 +132,19 @@ export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: 
 
 export type SkippedProject = { project: string, reason: string, };
 
+export type SlotEnd = "not_started" | "place_failed" | "running" | "ended" | "archived";
+
+export type SlotEvent = { writer: MachineId, writer_name: string, at: EpochMs, event: TrailEvent, };
+
+export type SlotLimit = "over" | "stopped" | "stop_failed";
+
+export type SlotWedged = "stuck" | "failed" | "over_limit";
+
 export type Step = { kind: StepKind, text: string, tool?: string, };
 
 export type StepKind = "prompt" | "tool" | "ask" | "done";
+
+export type TranscriptKept = "kept" | "gone" | "elsewhere";
 
 export type UsageAnswer = { bucket_seconds: number, from: number, to: number, points: Array<UsagePoint>, };
 
