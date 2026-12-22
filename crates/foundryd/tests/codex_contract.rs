@@ -1968,47 +1968,26 @@ mod rig {
         assert!(!is_of_a_question(&json!({"hook_event_name": "Stop"})));
     }
 
+    fn credentials_of_the_daemon(list: &str) -> BTreeSet<&'static str> {
+        let source = include_str!("../src/sessions/claude.rs");
+        let (_, rest) = source
+            .split_once(&format!("const {list}: [&str; "))
+            .unwrap_or_else(|| panic!("claude.rs has no list {list}"));
+        let (count, rest) = rest.split_once("] = [").unwrap();
+        let (entries, _) = rest.split_once("];").unwrap();
+        let entries: BTreeSet<_> = entries.split('"').skip(1).step_by(2).collect();
+        assert_eq!(entries.len().to_string(), count, "{list}: {entries:?}");
+        entries
+    }
+
     #[test]
     fn the_build_profile_denies_every_credential_the_daemon_denies() {
-        let denied = [
-            ".ssh",
-            ".gnupg",
-            ".aws",
-            ".azure",
-            ".config/gcloud",
-            ".config/gh",
-            ".netrc",
-            ".docker/config.json",
-            ".kube",
-            ".git-credentials",
-            ".npmrc",
-            ".cargo/credentials",
-            ".cargo/credentials.toml",
-            ".pypirc",
-            ".gem/credentials",
-            ".bash_history",
-            ".zsh_history",
-            ".zsh_sessions",
-            ".sh_history",
-            ".local/share/fish/fish_history",
-            ".claude/.credentials.json",
-            ".claude/projects",
-            ".claude.json",
-            ".codex",
-            "Library/Keychains",
-            "Library/Cookies",
-            "Library/Application Support/Google/Chrome",
-            "Library/Application Support/Chromium",
-            "Library/Application Support/BraveSoftware",
-            "Library/Application Support/Microsoft Edge",
-            "Library/Application Support/Firefox",
-            "Library/Application Support/Arc",
-            "Library/Application Support/Vivaldi",
-            "Library/Application Support/com.operasoftware.Opera",
-        ];
+        let mut denied = credentials_of_the_daemon("HOME_CREDENTIALS");
+        denied.extend(credentials_of_the_daemon("MAC_CREDENTIALS"));
+        denied.insert(".codex");
         let found = denied_in_home(Kind::Build.fixture());
         let found: BTreeSet<_> = found.iter().map(String::as_str).collect();
-        assert_eq!(found, BTreeSet::from(denied));
+        assert_eq!(found, denied);
     }
 
     #[test]

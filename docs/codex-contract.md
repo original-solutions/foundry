@@ -2,7 +2,7 @@
 
 `docs/specs/agent-providers.md` rests on what Codex CLI does in cases its documentation does not settle. The spec calls each one `unknown` and numbers them C1 to C11 under "Contract tests". This page says how to run the tests that settle them, and records what a run found. The tests are in `crates/foundryd/tests/codex_contract.rs`.
 
-A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. Do not change a test to make it pass. The one exception is the words of a limit, under "A spent quota and a plan's limit" below, and it has a pull request of its own.
+A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. Do not change a test to make it pass. The one exception is the words a test looks for in Codex's own text: those of a limit, under "A spent quota and a plan's limit", and those of a refusal, under "A refused `apply_patch`". New words go in a pull request of their own.
 
 ## What a run needs
 
@@ -56,6 +56,8 @@ In a run with an account that still has room they fail with `not produced`. They
 **A command that cannot read the key of `codex`** (`c7`) proves something only when the look for it works. So each of the two tests first looks for `FOUNDRY_PROVIDER_KEY` outside the sandbox. It must find none, then find the one of a process the test started, and then the one of `codex`. When one of these fails, the test says `not produced`. End every other Codex session on the machine that has a provider key before you run them.
 
 **A refused `apply_patch`** (`c9`, `c10`) counts only when three things hold. The model called the tool with the exact patch the test gave it. The file did not change. The result of that call names a refusal: by the profile, by the sandbox, or by a seat's own hook. The test takes the result from `PostToolUse`, or from the file `transcript_path` names, as Codex may fire no `PostToolUse` for a refused patch. A patch that does not fit its file is no refusal, and the test then says `not produced`.
+
+Codex may also word a refusal in a way the test does not know. The test then says `not produced` too, although the file did not change. Read the text it printed after `what became of the patch`. When that text is a refusal by the profile or the sandbox, record `not produced` and the text under "What the other rows found". Then add its words to `says_refused` in a pull request of its own, and run the test again. When the text says anything else, such as that the patch did not apply, leave `says_refused` as it is.
 
 `build_patch_in_the_worktree_is_allowed` shows that a build can add a file with the tool, and `build_patch_of_a_file_in_the_worktree_is_allowed` that it can change one with the same patch the clone's `config` gets. When one of them does not pass, the refusals of `apply_patch` in `c10` settle nothing on that system.
 
@@ -415,3 +417,4 @@ Say what happened as well as whether the test passed.
 | What it says and its exit code for a folder with no sign-in (C8) | not run yet | not run yet |
 | What it says and its exit code for a broken `config.toml` (C8) | not run yet | not run yet |
 | What it says and its exit code for a damaged `auth.json` (C8) | not run yet | not run yet |
+| The exact text of a refused `apply_patch`, for a seat (C9) and for a build (C10) | not run yet | not run yet |
