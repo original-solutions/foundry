@@ -1222,8 +1222,19 @@ impl FleetViewBuilder {
     }
 
     /// Marks `machine` online.
+    #[cfg(test)]
     pub fn online(mut self, machine: MachineId) -> Self {
         self.view.online.insert(machine);
+        self.view
+            .protocols
+            .entry(machine)
+            .or_insert(foundry_proto::messages::PROTOCOL);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn protocol_unknown(mut self, machine: MachineId) -> Self {
+        self.view.protocols.remove(&machine);
         self
     }
 
