@@ -1173,7 +1173,9 @@ mod an_instructors_comment {
             );
         }
 
-        const NO_LONGER_ALLOWED: [(fn(&mut Rig), &str); 2] = [
+        type Change = fn(&mut Rig);
+
+        const NO_LONGER_ALLOWED: [(Change, &str); 2] = [
             (
                 only_ann_instructs,
                 "tom is no longer an instructor of rawphp/softfac",
