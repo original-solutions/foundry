@@ -9828,8 +9828,7 @@ mod tests {
             assert_eq!(items[0].id, format!("scheduled_over_limit:{id}"));
         }
 
-        #[tokio::test]
-        async fn a_trail_older_than_ninety_days_raises_nothing() {
+        async fn raised_after(days: u64) -> (SessionId, Vec<Item>) {
             let data = tempfile::tempdir().unwrap();
             let (me, peer) = (MachineId::random(), MachineId::random());
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -9841,7 +9840,7 @@ mod tests {
             };
             let id = record.body.id;
             store.apply(&session, me).unwrap();
-            let long_ago = EpochMs(crate::wall::system_ms() - 91 * 24 * 60 * 60 * 1_000);
+            let at = EpochMs(crate::wall::system_ms() - days * 24 * 60 * 60 * 1_000);
             for event in [
                 TrailEvent::Started {
                     session: id,
@@ -9859,14 +9858,26 @@ mod tests {
                         FactoryBody::ScheduleEvent(ScheduleEvent {
                             schedule,
                             slot,
-                            at: long_ago,
+                            at,
                             event,
                         }),
                     )
                     .unwrap();
             }
             let (_store, attention) = attention_on(store, me);
-            assert_eq!(over_limits(attention.items().await.unwrap()), []);
+            (id, over_limits(attention.items().await.unwrap()))
+        }
+
+        #[tokio::test]
+        async fn a_trail_older_than_ninety_days_raises_nothing() {
+            assert_eq!(raised_after(91).await.1, []);
+        }
+
+        #[tokio::test]
+        async fn a_trail_of_the_last_ninety_days_still_raises_its_item() {
+            let (session, items) = raised_after(89).await;
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].id, format!("scheduled_over_limit:{session}"));
         }
     }
 
