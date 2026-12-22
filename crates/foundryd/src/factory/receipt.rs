@@ -563,6 +563,23 @@ mod tests {
         }
 
         #[test]
+        fn a_passing_block_that_names_what_could_not_be_seen_is_accepted() {
+            let mut tree = Tree::new();
+            tree.blob(".github/workflows/check.yml");
+            let receipt = "criterion: The first thing works.\n\
+                test: verified .github/workflows/check.yml\n\
+                implementation: crates/a/src/lib.rs\n\
+                result: pass\n\
+                reason: not seen here: whether CI passes\n\
+                \n\
+                criterion: The second thing works.\n\
+                test: web/src/Second.test.tsx\n\
+                implementation: web/src/Second.tsx\n\
+                result: pass\n";
+            assert_eq!(tree.check(ISSUE, receipt), Verdict::Accepted);
+        }
+
+        #[test]
         fn criterion_text_matches_after_trim_and_blank_lines_may_hold_spaces() {
             let receipt = "\n\ncriterion:    The first thing works.   \n\
                 test: crates/a/src/first.rs\n\
