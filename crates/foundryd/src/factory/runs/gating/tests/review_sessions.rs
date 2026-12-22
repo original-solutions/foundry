@@ -3971,7 +3971,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             refused_saying(
                                 flow,
                                 &format!(
-                                    "the Director login is `{LOGIN}`, one of the project's GitHub logins, so its answers would read as the factory's own"
+                                    "the Director login is `{LOGIN}`, one of the project's GitHub logins, so its rulings would read as the factory's own"
                                 ),
                             );
                         }
@@ -3993,7 +3993,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];
                         refused_saying(
                             flow,
-                            "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions",
+                            "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its rulings would read as a person's",
                         );
                     }
 
@@ -8782,7 +8782,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     mod a_director_refused_before_the_resend {
                         use super::*;
 
-                        pub(super) const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions";
+                        pub(super) const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its rulings would read as a person's";
 
                         pub(super) fn instructor(flow: &mut Flow) {
                             flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];

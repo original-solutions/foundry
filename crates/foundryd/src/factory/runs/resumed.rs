@@ -11,6 +11,7 @@ use foundry_proto::messages::{FACTORY_RESUME_SINCE, RESUME_COMMENTS_SINCE};
 use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::SharedSettings;
 
+use super::directing::known_apps;
 use super::gating;
 use super::progress::{
     Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
@@ -127,10 +128,20 @@ impl From<StoreError> for NotAsked {
     }
 }
 
+pub(crate) const COPIED: &str = "resumed";
+
+pub(crate) fn copied(event: &RunEvent) -> bool {
+    event
+        .cause
+        .as_ref()
+        .is_some_and(|cause| cause["reason"] == COPIED)
+}
+
 struct Resumable {
     session: SessionId,
     owner: MachineId,
     approved_at: String,
+    director_accepted: Option<RunId>,
 }
 
 pub fn ask<P>(
@@ -145,7 +156,12 @@ where
     let found = resumable(asking.ledger, run)?;
     let settings = asking.ledger.lock().settings()?;
     let (tracker, bot) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
-    issue_allows(&*tracker, run, &found.approved_at, bot.as_deref())?;
+    let bots = known_apps(
+        &asking.ledger.director_records(),
+        found.director_accepted.as_ref(),
+        bot,
+    )?;
+    issue_allows(&*tracker, run, &found.approved_at, &bots)?;
     let online = (asking.online)();
     let asks = asking.ledger.resume_asks();
     let by_comment = matches!(asking.asked_by, ResumeAsker::Comment { .. })
@@ -237,6 +253,7 @@ fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
         session,
         owner,
         approved_at,
+        director_accepted: seen.director_accepted,
     })
 }
 
@@ -253,7 +270,7 @@ fn issue_allows<T: Tracker + ?Sized>(
     tracker: &T,
     run: &RunId,
     approved_at: &str,
-    bot: Option<&str>,
+    bots: &[String],
 ) -> Result<(), NotAsked> {
     let (repo, issue) = (run.repo(), run.issue());
     let refused = |said: String| Err(NotAsked::Refused(said));
@@ -265,7 +282,7 @@ fn issue_allows<T: Tracker + ?Sized>(
         return refused(why);
     }
     let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
-    match tracker.text_check(repo, issue, approved_at, &instructors, bot)? {
+    match tracker.text_check(repo, issue, approved_at, &instructors, bots)? {
         TextCheck::Unchanged => Ok(()),
         _ => refused(format!(
             "the text of issue {issue} changed since it was approved"
@@ -580,7 +597,7 @@ fn missing(
     events: &[RunEvent],
     resumed: Option<&Resumed>,
 ) -> Result<Vec<(Event, Cause)>, RunError> {
-    let cause = Cause::new(CauseStep::Start, "resumed");
+    let cause = Cause::new(CauseStep::Start, COPIED);
     let mut missing = Vec::new();
     if let Some(resumed) = resumed {
         let at = read_progress(events);
@@ -603,6 +620,19 @@ fn missing(
                 approved,
                 before.approved_by.as_deref(),
                 CauseStep::Start,
+            ));
+        }
+        if at.director_accepted.is_none()
+            && let Some(answered) = &before.director_accepted
+        {
+            missing.push((
+                Event::StepChanged {
+                    step: Step::DirectorAccepted {
+                        run: answered.clone(),
+                    }
+                    .to_string(),
+                },
+                cause.clone(),
             ));
         }
         if at.last_pr.is_none()

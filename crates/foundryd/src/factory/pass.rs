@@ -2788,11 +2788,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             })
             .collect();
-        let refusal = directing::refusal(
-            world.director,
-            &world.project.identity().logins,
-            &self.config.instructors,
-        );
         let asking = world.shared.director.needs_info != NeedsInfoMode::Off;
         let retrying = world.shared.director.stuck_retry != StuckRetryMode::Off;
         let director = (asking || retrying).then(|| Director {
@@ -2801,7 +2796,6 @@ impl<'a, 'w> Pass<'a, 'w> {
             ledger: self.ledger,
             tracker: world.tracker,
             settings: &world.shared.director,
-            refusal: refusal.clone(),
             snapshot: self.memo.snapshot.as_deref(),
             endings: self
                 .memo
@@ -2858,9 +2852,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             tracker: world.tracker,
             records: &sent,
             settings: &world.shared.director,
-            refusal,
             instructors: &self.config.instructors,
-            bot: world.project.bot.as_deref(),
+            authors: directing::authors(world.project.identity(), world.director),
         };
         let mut visited: BTreeSet<RunId> = BTreeSet::new();
         for (kind, state) in [
