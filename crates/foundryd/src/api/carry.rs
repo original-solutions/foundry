@@ -243,7 +243,10 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "usage"]
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
-        | ["machines", id, "accounts", "sign-in", _] => {
+        | ["machines", id, "accounts", "sign-in", _]
+        | ["machines", id, "github", "sign-in"]
+        | ["machines", id, "github", "sign-in", _]
+        | ["machines", id, "github", "sign-in", _, "cancel"] => {
             Some(Target::Machine(MachineId(id.parse().ok()?)))
         }
         ["factory", "workspaces"] => Some(Target::Worker(Worker::Create)),
@@ -336,7 +339,9 @@ fn target(path: &str) -> Option<Target> {
 }
 
 pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) -> Response {
-    if request.method() != Method::POST || request.headers().contains_key(CARRIED) {
+    let github_sign_in = is_github_sign_in(request.uri().path());
+    let reads = github_sign_in && request.method() == Method::GET;
+    if !(reads || request.method() == Method::POST) || request.headers().contains_key(CARRIED) {
         return next.run(request).await;
     }
     let Some(target) = target(request.uri().path()) else {
@@ -395,9 +400,33 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .call(owner, carried_path(&parts.uri), content_type, &body)
         .await
     {
+        Ok(answer) if github_sign_in && untaken(&answer) => {
+            older_for_github(&machine_name(&api, owner).await)
+        }
         Ok(answer) => answered(warned(answer, warning)),
         Err(refused) => not_carried(&refused),
     }
+}
+
+fn is_github_sign_in(path: &str) -> bool {
+    path.strip_prefix("/api/machines/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(_, rest)| rest == "github/sign-in" || rest.starts_with("github/sign-in/"))
+}
+
+fn untaken(answer: &Answer) -> bool {
+    answer.status == 400
+        && serde_json::from_slice::<serde_json::Value>(&answer.body).is_ok_and(|body| {
+            body.get("reason")
+                .is_some_and(|reason| reason == "not_carried")
+        })
+}
+
+fn older_for_github(name: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("{name} runs an older Foundry, which cannot sign in with GitHub: update {name}"),
+    )
 }
 
 fn starts(path: &str) -> bool {
@@ -1223,6 +1252,42 @@ mod tests {
                 "/api/machines/accounts/sign-in".to_owned(),
             ] {
                 assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
+    mod github_sign_in {
+        use super::*;
+
+        #[test]
+        fn a_sign_in_its_outcome_and_its_cancel_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            let sign_in = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/github/sign-in"),
+                format!("/api/machines/{id}/github/sign-in/{sign_in}"),
+                format!("/api/machines/{id}/github/sign-in/{sign_in}/cancel"),
+            ] {
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+                assert!(is_github_sign_in(&path), "{path}");
+            }
+            for other in [
+                "/api/machines/not-an-id/github/sign-in".to_owned(),
+                format!("/api/machines/{id}/github"),
+                format!("/api/machines/{id}/github/sign-in/{sign_in}/more"),
+                "/api/machines/github/sign-in".to_owned(),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+            for other in [
+                format!("/api/machines/{id}/github/default"),
+                format!("/api/machines/{id}/accounts/sign-in/{sign_in}"),
+                format!("/api/machines/{id}/github/sign-ins"),
+            ] {
+                assert!(!is_github_sign_in(&other), "{other}");
             }
         }
     }

@@ -17,6 +17,7 @@ use foundryd::workspaces::review_result::{
 };
 use foundryd::workspaces::{
     REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_TOKEN_VAR,
+    stderr_tail,
 };
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -219,6 +220,7 @@ impl Ended {
 struct Exited {
     code: Option<i32>,
     stdout: Vec<u8>,
+    stderr: Vec<u8>,
 }
 
 static WATCHED: AtomicI32 = AtomicI32::new(-1);
@@ -873,7 +875,11 @@ impl Round<'_> {
     }
 
     fn checked(&self, command: Command, at: &Path, name: &str) -> Result<Vec<u8>, u8> {
-        let Exited { code, stdout, .. } = self.execute(
+        let Exited {
+            code,
+            stdout,
+            stderr,
+        } = self.execute(
             command,
             at,
             name,
@@ -881,10 +887,23 @@ impl Round<'_> {
             Step::Before,
         )?;
         if code != Some(0) {
-            eprintln!("foundryd review-round: {name} exited {code:?}");
+            self.failed(&format!("{name} exited {code:?}"), &stderr);
             return Err(u8::from(ReviewExit::DiffFailed));
         }
         Ok(stdout)
+    }
+
+    fn failed(&self, what: &str, stderr: &[u8]) {
+        let said = stderr_tail(
+            &self
+                .tools
+                .hide(foundryd::secrets::redact(&String::from_utf8_lossy(stderr))),
+        );
+        if said.is_empty() {
+            eprintln!("foundryd review-round: {what}");
+        } else {
+            eprintln!("foundryd review-round: {what}: {said}");
+        }
     }
 
     fn review_file_changed(&self) -> Result<bool, u8> {
@@ -906,7 +925,11 @@ impl Round<'_> {
         let range = format!("{}...{}", self.base_ref(), self.request.head);
         let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
-        let Exited { code, stdout, .. } = self.execute(
+        let Exited {
+            code,
+            stdout,
+            stderr,
+        } = self.execute(
             git,
             self.work(),
             "git diff",
@@ -914,7 +937,7 @@ impl Round<'_> {
             Step::Before,
         )?;
         if code != Some(0) {
-            eprintln!("foundryd review-round: git diff exited {code:?}");
+            self.failed(&format!("git diff exited {code:?}"), &stderr);
             return Err(u8::from(ReviewExit::DiffFailed));
         }
         Ok(String::from_utf8_lossy(&stdout)
@@ -963,7 +986,7 @@ impl Round<'_> {
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
         let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
-        let Exited { code, .. } = self.execute(
+        let Exited { code, stderr, .. } = self.execute(
             git,
             self.work(),
             "git branch",
@@ -971,7 +994,7 @@ impl Round<'_> {
             Step::Before,
         )?;
         if code != Some(0) {
-            eprintln!("foundryd review-round: git branch exited {code:?}");
+            self.failed(&format!("git branch exited {code:?}"), &stderr);
             return Err(u8::from(ReviewExit::BranchFailed));
         }
         if self.resolve(branch, u8::from(ReviewExit::BranchFailed))? != self.request.head {
@@ -989,10 +1012,13 @@ impl Round<'_> {
             "--quiet",
             &format!("{name}^{{commit}}"),
         ]);
-        let Exited { code, stdout, .. } =
-            self.execute(git, self.work(), "git rev-parse", failed, Step::Before)?;
+        let Exited {
+            code,
+            stdout,
+            stderr,
+        } = self.execute(git, self.work(), "git rev-parse", failed, Step::Before)?;
         if code != Some(0) {
-            eprintln!("foundryd review-round: {name} names no commit");
+            self.failed(&format!("{name} names no commit"), &stderr);
             return Err(failed);
         }
         Ok(String::from_utf8_lossy(&stdout).trim().to_string())
@@ -1300,13 +1326,14 @@ fn wait(mut child: Child, limit: Duration, clock: &dyn Clock) -> Waited {
         thread::sleep(POLL);
     }
     let (stdout, over_out) = stdout.join().unwrap_or_default();
-    let (_, over_err) = stderr.join().unwrap_or_default();
+    let (stderr, over_err) = stderr.join().unwrap_or_default();
     if over_out || over_err {
         return Waited::TooMuch;
     }
     Waited::Exited(Exited {
         code: status.and_then(|status| status.code()),
         stdout,
+        stderr,
     })
 }
 
@@ -5736,6 +5763,227 @@ exit 0
                 }
                 assert!(f.calls().is_empty(), "{mode:?}: {:?}", f.calls());
                 assert!(!tree.exists());
+            }
+        }
+
+        mod git_stderr_tail {
+            use super::*;
+
+            #[test]
+            fn a_failed_git_step_logs_the_end_of_its_stderr_redacted() {
+                let f = fixture();
+                f.done();
+                let base = base(&f);
+                let real_git = real_git();
+                let wrapper = f.stub.join("bin").join("git");
+                fs::write(
+                    &wrapper,
+                    format!(
+                        "#!/bin/sh\ncase \" $* \" in *\" fetch \"*) printf '%s\\n' 'fatal: the base went missing at https://someone:hunter2@example.com/x.git' >&2; exit 128 ;; esac\nexec '{real_git}' \"$@\"\n"
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(i32::from(u8::from(ReviewExit::DiffFailed))),
+                    "{said}"
+                );
+                assert!(
+                    said.lines()
+                        .any(|line| line.contains("git fetch exited Some(128)")
+                            && line.contains(
+                                "fatal: the base went missing at https://***@example.com/x.git"
+                            )),
+                    "{said}"
+                );
+                assert!(!said.contains("hunter2"), "{said}");
+                assert!(said.contains("the fetch of"), "{said}");
+            }
+
+            fn failing(f: &Fixture, step: &str) {
+                let real_git = real_git();
+                let wrapper = f.stub.join("bin").join("git");
+                fs::write(
+                    &wrapper,
+                    format!(
+                        "#!/bin/sh\ncase \" $* \" in *\"{step}\"*) printf '%s\\n' 'warning: first' 'fatal: the step went wrong at https://someone:hunter2@example.com/x.git' >&2; exit 128 ;; esac\nexec '{real_git}' \"$@\"\n"
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+
+            fn logged_with_its_stderr(said: &str, start: &str) -> bool {
+                said.lines().any(|line| {
+                    line.contains(start)
+                        && line.contains(
+                            "warning: first / fatal: the step went wrong at https://***@example.com/x.git",
+                        )
+                })
+            }
+
+            #[test]
+            fn a_failed_git_diff_logs_the_end_of_its_stderr_redacted() {
+                let f = fixture();
+                f.done();
+                let base = base(&f);
+                failing(&f, " diff ");
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(i32::from(u8::from(ReviewExit::DiffFailed))),
+                    "{said}"
+                );
+                assert!(
+                    logged_with_its_stderr(&said, "git diff exited Some(128): "),
+                    "{said}"
+                );
+                assert!(!said.contains("hunter2"), "{said}");
+            }
+
+            #[test]
+            fn a_failed_git_branch_logs_the_end_of_its_stderr_redacted() {
+                let f = fixture();
+                f.done();
+                let base = base(&f);
+                failing(&f, " branch --force ");
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(i32::from(u8::from(ReviewExit::BranchFailed))),
+                    "{said}"
+                );
+                assert!(
+                    logged_with_its_stderr(&said, "git branch exited Some(128): "),
+                    "{said}"
+                );
+                assert!(!said.contains("hunter2"), "{said}");
+            }
+
+            #[test]
+            fn a_failed_git_rev_parse_logs_the_end_of_its_stderr_redacted() {
+                let f = fixture();
+                f.done();
+                let base = base(&f);
+                failing(
+                    &f,
+                    &format!(" rev-parse --verify --quiet {base}^{{commit}} "),
+                );
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(i32::from(u8::from(ReviewExit::DiffFailed))),
+                    "{said}"
+                );
+                assert!(
+                    logged_with_its_stderr(&said, &format!("{base} names no commit: ")),
+                    "{said}"
+                );
+                assert!(!said.contains("hunter2"), "{said}");
+            }
+
+            #[test]
+            fn a_failed_git_step_hides_the_rounds_token_in_its_stderr() {
+                let f = fixture();
+                f.done();
+                let base = base(&f);
+                let real_git = real_git();
+                let wrapper = f.stub.join("bin").join("git");
+                fs::write(
+                    &wrapper,
+                    format!(
+                        "#!/bin/sh\ncase \" $* \" in *\" diff \"*) printf '%s\\n' 'fatal: refused token-one here' >&2; exit 128 ;; esac\nexec '{real_git}' \"$@\"\n"
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(i32::from(u8::from(ReviewExit::DiffFailed))),
+                    "{said}"
+                );
+                assert!(
+                    said.lines().any(|line| line
+                        .contains("git diff exited Some(128): fatal: refused [hidden] here")),
+                    "{said}"
+                );
+                assert!(!said.contains("token-one"), "{said}");
+            }
+
+            #[test]
+            fn a_failed_second_fetch_of_the_stored_head_logs_the_end_of_its_stderr_redacted_and_the_round_carries_on()
+             {
+                let f = fixture();
+                let base = base(&f);
+                let stored = git(
+                    &f.ws,
+                    &[
+                        "commit-tree",
+                        &format!("{base}^{{tree}}"),
+                        "-p",
+                        &base,
+                        "-m",
+                        "the head before a rebase",
+                    ],
+                );
+                f.done();
+                f.canned(
+                    "pr-state.out",
+                    &json!({"round": 1, "head": stored, "findings": []}).to_string(),
+                );
+                failing(&f, &format!(" {stored} "));
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(0), "{said}");
+                assert!(
+                    logged_with_its_stderr(&said, "git fetch exited Some(128): "),
+                    "{said}"
+                );
+                assert!(
+                    said.lines().any(|line| line.contains(&format!(
+                        "the fetch of the stored head {stored} from the shared clone failed"
+                    ))),
+                    "{said}"
+                );
+                assert!(!said.contains("hunter2"), "{said}");
+            }
+
+            #[test]
+            fn a_rev_parse_that_fails_quietly_keeps_its_plain_line() {
+                let f = fixture();
+                f.done();
+                let base = base(&f);
+                let real_git = real_git();
+                let wrapper = f.stub.join("bin").join("git");
+                fs::write(
+                    &wrapper,
+                    format!(
+                        "#!/bin/sh\ncase \" $* \" in *\" rev-parse --verify --quiet {base}^{{commit}} \"*) exit 1 ;; esac\nexec '{real_git}' \"$@\"\n"
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(i32::from(u8::from(ReviewExit::DiffFailed))),
+                    "{said}"
+                );
+                assert!(
+                    said.lines().any(
+                        |line| line == format!("foundryd review-round: {base} names no commit")
+                    ),
+                    "{said}"
+                );
             }
         }
     }
