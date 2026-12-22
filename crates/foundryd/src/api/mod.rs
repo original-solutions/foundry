@@ -171,6 +171,7 @@ mod error;
 mod events;
 pub mod factory;
 pub(crate) mod files;
+pub mod github_sign_in;
 mod guard;
 mod jobs;
 pub mod lessons;

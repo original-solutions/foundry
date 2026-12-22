@@ -695,6 +695,22 @@ pub fn branch_refused(branch: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
 }
 
+pub const STDERR_TAIL: usize = 1024;
+
+pub fn stderr_tail(text: &str) -> String {
+    let said = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let mut from = said.len().saturating_sub(STDERR_TAIL);
+    while !said.is_char_boundary(from) {
+        from += 1;
+    }
+    said[from..].to_owned()
+}
+
 /// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
 pub fn is_commit_id(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64)
@@ -1151,6 +1167,28 @@ impl Workspaces {
         .await
     }
 
+    pub async fn fetch_unless_held(
+        &self,
+        project: ProjectId,
+        sha: &str,
+    ) -> Result<(), WorkspaceError> {
+        if !is_commit_id(sha) {
+            return Err(WorkspaceError::NotACommitId(sha.to_owned()));
+        }
+        let inner = self.inner.clone();
+        let sha = sha.to_owned();
+        tokio::spawn(async move { inner.fetch_unless_held(project, &sha).await }).await?
+    }
+
+    pub async fn fetch_base(&self, workspace: WorkspaceId, sha: &str) -> Result<(), String> {
+        let Some(project) = self.factory_project(workspace) else {
+            return Err("the workspace is not the factory's".to_owned());
+        };
+        self.fetch_unless_held(project, sha)
+            .await
+            .map_err(|error| crate::secrets::redact(&error.to_string()))
+    }
+
     /// The folder of a live workspace's worktree. It takes no lock, so it is for tests only: a
     /// start goes through [`Workspaces::start_in`].
     #[cfg(test)]
@@ -1330,6 +1368,45 @@ impl Inner {
 
     fn lock(&self, project: ProjectId) -> Arc<tokio::sync::Mutex<()>> {
         lock(&self.projects).entry(project).or_default().clone()
+    }
+
+    async fn fetch_unless_held(&self, project: ProjectId, sha: &str) -> Result<(), WorkspaceError> {
+        let inner = self;
+        let commit = format!("{sha}^{{commit}}");
+        let clone = inner.clone_path(project);
+        if tokio::fs::try_exists(&clone).await? && inner.rev(&clone, &commit).await?.is_some() {
+            return Ok(());
+        }
+        let (repo, logins) = inner
+            .with_store(move |store| {
+                let settings = store.settings_shared()?;
+                let logins = carried_logins(&settings, project, None);
+                Ok(settings
+                    .projects
+                    .iter()
+                    .find(|p| p.id == project)
+                    .map(|p| (p.repo.clone(), logins)))
+            })
+            .await?
+            .ok_or(WorkspaceError::UnknownProject(project))?;
+        let logins = logins?;
+        let lock = inner.lock(project);
+        let _held = lock.lock().await;
+        let clone = inner.clone_for(project, &repo).await?;
+        if inner.rev(&clone, &commit).await?.is_some() {
+            return Ok(());
+        }
+        let auth = match logins {
+            Some(logins) => Some(inner.auth(logins).await?),
+            None => None,
+        };
+        let started = inner.clock.now();
+        let landed = inner.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        inner.record_fetch(project, &repo, started, None, landed);
+        match inner.rev(&clone, &commit).await? {
+            Some(_) => Ok(()),
+            None => Err(WorkspaceError::UnknownCommitId(sha.to_owned())),
+        }
     }
 
     async fn fetch_ahead_round(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
