@@ -568,9 +568,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     };
     let sessions = Arc::new(sessions);
     {
-        let (home, store) = (home.clone(), store.clone());
-        tokio::task::spawn_blocking(move || crate::skills::sweep_library(&home, me, &store))
-            .await?;
+        let home = home.clone();
+        tokio::task::spawn_blocking(move || crate::skills::sweep_library(&home)).await?;
     }
     sessions.adopt().await;
     sessions.login().hold(

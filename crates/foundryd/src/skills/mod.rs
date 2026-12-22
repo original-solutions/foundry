@@ -1,14 +1,8 @@
 pub mod deliver;
 pub mod hub;
 
+use std::fs;
 use std::path::Path;
-use std::sync::Mutex;
-use std::{fs, io};
-
-use foundry_proto::ids::MachineId;
-
-use crate::lock::lock;
-use crate::store::Store;
 
 pub(crate) use deliver::hub_not_reached;
 pub use deliver::{
@@ -16,36 +10,91 @@ pub use deliver::{
     hub_has_factory_build, hub_tar, tar_folder, vims_exec,
 };
 
-const LIBRARY: [&str; 3] = ["skills", "skills-cache", "factory-skill"];
-
-pub fn sweep_library(data_dir: &Path, me: MachineId, store: &Mutex<Store>) {
-    for name in LIBRARY {
-        let path = data_dir.join(name);
-        let removed = match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path),
-            Ok(_) => fs::remove_file(&path),
-            Err(e) => Err(e),
-        };
-        match removed {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "could not remove the old skill library")
-            }
-        }
+pub fn sweep_library(data_dir: &Path) {
+    clear(&data_dir.join("skills"), bundle_entry);
+    clear(&data_dir.join("skills-cache"), cache_entry);
+    let stage = data_dir.join("factory-skill");
+    let config = stage.join(".claude");
+    if real_dir(&stage) && real_dir(&config) {
+        clear(&config.join("skills"), factory_link);
+        remove_if_empty(&config);
     }
-    let sessions = match lock(store).sessions_of(me) {
-        Ok(sessions) => sessions,
+    remove_if_empty(&stage);
+}
+
+fn is_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn bundle_entry(name: &str, kind: fs::FileType) -> bool {
+    if kind.is_dir() {
+        return name == "tmp";
+    }
+    if !kind.is_file() {
+        return false;
+    }
+    if let Some(digest) = name.strip_suffix(".tar") {
+        return is_digest(digest);
+    }
+    name.strip_suffix(".part")
+        .and_then(|rest| rest.split_once('.'))
+        .is_some_and(|(digest, _)| is_digest(digest))
+}
+
+fn cache_entry(name: &str, kind: fs::FileType) -> bool {
+    kind.is_dir() && (is_digest(name) || name.starts_with(".tmp-"))
+}
+
+fn factory_link(name: &str, kind: fs::FileType) -> bool {
+    kind.is_symlink()
+        && (name == "factory-build"
+            || name.starts_with(".factory-build.") && name.ends_with(".tmp"))
+}
+
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+fn clear(dir: &Path, wrote: fn(&str, fs::FileType) -> bool) {
+    if !real_dir(dir) {
+        return;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
         Err(e) => {
-            tracing::warn!(error = %e, "could not read sessions to sweep old skill folders");
+            tracing::warn!(path = %dir.display(), error = %e, "could not list the old skill library");
             return;
         }
     };
-    for record in sessions {
-        let id = record.body.id;
-        if record.body.state.is_ended() && deliver::plugin(&folder(data_dir, id)).exists() {
-            end(data_dir, id);
+    for entry in entries.flatten() {
+        let (Ok(kind), Some(name)) = (
+            entry.file_type(),
+            entry.file_name().to_str().map(str::to_owned),
+        ) else {
+            continue;
+        };
+        if !wrote(&name, kind) {
+            continue;
         }
+        let path = entry.path();
+        let removed = if kind.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        if let Err(e) = removed {
+            tracing::warn!(path = %path.display(), error = %e, "could not remove part of the old skill library");
+        }
+    }
+    remove_if_empty(dir);
+}
+
+fn remove_if_empty(dir: &Path) {
+    if !real_dir(dir) || fs::read_dir(dir).map_or(true, |mut entries| entries.next().is_some()) {
+        return;
+    }
+    if let Err(e) = fs::remove_dir(dir) {
+        tracing::warn!(path = %dir.display(), error = %e, "could not remove the old skill library's folder");
     }
 }
 
