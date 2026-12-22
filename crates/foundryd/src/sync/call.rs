@@ -830,6 +830,23 @@ mod tests {
         }
     }
 
+    mod director_thread {
+        use foundry_proto::messages::DIRECTOR_THREAD_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn each_call_about_a_session_with_no_project_needs_the_constant() {
+            let machine = uuid::Uuid::new_v4();
+            for call in ["start", "send", "read", "end"] {
+                let path = format!("/api/machines/{machine}/director-thread/{call}");
+                assert_eq!(needs(&path, b"{}"), DIRECTOR_THREAD_SINCE, "{path}");
+            }
+            let other = format!("/api/machines/{machine}/usage");
+            assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL);
+        }
+    }
+
     mod settle_from_foundry {
         use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 

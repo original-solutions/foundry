@@ -167,6 +167,7 @@ mod changes;
 mod council_review;
 pub mod council_settings;
 mod director;
+mod director_job;
 pub mod director_settings;
 mod error;
 mod events;

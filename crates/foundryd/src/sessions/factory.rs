@@ -8374,6 +8374,168 @@ exec "$agent" "$@""#;
             assert!(own(kept).is_dir());
             assert!(f.state(kept).is_some_and(|state| !state.is_ended()));
         }
+
+        async fn look(f: &Fx, id: SessionId) -> ThreadLook {
+            f.sessions.thread_look(id).await.unwrap().unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_running_turn_is_working_and_a_finished_one_rests_with_its_number_and_text() {
+            let f = Fx::new(
+                "- hook: {event: SessionStart}\n\
+                 - hook: {event: UserPromptSubmit}\n\
+                 - wait_input\n\
+                 - hook: {event: Stop, last_assistant_message: the answer}\n\
+                 - wait_input\n\
+                 - hook: {event: UserPromptSubmit}\n\
+                 - wait_input\n",
+            )
+            .await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the turn to run", || {
+                f.state(id) == Some(SessionState::Working)
+            })
+            .await;
+            assert_eq!(
+                look(&f, id).await,
+                ThreadLook {
+                    standing: ThreadStanding::Working,
+                    turn: 0,
+                    text: None,
+                }
+            );
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(
+                look(&f, id).await,
+                ThreadLook {
+                    standing: ThreadStanding::Rest,
+                    turn: 1,
+                    text: Some("the answer".into()),
+                }
+            );
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            until("the next turn to run", || {
+                f.state(id) == Some(SessionState::Working)
+            })
+            .await;
+            assert_eq!(
+                look(&f, id).await,
+                ThreadLook {
+                    standing: ThreadStanding::Working,
+                    turn: 1,
+                    text: Some("the answer".into()),
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_session_that_waits_for_its_first_turn_is_working() {
+            let f = Fx::new("- hook: {event: SessionStart}\n- wait_input\n").await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(look(&f, id).await.standing, ThreadStanding::Working);
+        }
+
+        #[tokio::test]
+        async fn a_turn_that_failed_is_ended_with_its_error() {
+            let f = Fx::new(
+                "- hook: {event: SessionStart}\n\
+                 - hook: {event: UserPromptSubmit}\n\
+                 - hook: {event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}\n\
+                 - wait_input\n",
+            )
+            .await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            let seen = look(&f, id).await;
+            let ThreadStanding::Ended(reason) = &seen.standing else {
+                panic!("{seen:?}");
+            };
+            assert!(reason.contains("rate_limit"), "{reason}");
+            assert_eq!(seen.turn, 1);
+        }
+
+        #[tokio::test]
+        async fn a_session_that_exited_is_ended_and_stays_so_once_it_is_forgotten() {
+            let f = Fx::new(
+                "- hook: {event: SessionStart}\n\
+                 - hook: {event: UserPromptSubmit}\n\
+                 - hook: {event: Stop, last_assistant_message: the answer}\n\
+                 - exit: 0\n",
+            )
+            .await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::HandOff).await;
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            assert_eq!(
+                look(&f, id).await,
+                ThreadLook {
+                    standing: ThreadStanding::Ended("the session ended".into()),
+                    turn: 1,
+                    text: Some("the answer".into()),
+                }
+            );
+
+            f.sessions.end_thread_session(id).await.unwrap();
+            until("the session's folder to go", || {
+                !f.sessions_dir().join(id.to_string()).exists()
+            })
+            .await;
+            until("the mark to go", || {
+                !crate::sessions::lock(&f.sessions.inner.factory)
+                    .marks
+                    .contains_key(&id)
+            })
+            .await;
+            let after = look(&f, id).await;
+            assert_eq!(
+                after.standing,
+                ThreadStanding::Ended("the session ended".into())
+            );
+            assert_eq!(after.text, None);
+        }
+
+        #[tokio::test]
+        async fn a_session_of_a_project_is_never_looked_at_as_one_with_no_project() {
+            let f = Fx::new(TURN).await;
+            let theirs = f
+                .sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    ArbiterStart {
+                        project: ProjectId::random(),
+                        effort: EFFORT.into(),
+                    },
+                    Fx::message(LINE),
+                )
+                .await
+                .unwrap();
+            assert_eq!(f.sessions.thread_look(theirs).await.unwrap(), None);
+            let ended = SessionId::random();
+            assert_eq!(
+                f.sessions.thread_look(ended).await.unwrap(),
+                Some(ThreadLook {
+                    standing: ThreadStanding::Ended("the session is not here".into()),
+                    turn: 0,
+                    text: None,
+                })
+            );
+        }
     }
 
     mod agent_credit {

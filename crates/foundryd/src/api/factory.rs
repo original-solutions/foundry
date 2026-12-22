@@ -3760,7 +3760,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod review_session {
+pub(super) mod review_session {
     use axum::http::StatusCode;
     use futures::future::BoxFuture;
 
@@ -3784,7 +3784,7 @@ mod review_session {
         }
     }
 
-    pub(super) fn api(dir: &std::path::Path) -> Api {
+    pub(in crate::api) fn api(dir: &std::path::Path) -> Api {
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
             Store::open(dir.join("foundry.db")).expect("a store opens"),
