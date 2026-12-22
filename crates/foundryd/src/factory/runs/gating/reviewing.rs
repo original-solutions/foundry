@@ -3,18 +3,19 @@ use super::{
     Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
     session_shown, stop_council_in,
 };
+use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::WorkspaceId;
-use foundry_proto::messages::REVIEW_SESSION_SINCE;
-use foundry_proto::settings::CouncilLens;
+use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE};
+use foundry_proto::settings::{CouncilLens, SharedSettings};
 
 use crate::factory::config;
 use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
-use crate::factory::github::NoPoster;
+use crate::factory::github::{CouncilPoster, NoPoster};
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, SessionStuck};
 use crate::factory::messages::{self, Message, prepare_output_tail};
@@ -26,11 +27,22 @@ use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
     CouncilDone, CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart,
-    CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
+    CouncilSeatDone, CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target,
+    WorkerError,
 };
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::ReviewSetup;
 use crate::workspaces::review_result::ReviewExit;
+
+pub(in crate::factory::runs) struct CouncilOf {
+    pub run: String,
+    pub review: u64,
+    pub issue: u64,
+    pub pr: u64,
+    pub base: String,
+    pub head: String,
+    pub next_free: u64,
+}
 
 const COUNCIL_NO_CHANGE: &str =
     "the council was asked to review a head it already reviewed with findings still open";
@@ -144,6 +156,9 @@ fn summary(saved: &Saved, findings: &[String]) -> String {
 }
 
 const REVIEW_VERDICT: &str = "the review's verdict";
+pub(in crate::factory::runs) const COUNCIL_LOST: &str =
+    "the council review ended with no result for this commit";
+pub(in crate::factory::runs) const SEAT_SILENT: &str = "a council seat gave no verdict";
 
 fn store_unread(waits: &str) -> RunError {
     RunError::Invalid(format!("{waits} waits: the secret store could not be read"))
@@ -363,10 +378,21 @@ impl Gate<'_, '_> {
         Ok(wrote)
     }
 
-    fn speaks_below_review_session(&self, machine: &str) -> Option<u16> {
+    fn speaks_below(&self, machine: &str, since: u16) -> Option<u16> {
         parse_machine(machine)
             .and_then(|machine| self.ctx.view.protocol(Target::Machine(machine)))
-            .filter(|speaks| *speaks < REVIEW_SESSION_SINCE)
+            .filter(|speaks| *speaks < since)
+    }
+
+    fn speaks_below_review_session(&self, machine: &str) -> Option<u16> {
+        self.speaks_below(machine, REVIEW_SESSION_SINCE)
+    }
+
+    fn below_council_review(&self, machine: &str) -> Option<String> {
+        self.speaks_below(machine, COUNCIL_REVIEW_SINCE)
+            .map(|speaks| {
+                format!("the gate's machine speaks protocol {speaks}, below COUNCIL_REVIEW_SINCE")
+            })
     }
 
     fn review_in_session(
@@ -565,17 +591,8 @@ impl Gate<'_, '_> {
     }
 
     fn council_record(&self) -> Result<council::Record, RunError> {
-        let ctx = self.ctx;
-        let mut record = self.council_on_record()?;
-        let comments = ctx.tracker()?.typed_comments(ctx.repo(), self.pr)?;
-        let identity = ctx.project.identity();
-        let mut never = identity.logins;
-        never.extend(identity.bot);
-        never.push(ctx.settings.project.director.clone());
-        never.retain(|login| !login.is_empty());
-        let settles = council::settles(&comments, &ctx.config.instructors, &never, &record);
-        record.settle(settles);
-        Ok(record)
+        self.ctx
+            .council_record(self.issue, self.pr, CouncilKind::Review)
     }
 
     fn request_council(
@@ -648,6 +665,9 @@ impl Gate<'_, '_> {
         let ctx = self.ctx;
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
+        if let Some(reason) = self.below_council_review(&req.machine) {
+            return could_not(&reason);
+        }
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
@@ -688,7 +708,7 @@ impl Gate<'_, '_> {
                 Ok(GateStep::Running)
             }
             Err(WorkerError::Unreachable(_)) => self.session_machine_gone(req, log),
-            Err(error) => could_not(&self.council_refused(error)),
+            Err(error) => could_not(&self.ctx.council_refused(error)),
         }
     }
 
@@ -696,13 +716,6 @@ impl Gate<'_, '_> {
         self.ctx
             .reads()
             .keep_council_start(self.run, self.ctx.clock.now());
-    }
-
-    fn council_refused(&self, error: WorkerError) -> String {
-        format!(
-            "the council could not be started: {}",
-            self.ctx.hide(&error.into_reason())
-        )
     }
 
     fn restart_council(
@@ -714,6 +727,9 @@ impl Gate<'_, '_> {
     ) -> Result<GateStep, RunError> {
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
+        if let Some(reason) = self.below_council_review(&req.machine) {
+            return could_not(&reason);
+        }
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
@@ -745,77 +761,38 @@ impl Gate<'_, '_> {
         };
         match self.ctx.worker()?.start_council(workspace, start) {
             Ok(()) | Err(WorkerError::Unreachable(_)) => Ok(GateStep::Waiting { reason }),
-            Err(error) => could_not(&self.council_refused(error)),
+            Err(error) => could_not(&self.ctx.council_refused(error)),
         }
     }
 
     fn council_start(&self, req: &Req) -> Result<Result<CouncilReviewStart, String>, RunError> {
         let ctx = self.ctx;
-        let tracker = ctx.tracker()?;
-        let repo = ctx.repo();
-        match tracker.council_poster() {
-            Ok(_) => {}
-            Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
-            Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
-                return Ok(Err(format!("no login can post the review: {why}")));
-            }
+        if let Err(why) = ctx.council_poster()? {
+            return Ok(Err(why));
         }
         let record = self.council_record()?;
-        let (title, pull_request_body) = tracker.pull_request_text(repo, self.pr)?;
-        let issue = tracker.issue(repo, self.issue)?;
         let sent = req.council.as_ref().map_or("", |council| &council.base);
         let base = if sent.is_empty() {
             let (seen, _) = self.fresh()?;
-            tracker.branch_tip(repo, self.base(&seen))?.to_lowercase()
+            ctx.tracker()?
+                .branch_tip(ctx.repo(), self.base(&seen))?
+                .to_lowercase()
         } else {
             sent.to_owned()
         };
-        let next_free = record.next_free();
-        let findings = (1..next_free)
-            .filter_map(|n| record.get(&format!("c{n}")))
-            .filter_map(|held| {
-                let state = match held.state {
-                    council::State::Open => CouncilFindingState::Open,
-                    council::State::Settled => CouncilFindingState::Settled,
-                    council::State::Pending | council::State::Closed => return None,
-                };
-                Some(CouncilFindingHeld {
-                    id: held.id.clone(),
-                    site: council::council_site(&held.site),
-                    text: held.text.clone(),
-                    state,
-                })
-            })
-            .collect();
-        let seats = CouncilLens::ALL
-            .into_iter()
-            .map(|lens| {
-                let seat = CouncilStart::for_seat(ctx.project.id, lens, self.shared);
-                CouncilSeatStart {
-                    lens,
-                    model: seat.model,
-                    effort: seat.effort,
-                }
-            })
-            .collect();
-        Ok(Ok(CouncilReviewStart {
-            project: ctx.project.id,
-            repo: repo.to_owned(),
-            pull_request: self.pr,
+        let of = CouncilOf {
             run: gate::worker_run(self.run, req.k),
             review: req
                 .council
                 .as_ref()
                 .map_or(1, |council| u64::from(council.review)),
+            issue: self.issue,
+            pr: self.pr,
             base,
             head: req.sha.clone(),
-            issue_body: issue.body,
-            title,
-            pull_request_body,
-            findings,
-            next_free,
-            seats,
-        }))
+            next_free: record.next_free(),
+        };
+        ctx.council_start(self.shared, of, &record).map(Ok)
     }
 
     fn read_council(
@@ -835,9 +812,7 @@ impl Gate<'_, '_> {
             Ok(CouncilReviewRead::Waits { reason }) => {
                 self.restart_council(req, workspace, reason, log)
             }
-            Ok(CouncilReviewRead::Lost) => {
-                could_not("the council review ended with no result for this commit")
-            }
+            Ok(CouncilReviewRead::Lost) => could_not(COUNCIL_LOST),
             Ok(CouncilReviewRead::CouldNotRun { reason, .. }) => could_not(&reason),
             Ok(CouncilReviewRead::Done(done)) => self.record_council(req, done, turn, log),
             Ok(CouncilReviewRead::Unknown) => self.read_waits(
@@ -867,38 +842,9 @@ impl Gate<'_, '_> {
         else {
             return could_not("the council's base commit is not on record");
         };
-        let mut seats = Vec::new();
-        let mut verdicts = Vec::new();
-        for seat in done.seats {
-            let Some(last) = seat.verdicts.into_iter().last() else {
-                return could_not("a council seat gave no verdict");
-            };
-            seats.push(CouncilSeatEnd {
-                lens: seat.lens,
-                model: seat.model,
-                effort: seat.effort,
-                ready: last.ready,
-                win: last.win,
-                risk: last.risk,
-            });
-            verdicts.push(council::Verdict {
-                ready: last.ready,
-                win: last.win.unwrap_or(council::Win::Low),
-                risk: last.risk.unwrap_or(council::Risk::High),
-                findings: last
-                    .findings
-                    .into_iter()
-                    .map(|found| {
-                        Ok(council::Finding {
-                            id: council::FindingId::Known(found.id),
-                            site: council::site_of(found.site.as_ref()),
-                            text: self.hidden(&found.text, REVIEW_VERDICT)?,
-                        })
-                    })
-                    .collect::<Result<_, RunError>>()?,
-                still_open: last.still_open,
-            });
-        }
+        let Some((seats, verdicts)) = self.ctx.council_said(done.seats)? else {
+            return could_not(SEAT_SILENT);
+        };
         let record = match self.council_record() {
             Ok(record) => record,
             Err(RunError::Tracker(error)) => {
@@ -1158,14 +1104,10 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn gate_machine_gone(&self, req: &Req) -> Option<String> {
-        let target = Target::Machine(parse_machine(&req.machine)?);
-        (self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER).then(|| {
-            format!(
-                "the gate's machine {} was unreachable for {} minutes",
-                self.ctx.target_name(target),
-                gate::MACHINE_GONE_AFTER.as_secs() / 60
-            )
-        })
+        self.ctx.machine_gone(
+            Target::Machine(parse_machine(&req.machine)?),
+            "the gate's machine",
+        )
     }
 
     fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
@@ -1751,11 +1693,7 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn hidden(&self, text: &str, waits: &str) -> Result<String, RunError> {
-        let hidden = self.ctx.hide(text);
-        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
-            return Err(store_unread(waits));
-        }
-        Ok(hidden)
+        self.ctx.hidden(text, waits)
     }
 
     pub(super) fn review_text(&self, tail: &str) -> Result<String, RunError> {
@@ -1817,6 +1755,49 @@ impl Gate<'_, '_> {
     }
 }
 
+pub(in crate::factory::runs) fn council_findings(
+    record: &council::Record,
+) -> Vec<CouncilFindingHeld> {
+    (1..record.next_free())
+        .filter_map(|n| record.get(&format!("c{n}")))
+        .filter_map(|held| {
+            let state = match held.state {
+                council::State::Open => CouncilFindingState::Open,
+                council::State::Settled => CouncilFindingState::Settled,
+                council::State::Pending | council::State::Closed => return None,
+            };
+            Some(CouncilFindingHeld {
+                id: held.id.clone(),
+                site: council::council_site(&held.site),
+                text: held.text.clone(),
+                state,
+            })
+        })
+        .collect()
+}
+
+pub(in crate::factory::runs) type SeatsSaid = (Vec<CouncilSeatEnd>, Vec<council::Verdict>);
+
+pub(in crate::factory::runs) struct Reviewed {
+    pub k: u32,
+    pub head: String,
+    pub in_ci: bool,
+}
+
+pub(in crate::factory::runs) fn reviewed_by_review_gate(events: &[RunEvent]) -> Vec<Reviewed> {
+    let log = Log::read(events);
+    log.reviews
+        .reqs
+        .iter()
+        .filter(|req| req.session && req.council.is_none())
+        .map(|req| Reviewed {
+            k: req.k,
+            head: req.sha.clone(),
+            in_ci: log.is_ci(req.attempt),
+        })
+        .collect()
+}
+
 impl RunContext<'_> {
     pub(in crate::factory::runs) fn saved_review_findings(
         &self,
@@ -1827,6 +1808,150 @@ impl RunContext<'_> {
             Some(gate) => gate.saved_findings(),
             None => Ok(Vec::new()),
         }
+    }
+
+    pub(in crate::factory::runs) fn hidden(
+        &self,
+        text: &str,
+        waits: &str,
+    ) -> Result<String, RunError> {
+        let hidden = self.hide(text);
+        if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
+            return Err(store_unread(waits));
+        }
+        Ok(hidden)
+    }
+
+    pub(in crate::factory::runs) fn machine_gone(
+        &self,
+        target: Target,
+        role: &str,
+    ) -> Option<String> {
+        (self.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER).then(|| {
+            format!(
+                "{role} {} was unreachable for {} minutes",
+                self.target_name(target),
+                gate::MACHINE_GONE_AFTER.as_secs() / 60
+            )
+        })
+    }
+
+    pub(in crate::factory::runs) fn council_poster(
+        &self,
+    ) -> Result<Result<Arc<dyn CouncilPoster>, String>, RunError> {
+        match self.tracker()?.council_poster() {
+            Ok(poster) => Ok(Ok(poster)),
+            Err(NoPoster::Later(error)) => Err(RunError::Tracker(error)),
+            Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
+                Ok(Err(format!("no login can post the review: {why}")))
+            }
+        }
+    }
+
+    pub(in crate::factory::runs) fn council_start(
+        &self,
+        shared: &SharedSettings,
+        of: CouncilOf,
+        record: &council::Record,
+    ) -> Result<CouncilReviewStart, RunError> {
+        let tracker = self.tracker()?;
+        let (title, pull_request_body) = tracker.pull_request_text(self.repo(), of.pr)?;
+        Ok(CouncilReviewStart {
+            project: self.project.id,
+            repo: self.repo().to_owned(),
+            pull_request: of.pr,
+            run: of.run,
+            review: of.review,
+            base: of.base,
+            head: of.head,
+            issue_body: tracker.issue(self.repo(), of.issue)?.body,
+            title,
+            pull_request_body,
+            findings: council_findings(record),
+            next_free: of.next_free,
+            seats: self.council_seats(shared),
+        })
+    }
+
+    pub(in crate::factory::runs) fn council_record(
+        &self,
+        issue: u64,
+        pr: u64,
+        kind: CouncilKind,
+    ) -> Result<council::Record, RunError> {
+        let mut record = council::Record::read(self.ledger, self.repo(), issue, pr, kind)?;
+        let comments = self.tracker()?.typed_comments(self.repo(), pr)?;
+        let identity = self.project.identity();
+        let mut never = identity.logins;
+        never.extend(identity.bot);
+        never.push(self.settings.project.director.clone());
+        never.retain(|login| !login.is_empty());
+        let settles = council::settles(&comments, &self.config.instructors, &never, &record);
+        record.settle(settles);
+        Ok(record)
+    }
+
+    pub(in crate::factory::runs) fn council_refused(&self, error: WorkerError) -> String {
+        format!(
+            "the council could not be started: {}",
+            self.hide(&error.into_reason())
+        )
+    }
+
+    pub(in crate::factory::runs) fn council_seats(
+        &self,
+        shared: &SharedSettings,
+    ) -> Vec<CouncilSeatStart> {
+        CouncilLens::ALL
+            .into_iter()
+            .map(|lens| {
+                let seat = CouncilStart::for_seat(self.project.id, lens, shared);
+                CouncilSeatStart {
+                    lens,
+                    model: seat.model,
+                    effort: seat.effort,
+                }
+            })
+            .collect()
+    }
+
+    pub(in crate::factory::runs) fn council_said(
+        &self,
+        done: Vec<CouncilSeatDone>,
+    ) -> Result<Option<SeatsSaid>, RunError> {
+        let mut seats = Vec::new();
+        let mut verdicts = Vec::new();
+        for seat in done {
+            let Some(last) = seat.verdicts.into_iter().last() else {
+                return Ok(None);
+            };
+            seats.push(CouncilSeatEnd {
+                lens: seat.lens,
+                model: seat.model,
+                effort: seat.effort,
+                ready: last.ready,
+                win: last.win,
+                risk: last.risk,
+            });
+            verdicts.push(council::Verdict {
+                ready: last.ready,
+                win: last.win.unwrap_or(council::Win::Low),
+                risk: last.risk.unwrap_or(council::Risk::High),
+                findings: last
+                    .findings
+                    .into_iter()
+                    .map(|found| {
+                        Ok(council::Finding {
+                            id: council::FindingId::Known(found.id),
+                            site: council::site_of(found.site.as_ref()),
+                            text: self.hidden(&found.text, REVIEW_VERDICT)?,
+                        })
+                    })
+                    .collect::<Result<_, RunError>>()?,
+                still_open: last.still_open,
+            });
+        }
+        Ok(Some((seats, verdicts)))
     }
 }
 
