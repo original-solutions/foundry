@@ -1762,6 +1762,131 @@ mod tests {
         }
     }
 
+    mod director_thread {
+        use foundry_proto::director_thread::{
+            DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+            DirectorReply, DirectorSaved, DirectorSummary,
+        };
+        use foundry_proto::messages::DIRECTOR_THREAD_SINCE;
+        use foundry_proto::settings::Stamp;
+
+        use super::*;
+
+        const AT: &str = "2026-12-22T09:00:00.000Z";
+
+        fn thread(owner: MachineId, from: u64) -> Vec<FactoryRecord> {
+            let place = |seq| Stamp { seq, by: owner };
+            let message = DirectorMessageId(uuid::Uuid::from_u128(7));
+            let bodies = [
+                FactoryBody::DirectorEvent(DirectorEvent {
+                    place: place(1),
+                    at: AT.into(),
+                    project: None,
+                    issue: None,
+                    run: None,
+                    event: DirectorEventKind::DraftMade,
+                    text: "Use the lease generation.".into(),
+                    work: None,
+                }),
+                FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message,
+                    place: place(2),
+                    at: AT.into(),
+                    text: "Why?".into(),
+                }),
+                FactoryBody::DirectorReply(DirectorReply {
+                    message,
+                    place: place(3),
+                    at: AT.into(),
+                    answer: DirectorAnswer::Failed {
+                        reason: "The session ended.".into(),
+                    },
+                }),
+                FactoryBody::DirectorSummary(DirectorSummary {
+                    place: place(4),
+                    at: AT.into(),
+                    text: "One draft.".into(),
+                    learnings: vec![],
+                    covers: vec![place(1)],
+                }),
+                FactoryBody::DirectorSaved(DirectorSaved {
+                    summary: place(4),
+                    proposal: 0,
+                }),
+            ];
+            (from..)
+                .zip(bodies)
+                .map(|(version, body)| FactoryRecord {
+                    owner,
+                    version,
+                    body,
+                })
+                .collect()
+        }
+
+        fn held(peers: &Peers, peer: MachineId) -> Vec<u64> {
+            lock(&peers.inner.store)
+                .factory_since(peer, 0, BATCH)
+                .unwrap()
+                .iter()
+                .map(|record| record.version)
+                .collect()
+        }
+
+        fn peers_holding(
+            records: impl FnOnce(MachineId) -> Vec<FactoryRecord>,
+        ) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records(me) {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        #[tokio::test]
+        async fn a_link_below_director_thread_since_is_sent_none_of_the_kinds_and_the_cursor_moves_past()
+         {
+            let (_data, peers) = peers_holding(|me| {
+                let mut records = thread(me, 1);
+                records.push(FactoryRecord {
+                    owner: me,
+                    ..event(6, 10)
+                });
+                records
+            });
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_THREAD_SINCE - 1).await,
+                (vec![6], 6)
+            );
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_THREAD_SINCE).await,
+                (vec![1, 2, 3, 4, 5, 6], 6)
+            );
+        }
+
+        #[tokio::test]
+        async fn an_entry_that_arrives_on_a_link_below_director_thread_since_is_dropped() {
+            let (_data, peers) = peers_holding(|_| vec![]);
+            let peer = MachineId::random();
+            take(
+                &peers.inner,
+                peer,
+                DIRECTOR_THREAD_SINCE - 1,
+                thread(peer, 1),
+            )
+            .await
+            .unwrap();
+            assert_eq!(held(&peers, peer), Vec::<u64>::new());
+            take(&peers.inner, peer, DIRECTOR_THREAD_SINCE, thread(peer, 6))
+                .await
+                .unwrap();
+            assert_eq!(held(&peers, peer), vec![6, 7, 8, 9, 10]);
+        }
+    }
+
     mod arrived_as_sent {
         use crate::store::factory::Arrived;
         use foundry_proto::factory::AccountStatus;
