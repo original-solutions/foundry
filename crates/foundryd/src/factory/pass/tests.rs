@@ -15716,6 +15716,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -15742,6 +15743,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "questions_posted"),
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -15771,6 +15773,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: None,
                 title: Some("Issue 5".into()),
+                resume: None,
             }]
         );
     }
@@ -16554,6 +16557,7 @@ mod the_held_up_runs_of_the_status {
                 machine: None,
                 held_since: said_at(&rig, &run, "stuck"),
                 title: Some("Issue 300".into()),
+                resume: None,
             }]
         );
     }

@@ -198,7 +198,7 @@ export interface SettledSession {
 
 export type SettledRecord = SettledSession & { owner: string; version: number };
 
-export const STUCK_BUILD = "Stuck. Set factory:ready to start a fresh run.";
+export const STUCK_BUILD = "Stuck. Resume it, or retry for a fresh run.";
 
 export const RUN_ENDED = "Ended. It resumes through its run.";
 
@@ -209,6 +209,17 @@ function replacedRun(body: { run?: string; resumed_from?: string }): string | un
   const parts = body.run && body.resumed_from ? parseRun(body.run) : undefined;
   return parts && parts.attempt > 1 ? `${parts.owner}__${parts.repo}__${parts.issue}__${parts.attempt - 1}` : undefined;
 }
+
+export function stuckBuild(records: AnyRecord[], statuses: Record<string, FactoryStatus> | undefined, terminal: string): HeldUp | undefined {
+  const session = records.find((r) => r.kind === "session" && !r.deleted && r.body.terminal === terminal);
+  if (session?.kind !== "session" || !session.body.run) return undefined;
+  const held = Object.values(statuses ?? {}).flatMap((s) => s.held_up).filter((h) => h.kind === "stuck");
+  const replaced = replacedRun(session.body);
+  return held.find((h) => h.run === session.body.run) ?? held.find((h) => h.run === replaced);
+}
+
+export const buildRecorded = (records: AnyRecord[], run: string): boolean =>
+  records.some((r) => r.kind === "session" && !r.deleted && r.body.conversation != null && (r.body.run === run || replacedRun(r.body) === run));
 
 const settledCache = new WeakMap<AnyRecord[], SettledRecord[]>();
 

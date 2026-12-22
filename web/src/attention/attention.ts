@@ -36,6 +36,8 @@ export async function dismissItem(id: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
+export const RETRY_SENT = "Retry sent. The factory takes the issue up on its next pass.";
+
 export async function retryItem(id: string): Promise<void> {
   const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/retry`);
   if (status !== 204) throw refused(status, json);

@@ -62,9 +62,13 @@ export type HeldDraftKind = "needs_info" | "stuck_retry" | "unknown";
 
 export type HeldLearning = { number: number, text: string, };
 
+export type HeldResume = { state: HeldResumeState, version: number, };
+
+export type HeldResumeState = "starting" | "failed" | "unknown";
+
 export type HeldRetry = { reason: string, checks?: Array<string>, commit?: string, };
 
-export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, draft?: HeldDraft, };
+export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, draft?: HeldDraft, resume?: HeldResume, };
 
 export type HeldUpKind = "stuck" | "needs_info";
 

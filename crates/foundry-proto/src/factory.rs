@@ -1667,6 +1667,30 @@ pub struct HeldUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub draft: Option<HeldDraft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub resume: Option<HeldResume>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HeldResume {
+    #[serde(default)]
+    pub state: HeldResumeState,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+    pub version: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HeldResumeState {
+    Starting,
+    Failed,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2633,6 +2657,7 @@ pub(crate) mod tests {
                     machine: None,
                     held_since: None,
                     title: None,
+                    resume: None,
                 },
                 HeldUp {
                     draft: Some(HeldDraft {
@@ -2676,6 +2701,7 @@ pub(crate) mod tests {
                     machine: None,
                     held_since: None,
                     title: None,
+                    resume: None,
                 },
             ],
             gate_infra: vec![other.clone()],
@@ -4056,6 +4082,7 @@ pub(crate) mod tests {
             machine,
             held_since: None,
             title: None,
+            resume: None,
         }
     }
 

@@ -108,13 +108,13 @@ describe("a stuck build session's page", () => {
     expect(posts(daemon).map((r) => decodeURIComponent(r.url))).toEqual([`/api/attention/run_stuck:${RUN}/retry`]);
   });
 
-  it("offers it on the page of an attempt whose resumed next attempt is the stuck run", async () => {
+  it("resumes the stuck run on the page of the attempt that replaced it", async () => {
     const next = "o__r__12__2";
     const daemon = fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
-    await page([stuck({ run: next })], { run: next, from: { resumed_from: "s0" } });
+    await page([stuck()], { run: next, from: { resumed_from: "s0" } });
     fireEvent.click(resume());
     fireEvent.click(screen.getByRole("button", { name: "Resume now" }));
-    await waitFor(() => expect(posts(daemon).map((r) => r.url)).toEqual([`/api/factory/runs/${next}/resume`]));
+    await waitFor(() => expect(posts(daemon).map((r) => r.url)).toEqual([`/api/factory/runs/${RUN}/resume`]));
   });
 
   it("offers nothing on the page once the run is not stuck", async () => {

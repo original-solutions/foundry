@@ -15,7 +15,8 @@ import { NextSteps } from "./NextSteps";
 import { useFleetView } from "./FleetView";
 import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { endOf } from "./ends";
-import { locate, rows, RUN_ENDED, settledSessions, settledUntil, type SettledRecord } from "./fleet";
+import { locate, rows, RUN_ENDED, settledSessions, settledUntil, stuckBuild, type SettledRecord } from "./fleet";
+import { StuckRun } from "./ResumeRun";
 import { couldNot, sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
 import { Dialog } from "radix-ui";
@@ -138,12 +139,15 @@ function ForgetConfirm({ name, forget }: { name: string; forget: ReturnType<type
 }
 
 function RunEndedPane({ session, flow }: { session: SettledRecord; flow: boolean }) {
+  const { state } = useFleetView();
+  const stuck = flow ? undefined : stuckBuild(state.records, state.factory, session.terminal);
   return (
-    <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-black"}>
-      <div className="m-auto flex max-w-md flex-col items-center gap-1 p-6 text-center">
+    <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col overflow-y-auto bg-black"}>
+      <div className="m-auto flex w-full max-w-md flex-col items-center gap-1 p-6 text-center">
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
-        {sessionEnded(session.state) && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{RUN_ENDED}</p>}
+        {stuck && <StuckRun held={stuck} />}
+        {!stuck && sessionEnded(session.state) && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{RUN_ENDED}</p>}
       </div>
     </div>
   );
@@ -274,6 +278,7 @@ const LivePane = memo(function LivePane({
   const actions = useTerminalActions();
   const fleetView = useFleetView();
   const resumable = resumableOn(fleetView.state.records, id, fleetView.now);
+  const stuck = stuckBuild(fleetView.state.records, fleetView.state.factory, id);
   const runningNow = useRef(running);
   useEffect(() => {
     runningNow.current = running;
@@ -567,6 +572,11 @@ const LivePane = memo(function LivePane({
             </button>
           )}
           {status.ended && resumable !== undefined && <ResumeBeside session={resumable} />}
+        </div>
+      )}
+      {stuck && status?.ended && statusLine && (
+        <div className="max-h-1/2 shrink-0 overflow-y-auto border-t border-neutral-800 px-3 py-2">
+          <StuckRun held={stuck} />
         </div>
       )}
     </div>

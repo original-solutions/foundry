@@ -3096,6 +3096,7 @@ async fn a_holders_status_received_at_9_minutes_keeps_factory_idle_away_at_10() 
         machine: None,
         held_since: None,
         title: None,
+        resume: None,
     });
     send(
         &conn,

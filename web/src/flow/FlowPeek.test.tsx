@@ -498,12 +498,12 @@ describe("factory build session", () => {
   it("offers Resume with a message box once, and posts it to the run's resume route", async () => {
     const daemon = fakeDaemon({ "POST /api/factory/runs/:id/resume": () => json(200, { asked: true }) });
     const held = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"] });
-    const { drawer } = await peek(stuck({ terminals: [ended], lead: ended, run: { item: held, held: "stuck" } }));
+    const { drawer } = await peek(stuck({ terminals: [ended], lead: ended, run: { item: held, held: "stuck" }, resumable: true }));
     fireEvent.click(within(drawer).getByTestId("resume-run"));
     fireEvent.change(within(drawer).getByRole("textbox", { name: "Message for the resumed session" }), { target: { value: "go on" } });
     fireEvent.click(within(drawer).getByRole("button", { name: "Resume now" }));
     await within(drawer).findByText("Resume asked. The factory takes it up on its next pass.");
-    expect(daemon.reads.filter((r) => r.method === "POST")).toEqual([{ url: "/api/factory/runs/o__r__42__1/resume", method: "POST", body: { message: "go on" } }]);
+    expect(daemon.reads.filter((r) => /resume|settle/.test(r.url))).toEqual([{ url: "/api/factory/runs/o__r__42__1/resume", method: "POST", body: { message: "go on" } }]);
   });
 
   it("counts no rows it does not show", async () => {

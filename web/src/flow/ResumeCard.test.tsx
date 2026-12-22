@@ -48,6 +48,7 @@ const cardOf = (held: HeldUp, items: AttentionItem[] = [retry]): Placed => ({
   issue: 42,
   title: "Fix login",
   run: { item: held, held: held.kind },
+  resumable: true,
   workspaces: [],
   terminals: [],
   items,
@@ -117,6 +118,12 @@ describe("resume on a stuck run's card", () => {
     fakeDaemon({});
     await show(cardOf(held));
     expect(screen.queryByTestId("resume-run")).toBeNull();
+  });
+
+  it("is not offered when the run's build session has no conversation to resume, and Retry still is", async () => {
+    fakeDaemon({});
+    await show({ ...cardOf(stuck()), resumable: undefined });
+    expect(actions()).toEqual(["Retry"]);
   });
 
   it("sits beside the Retry of a Director draft", async () => {
@@ -196,6 +203,24 @@ describe("resume on a stuck run's card", () => {
     await screen.findByRole("alert");
     fireEvent.click(button("Cancel"));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it.each([
+    ["the same card's next ask", [() => json(503, { error: "no slot" }), () => json(200, { asked: true })]],
+    ["another viewer's ask", [() => json(503, { error: "no slot" })]],
+  ])("does not bring an earlier refusal back when %s fails", async (_, answers) => {
+    fakeDaemon({ [RESUME]: () => answers.shift()!() });
+    await show(cardOf(stuck()));
+    send();
+    expect((await screen.findByRole("alert")).textContent).toBe("no slot");
+    if (answers.length > 0) {
+      fireEvent.click(button("Resume now"));
+      await screen.findByRole("status");
+    }
+    give(stuck({ resume: { state: "starting", version: 5 } }));
+    give(stuck({ reason: FAILED, resume: { state: "failed", version: 6 } }));
+    expect(resume().disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("is off and shows the ask's state while it is starting, with Retry left on", async () => {

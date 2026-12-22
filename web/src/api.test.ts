@@ -33,7 +33,7 @@ describe("resumeRun", () => {
     ["  ", undefined],
     [" go on ", JSON.stringify({ message: "go on" })],
   ])("posts %j to the run's resume route as %j", async (message, body) => {
-    const fetched = vi.fn(async (_url: string, _init?: RequestInit) => json(200, { asked: true }));
+    const fetched = vi.fn<typeof fetch>(async () => json(200, { asked: true }));
     vi.stubGlobal("fetch", fetched);
     await resumeRun("o__r__1__1", message);
     expect(fetched.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([["/api/factory/runs/o__r__1__1/resume", "POST", body]]);
