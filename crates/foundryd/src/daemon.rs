@@ -521,11 +521,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .await?
     };
     let me = keys.me();
-    let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
-        clock.clone(),
-        Arc::new(crate::session_keys::Http),
-        keys.clone(),
-    ));
+    let session_keys = Arc::new(
+        crate::session_keys::SessionKeys::new(
+            clock.clone(),
+            Arc::new(crate::session_keys::Http),
+            keys.clone(),
+        )
+        .with_mode(gateway_keys, &home),
+    );
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
@@ -710,6 +713,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         trackers.clone(),
         secrets.clone(),
         leases.clone(),
+        session_keys.clone(),
         webhook.clone(),
     );
     let placing = api.clone();
@@ -820,7 +824,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 secrets.clone(),
                 gateway_url,
-                gateway_keys,
+                session_keys,
                 gateway_reader.clone(),
                 claude,
                 home.clone(),
@@ -970,6 +974,7 @@ fn attention(
     trackers: crate::factory::Trackers,
     secrets: Arc<dyn secrets::Secrets>,
     leases: Arc<crate::factory::Leases>,
+    session_keys: Arc<crate::session_keys::SessionKeys>,
     webhook: Arc<crate::digest::webhook::Failing>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
@@ -984,9 +989,13 @@ fn attention(
             .with_factory(clock, freshness, marks)
             .with_retrier(Arc::new(FactoryRetrier { trackers, secrets }))
             .with_desk(Arc::new(desk))
-            .with_source(gateway)
+            .with_source(gateway.clone())
             .with_source(login)
             .with_source(placements.clone())
+            .with_source(Arc::new(gateway::SessionKeyItems::new(
+                session_keys,
+                gateway,
+            )))
             .with_source(webhook),
     )
 }
@@ -1036,7 +1045,9 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
             .into_iter()
             .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
         {
-            Some(watched) => self.trackers.director_posting(&watched.director),
+            Some(watched) => self
+                .trackers
+                .director_posting(&watched.repo, &watched.logins),
             None => crate::factory::github::DirectorPosting::never(format!(
                 "no project whose factory is on works {repo}"
             )),
@@ -1411,6 +1422,11 @@ mod tests {
             ),
             Arc::new(crate::secrets::MemorySecrets::default()),
             Arc::new(crate::factory::Leases::default()),
+            Arc::new(crate::session_keys::SessionKeys::new(
+                Arc::new(crate::clock::FakeClock::new()),
+                Arc::new(crate::session_keys::Http),
+                Keys::open(Arc::new(crate::secrets::MemorySecrets::default())).unwrap(),
+            )),
             webhook.clone(),
         );
         placements.wait(
@@ -1524,19 +1540,19 @@ mod tests {
             }
         }
 
-        #[test]
-        fn beside_the_retrier_the_director_posts_as_the_login_the_repos_project_names() {
-            let poster = retrier()
-                .director_posting(&settings("foundry-director", true), "RawPHP/softfac")
-                .poster()
-                .unwrap();
-            assert_eq!(poster.login(), "foundry-director");
-        }
+        mod project_connection {
+            use super::*;
 
-        #[test]
-        fn beside_the_retrier_a_project_naming_no_director_never_posts_as_its_factory_login() {
-            let reason = never(retrier().director_posting(&settings("", true), "rawphp/softfac"));
-            assert!(reason.contains("director"), "{reason}");
+            #[test]
+            fn beside_the_retrier_the_director_posts_as_the_projects_login_whatever_its_field_names()
+             {
+                for director in ["foundry-director", "", "bad login"] {
+                    let posting =
+                        retrier().director_posting(&settings(director, true), "RawPHP/softfac");
+                    posting.could_post().unwrap();
+                    assert_eq!(posting.poster().unwrap().login(), "other-login");
+                }
+            }
         }
 
         #[test]
@@ -2068,6 +2084,84 @@ mod tests {
                         refused: None,
                     }),
                     "{keys:?}"
+                );
+            }
+        }
+
+        struct Revokes;
+
+        impl crate::session_keys::Transport for Revokes {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<crate::session_keys::Answer, crate::session_keys::Unreached> {
+                Ok(crate::session_keys::Answer {
+                    status: 403,
+                    retry_after: None,
+                    body: br#"{"error":"revoked"}"#.to_vec(),
+                })
+            }
+        }
+
+        fn revoke_in(data: &Path) {
+            make_home(data).unwrap();
+            let keys = crate::session_keys::SessionKeys::new(
+                clock::system(),
+                Arc::new(Revokes),
+                Keys::open(Arc::new(secrets::MemorySecrets::default())).unwrap(),
+            )
+            .with_mode(KeysMode::IssuedOrStatic, data);
+            let refused = keys.start(URL, "s-1", None).unwrap_err();
+            assert_eq!(refused.why, crate::session_keys::Refusal::Revoked);
+        }
+
+        async fn raised(node: &Node) -> Vec<String> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let app = node.app.clone();
+            let served = tokio::spawn(async move { axum::serve(listener, app).await });
+            let body = tokio::task::spawn_blocking(move || {
+                ureq::get(format!("http://{at}/api/attention"))
+                    .call()
+                    .unwrap()
+                    .body_mut()
+                    .read_to_string()
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            served.abort();
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let items = body["items"].as_array().unwrap();
+            items
+                .iter()
+                .map(|item| item["kind"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_revoke_kept_before_the_start_is_raised_and_reported_under_the_opt_in_alone() {
+            for (keys, stands) in [(KeysMode::IssuedOrStatic, true), (KeysMode::Issued, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                revoke_in(&dir.path().join("data"));
+                let (node, _, _) = started_in(dir.path(), keys).await;
+                let mut node = node.unwrap();
+                let raised = raised(&node).await;
+                assert_eq!(
+                    raised.iter().any(|kind| kind == "gateway_refuses_keys"),
+                    stands,
+                    "{raised:?}"
+                );
+                assert_eq!(
+                    held_reported(&mut node)
+                        .await
+                        .and_then(|held| held.session_keys)
+                        .unwrap()
+                        .refused
+                        .as_deref(),
+                    stands.then_some("revoked")
                 );
             }
         }
