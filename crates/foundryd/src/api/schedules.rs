@@ -184,6 +184,8 @@ async fn create(
         armed: EpochMs(SystemWall.now()),
         fired: None,
         effort,
+        limit_minutes: None,
+        on_limit: None,
     };
     let id = asked.id;
     edit(
@@ -270,6 +272,8 @@ async fn change(
             prompt: change.prompt,
             when,
             effort: change.effort,
+            limit_minutes: None,
+            on_limit: None,
         },
     )
     .await?;
@@ -541,6 +545,8 @@ mod tests {
             armed: EpochMs(1),
             fired: None,
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
         }
     }
 

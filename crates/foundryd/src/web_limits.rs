@@ -388,6 +388,7 @@ mod setting_access {
             Family::Learning => "LEARNINGS_SINCE",
             Family::Pause => "MACHINE_PAUSE_SINCE",
             Family::Council => "COUNCIL_SETTINGS_SINCE",
+            Family::Away => "AWAY_SINCE",
         }
     }
 

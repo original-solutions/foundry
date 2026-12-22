@@ -1362,6 +1362,8 @@ mod tests {
                 host_workspace(4).body,
                 super::accounts::account(5).body,
                 super::director::director(6).body,
+                super::away::schedule_event(7).body,
+                super::away::away_post(8).body,
             ];
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
@@ -1759,6 +1761,145 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(held(&peers, peer), vec![2, 3]);
+        }
+    }
+
+    mod away {
+        use foundry_proto::away::{AwayPost, Posted, ScheduleEvent, TrailEvent};
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::messages::AWAY_SINCE;
+
+        use super::*;
+
+        fn record(version: u64, body: FactoryBody) -> FactoryRecord {
+            FactoryRecord {
+                owner: MachineId::random(),
+                version,
+                body,
+            }
+        }
+
+        pub(super) fn schedule_event(version: u64) -> FactoryRecord {
+            record(
+                version,
+                FactoryBody::ScheduleEvent(ScheduleEvent {
+                    schedule: ScheduleId::random(),
+                    slot: EpochMs(1_000),
+                    at: EpochMs(1_500),
+                    event: TrailEvent::Fired {
+                        name: "nightly".into(),
+                    },
+                }),
+            )
+        }
+
+        pub(super) fn away_post(version: u64) -> FactoryRecord {
+            record(
+                version,
+                FactoryBody::AwayPost(AwayPost {
+                    at: EpochMs(2_000),
+                    post: Posted::Digest {
+                        slot: EpochMs(1_000),
+                    },
+                    delivered: false,
+                    retry_at: Some(EpochMs(3_000)),
+                }),
+            )
+        }
+
+        fn owned_by(owner: MachineId, record: FactoryRecord) -> FactoryRecord {
+            FactoryRecord { owner, ..record }
+        }
+
+        fn stored(peers: &Peers, owner: MachineId) -> Vec<FactoryRecord> {
+            lock(&peers.inner.store)
+                .factory_since(owner, 0, BATCH)
+                .unwrap()
+        }
+
+        fn mine(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in records {
+                let record = owned_by(me, record);
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            (data, peers)
+        }
+
+        #[test]
+        fn a_record_this_machine_writes_is_stored_beside_the_earlier_ones_of_its_kind() {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            let bodies = [
+                schedule_event(1).body,
+                away_post(2).body,
+                schedule_event(3).body,
+                away_post(4).body,
+            ];
+            for body in &bodies {
+                store.write_own_factory(me, body.clone()).unwrap();
+            }
+            let held: Vec<FactoryBody> = store
+                .factory_since(me, 0, BATCH)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.body)
+                .collect();
+            assert_eq!(held, bodies);
+        }
+
+        #[tokio::test]
+        async fn a_link_below_away_since_is_sent_neither_kind_and_the_cursor_moves_past() {
+            let (_data, peers) = mine(vec![
+                event(1, 10),
+                schedule_event(2),
+                away_post(3),
+                event(4, 10),
+            ]);
+            assert_eq!(sent_to(&peers, AWAY_SINCE - 1).await, (vec![1, 4], 4));
+            assert_eq!(sent_to(&peers, AWAY_SINCE).await, (vec![1, 2, 3, 4], 4));
+        }
+
+        #[tokio::test]
+        async fn either_kind_that_arrives_on_a_link_below_away_since_is_dropped() {
+            let (_data, peers) = mine(vec![]);
+            let peer = MachineId::random();
+            let sent = vec![
+                owned_by(peer, schedule_event(1)),
+                owned_by(peer, away_post(2)),
+            ];
+            take(&peers.inner, peer, AWAY_SINCE - 1, sent.clone())
+                .await
+                .unwrap();
+            assert!(stored(&peers, peer).is_empty());
+            take(&peers.inner, peer, AWAY_SINCE, sent.clone())
+                .await
+                .unwrap();
+            assert_eq!(stored(&peers, peer), sent);
+        }
+
+        #[tokio::test]
+        async fn either_kind_relayed_by_a_peer_that_does_not_own_it_is_refused() {
+            let (_data, peers) = mine(vec![]);
+            let (peer, owner) = (MachineId::random(), MachineId::random());
+            take(
+                &peers.inner,
+                peer,
+                AWAY_SINCE,
+                vec![
+                    owned_by(owner, schedule_event(1)),
+                    owned_by(owner, away_post(2)),
+                    owned_by(peer, away_post(3)),
+                ],
+            )
+            .await
+            .unwrap();
+            assert!(stored(&peers, owner).is_empty());
+            assert_eq!(stored(&peers, peer).len(), 1);
         }
     }
 

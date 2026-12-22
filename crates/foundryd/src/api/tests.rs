@@ -3511,6 +3511,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             resumed_from: None,
             account: None,
             run: None,
+            origin: None,
         },
     })
 }

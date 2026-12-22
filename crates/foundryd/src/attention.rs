@@ -2072,6 +2072,7 @@ mod tests {
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -2710,6 +2711,8 @@ mod tests {
             armed: EpochMs(1),
             fired: None,
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
         };
         // Held: the label is the name of the schedule the copy holds.
         let held = schedule(
@@ -4227,6 +4230,8 @@ mod tests {
             armed: EpochMs(0),
             fired: None,
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
         };
         world
             .settings
@@ -5940,6 +5945,7 @@ mod tests {
             resumed_from: None,
             account: None,
             run: None,
+            origin: None,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -6406,6 +6412,7 @@ mod tests {
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         });
         {
@@ -6449,6 +6456,7 @@ mod tests {
             resumed_from: None,
             account: None,
             run: None,
+            origin: None,
         };
         let record = AnyRecord::Session(Record {
             owner: me,
@@ -8627,6 +8635,74 @@ mod tests {
             assert_eq!(
                 item.detail.as_deref(),
                 Some("kept unpaused; replaced paused, the edit made on this-mac")
+            );
+        }
+    }
+
+    mod away {
+        use foundry_proto::settings::{AwayKind, AwaySettings};
+
+        use super::*;
+
+        fn away(digest_at: &str, zone: &str, notify: &[AwayKind]) -> Option<SettingValue> {
+            Some(SettingValue::Away(AwaySettings {
+                digest_at: digest_at.into(),
+                zone: zone.into(),
+                notify: notify.iter().copied().collect(),
+            }))
+        }
+
+        fn overwritten_away(kept: Option<SettingValue>, lost: Option<SettingValue>) -> Item {
+            let mut world = World::new();
+            let me = world.me;
+            world.settings.overwritten.insert(
+                SettingKey::Away,
+                Overwritten {
+                    kept,
+                    lost,
+                    lost_stamp: Stamp { seq: 2, by: me },
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = items.into_iter().next().unwrap();
+            assert_eq!(item.id, "setting_overwritten:away");
+            assert_eq!(
+                item.title.as_deref(),
+                Some("Two sides of a split both edited the notification settings")
+            );
+            item
+        }
+
+        #[test]
+        fn an_overwritten_away_setting_is_named_with_both_of_its_values() {
+            let item = overwritten_away(
+                away(
+                    "07:30",
+                    "Australia/Brisbane",
+                    &[AwayKind::SessionStuck, AwayKind::RunStuck],
+                ),
+                away("18:00", "Europe/London", &[AwayKind::SessionFailed]),
+            );
+            assert_eq!(
+                item.detail.as_deref(),
+                Some(
+                    "kept digest at 07:30 Australia/Brisbane \u{b7} 2 kinds to the webhook; \
+                     replaced digest at 18:00 Europe/London \u{b7} 1 kind to the webhook, the \
+                     edit made on this-mac"
+                )
+            );
+        }
+
+        #[test]
+        fn an_away_setting_that_sends_no_kind_reads_nothing_to_the_webhook() {
+            let item = overwritten_away(away("07:30", "UTC", &[]), None);
+            assert_eq!(
+                item.detail.as_deref(),
+                Some(
+                    "kept digest at 07:30 UTC \u{b7} nothing to the webhook; replaced removed, \
+                     the edit made on this-mac"
+                )
             );
         }
     }
