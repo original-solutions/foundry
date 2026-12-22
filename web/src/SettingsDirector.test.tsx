@@ -662,6 +662,7 @@ describe("director defaults", () => {
 });
 
 describe("the Director's thread", () => {
+  const noEffect = "This is saved, but has no effect yet.";
   const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
   const save = () => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
   const helpOf = (el: HTMLElement) => within(row(el)).getByText(/^Default: /).parentElement!.textContent!.trim();
@@ -675,6 +676,13 @@ describe("the Director's thread", () => {
     expect(helpOf(compactAt())).toBe("The Director's conversation is built again from its records when it reaches this many tokens. Default: 150000");
     expect(helpOf(daysKept())).toBe("Events older than this are summarised by a hand-off, then discarded. Default: 7");
     expect(screen.queryAllByRole("button", { name: /^Use default/ })).toHaveLength(0);
+  });
+
+  it("says on the rows of Compact at and Days kept alone that they have no effect yet", async () => {
+    await show(undefined);
+    expect(within(row(compactAt())).getByText(noEffect)).toBeDefined();
+    expect(within(row(daysKept())).getByText(noEffect)).toBeDefined();
+    expect(screen.getAllByText(noEffect)).toHaveLength(2);
   });
 
   it("shows both defaults for a copy written before they existed, with nothing to save", async () => {
@@ -732,6 +740,14 @@ describe("the Director's thread", () => {
     expect(daysKept().value).toBe("14");
   });
 
+  it.each(["", "45000", "50001", "4"])("lowers Compact at to no less than 50000 from a typed %j", async (typed) => {
+    await show({ ...defaults, compact_at: 50000 });
+    fireEvent.change(compactAt(), { target: { value: typed } });
+    expect(compactAt().value).toBe(typed);
+    press("Lower Compact at");
+    expect(compactAt().value).toBe("50000");
+  });
+
   it("takes Compact at typed a digit at a time", async () => {
     await show(undefined);
     for (const typed of ["", "2", "20", "200", "2000", "20000", "200000"]) {
@@ -774,12 +790,14 @@ describe("director setting access", () => {
     expect(posted(calls)).toEqual([]);
   });
 
-  it("disables each mode and Answers per issue too, each row saying why", async () => {
+  it("disables each mode and each limit too, each row saying why", async () => {
     await behind(DIRECTOR_SETTINGS_SINCE - 1);
     for (const button of within(kind("Run needs info")).getAllByRole("radio")) expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(within(row(kind("Run needs info"))).getByText(reason)).toBeDefined();
-    expect(answers().matches(":disabled")).toBe(true);
-    expect(within(row(answers())).getByText(reason)).toBeDefined();
+    for (const limit of [answers(), compactAt(), daysKept()]) {
+      expect(limit.matches(":disabled")).toBe(true);
+      expect(within(row(limit)).getByText(reason)).toBeDefined();
+    }
     fireEvent.click(within(kind("Run needs info")).getByRole("radio", { name: "Draft" }));
     expect(bar()).toBeNull();
   });
