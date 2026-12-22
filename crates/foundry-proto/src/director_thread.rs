@@ -100,8 +100,14 @@ pub struct DirectorReply {
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DirectorAnswer {
-    Answered { text: String },
-    Failed { reason: String },
+    Answered {
+        text: String,
+    },
+    Failed {
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,6 +373,24 @@ mod tests {
             DirectorEventKind::RulingEnded {
                 answer: Some(RulingEnd::Unknown)
             }
+        );
+    }
+
+    #[test]
+    fn a_reply_with_the_state_of_a_later_build_parses_as_unknown_and_keeps_its_message() {
+        let sent = reply(DirectorAnswer::Failed {
+            reason: "no room".into(),
+        });
+        let mut json = serde_json::to_value(FactoryBody::DirectorReply(sent.clone())).unwrap();
+        let text = json.to_string().replace("\"failed\"", "\"withdrawn\"");
+        assert_ne!(text, json.to_string());
+        json = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            serde_json::from_value::<FactoryBody>(json).unwrap(),
+            FactoryBody::DirectorReply(DirectorReply {
+                answer: DirectorAnswer::Unknown,
+                ..sent
+            })
         );
     }
 

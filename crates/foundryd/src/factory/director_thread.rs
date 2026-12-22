@@ -148,6 +148,7 @@ impl DirectorThread {
             DirectorAnswer::Failed { reason } => DirectorAnswer::Failed {
                 reason: self.hidden(&reason),
             },
+            DirectorAnswer::Unknown => DirectorAnswer::Unknown,
         };
         self.write(
             |place, at| DirectorReply {
