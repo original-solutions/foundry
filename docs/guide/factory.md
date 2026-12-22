@@ -60,7 +60,9 @@ The `review` key in the `factory` block of the default branch's `.dw/config.yml`
 
 The council is three read-only sessions, called seats. Each has one lens: correctness, shipping risk or intent. Set each seat's model and effort in **Settings → Council** (see [Council](settings.md#council)). A seat with none set uses the ones in **Settings → Factory**.
 
-The council needs no Python and no review-gate checkout. The seats run in the run's gate workspace on one of your machines, never on Vims, also when the build ran there. A review waits while the machines that could take it are busy or paused. When a pause is the cause, the card says `every machine that can take it is paused`. When no machine can take it for another reason, such as being offline or running a build without the council review, the factory tries again after longer and longer waits, and then the run is stuck with `review-could-not-run`.
+The council needs no Python and no review-gate checkout. The seats run in the run's gate workspace on one of your machines, never on Vims, also when the build ran there. That workspace is placed for the gate session, on a machine that can also run the council, and the review stays on that machine.
+
+The run waits while the machines that could take the workspace are busy or paused, and a review waits while its machine is paused. When a pause is the cause, the card says `every machine that can take it is paused`. When no machine can take the workspace for another reason, such as being offline or running a build without the council review, the factory tries again after longer and longer waits, and then the run is stuck with `gate-could-not-run`. When the workspace is already placed and its machine goes offline, or turns out to run too old a build, the review is tried again in the same way, and then the run is stuck with `review-could-not-run`.
 
 Each seat first reviews on its own. That is turn 1. If every seat says yes with no finding, the review ends there. If not, each seat reads what the others found and answers again, which is turn 2. The council passes only when every seat says yes with no finding. A pass marks the pull request ready. One council review spends one of `limits.review_rounds`, whether it took one turn or two.
 
@@ -82,7 +84,8 @@ These stops make the run stuck:
 - `review-no-progress`: a review left open exactly the findings the last one sent back.
 - `review-no-change`: a new run came back to a commit the council had already reviewed, and a finding from that review is still open.
 - `gate-no-change`: after findings went back, the build session reported the same commit again.
-- `review-could-not-run`: the council kept failing to run, for example because a seat gave no verdict or no machine could take the review.
+- `gate-could-not-run`: the gate kept failing to run, for example because no machine could take the workspace the gate session and the council share.
+- `review-could-not-run`: the council kept failing to run, for example because a seat gave no verdict or the review's machine went offline.
 
 A build session that disputes a finding stops too. The dispute goes to a person: the Director does not rule under `council`. Settle the finding or answer the build session in a comment, then set the issue ready again. If the next run will make no new commit, settle every open finding first, or it stops with `review-no-change`.
 
