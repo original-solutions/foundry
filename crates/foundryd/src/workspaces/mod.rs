@@ -719,6 +719,10 @@ pub fn is_commit_id(sha: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+pub(crate) fn clone_path(data: &Path, project: ProjectId) -> PathBuf {
+    data.join("clones").join(format!("{project}.git"))
+}
+
 pub(crate) fn folder_in(data: &Path, body: &Workspace) -> PathBuf {
     let project = data.join("worktrees").join(body.project.to_string());
     let by_id = project.join(body.id.to_string());
@@ -1347,7 +1351,7 @@ impl Inner {
     }
 
     fn clone_path(&self, project: ProjectId) -> PathBuf {
-        self.data.join("clones").join(format!("{project}.git"))
+        clone_path(&self.data, project)
     }
 
     /// The folder of a project's worktrees and markers, `worktrees/<project>`.
@@ -1439,7 +1443,7 @@ impl Inner {
         let mut tasks = Vec::new();
         let mut cloned = HashSet::new();
         for (project, repo, logins) in projects {
-            let clone = self.data.join("clones").join(format!("{project}.git"));
+            let clone = self.clone_path(project);
             if !matches!(tokio::fs::try_exists(&clone).await, Ok(true)) {
                 continue;
             }

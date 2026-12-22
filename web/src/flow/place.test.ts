@@ -809,6 +809,46 @@ describe("a stuck run's ended build session", () => {
     expect(c.terminals[1]).not.toHaveProperty("settled");
   });
 
+  it("can be resumed when its build session has a conversation recorded, archived or not", () => {
+    expect(card(build({ records: ended(), statuses: stuck }), RUN).resumable).toBe(true);
+    expect(card(build({ records: ended(true), statuses: stuck }), RUN).resumable).toBe(true);
+  });
+
+  it("can be resumed from the session a lost resume left behind as the next attempt", () => {
+    const next = `${RUN.slice(0, RUN.lastIndexOf("__"))}__2`;
+    const left = built("s2", "t2", next);
+    const records = [workspace(ME, "w1", "fac/12-1"), { ...left, body: { ...left.body, resumed_from: "s1" } } as AnyRecord];
+    expect(card(build({ records, statuses: stuck }), RUN).resumable).toBe(true);
+  });
+
+  it.each([
+    ["has no conversation recorded", { conversation: undefined }, false],
+    ["is not marked with the run", { run: undefined }, false],
+    ["belongs to a later run", { run: "o__r__12__3" }, false],
+    ["is deleted", {}, true],
+  ])("cannot be resumed when its build session %s", (_, body, deleted) => {
+    const session = built("s1", "t1", RUN);
+    const records = [workspace(ME, "w1", "fac/12-1"), { ...session, deleted, body: { ...session.body, ...body } } as AnyRecord];
+    expect(card(build({ records, statuses: stuck }), RUN)).not.toHaveProperty("resumable");
+  });
+
+  it("cannot be resumed while it needs information", () => {
+    const asks = statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "needs_info", workspaces: ["w1"] })] }));
+    expect(card(build({ records: ended(), statuses: asks }), RUN)).not.toHaveProperty("resumable");
+  });
+
+  it("moves from Need you to building with the new session once its resume is the next attempt", () => {
+    const next = `${RUN.slice(0, RUN.lastIndexOf("__"))}__2`;
+    expect(card(build({ records: ended(), statuses: stuck }), RUN).column).toBe("need");
+    const working = session(ME, "s2", "w1", "t2", "working", { version: 9 });
+    const records = [...ended(), { ...working, body: { ...working.body, run: next, resumed_from: "s1" } } as AnyRecord, terminal(ME, "t2", "w1")];
+    const board = build({ records, statuses: statuses(status("p1", { runs: [liveRun({ run: next, step: "building", workspaces: ["w1"] })] })) });
+    expect(Object.values(board.columns).flat().filter((c) => c.kind === "run").map((c) => c.key)).toEqual([next]);
+    const c = card(board, next);
+    expect(c.column).toBe("building");
+    expect(c.terminals.map((t) => [t.terminal, t.kind === "session" && t.state, t.kind === "session" && t.settled])).toEqual([["t2", "working", undefined]]);
+  });
+
   it("is on the card when its workspace is archived", () => {
     const c = card(build({ records: ended(true), statuses: stuck }), RUN);
     expect(c.workspaces).toEqual([]);
