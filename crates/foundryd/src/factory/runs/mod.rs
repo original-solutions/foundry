@@ -167,7 +167,7 @@ impl RunProject {
         }
         FactoryIdentity {
             logins,
-            bot: self.bot.clone(),
+            bots: self.bot.clone().into_iter().collect(),
         }
     }
 }

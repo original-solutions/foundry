@@ -12,6 +12,20 @@ use crate::factory::text::sha256;
 use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
 
+pub fn is_app_login(login: &str) -> bool {
+    login.ends_with("[bot]")
+}
+
+pub fn names_app(apps: &[String], login: &str) -> bool {
+    apps.iter().any(|app| app.eq_ignore_ascii_case(login))
+}
+
+pub fn add_app(apps: &mut Vec<String>, login: &str) {
+    if is_app_login(login) && !names_app(apps, login) {
+        apps.push(login.to_owned());
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DirectorRecordError {
     #[error("run {run} has no director record")]
@@ -57,6 +71,7 @@ pub struct New<'a> {
     pub body: &'a str,
     pub approved_at: &'a str,
     pub approved_by: &'a str,
+    pub apps: &'a [String],
     pub state: DirectorState,
     pub reason: Option<&'a str>,
 }
@@ -68,6 +83,9 @@ pub struct Move {
     pub comment: Option<String>,
     pub decision: Option<DirectorDecision>,
     pub digests: Option<(String, String)>,
+    pub posted_by: Option<String>,
+    pub apps: Vec<String>,
+    pub refused_label: Option<String>,
 }
 
 impl Move {
@@ -79,6 +97,9 @@ impl Move {
             comment: None,
             decision: None,
             digests: None,
+            posted_by: None,
+            apps: Vec::new(),
+            refused_label: None,
         }
     }
 }
@@ -149,6 +170,10 @@ impl DirectorRecords {
         if store.director_record(&new.run)?.is_some() {
             return Err(DirectorRecordError::Exists { run: new.run });
         }
+        let mut apps = Vec::new();
+        for app in new.apps {
+            add_app(&mut apps, &self.hidden(app));
+        }
         let record = DirectorRecord {
             generation: self.generation,
             stop: new.stop,
@@ -162,6 +187,9 @@ impl DirectorRecords {
             comment: None,
             decision: None,
             decided: None,
+            posted_by: None,
+            apps,
+            refused_label: None,
             run: new.run,
         };
         self.store(&mut store, record, None)
@@ -211,6 +239,7 @@ impl DirectorRecords {
         if record.state == DirectorState::Sending && to.to == DirectorState::Drafted {
             record.decision = None;
             record.decided = None;
+            record.posted_by = None;
         }
         let decides = to.decision.is_some();
         if let Some(decision) = to.decision {
@@ -228,9 +257,21 @@ impl DirectorRecords {
         if let Some(comment) = to.comment {
             record.comment = Some(self.hidden(&comment));
         }
+        if let Some(login) = to.posted_by {
+            record.posted_by = Some(self.hidden(&login));
+        }
+        for app in to.apps {
+            add_app(&mut record.apps, &self.hidden(&app));
+        }
+        if let Some(login) = &record.posted_by {
+            add_app(&mut record.apps, login);
+        }
         if let Some((title, body)) = to.digests {
             record.title_digest = title;
             record.body_digest = body;
+        }
+        if let Some(labeled_at) = to.refused_label {
+            record.refused_label = Some(labeled_at);
         }
         record.reason = to.reason.map(|reason| self.hidden(&reason));
         record.state = to.to;
@@ -401,6 +442,7 @@ mod tests {
             body: "## Outcome\n\nOne record per stopped run.",
             approved_at: "2026-12-18T09:00:00Z",
             approved_by: "tomkaczocha",
+            apps: &[],
             state: DirectorState::Waiting,
             reason: None,
         }
@@ -481,6 +523,57 @@ mod tests {
             }
         );
         assert!(records.read(&run(7, 2)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_record_keeps_every_app_it_was_told_of_and_no_later_move_drops_one() {
+        let (_dir, store, me, stopped) = setup();
+        let records = records(&store, me, 1);
+        let written = records
+            .write(New {
+                apps: &["first[bot]".into(), "FIRST[bot]".into(), "tom".into()],
+                ..new(stopped.clone())
+            })
+            .unwrap();
+        assert_eq!(written.apps, ["first[bot]"]);
+
+        for (from, to, apps, posted_by, expected) in [
+            (
+                DirectorStateName::Waiting,
+                DirectorState::LeftForPerson,
+                vec!["second[bot]".into(), "First[bot]".into()],
+                "tom",
+                vec!["first[bot]", "second[bot]"],
+            ),
+            (
+                DirectorStateName::LeftForPerson,
+                DirectorState::Waiting,
+                Vec::new(),
+                "third[bot]",
+                vec!["first[bot]", "second[bot]", "third[bot]"],
+            ),
+            (
+                DirectorStateName::Waiting,
+                DirectorState::LeftForPerson,
+                Vec::new(),
+                "tom",
+                vec!["first[bot]", "second[bot]", "third[bot]"],
+            ),
+        ] {
+            let moved = records
+                .move_to(
+                    &stopped,
+                    from,
+                    Move {
+                        apps,
+                        posted_by: Some(posted_by.into()),
+                        ..Move::to(to)
+                    },
+                )
+                .unwrap();
+            assert_eq!(moved.apps, expected);
+            assert_eq!(records.read(&stopped).unwrap().unwrap().record, moved);
+        }
     }
 
     #[test]
@@ -1450,6 +1543,9 @@ mod tests {
                 comment: None,
                 decision: Some(decision),
                 decided: None,
+                posted_by: None,
+                apps: Vec::new(),
+                refused_label: None,
             };
             let (_, applied) = store
                 .lock()

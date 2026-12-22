@@ -1883,7 +1883,7 @@ impl RunContext<'_> {
         let comments = self.tracker()?.typed_comments(self.repo(), pr)?;
         let identity = self.project.identity();
         let mut never = identity.logins;
-        never.extend(identity.bot);
+        never.extend(identity.bots);
         never.push(self.settings.project.director.clone());
         never.retain(|login| !login.is_empty());
         let settles = council::settles(&comments, &self.config.instructors, &never, &record);
