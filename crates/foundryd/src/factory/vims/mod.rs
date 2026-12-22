@@ -109,6 +109,7 @@ pub mod keys;
 pub mod relay;
 pub mod room;
 pub mod rules;
+pub mod skills;
 pub mod turns;
 pub mod worker;
 
@@ -2856,8 +2857,8 @@ mod tests {
             Access, Caller, Kind, Launch, Owner, attach_exec, capture_exec, check_exec, fence_exec,
             kill_exec, launch_exec, prompt_exec, read_exec, seed_exec, send_exec,
         };
+        use crate::factory::vims::skills::vims_exec;
         use crate::factory::vims::turns;
-        use crate::skills::deliver::vims_exec;
 
         const WS: &str = "wsp_1";
 
@@ -3135,8 +3136,8 @@ mod tests {
         use crate::factory::vims::relay::scripts::{
             Caller, Kind, Launch, Owner, fence_exec, launch_exec, prompt_exec, send_exec,
         };
+        use crate::factory::vims::skills::vims_exec;
         use crate::factory::vims::turns;
-        use crate::skills::deliver::vims_exec;
 
         const WS: &str = "wsp_1";
         const KEY: &str = "foundry:test:k1";

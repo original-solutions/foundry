@@ -13,6 +13,10 @@ const POLL: Duration = Duration::from_millis(10);
 
 const GRACE_POLLS: u32 = 100;
 
+pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(30);
+
+const PROBE_OUTPUT: usize = 64 * 1024;
+
 #[derive(Debug)]
 pub enum Ran {
     Exit {
@@ -59,6 +63,38 @@ pub fn drain<R: Read + Send + 'static>(
         }
         (kept, over)
     })
+}
+
+pub(crate) fn ran(what: &str, command: &mut Command, clock: &dyn Clock) -> Result<String, String> {
+    match run_bounded(command, PROBE_LIMIT, PROBE_OUTPUT, clock, None) {
+        Ran::Exit {
+            code: Some(0),
+            stdout,
+            stderr,
+            ..
+        } => Ok(format!(
+            "{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        )),
+        Ran::Exit { code, stderr, .. } => {
+            let stderr = String::from_utf8_lossy(&stderr);
+            let last = stderr.lines().rfind(|line| !line.trim().is_empty());
+            let code = code.map_or_else(
+                || "was killed by a signal".to_owned(),
+                |code| format!("exited with code {code}"),
+            );
+            Err(match last {
+                Some(line) => format!("{what} {code}: {}", line.trim()),
+                None => format!("{what} {code}"),
+            })
+        }
+        Ran::TimedOut => Err(format!(
+            "{what} did not finish in {} s",
+            PROBE_LIMIT.as_secs()
+        )),
+        Ran::NotStarted(error) => Err(format!("{what} did not start: {error}")),
+    }
 }
 
 pub fn run_bounded(
