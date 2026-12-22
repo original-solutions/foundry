@@ -1234,8 +1234,43 @@ pub(crate) mod review_base_fetch {
         pub(crate) worktree: PathBuf,
     }
 
+    pub(crate) const FETCH_REFUSED: &str =
+        "fatal: unable to access 'https://someone:hunter2@example.com/x.git'";
+
+    fn fetch_refusing_git(root: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let real = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        let script = root.join("refusing-git.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ -e '{refuse}' ]; then case \"$*\" in *\"fetch --quiet --no-prune origin\"*)\n\
+                 printf '%s\\n' \"{FETCH_REFUSED}\" >&2; exit 128 ;;\nesac; fi\nexec '{real}' \"$@\"\n",
+                refuse = root.join("refuse-fetches").display(),
+                real = real.trim(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
     impl Gate {
         pub(crate) async fn new() -> Gate {
+            Gate::with(false).await
+        }
+
+        pub(crate) async fn refusing_fetches() -> Gate {
+            let gate = Gate::with(true).await;
+            std::fs::write(gate.root().join("refuse-fetches"), "").unwrap();
+            gate
+        }
+
+        async fn with(refusing: bool) -> Gate {
             let dir = tempfile::Builder::new()
                 .prefix("fb")
                 .tempdir_in("/tmp")
@@ -1277,6 +1312,11 @@ pub(crate) mod review_base_fetch {
             ));
             let workspaces = Workspaces::new(me, store.clone(), &data, terminals.clone())
                 .with_review_link(Some(link));
+            let workspaces = if refusing {
+                workspaces.with_git(&fetch_refusing_git(&root))
+            } else {
+                workspaces
+            };
             let workspaces = Arc::new(workspaces);
             let sessions = Arc::new(Sessions::new(
                 me,
@@ -1387,6 +1427,33 @@ pub(crate) mod review_base_fetch {
                 .any(|w| w.contains("base") && w.contains(MISSING)),
             "{warnings:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_base_fetch_git_refuses_warns_with_its_stderr_redacted_and_the_copy_fails_as_before()
+    {
+        let gate = Gate::refusing_fetches().await;
+        let base = gate.moved_main();
+        let council = LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone());
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+
+        let prepared = council.prepare(gate.workspace, gate.files(&base)).await;
+
+        let Err(unprepared) = prepared else {
+            panic!("{prepared:?}")
+        };
+        assert_eq!(unprepared.why, "the copy's git fetch failed");
+        let warnings = logged.warnings();
+        assert!(
+            warnings.iter().any(
+                |w| w.contains("the council's base commit could not be fetched")
+                    && w.contains("https://***@example.com")
+            ),
+            "{warnings:?}"
+        );
+        assert!(!logged.text().contains("hunter2"), "{}", logged.text());
+        assert!(!gate.holds(&base));
     }
 }
 

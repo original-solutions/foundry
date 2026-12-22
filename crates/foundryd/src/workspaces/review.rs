@@ -5903,6 +5903,36 @@ exit 0
             }
 
             #[test]
+            fn a_failed_git_step_hides_the_rounds_token_in_its_stderr() {
+                let f = fixture();
+                f.done();
+                let base = base(&f);
+                let real_git = real_git();
+                let wrapper = f.stub.join("bin").join("git");
+                fs::write(
+                    &wrapper,
+                    format!(
+                        "#!/bin/sh\ncase \" $* \" in *\" diff \"*) printf '%s\\n' 'fatal: refused token-one here' >&2; exit 128 ;; esac\nexec '{real_git}' \"$@\"\n"
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+                let output = child(&f, "prepare", &with_base(&f, &base), &tree(&f));
+                let said = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(
+                    output.status.code(),
+                    Some(i32::from(u8::from(ReviewExit::DiffFailed))),
+                    "{said}"
+                );
+                assert!(
+                    said.lines().any(|line| line
+                        .contains("git diff exited Some(128): fatal: refused [hidden] here")),
+                    "{said}"
+                );
+                assert!(!said.contains("token-one"), "{said}");
+            }
+
+            #[test]
             fn a_rev_parse_that_fails_quietly_keeps_its_plain_line() {
                 let f = fixture();
                 f.done();

@@ -2178,5 +2178,28 @@ mod tests {
             );
             assert!(!logged.text().contains(TOKEN));
         }
+
+        #[tokio::test]
+        async fn a_base_fetch_git_refuses_warns_with_its_stderr_redacted_and_prepare_carries_on() {
+            let gate = Gate::refusing_fetches().await;
+            let base = gate.moved_main();
+            let host = LiveHost::new(gate.workspaces.clone(), gate.sessions.clone());
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+
+            let prepared = host.prepare(gate.workspace, review(&base)).await;
+
+            assert_eq!(prepared.unwrap(), gate.worktree);
+            let warnings = logged.warnings();
+            assert!(
+                warnings.iter().any(|w| w
+                    .contains("the review's base commit could not be fetched")
+                    && w.contains("https://***@example.com")),
+                "{warnings:?}"
+            );
+            assert!(!logged.text().contains("hunter2"), "{}", logged.text());
+            assert!(!logged.text().contains(TOKEN));
+            assert!(!gate.holds(&base));
+        }
     }
 }

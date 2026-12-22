@@ -11874,4 +11874,104 @@ mod review_base_fetch {
         assert!(matches!(err, WorkspaceError::NotACommitId(_)), "{err}");
         assert_eq!(setup.git_calls().len(), before);
     }
+
+    fn waiting_git(marks: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        let script = marks.join("waiting-git.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *\"fetch --quiet --no-prune origin\"*)\n\
+                 : > '{started}'\nwhile [ ! -e '{release}' ]; do sleep 0.05; done\n;;\nesac\n\
+                 exec '{real}' \"$@\"\n",
+                started = marks.join("started").display(),
+                release = marks.join("release").display(),
+                real = real.trim(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[tokio::test]
+    async fn a_fetch_whose_caller_is_stopped_runs_to_its_end() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        setup.create(&remote, "main", "x").await;
+        remote.push("main", &[("NEW.md", "new\n")]);
+        let sha = setup.remote_at(&remote, "refs/heads/main");
+        let marks = setup.remotes.path().to_path_buf();
+        let workspaces = Arc::new(
+            setup
+                .workspaces_as(setup.me, setup.store.clone())
+                .with_git(&waiting_git(&marks)),
+        );
+        let project = remote.project;
+        let caller = tokio::spawn({
+            let workspaces = workspaces.clone();
+            let sha = sha.clone();
+            async move { workspaces.fetch_unless_held(project, &sha).await }
+        });
+        let deadline = Instant::now() + WAIT;
+        while !marks.join("started").exists() {
+            assert!(Instant::now() < deadline, "the fetch never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        let lock = workspaces.inner.lock(project);
+        assert!(
+            lock.try_lock().is_err(),
+            "the project lock was freed while git still ran"
+        );
+        std::fs::write(marks.join("release"), "").unwrap();
+
+        let deadline = Instant::now() + WAIT;
+        while !held(&setup, project, &sha) {
+            assert!(
+                Instant::now() < deadline,
+                "the fetch was stopped with its caller"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+mod stderr_tail {
+    use super::*;
+
+    #[test]
+    fn a_long_stderr_keeps_its_last_bytes_on_a_char_boundary_ending_with_its_last_line() {
+        let first = "warning: the first line";
+        let last = "fatal: the step went wrong";
+        let mut text = format!("{first}\n");
+        text.push('é');
+        text.push_str(&"x".repeat(STDERR_TAIL - last.len() - 4));
+        text.push_str(&format!("\n  {last}  \n\n"));
+        assert!(text.len() > STDERR_TAIL);
+
+        let tail = stderr_tail(&text);
+
+        assert!(tail.ends_with(last), "{tail:?}");
+        assert!(tail.starts_with('x'), "{tail:?}");
+        assert!(tail.len() <= STDERR_TAIL, "{}", tail.len());
+        assert!(!tail.contains(first), "{tail:?}");
+        assert!(!tail.contains('\u{fffd}'), "{tail:?}");
+    }
+
+    #[test]
+    fn short_stderr_keeps_every_line_joined() {
+        assert_eq!(
+            stderr_tail("\n  warning: first \n\nfatal: last\n"),
+            "warning: first / fatal: last"
+        );
+        assert_eq!(stderr_tail(" \n"), "");
+    }
 }
