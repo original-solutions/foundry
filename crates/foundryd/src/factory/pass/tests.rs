@@ -6595,7 +6595,7 @@ mod a_run_whose_end_is_wound_up {
 }
 
 mod guarding_a_resumed_run {
-    use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeState};
+    use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeFailure, ResumeState};
     use foundry_proto::ids::SessionId;
 
     use super::*;
@@ -6647,6 +6647,54 @@ mod guarding_a_resumed_run {
         ask_for(&rig, &run, ResumeState::Starting);
         let report = rig.pass();
         assert!(!reconciled(&report, &run), "{report:?}");
+    }
+
+    fn failed_ask(rig: &Rig, run: &RunId, state: ResumeState) {
+        ask_for(rig, run, state);
+    }
+
+    fn card_reason(rig: &mut Rig, run: &RunId) -> String {
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        rig.status()
+            .held_up
+            .into_iter()
+            .find(|held| held.run == *run)
+            .unwrap_or_else(|| panic!("{run} is not held up"))
+            .reason
+    }
+
+    #[test]
+    fn the_card_reason_of_a_run_whose_ask_failed_says_to_set_ready() {
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:stuck"]);
+        let run =
+            super::the_held_up_runs_of_the_status::held_up_run(&rig, 5, 1, State::Stuck, "one");
+        failed_ask(
+            &rig,
+            &run,
+            ResumeState::Failed {
+                cause: ResumeFailure::Gone,
+                reason: Some("The conversation is gone.".into()),
+            },
+        );
+        assert_eq!(
+            card_reason(&mut rig, &run),
+            crate::factory::messages::resume_failed("gone", "The conversation is gone.")
+        );
+    }
+
+    #[test]
+    fn the_card_reason_of_a_run_whose_ask_is_deleted_or_starting_is_its_own() {
+        let mut rig = Rig::new();
+        rig.hub.issue(5, &["factory:stuck"]);
+        let run =
+            super::the_held_up_runs_of_the_status::held_up_run(&rig, 5, 1, State::Stuck, "one");
+        let own = card_reason(&mut rig, &run);
+        failed_ask(&rig, &run, ResumeState::Starting);
+        assert_eq!(card_reason(&mut rig, &run), own);
+        failed_ask(&rig, &run, ResumeState::Deleted);
+        assert_eq!(card_reason(&mut rig, &run), own);
     }
 
     #[test]
