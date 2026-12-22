@@ -5,11 +5,14 @@ import { promptOf } from "./FirstPrompt";
 import type { WorkspaceView } from "./fleet";
 import type { CreateInput } from "./launch";
 import { scheduleStem, type NewSchedule } from "./scheduleApi";
+import type { HubSkill } from "./generated/wire";
+import { namedSkill } from "./slashSkills";
 import type { Planned } from "./SplitTasks";
 import { ITEM, listOf } from "./tasks";
 
 export const filesNeedTask = "Say what Claude should do with the files";
 export const filesNeedMachine = "Pick a machine to send files with the task";
+export const noSkill = (machine: string, skill: string) => `${machine} has no ${skill} skill. Pick a machine that has it, or let Foundry choose.`;
 export const filesTooBig = (name: string) => `${name} is over ${MAX_CARRIED_FILE >> 20} MB, the most sent to another machine`;
 
 const NAME_WORDS = 5;
@@ -124,11 +127,19 @@ export interface PlanInput {
   project: Project | undefined;
   workspaces: WorkspaceView[];
   launch: { pending: boolean; name: string | undefined };
+  skills?: { all: HubSkill[]; there: { name: string; hub: HubSkill[] } | undefined };
 }
 
-export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, sent, project, workspaces, launch }: PlanInput) {
+function lacking(prompt: string | undefined, repeating: boolean, skills: PlanInput["skills"]): string | undefined {
+  const there = repeating ? undefined : skills?.there;
+  const skill = there && prompt ? namedSkill(prompt, skills?.all ?? []) : undefined;
+  return there && skill && !there.hub.some((s) => s.name === skill) ? noSkill(there.name, skill) : undefined;
+}
+
+export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, sent, project, workspaces, launch, skills }: PlanInput) {
   const { task, name, model } = draft;
   const prompt = promptOf(task);
+  const missing = lacking(prompt, repeating, skills);
   const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
   const suggested = suggestions[0] ?? "";
   const chosen = name.trim() || suggested;
@@ -141,8 +152,8 @@ export function composerPlan({ draft, machine, repeating, split, attaching, busy
   const ready = repeating
     ? sending !== undefined && !busy && !scheduled
     : plan
-      ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy
-      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && (!attaching || (Boolean(prompt) && machine !== "choose" && machine !== "vims" && !tooBig));
+      ? Boolean(project && model.trim()) && plan.every((p) => p.name) && !busy && !missing
+      : Boolean(project && chosen && model.trim()) && !taken && !busy && !made && !missing && (!attaching || (Boolean(prompt) && machine !== "choose" && machine !== "vims" && !tooBig));
   const startOff =
     ready || busy || made || !project || scheduled
       ? undefined
@@ -156,16 +167,18 @@ export function composerPlan({ draft, machine, repeating, split, attaching, busy
               : !sending
                 ? "Set the time it runs at"
                 : undefined
-        : attaching && !prompt
-          ? filesNeedTask
-          : attaching && (machine === "choose" || machine === "vims")
-            ? filesNeedMachine
-            : tooBig
-              ? filesTooBig(tooBig.name)
-              : !plan && !chosen
-                ? "Write a task, or name the workspace, to start"
-                : !model.trim()
-                  ? "Name the model to run"
-                  : undefined;
-  return { prompt, suggestions, suggested, chosen, unfree, taken, shown, branch, items, plan, ready, startOff };
+        : missing
+          ? missing
+          : attaching && !prompt
+            ? filesNeedTask
+            : attaching && (machine === "choose" || machine === "vims")
+              ? filesNeedMachine
+              : tooBig
+                ? filesTooBig(tooBig.name)
+                : !plan && !chosen
+                  ? "Write a task, or name the workspace, to start"
+                  : !model.trim()
+                    ? "Name the model to run"
+                    : undefined;
+  return { prompt, suggestions, suggested, chosen, unfree, taken, shown, branch, items, plan, ready, startOff, noSkill: missing };
 }
