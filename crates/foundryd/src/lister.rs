@@ -580,6 +580,24 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_join_by_code_of_a_machine_below_is_refused_before_its_name_is_compared() {
+            let there = machine(MachineId::random(), "studio-mac", "100.64.0.3");
+            let listed = Listed::with(&[there], with_codex);
+            let why = listed
+                .lister
+                .list(
+                    machine(MachineId::random(), "studio-mac", "100.64.0.7"),
+                    Some(AGENT_PROVIDERS_SINCE - 1),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                why,
+                "studio-mac runs an older Foundry. Update it, then add it again."
+            );
+        }
+
+        #[tokio::test]
         async fn a_join_by_code_is_listed_at_the_constant_or_while_the_fleet_holds_no_codex() {
             for (listed, protocol) in [
                 (Listed::with(&[], with_codex), AGENT_PROVIDERS_SINCE),
