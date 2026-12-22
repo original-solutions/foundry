@@ -6,7 +6,7 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{CREATE_LOGIN_SINCE, RULING_RESEND_SINCE, RULING_STOP_SINCE};
 use foundry_proto::settings::{DisputedFindingMode, SharedSettings};
 
-use super::super::ledger::steps::{Ruled, Ruling as StepRuling, Step};
+use super::super::ledger::steps::{QueuedKind, Ruled, Ruling as StepRuling, Step};
 use super::gating::{GateStep, UNSEEN_PASSES};
 use super::progress::{Seen, read_progress, resume_interrupted, step_text};
 use super::round::stuck_step;
@@ -438,13 +438,16 @@ pub fn owns(events: &[RunEvent]) -> bool {
     Log::read(events).owned().is_some()
 }
 
-pub fn queued(events: &[RunEvent], gated: Option<(u32, bool, u64)>) -> Option<(u32, bool, u64)> {
+pub fn queued(
+    events: &[RunEvent],
+    gated: Option<(u32, QueuedKind, u64)>,
+) -> Option<(u32, QueuedKind, u64)> {
     let log = Log::read(events);
     if let Some((attempt, ms)) = log.queued {
-        return Some((attempt, true, ms));
+        return Some((attempt, QueuedKind::Review, ms));
     }
     match (gated, log.last_queued) {
-        (Some((attempt, true, ms)), Some(last)) if last == (attempt, ms) => None,
+        (Some((attempt, QueuedKind::Review, ms)), Some(last)) if last == (attempt, ms) => None,
         _ => gated,
     }
 }
@@ -574,7 +577,7 @@ pub fn dispute(
     turn: u64,
     message: &str,
 ) -> Result<Dispute, RunError> {
-    if !ctx.config.review_gate {
+    if !ctx.config.review_gate || ctx.config.review == crate::factory::config::Review::Council {
         return Ok(Dispute::None);
     }
     let log = Log::read(events);
@@ -765,7 +768,7 @@ impl Arbiter<'_, '_> {
                 self.run,
                 &Step::GateQueued {
                     attempt,
-                    review: true,
+                    kind: QueuedKind::Review,
                     ms: line.since,
                 },
                 &self
@@ -1134,7 +1137,7 @@ impl Arbiter<'_, '_> {
             message: self.message()?,
             base,
             head: head.to_owned(),
-            run: format!("{}-{}-a{k}", self.run.issue(), self.run.attempt()),
+            run: gate::worker_run(self.run, k),
         };
         match self.ctx.worker()?.start_arbiter(workspace, start) {
             Ok(()) => {
@@ -1969,6 +1972,53 @@ mod dispute_across_resumes_and_rounds {
         rig.settings.director.disputed_finding = DisputedFindingMode::Rule;
         rig.project.fleet_login = LOGIN.into();
         rig
+    }
+
+    mod council {
+        use super::*;
+        use crate::factory::config::Review;
+
+        #[test]
+        fn only_a_review_gate_review_can_be_disputed() {
+            for (review, review_gate, asked) in [
+                (Review::ReviewGate, true, true),
+                (Review::Shadow, true, true),
+                (Review::Council, true, false),
+                (Review::Off, false, false),
+            ] {
+                let mut rig = rig();
+                rig.config.review = review;
+                rig.config.review_gate = review_gate;
+                let events = [
+                    launched(1, "s1"),
+                    review_saved(2),
+                    step(
+                        3,
+                        Step::GateFailing {
+                            attempt: 1,
+                            kind: "review".into(),
+                        },
+                    ),
+                    event(
+                        4,
+                        Event::GateSentBack {
+                            attempt: 1,
+                            run_ordinal: 1,
+                        },
+                    ),
+                ];
+                let expected = if asked {
+                    Dispute::Ask(vec!["F1".into()])
+                } else {
+                    Dispute::None
+                };
+                assert_eq!(
+                    dispute(&rig.ctx(), &events, 2, STOP).unwrap(),
+                    expected,
+                    "{review:?}"
+                );
+            }
+        }
     }
 
     #[test]

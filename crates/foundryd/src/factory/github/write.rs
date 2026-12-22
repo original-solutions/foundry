@@ -42,7 +42,7 @@ const MARKER_END: &str = " -->";
 const CLAIM_TEXT: &str = "Claimed by Foundry.";
 
 /// `body` and then `marker`, after a blank line.
-fn with_marker(body: &str, marker: &str) -> String {
+pub(super) fn with_marker(body: &str, marker: &str) -> String {
     format!("{body}\n\n{marker}")
 }
 
@@ -272,7 +272,7 @@ struct UserRow {
 }
 
 /// The call that lists every comment on the issue.
-fn comments_call(repo: &str, issue: u64) -> Vec<String> {
+pub(super) fn comments_call(repo: &str, issue: u64) -> Vec<String> {
     vec![
         "api".into(),
         format!("repos/{repo}/issues/{issue}/comments?per_page=100"),
@@ -363,6 +363,26 @@ impl<G: Gh> GhDirector<G> {
         }
     }
 
+    fn posted(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &str,
+        answer: &str,
+    ) -> Result<String, TrackerError> {
+        let args = vec![
+            "api".to_string(),
+            format!("repos/{repo}/issues/{issue}/comments"),
+            "--method".into(),
+            "POST".into(),
+            "--raw-field".into(),
+            format!("body={body}"),
+            "--jq".into(),
+            answer.into(),
+        ];
+        self.gh.gh(&args).map_err(|error| self.without_token(error))
+    }
+
     fn shown(&self, text: &str) -> Result<String, TrackerError> {
         let hidden = self.hide(text);
         if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
@@ -423,6 +443,57 @@ impl<G: Gh> std::fmt::Debug for GhDirector<G> {
     }
 }
 
+pub struct GhCouncil<G: Gh>(GhDirector<G>);
+
+impl<G: Gh> GhCouncil<G> {
+    pub fn new(poster: super::Poster, hider: super::Hider, gh: G) -> Self {
+        Self(GhDirector::new(poster.login, poster.token, hider, gh))
+    }
+}
+
+impl<G: Gh> std::fmt::Debug for GhCouncil<G> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GhCouncil")
+            .field("login", &self.0.login)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(super) fn marked_by(comments: &[IssueComment], login: &str, marker: &str) -> Option<u64> {
+    comments
+        .iter()
+        .filter(|comment| {
+            comment
+                .author
+                .as_deref()
+                .is_some_and(|author| author.eq_ignore_ascii_case(login))
+                && as_posted_body(&comment.body).lines().last() == Some(marker)
+        })
+        .map(|comment| comment.id)
+        .min()
+}
+
+impl<G: Gh> super::CouncilPoster for GhCouncil<G> {
+    fn login(&self) -> &str {
+        &self.0.login
+    }
+
+    fn post(&self, repo: &str, pr: u64, text: &str, marker: &str) -> Result<u64, TrackerError> {
+        let body = with_marker(text::for_comment(&self.0.shown(text)?).trim_end(), marker);
+        let id = self.0.posted(repo, pr, &body, ".id")?;
+        id.trim().parse().map_err(|_| TrackerError::Other {
+            kind: OtherKind::Parse,
+            message: format!("gh answered no comment id for the comment on {repo}#{pr}"),
+        })
+    }
+
+    fn marked(&self, repo: &str, pr: u64, marker: &str) -> Result<Option<u64>, TrackerError> {
+        let comments =
+            issue_comments(&self.0.gh, repo, pr).map_err(|error| self.0.without_token(error))?;
+        Ok(marked_by(&comments, &self.0.login, marker))
+    }
+}
+
 impl<G: Gh> super::DirectorPoster for GhDirector<G> {
     fn login(&self) -> &str {
         &self.login
@@ -430,20 +501,7 @@ impl<G: Gh> super::DirectorPoster for GhDirector<G> {
 
     fn post_comment(&self, repo: &str, issue: u64, text: &str) -> Result<String, TrackerError> {
         let body = text::for_comment(&self.shown(text)?);
-        let args = vec![
-            "api".to_string(),
-            format!("repos/{repo}/issues/{issue}/comments"),
-            "--method".into(),
-            "POST".into(),
-            "--raw-field".into(),
-            format!("body={body}"),
-            "--jq".into(),
-            ".html_url".into(),
-        ];
-        let url = self
-            .gh
-            .gh(&args)
-            .map_err(|error| self.without_token(error))?;
+        let url = self.posted(repo, issue, &body, ".html_url")?;
         match url.trim() {
             "" => Err(TrackerError::Other {
                 kind: OtherKind::Parse,
@@ -3825,5 +3883,115 @@ mod director {
         assert!(shown.contains("foundry-director"), "{shown}");
         assert!(!shown.contains(TOKEN), "{shown}");
         assert_eq!(director([]).login(), "foundry-director");
+    }
+}
+
+#[cfg(test)]
+mod council {
+    use std::sync::Arc;
+
+    use super::GhCouncil;
+    use crate::factory::github::{
+        Answer, CouncilPoster, FakeTracker, Hider, OtherKind, Poster, TrackerError,
+    };
+
+    const REPO: &str = "rawphp/softfac";
+    const LOGIN: &str = "softfac-app[bot]";
+    const TOKEN: &str = "ghs_councilTokenValue0123456789";
+    const MARKER: &str = "<!-- foundry-council 8-1 r1 0123456789abcdef0123456789abcdef01234567 -->";
+
+    fn council(answers: impl IntoIterator<Item = Answer>) -> GhCouncil<FakeTracker> {
+        let hider: Hider = Arc::new(|text: &str| text.replace("fleetHeldSecretValue", "[fleet]"));
+        GhCouncil::new(
+            Poster {
+                login: LOGIN.into(),
+                token: TOKEN.into(),
+            },
+            hider,
+            FakeTracker::answering(answers),
+        )
+    }
+
+    #[test]
+    fn a_post_ends_with_the_whole_marker_hides_every_secret_and_answers_the_comments_id() {
+        let poster = council([Answer::ok("4412\n")]);
+        assert_eq!(poster.login(), LOGIN);
+        let text = format!("found {TOKEN} and fleetHeldSecretValue\n");
+        assert_eq!(poster.post(REPO, 12, &text, MARKER), Ok(4412));
+        assert_eq!(
+            poster.0.gh.calls(),
+            [[
+                "api",
+                "repos/rawphp/softfac/issues/12/comments",
+                "--method",
+                "POST",
+                "--raw-field",
+                &format!("body=found *** and [fleet]\n\n{MARKER}"),
+                "--jq",
+                ".id",
+            ]
+            .map(str::to_owned)]
+        );
+    }
+
+    #[test]
+    fn an_answer_with_no_id_is_an_error_and_so_is_a_secret_store_that_cannot_be_read() {
+        assert!(matches!(
+            council([Answer::ok("")]).post(REPO, 12, "x", MARKER),
+            Err(TrackerError::Other {
+                kind: OtherKind::Parse,
+                ..
+            })
+        ));
+        let blind = GhCouncil::new(
+            Poster {
+                login: LOGIN.into(),
+                token: TOKEN.into(),
+            },
+            Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
+            FakeTracker::new(),
+        );
+        blind.post(REPO, 12, "x", MARKER).unwrap_err();
+        assert!(blind.0.gh.calls().is_empty());
+    }
+
+    #[test]
+    fn the_token_is_in_no_error_and_no_debug_text() {
+        let poster = council([Answer::fail(1, format!("bad {TOKEN}"))]);
+        let error = poster.post(REPO, 12, "x", MARKER).unwrap_err();
+        for shown in [
+            error.to_string(),
+            format!("{error:?}"),
+            format!("{poster:?}"),
+        ] {
+            assert!(!shown.contains(TOKEN), "{shown}");
+        }
+    }
+
+    #[test]
+    fn only_the_posters_own_comment_that_ends_with_the_marker_is_the_record() {
+        let row = |id: u64, login: &str, body: String| {
+            serde_json::json!({"id": id, "user": {"login": login, "type": "Bot"},
+                "created_at": "2026-10-04T10:00:00Z", "body": body})
+        };
+        let quoted = format!("{MARKER}\n\nwhat is this?");
+        let rows = serde_json::Value::Array(vec![
+            row(1, "mallory", format!("x\n\n{MARKER}")),
+            row(2, LOGIN, quoted),
+            row(3, LOGIN, format!("x\r\n\r\n{MARKER}\n")),
+            row(4, LOGIN, format!("x\n\n{MARKER}")),
+        ])
+        .to_string();
+        assert_eq!(
+            council([Answer::ok(rows)]).marked(REPO, 12, MARKER),
+            Ok(Some(3))
+        );
+        assert_eq!(
+            council([Answer::ok("[]")]).marked(REPO, 12, MARKER),
+            Ok(None)
+        );
+        council([Answer::fail(1, "no")])
+            .marked(REPO, 12, MARKER)
+            .unwrap_err();
     }
 }

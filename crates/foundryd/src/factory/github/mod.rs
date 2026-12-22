@@ -40,8 +40,8 @@ pub use read::{
     SnapshotIssue,
 };
 pub use write::{
-    Claim, CommentBody, GhDirector, IssueComment, MARKER, OwnComment, Retried, STATUS_MARKER,
-    as_posted_body, claim_comment, claim_comment_in, claim_marker, newest_claim,
+    Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
+    STATUS_MARKER, as_posted_body, claim_comment, claim_comment_in, claim_marker, newest_claim,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -57,6 +57,7 @@ pub struct Hiding {
     poster: Option<Posting>,
     arbiter: Option<ArbiterPosting>,
     director: Option<DirectorPosting>,
+    council: Option<CouncilPosting>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -129,6 +130,16 @@ pub trait DirectorPoster: Send + Sync + std::fmt::Debug {
     ) -> Result<(), TrackerError>;
 }
 
+pub trait CouncilPoster: Send + Sync + std::fmt::Debug {
+    fn login(&self) -> &str;
+
+    fn post(&self, repo: &str, pr: u64, text: &str, marker: &str) -> Result<u64, TrackerError>;
+
+    fn marked(&self, repo: &str, pr: u64, marker: &str) -> Result<Option<u64>, TrackerError>;
+}
+
+pub type CouncilPosting = Arc<dyn Fn(Poster) -> Arc<dyn CouncilPoster> + Send + Sync>;
+
 type DirectorEver = Arc<dyn Fn() -> Result<(), NoPoster> + Send + Sync>;
 
 type DirectorBuild = Arc<dyn Fn() -> Result<Arc<dyn DirectorPoster>, NoPoster> + Send + Sync>;
@@ -184,6 +195,7 @@ impl Hiding {
             poster: None,
             arbiter: None,
             director: None,
+            council: None,
         }
     }
 
@@ -199,6 +211,11 @@ impl Hiding {
 
     pub fn with_director_poster(mut self, director: DirectorPosting) -> Self {
         self.director = Some(director);
+        self
+    }
+
+    pub fn with_council_poster(mut self, council: CouncilPosting) -> Self {
+        self.council = Some(council);
         self
     }
 
@@ -262,13 +279,22 @@ impl Commenting for Hiding {
             None => Err(NoPoster::Never(NO_DIRECTOR.into())),
         }
     }
+
+    fn council_poster(&self) -> Result<Arc<dyn CouncilPoster>, NoPoster> {
+        match &self.council {
+            Some(council) => self.review_poster().map(|poster| council(poster)),
+            None => Err(NoPoster::Never(NO_COUNCIL_POSTER.into())),
+        }
+    }
 }
+
+const NO_COUNCIL_POSTER: &str = "this tracker names no one to post a council review";
 
 const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -411,6 +437,11 @@ macro_rules! forward_tracker {
     (@ $to:ident unassign) => {
         fn unassign(&self, repo: &str, issue: u64, login: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::unassign(self.$to(), repo, issue, login)
+        }
+    };
+    (@ $to:ident typed_comments) => {
+        fn typed_comments(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::council::Comment>, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::typed_comments(self.$to(), repo, issue)
         }
     };
     (@ $to:ident issue_comments) => {
@@ -709,6 +740,12 @@ pub trait Tracker: Send + Sync {
     /// Every comment on the issue, in the order GitHub lists them, for [`newest_claim`].
     fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError>;
 
+    fn typed_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<crate::factory::council::Comment>, TrackerError>;
+
     /// The names of every label the repo has.
     fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError>;
 
@@ -967,6 +1004,14 @@ impl<T: Gh> Tracker for T {
         write::issue_comments(self, repo, issue)
     }
 
+    fn typed_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<crate::factory::council::Comment>, TrackerError> {
+        read::typed_comments(self, repo, issue)
+    }
+
     fn create_issue_comment(
         &self,
         repo: &str,
@@ -1096,6 +1141,10 @@ pub trait Commenting: Tracker {
 
     fn director_poster(&self) -> Result<Arc<dyn DirectorPoster>, NoPoster> {
         Err(NoPoster::Never(NO_DIRECTOR.into()))
+    }
+
+    fn council_poster(&self) -> Result<Arc<dyn CouncilPoster>, NoPoster> {
+        Err(NoPoster::Never(NO_COUNCIL_POSTER.into()))
     }
 
     /// Posts a comment on the issue, hidden, ending with [`MARKER`].

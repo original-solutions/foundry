@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::RunEvent;
+use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::settings::CouncilLens;
 
 use crate::factory::github::read::is_instructor;
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::{
-    CouncilKind, CouncilSettle, CouncilSite, Step, council_number,
+    CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, RoundKind, Step, council_number,
 };
+use crate::factory::text::short_sha;
 use crate::factory::worker::{CouncilFindingHeld, CouncilFindingState};
 use crate::secrets::is_login;
 use crate::store::StoreError;
@@ -613,14 +614,14 @@ fn step_of(event: &RunEvent) -> Option<Step> {
     }
 }
 
-fn site_of(site: Option<&CouncilSite>) -> Site {
+pub(super) fn site_of(site: Option<&CouncilSite>) -> Site {
     site.map_or(Site::None, |site| Site::At {
         path: site.path.clone(),
         line: site.line,
     })
 }
 
-fn council_site(site: &Site) -> Option<CouncilSite> {
+pub(super) fn council_site(site: &Site) -> Option<CouncilSite> {
     match site {
         Site::None => None,
         Site::At { path, line } => Some(CouncilSite {
@@ -890,6 +891,150 @@ pub fn no_progress(history: &[Mark]) -> bool {
 }
 
 use crate::factory::arbiter::for_github;
+
+pub struct Reviewed {
+    pub review: u32,
+    pub head: String,
+    pub open: Vec<String>,
+}
+
+pub fn reviews(
+    ledger: &Ledger,
+    repo: &str,
+    issue: u64,
+    pr: u64,
+) -> Result<Vec<Reviewed>, StoreError> {
+    Ok(ledger
+        .issue_events(repo, issue)?
+        .iter()
+        .filter_map(step_of)
+        .filter_map(|step| match step {
+            Step::CouncilSaved {
+                pr: of,
+                kind: CouncilKind::Review,
+                review,
+                head,
+                open,
+                ..
+            } if of == pr => Some(Reviewed { review, head, open }),
+            _ => None,
+        })
+        .collect())
+}
+
+pub fn marks(events: &[RunEvent]) -> Vec<Mark> {
+    let mut marks: Vec<Mark> = Vec::new();
+    for step in events.iter().filter_map(step_of) {
+        match step {
+            Step::CouncilSaved {
+                kind: CouncilKind::Review,
+                open,
+                ..
+            } => marks.push(Mark::Review {
+                open: open.into_iter().collect(),
+                sent_back: false,
+            }),
+            Step::GateFailing { kind, .. } if kind == "review" => {
+                if let Some(Mark::Review { sent_back, .. }) = marks
+                    .iter_mut()
+                    .rev()
+                    .find(|mark| matches!(mark, Mark::Review { .. }))
+                {
+                    *sent_back = true;
+                }
+            }
+            Step::RoundRequested {
+                kind: RoundKind::Feedback,
+                ..
+            } => marks.push(Mark::FeedbackRound),
+            _ => {}
+        }
+    }
+    marks
+}
+
+fn site_text(site: &Site) -> String {
+    match site {
+        Site::None => "-".to_owned(),
+        Site::At { path, line } => format!("{path}:{line}"),
+    }
+}
+
+pub fn finding_line(held: &Held) -> String {
+    format!("{} | {} | {}", held.id, site_text(&held.site), held.text)
+}
+
+pub fn marker(run: &RunId, review: u32, head: &str) -> String {
+    format!(
+        "<!-- foundry-council {}-{} r{review} {head} -->",
+        run.issue(),
+        run.attempt()
+    )
+}
+
+const RECORD_LIMIT: usize = 50_000;
+
+pub struct Posted<'a> {
+    pub repo: &'a str,
+    pub review: u32,
+    pub head: &'a str,
+    pub base: &'a str,
+    pub seats: &'a [CouncilSeatEnd],
+    pub open: &'a [&'a Held],
+    pub passed: bool,
+}
+
+pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String {
+    let commit = |sha: &str| {
+        format!(
+            "[{}]({})",
+            short_sha(sha),
+            crate::factory::commit_url(posted.repo, sha)
+        )
+    };
+    let shown = |text: &str| for_github(&cut(&hide(text))).replace(['\r', '\n'], " ");
+    let mut text = format!(
+        "**Council review {}** of commit {}, against base commit {}.\n",
+        posted.review,
+        commit(posted.head),
+        commit(posted.base)
+    );
+    for seat in posted.seats {
+        text.push_str(&format!(
+            "\n- {} (model {}): COUNCIL-READY {}, WIN {}, RISK {}",
+            seat.lens.as_str(),
+            shown(&seat.model),
+            if seat.ready { "yes" } else { "no" },
+            seat.win.map_or("not given", Win::as_str),
+            seat.risk.map_or("not given", Risk::as_str),
+        ));
+    }
+    text.push_str("\n\n");
+    if posted.open.is_empty() {
+        text.push_str("No open findings.");
+    } else {
+        text.push_str("Open findings:\n");
+        for (at, held) in posted.open.iter().enumerate() {
+            let line = format!(
+                "\n- {} | {} | {}",
+                held.id,
+                shown(&site_text(&held.site)),
+                shown(&held.text)
+            );
+            if text.len() + line.len() > RECORD_LIMIT {
+                text.push_str(&format!("\n- and {} more", posted.open.len() - at));
+                break;
+            }
+            text.push_str(&line);
+        }
+    }
+    text.push_str(match (posted.passed, posted.open.is_empty()) {
+        (true, _) => "\n\nOutcome: the council passed this commit.",
+        (false, true) => "\n\nOutcome: the council did not pass this commit.",
+        (false, false) => "\n\nOutcome: the council found open findings.",
+    });
+    text
+}
 
 pub const NOT_MERGED: &str = "Not merged by the factory: ";
 pub const WILL_MERGE: &str = "The factory will merge this once <wait> clears.";
@@ -4550,6 +4695,185 @@ mod tests {
             assert!(cut.len() <= NOTES_LIMIT);
             assert!(wide.starts_with(cut));
             assert_eq!(NOTES_LIMIT, 65_536);
+        }
+    }
+
+    mod council {
+        use super::*;
+
+        fn finding(id: &str, site: Site, text: &str) -> Held {
+            Held {
+                id: id.to_owned(),
+                text: text.to_owned(),
+                site,
+                state: State::Open,
+                head: HEAD.to_owned(),
+                raised_ms: 0,
+            }
+        }
+
+        fn posted(open: &[&Held], passed: bool) -> String {
+            hidden(open, passed, &str::to_owned)
+        }
+
+        fn hidden(open: &[&Held], passed: bool, hide: &dyn Fn(&str) -> String) -> String {
+            let seats = [CouncilSeatEnd {
+                lens: CouncilLens::ALL[0],
+                model: "opus".to_owned(),
+                effort: "high".to_owned(),
+                ready: passed,
+                win: None,
+                risk: Some(Risk::Low),
+            }];
+            record_text(
+                &Posted {
+                    repo: REPO,
+                    review: 2,
+                    head: HEAD,
+                    base: BASE,
+                    seats: &seats,
+                    open,
+                    passed,
+                },
+                hide,
+            )
+        }
+
+        #[test]
+        fn a_pass_names_the_commits_the_seat_and_no_finding() {
+            assert_eq!(
+                posted(&[], true),
+                format!(
+                    "**Council review 2** of commit [{}](https://github.com/{REPO}/commit/{HEAD}), \
+                     against base commit [{}](https://github.com/{REPO}/commit/{BASE}).\n\
+                     \n- {} (model opus): COUNCIL-READY yes, WIN not given, RISK low\
+                     \n\nNo open findings.\n\nOutcome: the council passed this commit.",
+                    short_sha(HEAD),
+                    short_sha(BASE),
+                    CouncilLens::ALL[0].as_str(),
+                )
+            );
+        }
+
+        #[test]
+        fn an_open_finding_is_listed_with_its_place_and_its_words() {
+            let placed = finding(
+                "c1",
+                Site::At {
+                    path: "src/a.rs".to_owned(),
+                    line: 9,
+                },
+                "it loses\nthe row",
+            );
+            let bare = finding("c2", Site::None, "no test");
+            let text = posted(&[&placed, &bare], false);
+            assert!(
+                text.ends_with(
+                    "\n\nOpen findings:\n\n- c1 | src/a.rs:9 | it loses the row\
+                     \n- c2 | - | no test\n\nOutcome: the council found open findings."
+                ),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn a_finding_can_neither_mention_a_person_nor_forge_the_marker() {
+            let marker = marker(&attempt(1), 2, HEAD);
+            let text = posted(
+                &[&finding("c1", Site::None, &format!("@octocat {marker}"))],
+                false,
+            );
+            assert!(!text.contains("@octocat"), "{text}");
+            assert!(!text.contains(&marker), "{text}");
+        }
+
+        #[test]
+        fn a_secret_across_the_cut_is_hidden_whole() {
+            let secret = "s3cr3t-value-0123456789";
+            let words = format!("{}{secret}", "x".repeat(TEXT_LIMIT - 6));
+            let text = hidden(&[&finding("c1", Site::None, &words)], false, &|text| {
+                text.replace(secret, "[hidden]")
+            });
+            assert!(!text.contains("s3cr3t"), "{text}");
+        }
+
+        #[test]
+        fn a_long_list_stops_at_the_limit_and_says_how_many_are_left() {
+            let all: Vec<Held> = (1..=400)
+                .map(|n| finding(&format!("c{n}"), Site::None, &"y".repeat(TEXT_LIMIT)))
+                .collect();
+            let text = posted(&all.iter().collect::<Vec<_>>(), false);
+            let listed = text.lines().filter(|line| line.contains(" | - | ")).count();
+            assert!(text.len() < RECORD_LIMIT + 200, "{}", text.len());
+            assert!(listed > 50, "{listed}");
+            assert!(
+                text.contains(&format!("\n- and {} more\n", 400 - listed)),
+                "{listed}"
+            );
+        }
+
+        #[test]
+        fn the_marker_names_the_run_the_review_and_the_head() {
+            assert_eq!(
+                marker(&attempt(3), 2, HEAD),
+                format!("<!-- foundry-council 8-3 r2 {HEAD} -->")
+            );
+        }
+
+        #[test]
+        fn reviews_are_read_for_one_pull_request_and_the_review_kind_only() {
+            let (_dir, ledger) = open_ledger();
+            write(
+                &ledger,
+                &attempt(1),
+                &[
+                    raised("c1", "one"),
+                    saved(1, &["c1"], &[], &[]),
+                    saved_on(PR + 1, CouncilKind::Review, 1, &[], &[], &[]),
+                    saved(2, &[], &["c1"], &[]),
+                ],
+            );
+            let read: Vec<(u32, Vec<String>)> = reviews(&ledger, REPO, ISSUE, PR)
+                .unwrap()
+                .into_iter()
+                .map(|review| (review.review, review.open))
+                .collect();
+            assert_eq!(read, [(1, owned(&["c1"])), (2, vec![])]);
+        }
+
+        #[test]
+        fn the_marks_hold_each_review_and_whether_it_was_sent_back() {
+            let (_dir, ledger) = open_ledger();
+            let run = attempt(1);
+            write(
+                &ledger,
+                &run,
+                &[
+                    saved(1, &["c1"], &[], &[]),
+                    Step::GateFailing {
+                        attempt: 1,
+                        kind: "review".to_owned(),
+                    },
+                    saved(2, &["c1"], &[], &[]),
+                ],
+            );
+            let events: Vec<RunEvent> = ledger.issue_events(REPO, ISSUE).unwrap();
+            let marks = marks(&events);
+            let open: BTreeSet<String> = ["c1".to_owned()].into();
+            assert_eq!(
+                marks,
+                [
+                    Mark::Review {
+                        open: open.clone(),
+                        sent_back: true
+                    },
+                    Mark::Review {
+                        open,
+                        sent_back: false
+                    },
+                ]
+            );
+            assert!(no_progress(&marks));
         }
     }
 }

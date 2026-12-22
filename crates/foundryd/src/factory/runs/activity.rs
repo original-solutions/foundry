@@ -45,7 +45,9 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
                 live_reviews.clear();
                 activity_of(&step)
             }
-            Step::ReviewRequested { k, .. } | Step::ReviewSessionRequested { k, .. } => {
+            Step::ReviewRequested { k, .. }
+            | Step::ReviewSessionRequested { k, .. }
+            | Step::CouncilRequested { k, .. } => {
                 live_reviews.insert(*k);
                 activity_of(&step)
             }
@@ -56,6 +58,14 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
             | Step::ReviewCouldNotRun { k, .. } => {
                 live_reviews.remove(k);
                 activity_of(&step)
+            }
+            Step::CouncilPosted { k, .. } => {
+                live_reviews.remove(k);
+                if ci_pending {
+                    Some(RunActivity::Checks)
+                } else {
+                    activity_of(&step)
+                }
             }
             Step::ReviewPassed { k } => {
                 live_reviews.remove(k);
@@ -223,7 +233,12 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         Step::ReviewRequested { .. }
         | Step::ReviewSaved { .. }
         | Step::ReviewSessionRequested { .. }
-        | Step::ReviewSessionStarted { .. } => Some(RunActivity::Reviewing),
+        | Step::ReviewSessionStarted { .. }
+        | Step::CouncilRequested { .. }
+        | Step::CouncilBase { .. }
+        | Step::CouncilStarted { .. }
+        | Step::CouncilEnded { .. }
+        | Step::CouncilPosted { .. } => Some(RunActivity::Reviewing),
         Step::RulingRequested { .. }
         | Step::RulingLogin { .. }
         | Step::RulingBase { .. }
@@ -353,6 +368,7 @@ mod tests {
                 Some(RunActivity::GateSlot),
             ),
             ("gate-queued 2 review 0", Some(RunActivity::GateSlot)),
+            ("gate-queued 2 council 5", Some(RunActivity::GateSlot)),
             (
                 &format!("gate-session-started 1 {SESSION}"),
                 Some(RunActivity::GateSession),
@@ -371,6 +387,15 @@ mod tests {
                 Some(RunActivity::Reviewing),
             ),
             ("review-session-started 4", Some(RunActivity::Reviewing)),
+            (
+                "council-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02 1",
+                Some(RunActivity::Reviewing),
+            ),
+            (
+                "council-base 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+                Some(RunActivity::Reviewing),
+            ),
+            ("council-started 4", Some(RunActivity::Reviewing)),
             ("gate-receipt-failed 1", Some(RunActivity::SendingBack)),
             ("gate-sending 1 2", Some(RunActivity::SendingBack)),
             (
@@ -431,7 +456,7 @@ mod truthful_activities {
 
     use super::{activity_now, activity_of};
     use crate::factory::ledger::events::Event;
-    use crate::factory::ledger::steps::{SessionStuck, Step};
+    use crate::factory::ledger::steps::{QueuedKind, SessionStuck, Step};
 
     const HEAD: &str = "cb6b77800000000000000000000000000000000a";
 
@@ -543,7 +568,7 @@ mod truthful_activities {
             (
                 Step::GateQueued {
                     attempt: 1,
-                    review: false,
+                    kind: QueuedKind::Gate,
                     ms: 1_700_000_000_000,
                 },
                 Some(RunActivity::GateSlot),
@@ -551,7 +576,7 @@ mod truthful_activities {
             (
                 Step::GateQueued {
                     attempt: 2,
-                    review: true,
+                    kind: QueuedKind::Council,
                     ms: 0,
                 },
                 Some(RunActivity::GateSlot),
@@ -1208,5 +1233,64 @@ mod parallel_review_activity {
             activity_now(&events),
             (Some(RunActivity::Finishing), Some(60))
         );
+    }
+
+    fn council_req(ms: u64, k: u32) -> RunEvent {
+        step(
+            ms,
+            &Step::CouncilRequested {
+                attempt: 2,
+                k,
+                head: HEAD.into(),
+                target: "machine".into(),
+                workspace: "workspace".into(),
+                review: 1,
+            },
+        )
+    }
+
+    fn gate_passed(ms: u64) -> RunEvent {
+        step(
+            ms,
+            &Step::GatePassed {
+                sha: HEAD.into(),
+                n: 2,
+            },
+        )
+    }
+
+    #[test]
+    fn gate_passed_with_a_live_council_reports_reviewing_until_it_is_posted() {
+        let mut events = vec![
+            ci_wait(10),
+            council_req(20, 2),
+            step(30, &Step::CouncilStarted { k: 2 }),
+            gate_passed(40),
+        ];
+        assert_eq!(
+            activity_now(&events),
+            (Some(RunActivity::Reviewing), Some(20))
+        );
+        events.push(step(50, &Step::CouncilPosted { k: 2, comment: 9 }));
+        assert_eq!(
+            activity_now(&events),
+            (Some(RunActivity::Reviewing), Some(20))
+        );
+        events.push(gate_passed(60));
+        assert_eq!(
+            activity_now(&events),
+            (Some(RunActivity::Finishing), Some(60))
+        );
+    }
+
+    #[test]
+    fn a_council_posted_while_the_checks_run_reports_checks() {
+        let events = [
+            ci_wait(10),
+            council_req(20, 2),
+            step(30, &Step::CouncilStarted { k: 2 }),
+            step(40, &Step::CouncilPosted { k: 2, comment: 9 }),
+        ];
+        assert_eq!(activity_now(&events), (Some(RunActivity::Checks), Some(40)));
     }
 }

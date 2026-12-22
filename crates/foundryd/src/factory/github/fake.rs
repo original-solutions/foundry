@@ -23,8 +23,8 @@ use super::read::{
 };
 use super::write::{IssueComment, OwnComment, Retried};
 use super::{
-    CommentBody, Commenting, DirectorPoster, Gh, Hider, NoPoster, OtherKind, TextCheck, Tracker,
-    TrackerError, forward_tracker,
+    CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider, NoPoster,
+    OtherKind, Poster, TextCheck, Tracker, TrackerError, forward_tracker,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::Approval;
@@ -182,7 +182,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -252,6 +252,7 @@ pub enum Op {
     Assign,
     Unassign,
     IssueComments,
+    TypedComments,
     CreateIssueComment,
     CreatePrComment,
     EditIssueComment,
@@ -271,6 +272,8 @@ pub enum Op {
     DirectorPost,
     DirectorComments,
     DirectorMoveLabel,
+    CouncilPost,
+    CouncilMarked,
 }
 
 impl Op {
@@ -296,7 +299,8 @@ impl Op {
             | Op::UpsertStatusComment
             | Op::PostClaim
             | Op::DirectorPost
-            | Op::DirectorMoveLabel => true,
+            | Op::DirectorMoveLabel
+            | Op::CouncilPost => true,
             Op::Snapshot
             | Op::ListIssues
             | Op::Issue
@@ -320,6 +324,8 @@ impl Op {
             | Op::BranchTip
             | Op::FileAt
             | Op::IssueComments
+            | Op::TypedComments
+            | Op::CouncilMarked
             | Op::LabelNames
             | Op::NewestOwn
             | Op::DirectorComments => false,
@@ -451,6 +457,7 @@ struct Repo {
     files: BTreeMap<(String, String), String>,
     issues: BTreeMap<u64, FakeIssue>,
     comments: BTreeMap<u64, Vec<IssueComment>>,
+    typed: BTreeMap<u64, (String, u64)>,
     pulls: BTreeMap<u64, FakePull>,
     pr_comments: BTreeMap<u64, Vec<String>>,
     checks: BTreeMap<String, Vec<CheckStatus>>,
@@ -605,6 +612,42 @@ impl FakeDirector {
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
             Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
         }
+    }
+}
+
+#[derive(Debug)]
+struct FakeCouncil(FakeDirector);
+
+impl CouncilPoster for FakeCouncil {
+    fn login(&self) -> &str {
+        &self.0.login
+    }
+
+    fn post(&self, repo: &str, pr: u64, text: &str, marker: &str) -> Result<u64, TrackerError> {
+        let body = super::write::with_marker(text.trim_end(), marker);
+        self.0.call(Op::CouncilPost, format!("{pr} {body}"), || {
+            let mut hub = self.0.lock();
+            hub.repo(repo)?;
+            let id = hub.comment_id();
+            let at = hub.repo_mut(repo)?;
+            at.typed.insert(id, ("Bot".into(), id * 1_000));
+            at.comments.entry(pr).or_default().push(IssueComment {
+                id,
+                author: Some(self.0.login.clone()),
+                body,
+                created_at: stamp(id),
+            });
+            Ok(id)
+        })
+    }
+
+    fn marked(&self, repo: &str, pr: u64, marker: &str) -> Result<Option<u64>, TrackerError> {
+        self.0.call(Op::CouncilMarked, pr.to_string(), || {
+            let hub = self.0.lock();
+            let comments = hub.repo(repo)?.comments.get(&pr);
+            Ok(comments
+                .and_then(|comments| super::write::marked_by(comments, &self.0.login, marker)))
+        })
     }
 }
 
@@ -895,6 +938,43 @@ impl FakeGitHub {
                 body: body.to_owned(),
                 created_at: stamp(id),
             });
+    }
+
+    pub fn add_typed_comment(
+        &self,
+        repo: &str,
+        issue: u64,
+        (author, typename): (&str, &str),
+        at_ms: u64,
+        body: &str,
+    ) {
+        self.add_comment(repo, issue, Some(author), body);
+        let mut hub = self.lock();
+        let id = hub.next_comment;
+        hub.repos
+            .entry(key(repo))
+            .or_default()
+            .typed
+            .insert(id, (typename.to_owned(), at_ms));
+    }
+
+    pub fn comments_on(&self, repo: &str, issue: u64) -> Vec<IssueComment> {
+        self.lock()
+            .repos
+            .get(&key(repo))
+            .and_then(|at| at.comments.get(&issue))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn council_posting(&self) -> CouncilPosting {
+        let hub = self.hub.clone();
+        Arc::new(move |poster: Poster| {
+            Arc::new(FakeCouncil(FakeDirector {
+                login: poster.login,
+                hub: hub.clone(),
+            }))
+        })
     }
 
     pub fn pr_comments(&self, repo: &str, pr: u64) -> Vec<String> {
@@ -1533,6 +1613,35 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn typed_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<crate::factory::council::Comment>, TrackerError> {
+        self.read(Op::TypedComments, issue.to_string(), repo, |at| {
+            if !at.issues.contains_key(&issue) && !at.pulls.contains_key(&issue) {
+                return Err(not_found());
+            }
+            let comments = at.comments.get(&issue).cloned().unwrap_or_default();
+            Ok(comments
+                .into_iter()
+                .map(|comment| {
+                    let (typename, at_ms) = at
+                        .typed
+                        .get(&comment.id)
+                        .cloned()
+                        .unwrap_or_else(|| ("User".into(), comment.id * 1_000));
+                    crate::factory::council::Comment {
+                        author: comment.author,
+                        typename,
+                        at_ms,
+                        body: comment.body,
+                    }
+                })
+                .collect())
+        })
+    }
+
     fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
         self.read(Op::LabelNames, String::new(), repo, |at| {
             Ok(at.labels.clone())
@@ -1953,7 +2062,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -2787,13 +2896,13 @@ mod fake_github_typed_calls {
                 SetState, SetIssueLabel, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
-                DirectorPost, DirectorMoveLabel;
+                DirectorPost, DirectorMoveLabel, CouncilPost;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, OpenPullRequestsOnHead, OpenPullRequestsClosing, Checks,
                 PullRequestFiles, ActionsChecks, DefaultBranch, BranchTip, FileAt, IssueComments,
-                LabelNames, NewestOwn, DirectorComments,
+                LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
         )
         .filter(|(op, writes)| op.writes() != *writes)
         .map(|(op, _)| op)
@@ -3390,5 +3499,41 @@ mod fake_github_issue_labels {
         let hub = hub_with(&["bug"]);
         hub.set_issue_label(REPO, 6, "Priority:High", true).unwrap();
         assert_eq!(hub.labels(REPO, 6), ["bug", "Priority:High"]);
+    }
+}
+
+#[cfg(test)]
+mod council {
+    use super::*;
+
+    const REPO: &str = "rawphp/softfac";
+
+    #[test]
+    fn the_council_poster_finds_its_own_comment_after_a_lost_answer_and_the_types_are_kept() {
+        let hub = FakeGitHub::new("tom", Arc::new(str::to_owned));
+        hub.add_repo(REPO, "main");
+        hub.put_pull(REPO, FakePull::new(12, "feat", "0"));
+        hub.add_typed_comment(REPO, 12, ("amy", "User"), 7, "settle c1: ok");
+        let poster = hub.council_posting()(Poster {
+            login: "app[bot]".into(),
+            token: "t".into(),
+        });
+        assert_eq!(poster.marked(REPO, 12, "<!-- m -->"), Ok(None));
+        hub.lose(Op::CouncilPost, 1);
+        poster.post(REPO, 12, "record", "<!-- m -->").unwrap_err();
+        assert_eq!(poster.marked(REPO, 12, "<!-- m -->"), Ok(Some(2)));
+        let types: Vec<(Option<String>, String, u64)> = hub
+            .typed_comments(REPO, 12)
+            .unwrap()
+            .into_iter()
+            .map(|comment| (comment.author, comment.typename, comment.at_ms))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                (Some("amy".into()), "User".into(), 7),
+                (Some("app[bot]".into()), "Bot".into(), 2_000),
+            ]
+        );
     }
 }

@@ -337,7 +337,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         on_in(built(), held, protocol)
     }
 
-    fn on_in(
+    pub(in crate::factory::runs::gating::tests) fn on_in(
         (mut rig, run, hub): (Rig, RunId, Arc<Hub>),
         held: MachineHeld,
         protocol: u16,

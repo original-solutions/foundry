@@ -1672,6 +1672,8 @@ struct FakeState {
     end_sessions: VecDeque<Result<(), WorkerError>>,
     stop_arbiter: VecDeque<Result<RulingStop, WorkerError>>,
     council_state: VecDeque<Result<CouncilReviewRead, WorkerError>>,
+    start_council: VecDeque<Result<(), WorkerError>>,
+    council_starts: Vec<CouncilReviewStart>,
     archive: VecDeque<Result<(), WorkerError>>,
     advance: VecDeque<Result<(), WorkerError>>,
     rest: VecDeque<Result<(), WorkerError>>,
@@ -1809,6 +1811,15 @@ impl FakeWorker {
     pub fn on_stop_arbiter(&self, answer: Result<RulingStop, WorkerError>) -> &Self {
         self.lock().stop_arbiter.push_back(answer);
         self
+    }
+
+    pub fn on_start_council(&self, answer: Result<(), WorkerError>) -> &Self {
+        self.lock().start_council.push_back(answer);
+        self
+    }
+
+    pub fn council_starts(&self) -> Vec<CouncilReviewStart> {
+        self.lock().council_starts.clone()
     }
 
     pub fn on_council_state(&self, answer: Result<CouncilReviewRead, WorkerError>) -> &Self {
@@ -2091,12 +2102,14 @@ impl Worker for FakeWorker {
         workspace: WorkspaceId,
         start: CouncilReviewStart,
     ) -> Result<(), WorkerError> {
-        self.lock().calls.push(Call::StartCouncil {
+        let mut state = self.lock();
+        state.calls.push(Call::StartCouncil {
             workspace,
-            run: start.run,
-            head: start.head,
+            run: start.run.clone(),
+            head: start.head.clone(),
         });
-        Ok(())
+        state.council_starts.push(start);
+        state.start_council.pop_front().unwrap_or(Ok(()))
     }
 
     fn council_state(

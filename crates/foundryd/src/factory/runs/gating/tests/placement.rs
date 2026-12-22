@@ -400,6 +400,49 @@ mod a_busy_fleet_makes_the_gate_wait {
         assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
     }
 
+    mod council {
+        use super::*;
+        use crate::factory::config::Review;
+
+        #[test]
+        fn a_council_projects_gate_session_goes_to_a_machine_without_review_gate() {
+            let (mut rig, run, _hub) = on();
+            rig.config.review = Review::Council;
+            rig.view = fleet(without_review_gate(), 4, 0.1, ROOM, true).build();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert!(has_step(&rig, &run, "gate-session-requested 1 1 "));
+        }
+
+        #[test]
+        fn a_review_gate_or_shadow_project_is_still_refused_there() {
+            for review in [Review::ReviewGate, Review::Shadow] {
+                let (mut rig, run, _hub) = on();
+                rig.config.review = review;
+                rig.view = fleet(without_review_gate(), 4, 0.1, ROOM, true).build();
+                assert!(matches!(go(&rig, &run), GateStep::BackingOff { .. }));
+                let cnr = rig
+                    .steps(&run)
+                    .into_iter()
+                    .find(|step| step.starts_with("gate-could-not-run "))
+                    .unwrap();
+                assert!(cnr.contains("no review-gate"), "{cnr}");
+            }
+        }
+
+        #[test]
+        fn a_council_projects_gate_that_waits_is_queued_as_a_council() {
+            let (mut rig, run, _hub) = on();
+            rig.config.review = Review::Council;
+            rig.view = fleet(without_review_gate(), 4, 1.5, ROOM, true).build();
+            waits(go(&rig, &run), "no machine can take the gate: ");
+            assert_eq!(step_count(&rig, &run, "gate-queued 1 council "), 1);
+            let (attempt, kind, _) = queued(&rig.events(&run)).unwrap();
+            assert_eq!((attempt, kind), (1, QueuedKind::Council));
+        }
+    }
+
     #[test]
     fn the_only_review_gate_machine_at_a_session_limit_of_0_waits_as_paused() {
         let (mut rig, run, _hub) = on();
