@@ -58,6 +58,9 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
             </>
           )}
         </Link>
+        <Link to="/director" className={link(!onFlow && path.startsWith("/director"), phoneNav)}>
+          Director
+        </Link>
         <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(!onFlow && path.startsWith("/settings"), phoneNav)}>
           Settings
           {release && <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />}
