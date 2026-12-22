@@ -918,6 +918,7 @@ steps:
     fn every_hook_registered_for_an_event_gets_the_payload() {
         let codex = Codex::new("two-hooks");
         let second = codex.dir.path().join("second-log");
+        let third = codex.dir.path().join("third-log");
         let command = |log: &Path| {
             serde_json::Value::from(format!(
                 "cat >> '{0}'; printf '\\n' >> '{0}'",
@@ -925,9 +926,10 @@ steps:
             ))
         };
         let text = format!(
-            "{PROFILE_HEAD}\n[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = {}\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = {}\n",
+            "{PROFILE_HEAD}\n[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = {}\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = {}\n[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = {}\n",
             command(&codex.log),
-            command(&second)
+            command(&second),
+            command(&third)
         );
         std::fs::create_dir_all(&codex.home).unwrap();
         std::fs::write(codex.home.join("foundry-s1.config.toml"), text).unwrap();
@@ -935,7 +937,7 @@ steps:
         let output = codex.run(Some("- hook: {event: SessionStart}\n"), &start(None), "");
 
         assert_eq!(output.status.code(), Some(0), "{output:?}");
-        for log in [&codex.log, &second] {
+        for log in [&codex.log, &second, &third] {
             let payloads = payloads(log);
             assert_eq!(payloads.len(), 1, "{}: {payloads:?}", log.display());
             assert_eq!(payloads[0]["hook_event_name"], "SessionStart");
