@@ -172,10 +172,10 @@ use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::launched;
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::resume_asks::{New, ResumeAskError};
-use crate::factory::runs::RunError;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
 use crate::factory::runs::stop::{self, StopAnswer};
+use crate::factory::runs::{RunError, resumed};
 use crate::factory::runs::{TEXT_STOP_CODES, recorded_code};
 use crate::factory::vims::admission::{self, Asker, ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
@@ -191,7 +191,6 @@ use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::FactoryResumed;
 use crate::sessions::SessionError;
-use crate::sessions::expiry::past_window;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
@@ -2017,7 +2016,7 @@ async fn resume_here(
     if Target::claimed_host(seen.machine.as_deref()).is_some() {
         return refuse(format!("run {run} ran on Vims, so it is not resumed")).await;
     }
-    let Some((_, session)) = launched(&events).1 else {
+    let Some((workspace, session)) = launched(&events).1 else {
         return refuse(format!("run {run} has no session to resume")).await;
     };
     let secrets = view.secrets.clone();
@@ -2026,24 +2025,14 @@ async fn resume_here(
     let me = view.peers.me();
     let ledger = Ledger::new(view.store.clone(), me, generation, hide);
     let now = ledger.now_ms();
-    let stored = on_store(&view.store, move |store| store.session(session)).await?;
-    let owner = match stored {
-        Some(record) if !record.deleted => {
-            if record.body.conversation.is_none() {
-                return refuse(format!(
-                    "session of run {run} has no conversation to resume"
-                ))
-                .await;
-            }
-            if past_window(record.body.since, now) {
-                return refuse(format!(
-                    "session of run {run} settled over seven days ago, so it is not resumed"
-                ))
-                .await;
-            }
-            record.owner
-        }
-        _ => return refuse(format!("the session of run {run} is no longer stored")).await,
+    let of_run = run.clone();
+    let found = on_store(&view.store, move |store| {
+        resumed::build_session(store, &of_run, workspace, session, now)
+    })
+    .await?;
+    let owner = match found {
+        Ok(owner) => owner,
+        Err(said) => return refuse(said).await,
     };
     let Some(approved_at) = seen.approved_at.clone() else {
         return refuse(format!(

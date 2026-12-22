@@ -2,6 +2,7 @@ use foundry_proto::factory::{
     DirectorState, DirectorStateName, DirectorStop, ResumeAsk, ResumeAsker, ResumeFailure,
     ResumeState, RunEvent, RunId, Target,
 };
+use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use super::gating;
 use super::progress::{Seen, UNREACHABLE_FOR, read_progress, resumed_in_place};
@@ -15,7 +16,9 @@ use crate::factory::ledger::events::{
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, Message};
 use crate::factory::worker::Resumed;
+use crate::sessions::expiry::past_window;
 use crate::sessions::factory::FactoryStart;
+use crate::store::{Store, StoreError};
 
 const RESUMED_BY_A_PERSON: &str = "A person resumed the run before the retry was sent.";
 
@@ -25,6 +28,29 @@ pub enum ResumedStep {
     Failed(ResumeFailure),
     Waiting,
     Resumed,
+}
+
+pub fn build_session(
+    store: &Store,
+    run: &RunId,
+    _workspace: WorkspaceId,
+    session: SessionId,
+    now: u64,
+) -> Result<Result<MachineId, String>, StoreError> {
+    let Some(record) = store.session(session)?.filter(|record| !record.deleted) else {
+        return Ok(Err(format!("the session of run {run} is no longer stored")));
+    };
+    if record.body.conversation.is_none() {
+        return Ok(Err(format!(
+            "session of run {run} has no conversation to resume"
+        )));
+    }
+    if past_window(record.body.since, now) {
+        return Ok(Err(format!(
+            "session of run {run} settled over seven days ago, so it is not resumed"
+        )));
+    }
+    Ok(Ok(record.owner))
 }
 
 fn next_of(run: &RunId) -> Result<RunId, RunError> {
