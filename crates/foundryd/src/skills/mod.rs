@@ -110,6 +110,12 @@ mod library_removal {
     use super::{folder, sweep_library};
 
     const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const SESSION: &str = "5f0c1a2e-3b4d-5e6f-8a9b-0c1d2e3f4a5b";
+    const UUID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn plugin_json(root: &Path) -> std::path::PathBuf {
+        root.join(PLUGIN).join(".claude-plugin").join("plugin.json")
+    }
 
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -124,18 +130,12 @@ mod library_removal {
             "half",
         );
         write(
-            &store.join("tmp").join("s1.u1").join("SKILL.md"),
-            "unpacked",
+            &plugin_json(&store.join("tmp").join(format!("{SESSION}.{UUID}"))),
+            "{}",
         );
         let cache = data.join("skills-cache");
-        write(
-            &cache.join(DIGEST).join("foundry").join("plugin.json"),
-            "{}",
-        );
-        write(
-            &cache.join(".tmp-0123").join("foundry").join("plugin.json"),
-            "{}",
-        );
+        write(&plugin_json(&cache.join(DIGEST)), "{}");
+        write(&cache.join(format!(".tmp-{SESSION}")).join("half"), "x");
         let links = data.join("factory-skill").join(".claude").join("skills");
         fs::create_dir_all(&links).unwrap();
         write(&outside.join("factory-build").join("SKILL.md"), "the skill");
@@ -173,8 +173,26 @@ mod library_removal {
             data.join("skills").join("notes.md"),
             data.join("skills").join("triage").join("SKILL.md"),
             data.join("skills").join(format!("{DIGEST}.zip")),
+            data.join("skills").join("backup.tar"),
+            data.join("skills").join("notes.v1.part"),
+            data.join("skills")
+                .join(format!("{}.tar", DIGEST.to_uppercase())),
+            data.join("skills")
+                .join("tmp")
+                .join("mine")
+                .join("notes.md"),
+            data.join("skills").join("tmp").join("notes.md"),
+            data.join("skills")
+                .join("tmp")
+                .join(format!("{SESSION}.v2"))
+                .join("notes.md"),
             data.join("skills-cache").join("notes.md"),
             data.join("skills-cache").join("by-hand").join("file"),
+            data.join("skills-cache").join(&DIGEST[1..]).join("file"),
+            data.join("skills-cache")
+                .join(DIGEST.replace('0', "f"))
+                .join("notes.md"),
+            data.join("skills-cache").join(".tmp-mine").join("file"),
             data.join("factory-skill")
                 .join(".claude")
                 .join("settings.json"),
@@ -199,13 +217,42 @@ mod library_removal {
             );
         }
         assert!(!data.join("skills").join(format!("{DIGEST}.tar")).exists());
-        assert!(!data.join("skills").join("tmp").exists());
+        assert!(
+            !data
+                .join("skills")
+                .join("tmp")
+                .join(format!("{SESSION}.{UUID}"))
+                .exists()
+        );
         assert!(!data.join("skills-cache").join(DIGEST).exists());
+        assert!(
+            !data
+                .join("skills-cache")
+                .join(format!(".tmp-{SESSION}"))
+                .exists()
+        );
         assert!(
             !data
                 .join("factory-skill/.claude/skills/factory-build")
                 .exists()
         );
+    }
+
+    #[test]
+    fn startup_keeps_a_real_factory_build_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let skill = data
+            .join("factory-skill")
+            .join(".claude")
+            .join("skills")
+            .join("factory-build")
+            .join("SKILL.md");
+        write(&skill, "mine");
+
+        sweep_library(&data);
+
+        assert_eq!(fs::read_to_string(&skill).unwrap(), "mine");
     }
 
     #[test]

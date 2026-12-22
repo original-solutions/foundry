@@ -3581,9 +3581,20 @@ mod skill_library_removal {
         let mut fixture = Fixture::new();
         let home = fixture.home.path().to_path_buf();
         let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        fs::create_dir_all(home.join("skills").join("tmp").join("s1.u1")).unwrap();
+        let unpacked = home
+            .join("skills")
+            .join("tmp")
+            .join("5f0c1a2e-3b4d-5e6f-8a9b-0c1d2e3f4a5b.0123456789abcdef0123456789abcdef")
+            .join("foundry");
+        fs::create_dir_all(&unpacked).unwrap();
         fs::write(home.join("skills").join(format!("{digest}.tar")), "bundle").unwrap();
-        fs::create_dir_all(home.join("skills-cache").join(digest).join("foundry")).unwrap();
+        let plugin = home
+            .join("skills-cache")
+            .join(digest)
+            .join("foundry")
+            .join(".claude-plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("plugin.json"), "{}").unwrap();
         let links = home.join("factory-skill").join(".claude").join("skills");
         fs::create_dir_all(&links).unwrap();
         std::os::unix::fs::symlink(home.join("nowhere"), links.join("factory-build")).unwrap();
@@ -3598,13 +3609,29 @@ mod skill_library_removal {
     fn at_start_a_file_the_old_library_did_not_write_is_kept() {
         let mut fixture = Fixture::new();
         let home = fixture.home.path().to_path_buf();
-        fs::create_dir_all(home.join("skills")).unwrap();
-        fs::write(home.join("skills").join("notes.md"), "mine").unwrap();
+        let mine = [
+            home.join("skills").join("notes.md"),
+            home.join("skills")
+                .join("tmp")
+                .join("mine")
+                .join("notes.md"),
+            home.join("skills-cache")
+                .join("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
+                .join("notes.md"),
+        ];
+        for path in &mine {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "mine").unwrap();
+        }
 
         fixture.start();
-        assert_eq!(
-            fs::read_to_string(home.join("skills").join("notes.md")).unwrap(),
-            "mine"
-        );
+        for path in &mine {
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                "mine",
+                "{}",
+                path.display()
+            );
+        }
     }
 }
