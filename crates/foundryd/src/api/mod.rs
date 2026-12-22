@@ -186,6 +186,7 @@ pub mod machine_names;
 pub mod machine_priority;
 pub mod machine_remove;
 pub mod machine_settings;
+pub(crate) mod machine_storage;
 pub mod machine_update;
 mod machine_usage;
 mod placements;
@@ -376,6 +377,11 @@ fn routes(api: Api) -> Router {
         .route("/api/machines/{id}/link", get(machine_link::link))
         .route("/api/machines/{id}/check", post(machine_link::check))
         .route("/api/machines/{id}/usage", post(machine_usage::usage))
+        .route("/api/machines/{id}/storage", post(machine_storage::storage))
+        .route(
+            "/api/machines/{id}/cleanups",
+            post(machine_storage::cleanups),
+        )
         .route("/api/events", get(events))
         .route("/api/terminals/{id}", get(terminals::socket))
         .route("/api/terminals/{id}/close", post(close_terminal))
