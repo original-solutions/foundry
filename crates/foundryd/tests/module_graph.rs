@@ -6,35 +6,6 @@ mod lex;
 
 use lex::{Kind, lex};
 
-const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
-    (
-        "daemon",
-        "service",
-        "service makes the data directory through daemon::make_home, and the daemon names service's launchd log to move it aside at start on macOS",
-    ),
-    (
-        "factory",
-        "sessions",
-        "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
-    ),
-    (
-        "factory",
-        "skills",
-        "the factory's Vims worker delivers skills, and skills builds the vims exec that carries them, as P5's Delivery places skills::vims_exec",
-    ),
-];
-
-const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
-    (
-        &["daemon", "service"],
-        "service makes the data directory through daemon::make_home, and the daemon names service's launchd log to move it aside at start on macOS",
-    ),
-    (
-        &["factory", "lessons", "sessions", "skills"],
-        "the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
-    ),
-];
-
 const API_IMPORTERS: &[(&str, &str)] = &[
     ("daemon.rs", "the daemon serves the api"),
     (
@@ -47,6 +18,8 @@ const SECRETS_REACHES: &[&str] = &["base64", "file_stamp", "home", "update"];
 
 const RAISE_REACHES: &[&str] = &[];
 
+const GITHUB_HTTP_REACHES: &[&str] = &[];
+
 const WALL_REACHES: &[&str] = &[];
 
 const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
@@ -58,31 +31,13 @@ const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn the_known_two_module_cycles_are_the_only_ones() {
+fn no_module_imports_in_a_cycle() {
     let graph = production_graph();
-    let found = two_cycles(&graph);
-    let planned: BTreeSet<(String, String)> =
-        KNOWN_CYCLES.iter().map(|(a, b, _)| ordered(a, b)).collect();
-    let new: Vec<_> = found.difference(&planned).collect();
-    let gone: Vec<_> = planned.difference(&found).collect();
+    assert!(graph.len() > 1, "no modules were scanned");
+    let found = components(&graph);
     assert!(
-        new.is_empty() && gone.is_empty(),
-        "new cycles: {new:?}; cycles gone, drop them from KNOWN_CYCLES: {gone:?}"
-    );
-}
-
-#[test]
-fn the_known_import_components_are_the_only_ones() {
-    let found = components(&production_graph());
-    let listed: BTreeSet<BTreeSet<String>> = KNOWN_COMPONENTS
-        .iter()
-        .map(|(members, _)| set(members))
-        .collect();
-    let new: Vec<_> = found.difference(&listed).collect();
-    let gone: Vec<_> = listed.difference(&found).collect();
-    assert!(
-        new.is_empty() && gone.is_empty(),
-        "import components found and not listed: {new:?}; listed components not found: {gone:?}; update KNOWN_COMPONENTS in the same change"
+        found.is_empty(),
+        "these modules import each other in a cycle: {found:?}; move what the lower one needs into it or a leaf module, or hand it over through a port"
     );
 }
 
@@ -112,6 +67,11 @@ fn components_are_the_strongly_connected_groups_of_two_or_more() {
 }
 
 const CUT_EDGES: &[(&str, &str, &str)] = &[
+    (
+        "daemon",
+        "service",
+        "the daemon moves the service's launchd log aside at start on macOS, and both make the data directory through home, so the service never names the daemon",
+    ),
     (
         "api",
         "factory",
@@ -181,6 +141,16 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "coordinator",
         "sync",
         "the coordinator sends over sync, and a link hands settings, edits and answers to sync's Coordinates port",
+    ),
+    (
+        "factory",
+        "sessions",
+        "the factory starts sessions, and sessions owns what a session is sent and the result line its last message ends on, so sessions never name the factory",
+    ),
+    (
+        "factory",
+        "skills",
+        "the factory's Vims host unpacks the skills tar with an exec of its own, so skills builds the tar without naming the factory",
     ),
     (
         "join",
@@ -310,6 +280,18 @@ fn the_wall_clock_reaches_no_other_module() {
     assert!(graph.contains_key("wall"), "wall is not a module");
     let found = graph.get("wall").cloned().unwrap_or_default();
     let listed: BTreeSet<String> = WALL_REACHES.iter().map(|m| m.to_string()).collect();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn githubs_rest_transport_reaches_no_other_module() {
+    let graph = production_graph();
+    assert!(
+        graph.contains_key("github_http"),
+        "github_http is not a module"
+    );
+    let found = graph.get("github_http").cloned().unwrap_or_default();
+    let listed: BTreeSet<String> = GITHUB_HTTP_REACHES.iter().map(|m| m.to_string()).collect();
     assert_eq!(found, listed);
 }
 
@@ -878,18 +860,6 @@ fn production_graph() -> BTreeMap<String, BTreeSet<String>> {
     graph
 }
 
-fn two_cycles(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<(String, String)> {
-    let mut cycles = BTreeSet::new();
-    for (a, reaches) in graph {
-        for b in reaches {
-            if graph.get(b).is_some_and(|back| back.contains(a)) {
-                cycles.insert(ordered(a, b));
-            }
-        }
-    }
-    cycles
-}
-
 fn components(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<BTreeSet<String>> {
     let reach: BTreeMap<&str, BTreeSet<&str>> = graph
         .keys()
@@ -922,14 +892,6 @@ fn reachable<'a>(graph: &'a BTreeMap<String, BTreeSet<String>>, from: &str) -> B
         }
     }
     seen
-}
-
-fn ordered(a: &str, b: &str) -> (String, String) {
-    if a <= b {
-        (a.to_owned(), b.to_owned())
-    } else {
-        (b.to_owned(), a.to_owned())
-    }
 }
 
 fn set(names: &[&str]) -> BTreeSet<String> {
@@ -1917,7 +1879,7 @@ mod github_web {
             "the turn-on refusal names the origin a factory's repo URL must start with",
         ),
         (
-            "factory/lifecycle/result_line.rs",
+            "sessions/result_line.rs",
             "a pull request URL is the origin, owner, name and number",
         ),
         ("factory/mod.rs", "github_repo, pull_url and issue_url"),

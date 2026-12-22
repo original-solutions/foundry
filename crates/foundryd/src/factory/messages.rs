@@ -29,54 +29,15 @@ use super::receipt::{NeedsPerson, Reason, Rejection};
 use super::review::Saved;
 use super::text::{command_line, sanitize, short_sha, tail};
 use super::worker::Target;
+use crate::sessions::message::tail_bytes;
+pub use crate::sessions::message::{BODY_LIMIT, LINE_LIMIT, Message};
 use foundry_proto::factory::{HostKind, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::settings::{Machine, machine_name};
 
-/// A typed line is shorter than this many characters: Claude Code wraps a longer paste in
-/// `<pasted_content>` tags, and the line would not start with `/factory-build` (F12).
-pub const LINE_LIMIT: usize = 800;
-
-/// The most a body holds, in bytes.
-pub const BODY_LIMIT: usize = 64 * 1024;
-
 /// The most characters of command output a comment quotes: its last 20,000, since GitHub takes
 /// at most 65,536 characters in one comment.
 pub const OUTPUT_TAIL_LIMIT: usize = 20_000;
-
-/// What the factory sends a session: a line it types, and the text of the file the line names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Message {
-    /// One line, under [`LINE_LIMIT`] characters.
-    pub line: String,
-    /// At most [`BODY_LIMIT`] bytes. `None` for a line that names no file.
-    pub body: Option<String>,
-}
-
-impl Message {
-    /// A line with a body, the body cut to its last [`BODY_LIMIT`] bytes on a character
-    /// boundary.
-    pub fn new(line: String, body: String) -> Message {
-        let body = if body.len() > BODY_LIMIT {
-            tail_bytes(&body, BODY_LIMIT).to_string()
-        } else {
-            body
-        };
-        Message {
-            line,
-            body: Some(body),
-        }
-    }
-}
-
-/// The last `max` bytes of `text` at most, cut on a character boundary.
-fn tail_bytes(text: &str, max: usize) -> &str {
-    let mut at = text.len().saturating_sub(max);
-    while !text.is_char_boundary(at) {
-        at += 1;
-    }
-    &text[at..]
-}
 
 /// The first `max` bytes of `text` at most, cut on a character boundary.
 fn head_bytes(text: &str, max: usize) -> &str {
@@ -3914,30 +3875,10 @@ mod tests {
         }
 
         #[test]
-        fn a_body_over_64_kb_is_cut_to_its_tail() {
-            assert_eq!(BODY_LIMIT, 64 * 1024);
-            let within = "a".repeat(BODY_LIMIT);
-            assert_eq!(
-                Message::new("l".to_string(), within.clone()).body.unwrap(),
-                within
-            );
-            // A three-byte character at the cut is dropped whole, never split.
-            let over = format!("head{}€tail", "é".repeat(BODY_LIMIT / 2));
-            let cut = Message::new("l".to_string(), over.clone()).body.unwrap();
-            assert!(cut.len() <= BODY_LIMIT, "{}", cut.len());
-            assert!(over.ends_with(&cut));
-            assert!(cut.ends_with("é€tail"));
-            assert!(!cut.contains("head"));
-        }
-
-        #[test]
         fn a_cut_in_bytes_never_splits_a_character() {
             assert_eq!(head_bytes("aé", 2), "a");
             assert_eq!(head_bytes("aé", 3), "aé");
             assert_eq!(head_bytes("€", 2), "");
-            assert_eq!(tail_bytes("éa", 2), "a");
-            assert_eq!(tail_bytes("éa", 3), "éa");
-            assert_eq!(tail_bytes("€", 2), "");
         }
 
         #[test]
