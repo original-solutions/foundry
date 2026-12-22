@@ -134,4 +134,5 @@
 - [132. The workspaces fixture imports its remotes, and the product keeps its own git work on macOS](0132-the-workspaces-fixture-imports-its-remotes.md)
 - [133. The review tests start few processes and wait on a jumping clock, and the round keeps its own git work on macOS](0133-the-review-tests-start-few-processes-and-wait-on-a-jumping-clock.md)
 - [134. Every host session reads the machine's skills hub, live](0134-sessions-read-the-machine-skills-hub.md)
-- [135. Each machine measures its own disk, from a plan made before the walk](0135-each-machine-measures-its-own-disk.md)
+- [135. GitHub sign-in is gh's own, in a folder that holds its token for as long as it runs](0135-github-sign-in-is-ghs-own-in-a-folder-of-its-own.md)
+- [136. Each machine measures its own disk, from a plan made before the walk](0136-each-machine-measures-its-own-disk.md)

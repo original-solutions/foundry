@@ -997,6 +997,26 @@ fn at_start_a_leftover_worktree_with_no_work_is_removed_and_its_branch_kept() {
     assert_eq!(fixture.stop(), Some(0));
 }
 
+mod github_sign_in {
+    use super::*;
+
+    #[test]
+    fn at_start_a_folder_a_crashed_sign_in_left_is_removed_with_its_token() {
+        let mut fixture = Fixture::new();
+        let folders = fixture.home.path().join("github-sign-ins");
+        let left = folders.join("6d0f7f0e-3c1c-4b5a-9d0e-3a3e5a1f7c11");
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join("hosts.yml"), "github.com: {}").unwrap();
+
+        fixture.start();
+
+        wait_for("the crashed sign-in's folder is gone", || {
+            (!folders.exists()).then_some(())
+        });
+        assert_eq!(fixture.stop(), Some(0));
+    }
+}
+
 #[tokio::test]
 async fn the_daemons_peer_route_refuses_a_link_with_no_key_proof() {
     let mut fixture = Fixture::new();

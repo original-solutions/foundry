@@ -40,6 +40,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/file_stamp.rs` | A file's device, inode, length and change times, to tell when a cached read of it is stale. |
 | `crates/foundryd/src/gateway.rs` | Gateway health and account cooldown, whether the pool is spent, and the gateway URL and key a session or a review round is given, or why a half-set gateway refuses. |
 | `crates/foundryd/src/git_auth.rs` | A login's token for one git call, with credential helpers and hooks off. |
+| `crates/foundryd/src/github_sign_in.rs` | A GitHub sign-in on this machine: its private folder under `$FOUNDRY_HOME/github-sign-ins/`, the held `gh auth login` terminal, the token it stores under the login GitHub confirms, which projects' repos that account cannot push to, and the sweep of left folders at daemon start. `crates/foundryd/src/api/github_sign_in.rs` serves its routes. |
 | `crates/foundryd/src/home.rs` | The data directory: `FOUNDRY_HOME`, else `~/.local/share/foundry`, and the port the daemon listens on: `FOUNDRY_PORT`, else 7433. |
 | `crates/foundryd/src/join.rs` | One-time join codes and each machine's identity and keys. |
 | `crates/foundryd/src/lessons.rs` | Skill field lessons: the lessons files a session is given, the harvest of what it appends, and the queue that adds them. |
@@ -77,7 +78,7 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Flow board and cards | `web/src/flow/` |
 | Jump palette | `web/src/JumpPalette.tsx` |
 | Needs you and alerts | `web/src/attention/`, `web/src/AlertsBell.tsx`, `web/src/Away.tsx` |
-| Machines | `web/src/Machines.tsx`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/MachineKept.tsx` |
+| Machines | `web/src/Machines.tsx`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/MachineKept.tsx`, `web/src/SignInWithGithub.tsx` |
 | Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx`, `web/src/HostRunCard.tsx` |
 | Composer and new task | `web/src/Composer.tsx`, `web/src/composerDraft.tsx`, `web/src/NewTask.tsx`, `web/src/NewSession.tsx`, `web/src/Launchpad.tsx`, `web/src/share.ts` |
 | Factory runs | `web/src/FactoryRun.tsx`, `web/src/FactoryStop.tsx`, `web/src/factory.ts` |
