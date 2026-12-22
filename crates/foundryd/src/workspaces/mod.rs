@@ -1151,6 +1151,52 @@ impl Workspaces {
         .await
     }
 
+    pub async fn fetch_unless_held(
+        &self,
+        project: ProjectId,
+        sha: &str,
+    ) -> Result<(), WorkspaceError> {
+        if !is_commit_id(sha) {
+            return Err(WorkspaceError::NotACommitId(sha.to_owned()));
+        }
+        let inner = &self.inner;
+        let commit = format!("{sha}^{{commit}}");
+        let clone = inner.clone_path(project);
+        if tokio::fs::try_exists(&clone).await? && inner.rev(&clone, &commit).await?.is_some() {
+            return Ok(());
+        }
+        let (repo, logins) = inner
+            .with_store(move |store| {
+                let settings = store.settings_shared()?;
+                let logins = carried_logins(&settings, project, None);
+                Ok(settings
+                    .projects
+                    .iter()
+                    .find(|p| p.id == project)
+                    .map(|p| (p.repo.clone(), logins)))
+            })
+            .await?
+            .ok_or(WorkspaceError::UnknownProject(project))?;
+        let logins = logins?;
+        let lock = inner.lock(project);
+        let _held = lock.lock().await;
+        let clone = inner.clone_for(project, &repo).await?;
+        if inner.rev(&clone, &commit).await?.is_some() {
+            return Ok(());
+        }
+        let auth = match logins {
+            Some(logins) => Some(inner.auth(logins).await?),
+            None => None,
+        };
+        let started = inner.clock.now();
+        let landed = inner.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        inner.record_fetch(project, &repo, started, None, landed);
+        match inner.rev(&clone, &commit).await? {
+            Some(_) => Ok(()),
+            None => Err(WorkspaceError::UnknownCommitId(sha.to_owned())),
+        }
+    }
+
     /// The folder of a live workspace's worktree. It takes no lock, so it is for tests only: a
     /// start goes through [`Workspaces::start_in`].
     #[cfg(test)]
