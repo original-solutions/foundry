@@ -3210,4 +3210,27 @@ mod first_message_lists_what_the_attempt_is_gated_on {
         assert!(body.contains("\ncommand: cargo test\n"), "{body}");
         assert!(!body.contains("check: "), "{body}");
     }
+
+    #[test]
+    fn a_local_attempt_lists_the_provision_commands_first_with_each_held_secret_hidden() {
+        const HELD: &str = "zq9heldsecretvalue";
+        let (mut rig, run, hub) = super::local_gate_session::on();
+        rig.config.provision = vec!["npm ci".into()];
+        rig.config.gate = vec![format!("cargo test --token {HELD}")];
+        rig.tracker = Hiding::new(
+            hub.clone(),
+            Arc::new(|text: &str| text.replace(HELD, "***")),
+        );
+        assert_eq!(
+            super::local_gate_session::setup_exits(&mut rig, &run, 0, PASS_TAIL),
+            GateStep::Running
+        );
+        let body = first_body(&rig);
+        let provision = body.find("\ncommand: npm ci\n").expect(&body);
+        let gate = body
+            .find("\ncommand: cargo test --token ***\n")
+            .expect(&body);
+        assert!(provision < gate, "{body}");
+        assert!(!body.contains(HELD), "{body}");
+    }
 }

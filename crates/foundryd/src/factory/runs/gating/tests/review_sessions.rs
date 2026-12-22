@@ -952,6 +952,139 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 .find(|c| c.contains("**Factory gate: passed**"))
                 .expect("a results comment")
         }
+
+        fn hiding(flow: &mut Flow, hide: impl Fn(&str) -> String + Send + Sync + 'static) {
+            flow.rig.tracker =
+                Hiding::new(flow.hub.clone(), Arc::new(hide)).with_poster(Arc::new(|| {
+                    Ok(Poster {
+                        login: BOT.into(),
+                        token: TOKEN.into(),
+                    })
+                }));
+        }
+
+        fn idle_session(flow: &mut Flow) {
+            working_session(flow);
+            flow.show(SessionState::Idle);
+        }
+
+        fn working_session(flow: &mut Flow) {
+            flow.hub.set_runs(
+                &flow.head,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                    ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ],
+            );
+            flow.rig.worker.on_create(Ok(gate_ws(1)));
+            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(flow.go(), GateStep::Running);
+            flow.show(SessionState::Working);
+        }
+
+        fn review_started(flow: &mut Flow) {
+            flow.show(SessionState::Finished);
+            for _ in 0..4 {
+                flow.go();
+                if !flow.rig.worker.review_starts().is_empty() {
+                    return;
+                }
+            }
+            panic!("no review started in {:?}", calls(&flow.rig));
+        }
+
+        #[test]
+        fn a_list_recorded_before_a_retried_session_is_not_listed_after_the_retry() {
+            let mut flow = Flow::ci();
+            working_session(&mut flow);
+            flow.rig
+                .step(&flow.run, &format!("gate-receipt-needs-person 1 {ITEMS}"));
+            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            flow.show(SessionState::Failed);
+            assert_eq!(flow.go(), GateStep::Running);
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-session-retried 1 1 1 "),
+                1
+            );
+            let log = Log::read(&flow.rig.events(&flow.run));
+            let req = log.gates.reqs.iter().find(|req| req.k == 1).unwrap();
+            assert!(req.needs_person.is_empty(), "{:?}", req.needs_person);
+            flow.show(SessionState::Working);
+            flow.show(SessionState::Idle);
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(PASSING, &flow.head)));
+            flow.go();
+            assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+            review_started(&mut flow);
+            let comment = passed_comment(&mut flow);
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        #[test]
+        fn an_unreadable_secret_store_records_no_list_and_no_pass_until_it_reads() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let mut flow = Flow::ci();
+            let failed = Arc::new(AtomicBool::new(false));
+            let once = failed.clone();
+            hiding(&mut flow, move |text: &str| {
+                if text == "a person opens the page" && !once.swap(true, Ordering::SeqCst) {
+                    crate::secrets::HIDDEN_UNREADABLE.to_owned()
+                } else {
+                    text.to_owned()
+                }
+            });
+            idle_session(&mut flow);
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(NEEDS, &flow.head)));
+            let step = try_go(&flow.rig, &flow.run);
+            assert!(
+                matches!(&step, Err(RunError::Invalid(why)) if why.contains("the secret store could not be read")),
+                "{step:?}"
+            );
+            assert!(failed.load(Ordering::SeqCst));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-receipt-needs-person"));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-receipt-passed"));
+            let steps = flow.rig.steps(&flow.run);
+            assert!(
+                !steps
+                    .iter()
+                    .any(|step| step.contains(crate::secrets::HIDDEN_UNREADABLE)),
+                "{steps:?}"
+            );
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(NEEDS, &flow.head)));
+            flow.go();
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("gate-receipt-needs-person 1 {ITEMS}")
+            ));
+            assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+        }
+
+        #[test]
+        fn a_secret_that_crosses_the_cut_leaves_no_prefix_in_the_steps_or_the_comment() {
+            const SECRET: &str = "zq9heldsecretvalue";
+            let mut flow = Flow::ci();
+            hiding(&mut flow, |text: &str| text.replace(SECRET, "[hidden]"));
+            let what = format!("{} {SECRET}", "x".repeat(195));
+            flow.started_with(&NEEDS.replace("a person opens the page", &what));
+            assert!(at(&flow, "gate-receipt-needs-person 1") < at(&flow, "gate-receipt-passed 1"));
+            let comment = passed_comment(&mut flow);
+            let prefix = &SECRET[..4];
+            let steps = flow.rig.steps(&flow.run);
+            assert!(!steps.iter().any(|step| step.contains(prefix)), "{steps:?}");
+            assert!(
+                comment.contains("**Needs a person before merge**"),
+                "{comment}"
+            );
+            assert!(!comment.contains(prefix), "{comment}");
+            let comments = flow.rig.sim.comments();
+            assert!(!comments.iter().any(|c| c.contains(prefix)), "{comments:?}");
+        }
     }
 
     #[test]
