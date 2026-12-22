@@ -14,6 +14,7 @@ use crate::factory::github::read::{
     RulesetView, RunPull, WorkflowRun,
 };
 use crate::factory::placing::Alone;
+use crate::factory::runs::gating::UNSEEN_PASSES;
 use crate::factory::runs::{RunReads, shadow};
 use crate::factory::worker::{
     CouncilFindingState, CouncilNoRun, CouncilReviewRead, CouncilReviewStart, FileRead, ReviewState,
@@ -1428,6 +1429,41 @@ mod told {
     }
 
     #[test]
+    fn a_read_that_fails_once_is_read_again_before_the_comment_is_posted() {
+        for op in [
+            Op::DefaultBranch,
+            Op::PullHead,
+            Op::BranchRules,
+            Op::ReviewState,
+        ] {
+            let mut side = Side::running();
+            side.flow.rig.fake.fail(op, 1);
+            side.reads(passed());
+            assert!(side.comments().is_empty(), "{op:?}");
+            side.reads(passed());
+            let text = side.only_comment();
+            assert_eq!(would(&text), format!("{WOULD} yes."), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_keeps_failing_is_said_in_the_comment() {
+        let mut side = Side::running();
+        side.flow.rig.fake.fail(Op::ReviewState, 100);
+        side.reads(passed());
+        for _ in 2..UNSEEN_PASSES {
+            side.reads(passed());
+            assert!(side.comments().is_empty());
+        }
+        side.reads(passed());
+        let text = side.only_comment();
+        assert!(
+            text.contains("It fails: the pull request's review threads could not be read."),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_finding_a_person_settled_would_not_merge() {
         let mut side = Side::running();
         side.reads(finds(&["c1"]));
@@ -1522,6 +1558,8 @@ mod told {
                             number: 12,
                             base_ref: "main".into(),
                         }],
+                        head_branch: Some(BRANCH.into()),
+                        head_repo: Some(REPO.into()),
                     },
                 );
             }

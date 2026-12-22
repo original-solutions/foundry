@@ -4032,7 +4032,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -6912,7 +6912,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -17476,7 +17476,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())
@@ -29352,7 +29352,9 @@ mod a_council_pass_the_factory_may_merge {
     };
     use super::*;
     use crate::factory::council::{Risk, Win};
-    use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, Step};
+    use crate::factory::ledger::steps::{
+        CouncilEnd, CouncilKind, CouncilSeatEnd, MergeHeld, ReadResult, Step,
+    };
     use foundry_proto::settings::CouncilLens;
 
     const LOST: &str = "could not be read after its merge was sent";
@@ -29447,20 +29449,61 @@ mod a_council_pass_the_factory_may_merge {
     }
 
     #[test]
-    fn the_live_run_says_what_its_merge_waits_for() {
-        let (mut rig, run) = council_passed(
-            "pr",
-            Step::MergeWaiting {
-                head: SHA.into(),
-                wait: "the factory pause".into(),
-            },
-        );
+    fn the_live_run_says_why_it_was_not_merged_only_while_the_repository_merges() {
+        let words = "Not merged by the factory: a seat rated the risk high.";
+        for (autonomy, note) in [("merge", Some(words)), ("pr", None)] {
+            let held = MergeHeld::Condition {
+                condition: 2,
+                words: words.into(),
+            };
+            let (mut rig, run) = council_passed(
+                autonomy,
+                Step::MergeHeld {
+                    head: SHA.into(),
+                    held,
+                },
+            );
+            pass_reviewed(&mut rig);
+            let status = rig.status();
+            let live = status.runs.iter().find(|live| live.run == run).unwrap();
+            assert_eq!(live.merge_note.as_deref(), note, "{autonomy}");
+        }
+    }
+
+    #[test]
+    fn the_live_run_stops_saying_it_waits_to_merge_once_the_wait_is_over() {
+        let note = |rig: &Rig, run: &RunId| {
+            let status = rig.status();
+            let live = status.runs.iter().find(|live| live.run == *run).unwrap();
+            live.merge_note.clone()
+        };
+        let waiting = Step::MergeWaiting {
+            head: SHA.into(),
+            wait: "the required check test".into(),
+        };
+        let (mut rig, run) = council_passed("merge", waiting);
+        rig.fleet_settings(|fleet| fleet.max_runs = 1);
+        let taken = Held {
+            runs: 1,
+            ..Held::default()
+        };
+        assert!(rig.book.begin(rig.book.ticket(other_project()), taken));
         pass_reviewed(&mut rig);
-        let status = rig.status();
-        let live = status.runs.iter().find(|live| live.run == run).unwrap();
-        assert_eq!(
-            live.merge_note.as_deref(),
-            Some("The factory will merge this once the factory pause clears.")
-        );
+        let words = "The factory will merge this once the required check test clears.";
+        assert_eq!(note(&rig, &run).as_deref(), Some(words));
+        let found = Step::FeedbackRead {
+            generation: 1,
+            ms: 0,
+            result: Some(ReadResult::Found),
+        };
+        let event = Event::StepChanged {
+            step: found.to_string(),
+        };
+        rig.ledger
+            .write(&run, &event, &Cause::new(CauseStep::Watch, "test"))
+            .unwrap();
+        pass_reviewed(&mut rig);
+        assert_eq!(rig.status().feedback_waiting.len(), 1);
+        assert_eq!(note(&rig, &run), None);
     }
 }

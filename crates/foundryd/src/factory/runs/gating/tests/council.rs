@@ -336,7 +336,7 @@ impl Flow {
         self.gate_is(SessionState::Idle);
     }
 
-    pub(super) fn second_run(self, head: &str) -> Flow {
+    pub(in crate::factory::runs) fn second_run(self, head: &str) -> Flow {
         let review = self.rig.config.review;
         let (mut rig, run, hub) = on_in(
             built_claimed_for(
