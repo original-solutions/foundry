@@ -2655,4 +2655,35 @@ mod tests {
             assert_eq!(unwritten, Refused::Other("not written".to_owned()));
         }
     }
+
+    mod git_stderr_tail {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_failed_git_step_warns_with_the_end_of_its_stderr_redacted_and_keeps_its_reason()
+        {
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+            let mut command = std::process::Command::new("sh");
+            command.args([
+                "-c",
+                &format!(
+                    "printf '%s\\n' 'early line' 'fatal: not our ref at {SECRET}' >&2; exit 128"
+                ),
+            ]);
+
+            let ran = run(command, "the copy's git fetch").await;
+
+            assert_eq!(ran, Err("the copy's git fetch failed".to_owned()));
+            let warnings = logged.warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains("the copy's git fetch failed")
+                        && line.contains("fatal: not our ref at https://***@github.com/a/b")),
+                "{warnings:?}"
+            );
+            assert!(!logged.text().contains("pw0123"), "{}", logged.text());
+        }
+    }
 }
