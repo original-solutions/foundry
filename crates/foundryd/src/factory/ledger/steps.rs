@@ -476,6 +476,9 @@ pub enum Step {
         base: String,
         given: Vec<String>,
     },
+    CouncilShadowChosen {
+        k: u32,
+    },
     CouncilShadowStarted {
         k: u32,
     },
@@ -1471,6 +1474,7 @@ fn parse_gate(text: &str) -> Option<Step> {
                 given: shadow_given(given)?,
             })
         }
+        ("council-shadow-chosen", Some(k)) => Some(Step::CouncilShadowChosen { k: canonical(k)? }),
         ("council-shadow-started", Some(k)) => {
             Some(Step::CouncilShadowStarted { k: canonical(k)? })
         }
@@ -2032,6 +2036,7 @@ impl fmt::Display for Step {
                 };
                 write!(f, "council-shadow-asked {k} {workspace} {base} {given}")
             }
+            Step::CouncilShadowChosen { k } => write!(f, "council-shadow-chosen {k}"),
             Step::CouncilShadowStarted { k } => write!(f, "council-shadow-started {k}"),
             Step::CouncilShadow {
                 k,
@@ -2272,6 +2277,7 @@ mod tests {
                 Step::CouncilEnded { .. } => "CouncilEnded",
                 Step::CouncilPosted { .. } => "CouncilPosted",
                 Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
+                Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
                 Step::CouncilShadowStarted { .. } => "CouncilShadowStarted",
                 Step::CouncilShadow { .. } => "CouncilShadow",
                 Step::Unknown(_) => "Unknown",
@@ -2284,7 +2290,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 120);
+            assert_eq!(distinct.len(), 121);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2395,6 +2401,7 @@ mod tests {
                     base: "b".repeat(40),
                     given: Vec::new(),
                 },
+                Step::CouncilShadowChosen { k: 3 },
                 Step::CouncilShadowStarted { k: 3 },
                 Step::CouncilShadow {
                     k: 3,
@@ -2898,7 +2905,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 120);
+            assert_eq!(named.len(), 121);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -3656,6 +3663,7 @@ mod tests {
                             | Step::CouncilEnded { .. }
                             | Step::CouncilPosted { .. }
                             | Step::CouncilShadowAsked { .. }
+                            | Step::CouncilShadowChosen { .. }
                             | Step::CouncilShadowStarted { .. }
                             | Step::CouncilShadow { .. }
                             | Step::Unknown(_)
@@ -5279,6 +5287,7 @@ pub(crate) mod council_forms {
         "CouncilEnded",
         "CouncilPosted",
         "CouncilShadowAsked",
+        "CouncilShadowChosen",
         "CouncilShadowStarted",
         "CouncilShadow",
     ];
@@ -5326,6 +5335,7 @@ pub(crate) mod council_forms {
             "CouncilShadowAsked",
             r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -"#,
         ),
+        ("CouncilShadowChosen", r#"council-shadow-chosen 2"#),
         ("CouncilShadowStarted", r#"council-shadow-started 2"#),
         (
             "CouncilShadow",
@@ -5417,6 +5427,9 @@ pub(crate) mod council_forms {
             "CouncilShadowAsked",
             r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 1"#,
         ),
+        ("CouncilShadowChosen", r#"council-shadow-chosen"#),
+        ("CouncilShadowChosen", r#"council-shadow-chosen 02"#),
+        ("CouncilShadowChosen", r#"council-shadow-chosen 2 3"#),
         ("CouncilShadowStarted", r#"council-shadow-started"#),
         ("CouncilShadowStarted", r#"council-shadow-started 02"#),
         ("CouncilShadowStarted", r#"council-shadow-started 2 3"#),
