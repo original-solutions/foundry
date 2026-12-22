@@ -83,7 +83,7 @@ async fn rounds<R: Future<Output = ()>>(mut round: impl FnMut() -> R) {
 }
 
 async fn round(store: &Arc<Mutex<Store>>, workspaces: &Workspaces, places: &Places) {
-    if let Err(error) = keep_newest(store, workspaces, places).await {
+    if let Err(error) = keep_newest(store, workspaces, places, measure).await {
         tracing::warn!(
             %error,
             "what fills this machine's disk could not be measured; the last measurement is kept"
@@ -103,6 +103,9 @@ async fn keep_newest(
     store: &Arc<Mutex<Store>>,
     workspaces: &Workspaces,
     places: &Places,
+    measure: impl FnOnce(&Places, &OnDisk, &dyn Fn(&Path) -> bool) -> Result<Measurement, StorageError>
+    + Send
+    + 'static,
 ) -> Result<(), StorageError> {
     let on_disk = workspaces.on_disk().await?;
     let stopped = Arc::new(AtomicBool::new(false));

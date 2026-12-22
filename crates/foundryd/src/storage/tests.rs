@@ -598,10 +598,63 @@ mod hourly {
         assert!(warnings[0].contains("the last measurement is kept"));
     }
 
-    #[test]
-    fn a_measurement_dropped_before_it_ends_stops_its_walk() {
-        let stopped = Arc::new(AtomicBool::new(false));
-        drop(StopsWhenDropped(stopped.clone()));
-        assert!(stopped.load(Ordering::Relaxed));
+    #[tokio::test]
+    async fn a_measurement_dropped_while_it_walks_visits_no_further_folder_and_keeps_nothing() {
+        let node = node(tempfile::tempdir().unwrap());
+        for name in ["one", "two", "three"] {
+            write(&node.dir.path().join("worktrees").join(name).join("a"), 1);
+        }
+        let places = places(node.dir.path());
+        let (met, mut visited) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = move |places: &Places, on_disk: &OnDisk, goes_on: &dyn Fn(&Path) -> bool| {
+            measure(places, on_disk, &|folder| {
+                met.send(folder.to_path_buf()).unwrap();
+                let _ = released.recv();
+                goes_on(folder)
+            })
+        };
+        let store = node.store.clone();
+        let running =
+            tokio::spawn(async move { keep_newest(&store, &node.workspaces, &places, held).await });
+        visited.recv().await.expect("a first folder");
+
+        running.abort();
+        assert!(running.await.unwrap_err().is_cancelled());
+        drop(release);
+        assert_eq!(visited.recv().await, None);
+        assert_eq!(kept(&node.store), None);
+    }
+
+    #[tokio::test]
+    async fn a_plan_that_cannot_be_made_keeps_the_last_measurement_and_warns() {
+        let logged = Logged::default();
+        let _guard = logged.capture();
+        let node = node(tempfile::tempdir().unwrap());
+        let places = places(node.dir.path());
+        round(&node.store, &node.workspaces, &places).await;
+        let last = kept(&node.store).expect("a measurement");
+
+        let worktrees = node.dir.path().join("worktrees");
+        symlink(&worktrees, &worktrees).unwrap();
+        round(&node.store, &node.workspaces, &places).await;
+        assert_eq!(kept(&node.store), Some(last));
+        assert_eq!(logged.warnings().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_shut_project_folder_is_counted_in_unread_and_the_measurement_is_kept() {
+        let node = node(tempfile::tempdir().unwrap());
+        let shut = node
+            .dir
+            .path()
+            .join("worktrees")
+            .join(uuid::Uuid::nil().to_string());
+        write(&shut.join("a"), 8);
+        let mode = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        round(&node.store, &node.workspaces, &places(node.dir.path())).await;
+        mode(0o700);
+        assert_eq!(kept(&node.store).expect("a measurement").unread, 1);
     }
 }
