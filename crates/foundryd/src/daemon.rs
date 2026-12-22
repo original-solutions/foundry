@@ -730,7 +730,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         }),
         clock.clone(),
     ));
-    let schedule_routes = api::schedules::router(coordinator.clone(), store.clone());
+    let schedule_routes =
+        api::schedules::router(coordinator.clone(), store.clone(), me, secrets.clone());
+    let digest_routes = api::digest::router(
+        attention.clone(),
+        store.clone(),
+        peers.clone(),
+        secrets.clone(),
+    );
     let skill_routes = api::skills::router(coordinator.clone(), store.clone());
     let lesson_routes = api::lessons::router(coordinator.clone(), store.clone());
     let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone());
@@ -784,6 +791,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             attention: attention_routes,
             projects: project_routes,
             schedules: schedule_routes,
+            digest: digest_routes,
             skills: skill_routes,
             lessons: lesson_routes,
             machine_names: machine_name_routes,

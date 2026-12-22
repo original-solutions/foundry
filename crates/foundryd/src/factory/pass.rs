@@ -193,6 +193,7 @@
 //!   `a_session_that_reports_its_pull_request_has_its_gate_started_in_the_same_pass`).
 
 mod book;
+mod stuck_comments;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -443,6 +444,7 @@ pub struct Memo {
     /// Passes in a row on which the project's host did not answer.
     silent_passes: u32,
     held_said: BTreeSet<(u64, u32)>,
+    stuck_polls: BTreeMap<RunId, stuck_comments::StuckPoll>,
 }
 
 #[derive(Clone, Debug)]
@@ -1462,8 +1464,12 @@ impl<'a, 'w> Pass<'a, 'w> {
             let said = match resumed::advance(&ctx, &held) {
                 Ok(step) => {
                     moved |= step != resumed::ResumedStep::Waiting;
-                    if step == resumed::ResumedStep::Resumed {
-                        resumed.extend(resumed::next_of(&held.record.run));
+                    match &step {
+                        resumed::ResumedStep::Resumed => {
+                            resumed.extend(resumed::next_of(&held.record.run));
+                        }
+                        resumed::ResumedStep::Withdrawn(why) => self.owe(&held.record, why),
+                        _ => {}
                     }
                     format!("resumed: {step:?}")
                 }
@@ -1615,6 +1621,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             };
             self.note(&k.info.id, said);
         }
+
+        self.stuck_comments(&known)?;
 
         // 6. The claims.
         world.book.prune(ticket, self.results.pass);
@@ -3200,6 +3208,21 @@ impl<'a, 'w> Pass<'a, 'w> {
         if self.memo.held_said.contains(&(issue, attempt)) {
             return Ok(());
         }
+        let body = stuck_rounds::comment(hold, rounds, hours);
+        let marked = |body: &str| stuck_rounds::marked(body, attempt);
+        if self.say_once(issue, "hold comment", &body, marked)? {
+            self.memo.held_said.insert((issue, attempt));
+        }
+        Ok(())
+    }
+
+    fn say_once(
+        &self,
+        issue: u64,
+        what: &str,
+        body: &str,
+        marked: impl Fn(&str) -> bool,
+    ) -> Result<bool, Ended> {
         let world = self.world;
         let project = world.project;
         let comments = match world.tracker.issue_comments(&project.repo, issue) {
@@ -3208,46 +3231,39 @@ impl<'a, 'w> Pass<'a, 'w> {
                 tracing::warn!(
                     project = %project.id,
                     issue,
-                    "factory: a held issue's comments could not be read, so its hold comment waits for the next pass: {error}"
+                    "factory: an issue's comments could not be read, so its {what} waits for the next pass: {error}"
                 );
-                return Ok(());
+                return Ok(false);
             }
         };
         let identity = project.identity();
-        let said = comments.iter().any(|comment| {
-            identity.is_own_comment(comment.author.as_deref())
-                && stuck_rounds::marked(&comment.body, attempt)
-        });
-        if !said {
-            if world.guard.check().is_err() {
-                return Err(Ended::Lost);
+        if comments.iter().any(|comment| {
+            identity.is_own_comment(comment.author.as_deref()) && marked(&comment.body)
+        }) {
+            return Ok(true);
+        }
+        if world.guard.check().is_err() {
+            return Err(Ended::Lost);
+        }
+        match post_comment_if(world.tracker, &project.repo, issue, body, marked) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                tracing::warn!(
+                    project = %project.id,
+                    issue,
+                    "factory: an issue's {what} would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
+                );
+                Ok(false)
             }
-            let body = stuck_rounds::comment(hold, rounds, hours);
-            let posted = post_comment_if(world.tracker, &project.repo, issue, &body, |sent| {
-                stuck_rounds::marked(sent, attempt)
-            });
-            match posted {
-                Ok(true) => {}
-                Ok(false) => {
-                    tracing::warn!(
-                        project = %project.id,
-                        issue,
-                        "factory: a held issue's hold comment would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
-                    );
-                    return Ok(());
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        project = %project.id,
-                        issue,
-                        "factory: a held issue's hold comment could not be posted, so the next pass reads its comments again: {error}"
-                    );
-                    return Ok(());
-                }
+            Err(error) => {
+                tracing::warn!(
+                    project = %project.id,
+                    issue,
+                    "factory: an issue's {what} could not be posted, so the next pass reads its comments again: {error}"
+                );
+                Ok(false)
             }
         }
-        self.memo.held_said.insert((issue, attempt));
-        Ok(())
     }
 }
 
@@ -3813,7 +3829,7 @@ pub(crate) mod testing {
                                 .filter(|row| row.1 == n)
                                 .map(|(id, _, author, body)| {
                                     let at = state.comment_times.get(id).map_or("2026-01-01T00:00:00Z", String::as_str);
-                                    json!({"id": id, "user": {"login": author}, "body": body, "created_at": at})
+                                    json!({"id": id, "user": {"login": author}, "body": body, "created_at": at, "updated_at": at})
                                 })
                                 .collect();
                             Ok(Value::Array(rows).to_string())
