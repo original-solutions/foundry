@@ -179,7 +179,7 @@ impl Served {
             Some(factory) => factory.secrets,
             None => Held::with_key(),
         };
-        let sessions = Arc::new(sessions.with_secrets(secrets.clone()));
+        let sessions = Arc::new(sessions.with_secrets(secrets.clone()).with_sandbox(None));
         let hook_router = sessions.router();
         let mut api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
         api.secrets = Some(secrets);
