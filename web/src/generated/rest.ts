@@ -1,4 +1,4 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorLearning, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -52,13 +52,31 @@ export type DirectorCount = { decided: number, unchanged: number, };
 
 export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };
 
+export type DirectorEventEntry = { stamp: Stamp, at: string, project?: ProjectId, project_name?: string, issue?: number, run?: RunId, event: DirectorEventKind, text: string, work?: MachineId, };
+
 export type DirectorLearningAdded = { number?: number | null, };
 
 export type DirectorLearningSaved = Record<symbol, never>;
 
 export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
+export type DirectorMessageEntry = { stamp: Stamp, at: string, id: DirectorMessageId, text: string, };
+
+export type DirectorProposedLearning = { project: ProjectId, project_name: string, text: string, events: Array<string>, saved: boolean, };
+
+export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+
 export type DirectorSaved = { settings: DirectorSettings, };
+
+export type DirectorStep = { "kind": "said", text: string, } | { "kind": "call", line: string, };
+
+export type DirectorSummaryEntry = { stamp: Stamp, at: string, text: string, learnings: Array<DirectorProposedLearning>, };
+
+export type DirectorThreadEntry = { "kind": "event" } & DirectorEventEntry | { "kind": "message" } & DirectorMessageEntry | { "kind": "reply" } & DirectorReplyEntry | { "kind": "summary" } & DirectorSummaryEntry;
+
+export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, };
+
+export type DirectorWorkShown = { "state": "kept", steps: Array<DirectorStep>, } | { "state": "gone" };
 
 export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, };
 
