@@ -655,7 +655,7 @@ impl Reader {
                     removed,
                     fleet.me,
                     NOT_REVOKED.to_owned(),
-                    format!("machine {removed} was removed but is still enrolled at the gateway"),
+                    format!("machine {removed} was removed but is still enrolled; revoke it on the gateway"),
                     format!(
                         "Revoke machine {removed} on the gateway; this clears at the next pool reading \
                          that does not list it"
