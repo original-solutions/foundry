@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use foundry_proto::ids::{ProjectId, WorkspaceId};
@@ -36,7 +37,7 @@ impl Inner {
     async fn on_disk(&self) -> Result<OnDisk, WorkspaceError> {
         let root = self.data.join("worktrees");
         let mut found = OnDisk::default();
-        for name in names_in(&root).await {
+        for name in names_in(&root).await? {
             match named_project(&name) {
                 Some(project) => self.project_on_disk(project, &mut found).await?,
                 None => found.unclaimed.push(Unclaimed {
@@ -67,9 +68,11 @@ impl Inner {
         live.sort_by_key(|record| record.owner != self.me);
         for record in &live {
             let folder = self.folder(&record.body).await;
-            let there = tokio::fs::symlink_metadata(&folder)
-                .await
-                .is_ok_and(|meta| meta.is_dir());
+            let there = match tokio::fs::symlink_metadata(&folder).await {
+                Ok(meta) => meta.is_dir(),
+                Err(error) if left_to_the_walk(&error) => false,
+                Err(error) => return Err(error.into()),
+            };
             if there && found.workspaces.iter().all(|w| w.folder != folder) {
                 found.workspaces.push(LiveWorktree {
                     id: record.body.id,
@@ -82,9 +85,9 @@ impl Inner {
             .iter()
             .map(|record| (record.body.id, record.body.branch.as_str()))
             .collect();
-        let branches = self.branches(project).await;
+        let branches = self.branches(project).await?;
         let parent = self.project_folder(project);
-        for name in names_in(&parent).await {
+        for name in names_in(&parent).await? {
             let path = parent.join(&name);
             let name = name.to_string_lossy();
             if name.ends_with(".factory") {
@@ -101,22 +104,24 @@ impl Inner {
         Ok(())
     }
 
-    async fn branches(&self, project: ProjectId) -> HashMap<String, String> {
+    async fn branches(
+        &self,
+        project: ProjectId,
+    ) -> Result<HashMap<String, String>, WorkspaceError> {
         let clone = self.clone_path(project);
-        let list = match self.git(&clone, "worktree", ["list", "--porcelain"]).await {
-            Ok(list) => list,
-            Err(error) => {
-                tracing::debug!(%project, %error, "git could not list a project's worktrees");
-                return HashMap::new();
-            }
-        };
-        worktrees_in(&list)
+        if !tokio::fs::try_exists(&clone).await? {
+            return Ok(HashMap::new());
+        }
+        let list = self
+            .git(&clone, "worktree", ["list", "--porcelain"])
+            .await?;
+        Ok(worktrees_in(&list)
             .into_iter()
             .filter_map(|listed| {
                 let folder = listed.folder_of(project)?.to_owned();
                 Some((folder, listed.branch?))
             })
-            .collect()
+            .collect())
     }
 
     async fn build_folders(&self, worktree: &Path) -> Vec<PathBuf> {
@@ -148,13 +153,23 @@ fn named_project(name: &OsStr) -> Option<ProjectId> {
     (id.to_string() == name).then_some(ProjectId(id))
 }
 
-async fn names_in(folder: &Path) -> Vec<std::ffi::OsString> {
+fn left_to_the_walk(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::PermissionDenied
+    )
+}
+
+async fn names_in(folder: &Path) -> io::Result<Vec<OsString>> {
     let mut names = Vec::new();
-    if let Ok(mut entries) = tokio::fs::read_dir(folder).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            names.push(entry.file_name());
-        }
+    let mut entries = match tokio::fs::read_dir(folder).await {
+        Ok(entries) => entries,
+        Err(error) if left_to_the_walk(&error) => return Ok(names),
+        Err(error) => return Err(error),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        names.push(entry.file_name());
     }
     names.sort();
-    names
+    Ok(names)
 }

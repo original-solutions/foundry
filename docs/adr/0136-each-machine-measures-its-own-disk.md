@@ -10,6 +10,7 @@ Status: accepted, 2026-12-22
 
 - The workspaces make a plan first, `OnDisk`: the live worktrees with their build folders, and the unclaimed entries. Each project is listed and named under its own lock, so a folder being made is never seen before its record is written. The lock is let go before the walk starts, and the walk reads only the plan and the disk.
 - The plan holds the live workspaces of every owner, this machine's first, because the sweep's `named` claims a folder for any of them. Two records that lead to one folder give one entry.
+- A plan that is wrong is worse than none, because it would replace a good measurement. When git cannot list the worktrees of a clone that is there, or a folder cannot be listed, the plan fails, a warning is logged and the last measurement stays. Three things do not fail it: a clone or folder that is missing, a file in a folder's place, and a folder the daemon may not read, which the walk counts in `unread`. When git cannot say what one worktree ignores, the plan stands and all of that worktree counts under Worktrees.
 - A build folder is sized only where the walk of the worktrees meets it. One inside another build folder, or behind a symlink, is not counted twice.
 - The walk compares canonical paths, so a data folder reached through a symlink is measured the same.
 - The walk asks whether to go on before each folder. Dropping the task answers no, so a daemon that is stopping does not wait for a walk to end.
@@ -19,10 +20,11 @@ Status: accepted, 2026-12-22
 ## Consequences
 
 - A folder made or removed between the plan and the end of its walk can count in the part it was in when the plan was made. The next hour's measurement corrects it.
+- A clone that stays damaged stops new measurements, with a warning each hour that carries git's error, until it is repaired or removed.
 - A field added to `Measurement` needs a default, or the kept row stops being read.
 
 ## Code
 
 - `crates/foundryd/src/storage.rs`: `measure`, `Walk`, `StopsWhenDropped`, `LISTED_OVER`
-- `crates/foundryd/src/workspaces/storage.rs`: `OnDisk`, `project_on_disk`, `build_folders`
+- `crates/foundryd/src/workspaces/storage.rs`: `OnDisk`, `project_on_disk`, `left_to_the_walk`, `build_folders`
 - `crates/foundryd/src/store/storage.rs`: `Measurement`, `keep_measurement`
