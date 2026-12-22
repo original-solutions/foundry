@@ -1780,6 +1780,8 @@ pub(in crate::factory::runs) fn council_findings(
         .collect()
 }
 
+pub(in crate::factory::runs) type SeatsSaid = (Vec<CouncilSeatEnd>, Vec<council::Verdict>);
+
 pub(in crate::factory::runs) struct Reviewed {
     pub k: u32,
     pub head: String,
@@ -1869,7 +1871,7 @@ impl RunContext<'_> {
     pub(in crate::factory::runs) fn council_said(
         &self,
         done: Vec<CouncilSeatDone>,
-    ) -> Result<Option<(Vec<CouncilSeatEnd>, Vec<council::Verdict>)>, RunError> {
+    ) -> Result<Option<SeatsSaid>, RunError> {
         let mut seats = Vec::new();
         let mut verdicts = Vec::new();
         for seat in done {
