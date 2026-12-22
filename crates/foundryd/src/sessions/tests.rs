@@ -7686,12 +7686,7 @@ pub(super) mod issued_keys {
             .into_iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "env"))
             .collect();
-        assert!(!env_files.is_empty());
-        for path in env_files {
-            let text = std::fs::read_to_string(&path).unwrap();
-            assert!(!text.contains(&minted[0]), "{}", path.display());
-            assert!(!text.contains(&f.key), "{}", path.display());
-        }
+        assert_eq!(env_files, Vec::<PathBuf>::new());
         assert!(
             !std::fs::read_to_string(f.given_file(id))
                 .unwrap()

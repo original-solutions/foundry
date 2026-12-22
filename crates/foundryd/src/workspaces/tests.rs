@@ -11666,10 +11666,9 @@ mod review_session_setup {
 
         fn in_mode(secrets: Arc<MemorySecrets>, mode: KeysMode) -> Setup {
             let mut setup = Setup::with_secrets(secrets);
-            setup.workspaces = setup
-                .workspaces
-                .with_gateway_url(Some("https://gw.example".into()))
-                .with_keys_mode(mode);
+            let inner = Arc::get_mut(&mut setup.workspaces.inner).unwrap();
+            inner.gateway_url = Some("https://gw.example".into());
+            inner.keys_mode = mode;
             setup
         }
 
