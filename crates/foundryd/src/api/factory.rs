@@ -10213,6 +10213,7 @@ mod view_tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use foundry_proto::factory::CouncilSettleRecord;
+        use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 
         use super::*;
         use crate::factory::ledger::events::Outcome;
@@ -10271,6 +10272,10 @@ mod view_tests {
         }
 
         fn stuck(machine: &Served) {
+            stuck_after(machine, &[]);
+        }
+
+        fn stuck_after(machine: &Served, more: &[Step]) {
             machine.hold(LeaseState::Held { generation: 3 }, Arc::new(AlwaysHeld(3)));
             building_run(machine, 3);
             write(
@@ -10301,6 +10306,9 @@ mod view_tests {
                     }],
                 },
             );
+            for later in more {
+                step(machine, later);
+            }
             machine
                 .ledger(3)
                 .finish(
@@ -10572,6 +10580,106 @@ mod view_tests {
                 "{answer}"
             );
             assert_eq!(settles(alone), []);
+        }
+
+        async fn settled_nothing(machine: &Served, ids: &[&str], refusal: u16) -> Value {
+            let ask = json!({ "ids": ids, "reason": "fine" });
+            let (status, answer) = machine.post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, refusal, "{answer}");
+            assert_eq!(settles(machine), []);
+            answer
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_fleet_with_a_machine_below_the_settle_protocol_is_refused_and_named() {
+            let fleet = one_stuck("council").await;
+            let alone = &fleet[0];
+            let other = MachineId::random();
+            let speaks = |protocol: u16| {
+                alone
+                    .store
+                    .lock()
+                    .unwrap()
+                    .note_factory_link(other, protocol)
+                    .unwrap();
+            };
+            {
+                let mut store = alone.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: other,
+                    name: "machine-unlinked".into(),
+                    address: "100.64.0.9".into(),
+                    key: Default::default(),
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let answer = settled_nothing(alone, &["c1"], 409).await;
+            for says in ["machine-unlinked", "not known"] {
+                assert!(answer["error"].as_str().unwrap().contains(says), "{answer}");
+            }
+            speaks(COUNCIL_SETTLE_SINCE - 1);
+            let answer = settled_nothing(alone, &["c1"], 409).await;
+            for says in ["machine-unlinked", "below"] {
+                assert!(answer["error"].as_str().unwrap().contains(says), "{answer}");
+            }
+            speaks(COUNCIL_SETTLE_SINCE);
+            let ask = json!({ "ids": ["c1"], "reason": "fine" });
+            let (status, answer) = alone.post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(settles(alone).len(), 1);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_reason_whose_secrets_cannot_be_hidden_is_503_and_writes_nothing() {
+            let fleet = one_stuck("council").await;
+            let alone = &fleet[0];
+            for reads in [0, 1] {
+                alone.secrets.readable_for(reads);
+                let answer = settled_nothing(alone, &["c1"], 503).await;
+                assert!(
+                    answer["error"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("the secret store could not be read, so nothing was done"),
+                    "{reads}: {answer}"
+                );
+            }
+            alone.secrets.readable(true);
+            let ask = json!({ "ids": ["c1"], "reason": crate::secrets::HIDDEN_UNREADABLE });
+            let (status, answer) = alone.post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(settles(alone)[0].reason, crate::secrets::HIDDEN_UNREADABLE);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_closed_finding_and_one_no_saved_review_lists_are_neither_read_nor_settled() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let alone = &fleet[0];
+            configured(alone, "council");
+            let second = Step::CouncilSaved {
+                pr: PR,
+                kind: CouncilKind::Review,
+                review: 2,
+                head: HEAD.to_owned(),
+                base: HEAD.to_owned(),
+                clean: false,
+                open: vec!["c1".to_owned()],
+                closed: vec!["c2".to_owned()],
+                settled: Vec::new(),
+            };
+            let unsaved = raised("c4", None, "No review saved this one.");
+            stuck_after(alone, &[second, unsaved]);
+            let (status, answer) = alone.get(&path("findings")).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(states(&answer), held(&[("c1", "open"), ("c3", "settled")]));
+            for id in ["c2", "c4"] {
+                let answer = settled_nothing(alone, &["c1", id], 422).await;
+                assert_eq!(answer["field"], json!("ids"), "{answer}");
+                let error = answer["error"].as_str().unwrap();
+                assert!(error.contains(id) && !error.contains("c1"), "{answer}");
+            }
         }
     }
 

@@ -2856,10 +2856,11 @@ mod tests {
     }
 
     mod settle_from_foundry {
-        use foundry_proto::factory::CouncilSettleRecord;
+        use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, FactoryRecord};
 
         use super::*;
         use crate::factory::ledger::steps::PERSON_AT_FOUNDRY;
+        use crate::store::Applied;
 
         fn asked(id: &str, reason: &str) -> CouncilSettleRecord {
             CouncilSettleRecord {
@@ -2999,6 +3000,50 @@ mod tests {
             assert_eq!(ledger.settle_council(&[asked("c1", "yes")]).unwrap(), 1);
             assert!(read(&ledger, CouncilKind::Review).open().is_empty());
             assert_eq!(read(&ledger, CouncilKind::Shadow).open(), owned(&["c1"]));
+        }
+
+        #[test]
+        fn a_request_whose_last_settle_cannot_be_stored_stores_none_of_them() {
+            let (dir, ledger) = stuck_on(&["c1", "c2"]);
+            rusqlite::Connection::open(dir.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER refuse BEFORE INSERT ON factory_records
+                     WHEN NEW.kind = 'council_settle' AND NEW.id LIKE '%/c2/%'
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+                )
+                .unwrap();
+            let both = [asked("c1", "fine"), asked("c2", "fine")];
+            assert!(ledger.settle_council(&both).is_err());
+            assert_eq!(ledger.council_history(REPO, ISSUE).unwrap().1, []);
+            assert_eq!(ledger.settle_council(&both[..1]).unwrap(), 1);
+        }
+
+        #[test]
+        fn two_machines_settles_of_one_finding_settle_it_once_with_the_earlier_versions_reason() {
+            let (_dir, ledger) = stuck_on(&["c1"]);
+            let mut owners = [MachineId::random(), MachineId::random()];
+            owners.sort();
+            let [low, high] = owners;
+            for (owner, version, reason) in [(low, 9, "later"), (high, 4, "earlier")] {
+                let record = FactoryRecord {
+                    owner,
+                    version,
+                    body: FactoryBody::CouncilSettle(asked("c1", reason)),
+                };
+                assert_eq!(
+                    ledger.lock().apply_factory(&record, owner).unwrap(),
+                    Applied::Stored
+                );
+            }
+            let record = read(&ledger, CouncilKind::Review);
+            assert_eq!(record.get("c1").unwrap().state, State::Settled);
+            let step = next_saved(&record, &["c1"]);
+            let Step::CouncilSaved { settled, .. } = &step else {
+                panic!("{step:?}");
+            };
+            assert_eq!(settled, &[by_a_person("c1", "earlier")]);
+            assert_eq!(Step::parse(&step.to_string()), step);
         }
 
         #[test]
