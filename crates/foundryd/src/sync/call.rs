@@ -43,7 +43,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE,
     HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
-    SETTLE_SINCE, SKILLS_SINCE, UPDATES_SINCE,
+    SETTLE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -120,7 +120,6 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "projects", _, "host"] => HOSTS_SINCE,
         ["", "api", "projects", _, "factory-config"]
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
-        ["", "api", "skills", "bundle"] => SKILLS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
         ["", "api", "sessions", _, "factory", "resume"]
@@ -876,13 +875,14 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_bundles_chunk_needs_skills_since() {
-        use foundry_proto::messages::SKILLS_SINCE;
-        assert_eq!(needs("/api/skills/bundle", b"{}"), SKILLS_SINCE);
-        assert_eq!(SKILLS_SINCE, 12);
+    fn no_skill_route_needs_more_than_the_minimum_protocol() {
         let id = uuid::Uuid::new_v4();
-        for other in ["/api/skills".to_owned(), format!("/api/skills/{id}/remove")] {
-            assert_eq!(needs(&other, b""), MIN_PROTOCOL, "{other}");
+        for other in [
+            "/api/skills/bundle".to_owned(),
+            "/api/skills".to_owned(),
+            format!("/api/skills/{id}/remove"),
+        ] {
+            assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL, "{other}");
         }
     }
 

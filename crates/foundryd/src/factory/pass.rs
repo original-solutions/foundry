@@ -2185,7 +2185,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     reason,
                     run: None,
                     high_priority: high_priority(&issue),
-                    postponed: postponed(&issue),
+                    postponed: postponed(&issue.labels),
                     blocked_by: blockers.map_or_else(Vec::new, |found| issue_refs(&repo, found)),
                     blockers_read: blockers.is_some(),
                     director,
@@ -2232,7 +2232,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 wait(self, STALE_SNAPSHOT.into());
                 continue;
             }
-            if postponed(&issue) {
+            if postponed(&issue.labels) {
                 wait(self, "labelled postponed, so it is not claimed".into());
                 continue;
             }
@@ -2842,24 +2842,29 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             let repo = &world.project.repo;
             let listing = self.listing(state);
-            let mut labelled: BTreeSet<u64> =
-                listing.items.iter().map(|issue| issue.number).collect();
+            let listed: BTreeSet<u64> = listing.items.iter().map(|issue| issue.number).collect();
+            let mut labelled: BTreeSet<u64> = listing
+                .items
+                .iter()
+                .filter(|issue| !postponed(&issue.labels))
+                .map(|issue| issue.number)
+                .collect();
             if listing.cut {
                 // A cut listing leaves issues out. Those this kind's runs are on are read
                 // together, 100 to a call, and judged as the listing judges them: open and
-                // carrying the label.
+                // carrying the label, and not postponed.
                 let missing: Vec<u64> = of_kind
                     .iter()
                     .map(|done| done.run.run.issue())
                     .chain(left_waiting.iter().map(|record| record.run.issue()))
-                    .filter(|issue| !labelled.contains(issue))
+                    .filter(|issue| !listed.contains(issue))
                     .collect::<BTreeSet<u64>>()
                     .into_iter()
                     .collect();
                 let read = world.tracker.issue_labels(repo, &missing)?;
                 labelled.extend(read.values().filter_map(|issue| {
                     let carries = issue.labels.iter().any(|label| label == state.label());
-                    (!issue.closed && carries).then_some(issue.number)
+                    (!issue.closed && carries && !postponed(&issue.labels)).then_some(issue.number)
                 }));
             }
             for done in of_kind {
@@ -3242,11 +3247,8 @@ fn high_priority(issue: &IssueSummary) -> bool {
         .any(|l| l.eq_ignore_ascii_case(PRIORITY_HIGH))
 }
 
-fn postponed(issue: &IssueSummary) -> bool {
-    issue
-        .labels
-        .iter()
-        .any(|l| l.eq_ignore_ascii_case(POSTPONED))
+fn postponed(labels: &[String]) -> bool {
+    labels.iter().any(|l| l.eq_ignore_ascii_case(POSTPONED))
 }
 
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else

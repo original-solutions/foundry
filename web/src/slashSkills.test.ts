@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachineHeld } from "./api";
 import type { HubSkill } from "./generated/wire";
-import { hubSkills, skillCommand, skillMatches, useSkillSuggest } from "./slashSkills";
+import { hubOf, hubSkills, namedSkill, skillCommand, skillMatches, useSkillSuggest } from "./slashSkills";
 
 function skill(name: string, description = `${name} does its job`): HubSkill {
   return { name, description };
@@ -222,5 +222,51 @@ describe("useSkillSuggest", () => {
     const { press } = suggest();
     press("ArrowDown");
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+  });
+});
+
+describe("skills by machine", () => {
+  const loop = skill("bold-ux-loop");
+  const both = [loop, skill("x")];
+
+  describe("namedSkill", () => {
+    it("names the skill a prompt starts with when a hub holds it", () => {
+      expect(namedSkill("/bold-ux-loop --rounds 25", both)).toBe("bold-ux-loop");
+      expect(namedSkill("/bold-ux-loop", both)).toBe("bold-ux-loop");
+      expect(namedSkill("/bold-ux-loop\n--rounds 25", both)).toBe("bold-ux-loop");
+      expect(namedSkill("/x", both)).toBe("x");
+    });
+
+    it("names nothing for a command no hub holds, a path, a plugin command, a leading space or a later word", () => {
+      for (const prompt of ["/code-review", "/loop", "/Users/x", "/foundry:x", " /bold-ux-loop", "do /bold-ux-loop", "/bold-ux-loopy", "/Bold-ux-loop", "/bold-ux-loop/x", "/", "", "Fix the login page."]) {
+        expect(namedSkill(prompt, both), prompt).toBeUndefined();
+      }
+    });
+  });
+
+  describe("hubOf", () => {
+    const fleet = { mac: held([loop, skill("weekly-deps")]), w3: held([skill("weekly-deps"), skill("deps-audit")]), old: held() };
+    const names = (hub: HubSkill[] | undefined) => hub?.map((s) => s.name).sort();
+
+    it("gives no single hub when Foundry chooses, so the box offers every machine's", () => {
+      expect(hubOf(fleet, "choose", "mac")).toBeUndefined();
+    });
+
+    it("gives a named machine's hub alone, and none for a machine that reported no hub", () => {
+      expect(names(hubOf(fleet, "w3", "mac"))).toEqual(["deps-audit", "weekly-deps"]);
+      expect(hubOf(fleet, "old", "mac")).toEqual([]);
+      expect(hubOf(fleet, "gone", "mac")).toEqual([]);
+    });
+
+    it("gives this machine's hub for this machine and for Vims", () => {
+      expect(names(hubOf(fleet, undefined, "mac"))).toEqual(["bold-ux-loop", "weekly-deps"]);
+      expect(names(hubOf(fleet, "vims", "mac"))).toEqual(["bold-ux-loop", "weekly-deps"]);
+      expect(names(hubOf(fleet, undefined, "w3"))).toEqual(["deps-audit", "weekly-deps"]);
+    });
+
+    it("gives no single hub for this machine or Vims until this machine is known", () => {
+      expect(hubOf(fleet, undefined, undefined)).toBeUndefined();
+      expect(hubOf(fleet, "vims", undefined)).toBeUndefined();
+    });
   });
 });

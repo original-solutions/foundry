@@ -13,7 +13,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **Taken name**: a typed workspace name the project already has is refused.
 - **Session did not start**: when the workspace is made but its session does not start, the dialog stays open on `The workspace was made, but its session did not start: <reason>. To archive it or open a shell in it, type <workspace> in Jump to anything.` The workspace has no card on the board; the palette's `Archive <workspace>…` row archives it.
 - **Machines page task**: button `New task here on <machine>` opens the dialog.
-- **Skill suggestions**: a task box holding only `/` and a name lists the fleet's skills; `Tab` or `Enter` fills in `/foundry:<name> `.
+- **Skill suggestions**: a task box holding only `/` and a name lists the skills in the hub of the machine the on menu names, this machine's for Vims, and every fleet machine's with let Foundry choose or Repeat on; `Tab` or `Enter` fills in `/<name> `.
 - **Split**: a task written as a list starts one workspace per item.
 - **Attach files**: files go with the task, and their paths are added to the first prompt.
 - **New session**: another Claude session in an existing workspace.
@@ -69,6 +69,7 @@ Preconditions:
 - `Settings` is also a link inside a fleet alert. Scope it to role `banner` too.
 - The `Attach files` button is a hidden file input. Click the `Attach files` label (the paperclip); the inner button is covered and the click times out.
 - `Start` is disabled with no task text, even with files attached.
+- `Start` is also disabled when the machine menu is set to a named machine, this machine or Vims, and the task starts with `/<name>` for a skill some machine's hub holds but that machine's hub lacks. The line under the box reads `<machine name> has no <name> skill. Pick a machine that has it, or let Foundry choose.`: the session would open on `Unknown command`, so pick a machine whose hub has the skill or choose `let Foundry choose`, which places it on one. Skill suggestions then list only that machine's hub. It needs a second machine with a different hub, so it is not driven here; it follows the component tests of #2080.
 - `Start 3` keeps you on the Flow board. Every other start moves to the new terminal.
 - A skill task's workspace is named from the whole command, `foundry:weekly-deps bump everything`, on branch `foundry-weekly-deps-bump-everything`.
 - The jump palette's option uses curly quotes: `New task “<words>”`.

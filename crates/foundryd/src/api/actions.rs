@@ -394,7 +394,7 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
     }
     let placements = Arc::clone(&api.placements);
     match placements
-        .create(api, |machine| {
+        .create(api, create.prompt.as_deref(), |machine| {
             let base = create.base.as_deref().unwrap_or_default();
             create_on(api, machine, create.project, base, &create.name).boxed()
         })

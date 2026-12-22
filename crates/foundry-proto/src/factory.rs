@@ -6792,10 +6792,7 @@ pub(crate) mod tests {
             assert_eq!(key.kind, "resume_ask");
             assert_eq!(key.id, "original-solutions__foundry__2057__1/4");
             assert_eq!(record.body.kind(), "resume_ask");
-            assert_eq!(
-                record.body.since(),
-                crate::messages::FACTORY_RESUME_SINCE
-            );
+            assert_eq!(record.body.since(), crate::messages::FACTORY_RESUME_SINCE);
             let json = serde_json::to_value(&record).unwrap();
             assert_eq!(json["kind"], "resume_ask", "{json}");
             assert_eq!(json["body"]["state"], "starting", "{json}");

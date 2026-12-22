@@ -159,6 +159,9 @@ pub(super) enum Worker {
     Arbiter(WorkspaceId),
     ArbiterState(WorkspaceId),
     ArbiterStop(WorkspaceId),
+    Council(WorkspaceId),
+    CouncilState(WorkspaceId),
+    CouncilStop(WorkspaceId),
     Director(WorkspaceId),
     DirectorState(WorkspaceId),
     /// A message to a factory session.
@@ -172,7 +175,7 @@ pub(super) enum Worker {
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 15] = [
+pub(super) const WORKER_ROUTES: [&str; 18] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -182,6 +185,9 @@ pub(super) const WORKER_ROUTES: [&str; 15] = [
     "/api/workspaces/{id}/factory/arbiter",
     "/api/workspaces/{id}/factory/arbiter/state",
     "/api/workspaces/{id}/factory/arbiter/stop",
+    "/api/workspaces/{id}/factory/council",
+    "/api/workspaces/{id}/factory/council/state",
+    "/api/workspaces/{id}/factory/council/stop",
     "/api/workspaces/{id}/factory/director",
     "/api/workspaces/{id}/factory/director/state",
     "/api/sessions/{id}/factory/message",
@@ -265,6 +271,15 @@ fn target(path: &str) -> Option<Target> {
         ["workspaces", id, "factory", "arbiter", "stop"] => Some(Target::Worker(
             Worker::ArbiterStop(WorkspaceId(id.parse().ok()?)),
         )),
+        ["workspaces", id, "factory", "council"] => Some(Target::Worker(Worker::Council(
+            WorkspaceId(id.parse().ok()?),
+        ))),
+        ["workspaces", id, "factory", "council", "state"] => Some(Target::Worker(
+            Worker::CouncilState(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "council", "stop"] => Some(Target::Worker(
+            Worker::CouncilStop(WorkspaceId(id.parse().ok()?)),
+        )),
         ["workspaces", id, "factory", "director"] => Some(Target::Worker(Worker::Director(
             WorkspaceId(id.parse().ok()?),
         ))),
@@ -302,7 +317,7 @@ fn target(path: &str) -> Option<Target> {
             issue.parse::<u64>().ok()?;
             Some(Target::View)
         }
-        ["skills", "bundle"] | ["factory", "room"] | ["issues", "search"] => Some(Target::View),
+        ["factory", "room"] | ["issues", "search"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
                 .parse::<foundry_proto::factory::RunId>()
@@ -519,6 +534,9 @@ pub(super) async fn worker_owner(
         | Worker::Arbiter(id)
         | Worker::ArbiterState(id)
         | Worker::ArbiterStop(id)
+        | Worker::Council(id)
+        | Worker::CouncilState(id)
+        | Worker::CouncilStop(id)
         | Worker::Director(id)
         | Worker::DirectorState(id) => on_store(&api.store, move |store| store.workspace(id))
             .await?
@@ -738,11 +756,13 @@ mod tests {
         assert_eq!(review, Some(Worker::Review(w)));
         let state = at(format!("/api/workspaces/{id}/factory/review/state"));
         assert_eq!(state, Some(Worker::ReviewState(w)));
-        for path in [
-            "/api/skills/bundle",
-            "/api/factory/room",
-            "/api/issues/search",
-        ] {
+        let council = at(format!("/api/workspaces/{id}/factory/council"));
+        assert_eq!(council, Some(Worker::Council(w)));
+        let council_state = at(format!("/api/workspaces/{id}/factory/council/state"));
+        assert_eq!(council_state, Some(Worker::CouncilState(w)));
+        let council_stop = at(format!("/api/workspaces/{id}/factory/council/stop"));
+        assert_eq!(council_stop, Some(Worker::CouncilStop(w)));
+        for path in ["/api/factory/room", "/api/issues/search"] {
             assert!(carries(path), "{path}");
             assert!(matches!(target(path), Some(Target::View)), "{path}");
         }
@@ -848,7 +868,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 15);
+        assert_eq!(WORKER_ROUTES.len(), 18);
     }
 
     #[test]
@@ -861,6 +881,14 @@ mod tests {
             let worker = worker(&path).unwrap_or_else(|| panic!("{route} is read"));
             assert!(!read.contains(&worker), "{route} is read as another route");
             read.push(worker);
+        }
+        let w = WorkspaceId(id);
+        for council in [
+            Worker::Council(w),
+            Worker::CouncilState(w),
+            Worker::CouncilStop(w),
+        ] {
+            assert!(read.contains(&council), "{council:?} is mounted");
         }
         for path in [
             "/api/workspaces".to_owned(),
@@ -927,19 +955,15 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_bundles_chunk_is_taken_from_a_peer_and_answered_by_its_handler() {
-        let path = "/api/skills/bundle";
-        assert!(carries(path), "{path} is taken from a peer");
-        assert!(matches!(target(path), Some(Target::View)), "{path}");
-        assert!(worker(path).is_none(), "{path}");
+    fn no_skill_route_is_taken_from_a_peer() {
         let id = uuid::Uuid::new_v4();
         for path in [
+            "/api/skills/bundle".to_owned(),
             "/api/skills".to_owned(),
             format!("/api/skills/{id}/remove"),
-            "/api/skills/bundle/more".to_owned(),
-            "/api/skills/bundle?digest=a".to_owned(),
         ] {
             assert!(!carries(&path), "{path}");
+            assert!(target(&path).is_none(), "{path}");
         }
     }
 
@@ -1003,7 +1027,7 @@ mod tests {
         fn the_resume_route_is_mounted_and_read_as_a_resume_of_the_session_it_names() {
             let id = uuid::Uuid::new_v4();
             assert!(WORKER_ROUTES.contains(&"/api/sessions/{id}/factory/resume"));
-            assert_eq!(WORKER_ROUTES.len(), 15);
+            assert_eq!(WORKER_ROUTES.len(), 18);
             let path = format!("/api/sessions/{id}/factory/resume");
             assert!(carries(&path));
             assert_eq!(worker(&path), Some(Worker::Resume(SessionId(id))));
@@ -2127,7 +2151,7 @@ mod tests {
         fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
-            assert_eq!(WORKER_ROUTES.len(), 15);
+            assert_eq!(WORKER_ROUTES.len(), 18);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/arbiter")),
@@ -2148,6 +2172,44 @@ mod tests {
                 format!("/api/workspaces/{id}/factory/arbiter/state/more"),
                 format!("/api/workspaces/{id}/factory/arbiter/more"),
                 format!("/api/workspaces/{id}/factory/arbiter?token=x"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
+    mod council {
+        use super::super::*;
+
+        #[test]
+        fn the_council_routes_are_mounted_and_read_as_their_workers() {
+            for route in [
+                "/api/workspaces/{id}/factory/council",
+                "/api/workspaces/{id}/factory/council/state",
+                "/api/workspaces/{id}/factory/council/stop",
+            ] {
+                assert!(WORKER_ROUTES.contains(&route), "{route}");
+            }
+            assert_eq!(WORKER_ROUTES.len(), 18);
+            let id = uuid::Uuid::new_v4();
+            assert!(carries(&format!("/api/workspaces/{id}/factory/council")));
+            assert_eq!(
+                worker(&format!("/api/workspaces/{id}/factory/council/stop")),
+                Some(Worker::CouncilStop(WorkspaceId(id)))
+            );
+        }
+
+        #[test]
+        fn a_council_path_with_a_bad_id_or_more_parts_is_no_route() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                "/api/workspaces/not-an-id/factory/council".to_owned(),
+                "/api/workspaces/not-an-id/factory/council/state".to_owned(),
+                "/api/workspaces/not-an-id/factory/council/stop".to_owned(),
+                format!("/api/workspaces/{id}/factory/council/state/more"),
+                format!("/api/workspaces/{id}/factory/council/stop/more"),
+                format!("/api/workspaces/{id}/factory/council/more"),
+                format!("/api/workspaces/{id}/factory/council?token=x"),
             ] {
                 assert!(!carries(&path), "{path}");
             }
@@ -2190,7 +2252,7 @@ mod tests {
         fn the_director_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director/state"));
-            assert_eq!(WORKER_ROUTES.len(), 15);
+            assert_eq!(WORKER_ROUTES.len(), 18);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/director")),

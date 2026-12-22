@@ -3143,7 +3143,7 @@ async fn ui_routes_refuse_a_foreign_origin() {
         "/api/schedules",
         "/api/attention",
         "/api/join",
-        "/api/skills",
+        "/api/skills/{id}/remove",
         "/api/factory",
         "/api/machines/{id}/update",
         "/api/machines/{id}/secrets",
@@ -3257,7 +3257,6 @@ mod built_rig {
             ("GET", "/api/attention".to_owned()),
             ("POST", "/api/projects".to_owned()),
             ("GET", "/api/schedules".to_owned()),
-            ("POST", "/api/skills".to_owned()),
             ("GET", "/api/lessons".to_owned()),
             ("POST", format!("/api/machines/{me}/rename")),
             ("POST", "/api/join".to_owned()),
@@ -3281,6 +3280,16 @@ mod built_rig {
                 reply.body
             );
         }
+
+        let skill = daemon
+            .call("POST", "/api/skills/not-a-skill/remove", None)
+            .await;
+        assert!(
+            skill.body.contains("no skill "),
+            "POST /api/skills/not-a-skill/remove answered {}: {}",
+            skill.status,
+            skill.body
+        );
 
         let search = daemon
             .call(
@@ -8677,5 +8686,51 @@ mod council_seat {
                 .factory_sessions_but_seats(project)
                 .contains(&gate)
         );
+    }
+}
+
+mod skill_placement {
+    use foundry_proto::factory::{HubSkill, MachineHeld};
+
+    use super::*;
+
+    fn holding(skills: &[&str]) -> MachineHeld {
+        MachineHeld {
+            hub: Some(
+                skills
+                    .iter()
+                    .map(|name| HubSkill {
+                        name: (*name).to_owned(),
+                        description: String::new(),
+                        alias: None,
+                    })
+                    .collect(),
+            ),
+            ..MachineHeld::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_choose_create_with_a_skill_prompt_waits_rather_than_go_to_a_machine_without_the_skill()
+     {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        daemon.list_me("studio");
+        let peer = daemon.add_machine();
+        daemon.limit(daemon.me, 4, 1.0);
+        daemon.sample(daemon.me, 0, 0.1);
+        daemon.sample(peer, 0, 0.0);
+        write_held_of(&daemon, peer, &holding(&["bold-ux-loop"]));
+        let mut asked = choose(project, "looped");
+        asked["prompt"] = serde_json::json!("/bold-ux-loop --rounds 25");
+
+        let reply = daemon.call("POST", "/api/workspaces", Some(asked)).await;
+
+        assert_eq!(reply.status, 202, "{}", reply.body);
+        assert_eq!(
+            reply.json()["reasons"],
+            serde_json::json!(["studio: no bold-ux-loop skill", "peer: offline"])
+        );
+        assert!(daemon.workspace_named("looped").is_none());
     }
 }

@@ -17,7 +17,7 @@ import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./
 import { ProjectFace } from "./ProjectFace";
 import { idleSchedule, ScheduleFields, type ScheduleHandle } from "./ScheduleFields";
 import { FleetViewContext } from "./FleetView";
-import { hubSkills, skillCommand, useSkillSuggest } from "./slashSkills";
+import { hubOf, hubSkills, skillCommand, useSkillSuggest } from "./slashSkills";
 
 export function useCreateWorkspace() {
   const [step, setStep] = useState<"branch" | "session">("branch");
@@ -102,11 +102,6 @@ export function Composer({
   }, []);
   const attachInput = useRef<HTMLInputElement>(null);
   const view = useContext(FleetViewContext);
-  const hub = hubSkills(view?.state.held ?? {});
-  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub, box });
-  useEffect(() => {
-    if (backRef) backRef.current = dismiss;
-  });
   const [managing, setManaging] = useState(false);
   const [split, setSplit] = useState(false);
   const each = useStartEach();
@@ -120,6 +115,17 @@ export function Composer({
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   const vims = !onPr && project !== undefined && vimsOffered(project, settings, held);
   const machine = onPr && drafted === "choose" ? undefined : machineOf(drafted, vims);
+  const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false });
+  const everyHeld = view?.state.held ?? {};
+  const fleet = listed.data;
+  const heldHubs = fleet ? Object.fromEntries(Object.entries(everyHeld).filter(([id]) => id === fleet.me || fleet.machines.some((m) => m.id === id))) : everyHeld;
+  const allSkills = hubSkills(heldHubs);
+  const machineSkills = repeating ? undefined : hubOf(heldHubs, machine, listed.data?.me);
+  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: machineSkills ?? allSkills, box });
+  useEffect(() => {
+    if (backRef) backRef.current = dismiss;
+  });
+  const machineName = machine === "vims" ? "Vims" : (listed.data?.machines.find((m) => m.id === (machine ?? listed.data?.me))?.name ?? machine ?? "This machine");
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
   const capabilities = view?.state.capabilities ?? {};
@@ -138,7 +144,7 @@ export function Composer({
     setFiles(next.files);
     if (next.files.length > 0) setSplit(false);
   };
-  const { prompt, suggestions, suggested, chosen, taken, shown, branch, items, plan, ready, startOff } = composerPlan({
+  const { prompt, suggestions, suggested, chosen, taken, shown, branch, items, plan, ready, startOff, noSkill } = composerPlan({
     draft,
     machine,
     repeating,
@@ -153,11 +159,11 @@ export function Composer({
     project,
     workspaces,
     launch: { pending: create.isPending, name: launch.name },
+    skills: { all: allSkills, there: machineSkills && { name: machineName, hub: machineSkills } },
   });
   const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
-  const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false });
   const outcome = useRef<HTMLDivElement>(null);
   const triedOther = create.isError && !made && create.variables?.project !== project?.id;
   const { reset } = create;
@@ -439,6 +445,7 @@ export function Composer({
           </p>
         ))}
         {attaching && filesHint && <p className="px-1 text-xs text-amber-300">{filesHint}</p>}
+        {noSkill && <p className="px-1 text-xs text-amber-300">{noSkill}</p>}
 
         {plan && (
           <div className="space-y-2">

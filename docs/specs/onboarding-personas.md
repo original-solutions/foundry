@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by Tom 2026-12-20, version 3. See [docs/specs/README.md](README.md) for build status. Written from two read-only audits of the code (provider coupling, onboarding journey and test infrastructure) and an alignment pass over every spec and open issue on `main` at `105b74a11`. Version 2 is a second alignment pass at `c111d8841`, beside [council.md](council.md): review comes from the council, CLIProxyAPI and Vims leave the public journeys, and OP10 is settled by scoped-session-credentials SK7. Version 3 folds in what filing its Phase 0 and 1 issues (#1928 to #1938) settled. Not reviewed by the council.
+Status: approved by Tom 2026-12-20, version 3; version 4 is proposed. See [docs/specs/README.md](README.md) for build status. Written from two read-only audits of the code (provider coupling, onboarding journey and test infrastructure) and an alignment pass over every spec and open issue on `main` at `105b74a11`. Version 2 is a second alignment pass at `c111d8841`, beside [council.md](council.md): review comes from the council, CLIProxyAPI and Vims leave the public journeys, and OP10 is settled by scoped-session-credentials SK7. Version 3 folds in what filing its Phase 0 and 1 issues (#1928 to #1938) settled. Version 4 changes only the install command OP2 quotes (#2074) and waits for Tom's approval. Not reviewed by the council.
 
 Version 3 changes:
 
@@ -12,6 +12,10 @@ Version 3 changes:
 - OP-T1 waits for OP-T2; OP-T2's pointer to the auth stubs is corrected and it no longer waits for #1904 or #1908; OP-T4 adds one three-daemon run, no new harness.
 - Tom's runbook stays outside this public repo.
 - Each Phase 0 and 1 item names its issue.
+
+Version 4 changes (proposed, waiting for Tom's approval):
+
+- OP2's install command joins the clone to the install with `;` instead of `&&`, so it still installs `factory-build` on a machine where `~/rawphp-skills` already exists (#2074). It is two characters shorter, so MS8's bare reason stays under the 300-character cap on a run's reason.
 
 ## Why
 
@@ -120,7 +124,7 @@ Tier B also records time to first pull request and every dead end met.
 | ID | Change | Notes |
 |----|--------|-------|
 | OP1 (#1928) | `docs/install.md` installs `factory-build` from the public `rawphp/skills`: clone it, then run `AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh` from the clone's `factory-build/` folder, as the user the service runs as (on Linux, the service user), and keep the clone in place, since the hub links to it | Foundry keeps no copy of any skill (`machine-skills.md`, MS3) |
-| OP2 (#1934) | The "no `factory-build`" reasons name the next step. One constant, `FACTORY_BUILD_INSTALL` in `crates/foundryd/src/skills/hub.rs`, holds the command: `git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh`. MS3's stuck reason reads `this machine's skills hub has no factory-build; to install it, run this as the user foundryd runs as: <FACTORY_BUILD_INSTALL>`. MS8's reads `the skills hub did not reach the Vims workspace; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: <FACTORY_BUILD_INSTALL>`. The placement reason a new machine meets first (`crates/foundryd/src/factory/placing.rs`, today `no factory-build skill`) reads `no factory-build skill; see docs/install.md`, short because it is joined per machine | amends the quoted reasons in machine-skills MS3 and MS8; the daemon writes each reason, so there is no separate web copy; after #1908 and #1909 merge |
+| OP2 (#1934) | The "no `factory-build`" reasons name the next step. One constant, `FACTORY_BUILD_INSTALL` in `crates/foundryd/src/skills/hub.rs`, holds the command: `git clone https://github.com/rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh`. MS3's stuck reason reads `this machine's skills hub has no factory-build; to install it, run this as the user foundryd runs as: <FACTORY_BUILD_INSTALL>`. MS8's reads `the skills hub did not reach the Vims workspace; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: <FACTORY_BUILD_INSTALL>`. The placement reason a new machine meets first (`crates/foundryd/src/factory/placing.rs`, today `no factory-build skill`) reads `no factory-build skill; see docs/install.md`, short because it is joined per machine | amends the quoted reasons in machine-skills MS3 and MS8; the daemon writes each reason, so there is no separate web copy; after #1908 and #1909 merge |
 | OP3 (#1928) | `docs/guide/getting-started.md` uses an HTTPS example, `https://github.com/you/shop`. The web's placeholders do the same: `web/src/FirstRepo.tsx` (`git@github.com:you/repo.git`) and `web/src/SettingsProjects.tsx` | the factory refuses SSH URLs (`docs/guide/factory.md:40`). The web placeholders are not filed yet: #1928 is docs only |
 | OP4 (#1928) | `docs/install.md:8` says `gh` is logged in to any account | the repo is public |
 | OP5 (#1929) | `foundryd factory init --login <login> --gate <command> [--gate …] [--base <branch>]` prints a starter `.dw/config.yml` to stdout, next to `factory export` and `factory check`: the login as the only instructor, the gates in order, base `main` unless given, no provision, `gate_retries: 2`, `autonomy: pr` | CLI only: Foundry never commits to a person's repo. Its output passes `factory check` (`settings-clarity.md`, SC8). Login and gate are required, since a placeholder readies nothing or tests nothing |
