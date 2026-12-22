@@ -496,6 +496,48 @@ mod tests {
         Duration::from_millis(3200),
     ];
 
+    const FLEET: &str = r#"{
+        "Self": {"DNSName": "mac.tail1.ts.net.", "TailscaleIPs": ["100.64.0.1", "fd7a::1"]},
+        "Peer": {
+            "a": {"DNSName": "box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.2"]},
+            "b": {"DNSName": "phone.tail1.ts.net.", "TailscaleIPs": ["100.64.0.3"]},
+            "c": {"DNSName": "", "TailscaleIPs": ["100.64.0.4"]},
+            "d": {"DNSName": "gone.tail1.ts.net.", "TailscaleIPs": null}
+        }
+    }"#;
+
+    #[tokio::test]
+    async fn the_fleets_names_are_the_short_and_full_names_at_the_addresses_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_cli(
+            dir.path(),
+            &format!("[ \"$*\" = 'status --json' ] || exit 9; echo '{FLEET}'"),
+        );
+        let addresses = ["100.64.0.1", "100.64.0.2", "100.64.0.4"];
+        assert_eq!(
+            fleet_names(&cli, &addresses).await,
+            Ok(["mac", "mac.tail1.ts.net", "box", "box.tail1.ts.net"]
+                .map(str::to_owned)
+                .to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_status_with_no_peers_names_this_machine_and_one_that_is_not_json_is_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        for peers in ["", r#", "Peer": null"#] {
+            let me = r#""Self": {"DNSName": "mac.t.ts.net.", "TailscaleIPs": ["100.64.0.1"]}"#;
+            let cli = fake_cli(dir.path(), &format!("echo '{{{me}{peers}}}'"));
+            assert_eq!(
+                fleet_names(&cli, &["100.64.0.1"]).await,
+                Ok(vec!["mac".to_owned(), "mac.t.ts.net".to_owned()])
+            );
+        }
+        let cli = fake_cli(dir.path(), "echo no");
+        let why = fleet_names(&cli, &["100.64.0.1"]).await;
+        assert!(matches!(why, Err(AskError::Failed(_))), "{why:?}");
+    }
+
     const GRANDCHILD_SLEEP: Duration = Duration::from_millis(7318);
 
     fn pid_in(file: &Path) -> Option<nix::unistd::Pid> {

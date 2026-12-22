@@ -6251,7 +6251,7 @@ exec "$agent" "$@""#;
             let denied = settings["permissions"]["deny"].as_array().unwrap();
             let default = f.data.path().join("default-login").display().to_string();
             for directory in [&first.directory, &second.directory, &default] {
-                for entry in [".credentials.json", ".claude.json", "projects/**"] {
+                for entry in [".credentials.json", ".claude.json", "projects/**/*.jsonl"] {
                     let rule = format!("Read(/{directory}/{entry})");
                     assert!(
                         denied.contains(&serde_json::Value::from(rule.as_str())),
@@ -7941,6 +7941,61 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn a_sandboxed_session_is_given_the_credentials_to_refuse_and_the_hub_to_read() {
+            let f = Fx::new(HELD).await;
+            let home = PathBuf::from(real(f.git_home.path()));
+            let account = PathBuf::from(real(f.data.path())).join("default-login");
+            let hub = real(&home.join(".claude/skills"));
+            for kind in [Start::Build, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let refused = paths(&settings, "denyRead");
+                for path in [
+                    home.join(".ssh"),
+                    home.join(".claude/.credentials.json"),
+                    home.join(".claude/projects"),
+                    account.join(".credentials.json"),
+                ] {
+                    let path = path.to_str().unwrap();
+                    assert!(refused.contains(&path), "{kind:?} {path} {refused:?}");
+                }
+                for list in ["allowRead", "denyWrite"] {
+                    let held = paths(&settings, list);
+                    assert!(held.contains(&hub.as_str()), "{kind:?} {list} {held:?}");
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_long_temporary_folder_is_given_by_its_short_name() {
+            let id = SessionId::random();
+            let folder = folder(Path::new("/home/ubuntu/.local/share/foundry/sessions"), id);
+            let env = local_env(Path::new("/d"), &folder);
+            assert_eq!(env[0], ("TMPDIR".to_owned(), format!("/tmp/foundry-{id}")));
+        }
+
+        #[test]
+        fn a_daemon_that_holds_an_agent_socket_starts_sandboxed_sessions_without_it() {
+            let probe = concat!(
+                "sessions::factory::tests::sandboxed::",
+                "a_sandboxed_session_s_environment_is_its_own_folders_and_the_shared_cache"
+            );
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([probe, "--exact", "--test-threads=1"])
+                .env("SSH_AUTH_SOCK", "/run/ssh")
+                .env("GPG_AGENT_INFO", "/run/gpg")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        #[tokio::test]
         async fn a_sandboxed_session_s_environment_is_its_own_folders_and_the_shared_cache() {
             let f = Fx::new(&script()).await;
             for kind in [Start::Build, Start::Gate] {
@@ -8035,22 +8090,63 @@ exec "$agent" "$@""#;
             assert!(left.is_empty(), "{left:?}");
         }
 
-        #[tokio::test]
-        async fn a_machine_on_the_list_is_a_domain_the_sandbox_denies() {
-            let f = Fx::new(HELD).await;
+        fn list_a_machine(f: &Fx) {
             let machine = foundry_proto::settings::Machine {
                 id: MachineId::random(),
                 name: "worker-one".into(),
                 address: "100.64.0.9".into(),
                 key: foundry_proto::hex::Hex::default(),
             };
-            {
-                let mut store = f.store.lock().unwrap();
-                let mut shared = store.settings().unwrap();
-                shared.seq += 1;
-                shared.machines = vec![machine];
-                store.apply_settings(shared).unwrap();
-            }
+            let mut store = f.store.lock().unwrap();
+            let mut shared = store.settings().unwrap();
+            shared.seq += 1;
+            shared.machines = vec![machine];
+            store.apply_settings(shared).unwrap();
+        }
+
+        fn tailscale(f: &Fx, body: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt as _;
+            let cli = f.data.path().join("tailscale");
+            std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            cli
+        }
+
+        #[tokio::test]
+        async fn a_renamed_machine_is_denied_by_the_names_tailscale_gives_it_too() {
+            let mut f = Fx::new(HELD).await;
+            list_a_machine(&f);
+            let status = r#"{"Self": {}, "Peer": {"k": {"DNSName": "box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.9"]}}}"#;
+            let cli = tailscale(&f, &format!("echo '{status}'"));
+            f.sessions = f.again(true).with_tailscale(cli);
+
+            let id = start(&f, Start::Build).await.unwrap();
+
+            assert_eq!(
+                settings(&f, id)["sandbox"]["network"]["deniedDomains"],
+                json!(["100.64.0.9", "worker-one", "box", "box.tail1.ts.net"])
+            );
+        }
+
+        #[tokio::test]
+        async fn a_start_tailscale_cannot_answer_denies_the_list_alone() {
+            let mut f = Fx::new(HELD).await;
+            list_a_machine(&f);
+            let cli = tailscale(&f, "exit 1");
+            f.sessions = f.again(true).with_tailscale(cli);
+
+            let id = start(&f, Start::Build).await.unwrap();
+
+            assert_eq!(
+                settings(&f, id)["sandbox"]["network"]["deniedDomains"],
+                json!(["100.64.0.9", "worker-one"])
+            );
+        }
+
+        #[tokio::test]
+        async fn a_machine_on_the_list_is_a_domain_the_sandbox_denies() {
+            let f = Fx::new(HELD).await;
+            list_a_machine(&f);
 
             let id = start(&f, Start::Build).await.unwrap();
 

@@ -2713,6 +2713,7 @@ mod tests {
                     credentials: &[],
                     seen: None,
                     machines: &[],
+                    names: &[],
                 }
             }
 
@@ -3114,6 +3115,97 @@ mod tests {
         }
 
         #[test]
+        fn the_network_list_adds_the_names_tailscale_gives_the_machines_once_each() {
+            let m = machinery();
+            let machines = [machine("renamed", "100.64.0.1")];
+            let names = ["renamed", "box", "box.tail1.ts.net", "", "localhost"].map(str::to_owned);
+            let given = sandbox(&Bounds {
+                machines: &machines,
+                names: &names,
+                ..m.bounds()
+            })
+            .unwrap();
+            assert_eq!(
+                list(&block(&given), "network", "deniedDomains"),
+                ["100.64.0.1", "renamed", "box", "box.tail1.ts.net"]
+            );
+        }
+
+        const LINUX_FOLDER: &str =
+            "/home/ubuntu/.local/share/foundry/sessions/67e55044-10b1-426f-9247-bb680e5fe0c8";
+
+        #[test]
+        fn a_temporary_folder_too_long_for_the_sandboxs_sockets_gets_a_short_name() {
+            let link = short_tmp(Path::new(LINUX_FOLDER), Path::new("/tmp")).unwrap();
+            assert_eq!(
+                link,
+                Path::new("/tmp/foundry-67e55044-10b1-426f-9247-bb680e5fe0c8")
+            );
+            let socket = format!("{}/claude-socks-0123456789abcdef.sock", link.display());
+            assert!(socket.len() <= 107, "{socket}");
+        }
+
+        #[test]
+        fn a_temporary_folder_is_named_short_only_past_the_socket_limit() {
+            let socket = "/tmp/claude-socks-0123456789abcdef.sock".len();
+            let fits = format!("/{}", "a".repeat(107 - socket - 1));
+            assert_eq!(short_tmp(Path::new(&fits), Path::new("/tmp")), None);
+            let over = format!("{fits}a");
+            assert!(short_tmp(Path::new(&over), Path::new("/tmp")).is_some());
+        }
+
+        #[test]
+        fn a_short_name_is_made_once_and_goes_with_its_folder() {
+            let m = machinery();
+            let target = private_dir(&m.folder.join(TMP)).unwrap();
+            let link = m.root.join("short");
+            link_tmp(&link, &target).unwrap();
+            link_tmp(&link, &target).unwrap();
+            assert_eq!(std::fs::read_link(&link).unwrap(), target);
+            unlink_tmp(&link, &m.folder);
+            assert!(std::fs::symlink_metadata(&link).is_err());
+            assert!(target.is_dir());
+        }
+
+        #[test]
+        fn a_short_name_something_else_holds_is_refused_and_left() {
+            let m = machinery();
+            let target = private_dir(&m.folder.join(TMP)).unwrap();
+            let link = m.root.join("short");
+            symlink(&m.data, &link).unwrap();
+            let refused = link_tmp(&link, &target);
+            assert!(
+                matches!(refused, Err(SessionError::Refused(_))),
+                "{refused:?}"
+            );
+            unlink_tmp(&link, &m.folder);
+            assert_eq!(std::fs::read_link(&link).unwrap(), m.data);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_sandboxed_start_links_a_long_temporary_folder_and_its_removal_takes_the_link() {
+            let m = machinery();
+            let folder = m
+                .data
+                .join("a".repeat(40))
+                .join(foundry_proto::ids::SessionId::random().to_string());
+            let link = tmp_link(&folder).unwrap();
+            sandbox(&Bounds {
+                folder: &folder,
+                ..m.bounds()
+            })
+            .unwrap();
+            assert_eq!(
+                std::fs::canonicalize(&link).unwrap(),
+                std::fs::canonicalize(folder.join(TMP)).unwrap()
+            );
+            crate::sessions::factory::remove_folder(&folder).unwrap();
+            assert!(std::fs::symlink_metadata(&link).is_err());
+            assert!(!folder.exists());
+        }
+
+        #[test]
         fn the_credential_paths_are_sp4s_home_and_claude_code_lists() {
             let home = Path::new("/home/t");
             let account = PathBuf::from("/data/accounts/a");
@@ -3188,6 +3280,16 @@ mod tests {
                     r"Read(//none/a\[1\])",
                     r"Read(//none/a\[1\]/**)",
                 ])
+            );
+        }
+
+        #[test]
+        fn claude_codes_projects_folder_denies_its_transcripts_and_not_saved_tool_output() {
+            let mut settings = json!({});
+            deny_read(&mut settings, Path::new("/none/.claude/projects"));
+            assert_eq!(
+                settings["permissions"]["deny"],
+                json!(["Read(//none/.claude/projects/**/*.jsonl)"])
             );
         }
     }
