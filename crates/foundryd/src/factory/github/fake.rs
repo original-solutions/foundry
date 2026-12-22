@@ -204,7 +204,7 @@ impl Tracker for TextChecked {
         _: u64,
         since: &str,
         instructors: &[String],
-        _: Option<&str>,
+        _: &[String],
     ) -> Result<TextCheck, TrackerError> {
         self.checked
             .lock()
@@ -1214,7 +1214,7 @@ impl FakeGitHub {
             Ok(instructors) => instructors,
             Err(why) => return Ok(Retried::NoInstructors(why)),
         };
-        if self.text_check(repo, issue, since, &instructors, None)? != TextCheck::Unchanged {
+        if self.text_check(repo, issue, since, &instructors, &[])? != TextCheck::Unchanged {
             return Ok(Retried::TextNotApproved);
         }
         self.lock().repo_mut(repo)?.move_to(issue, State::Ready)?;
@@ -1352,7 +1352,7 @@ impl Tracker for FakeGitHub {
         repo: &str,
         issue: u64,
         instructors: &[String],
-        bot: Option<&str>,
+        bots: &[String],
     ) -> Result<Approval, TrackerError> {
         let line = format!("{issue} {}", joined(instructors));
         self.read(Op::Approval, line, repo, |at| {
@@ -1360,7 +1360,7 @@ impl Tracker for FakeGitHub {
                 &at.issue(issue)?.history,
                 State::Ready.label(),
                 instructors,
-                bot,
+                bots,
             ))
         })
     }
@@ -1389,7 +1389,7 @@ impl Tracker for FakeGitHub {
         issue: u64,
         since: &str,
         instructors: &[String],
-        bot: Option<&str>,
+        bots: &[String],
     ) -> Result<TextCheck, TrackerError> {
         let line = format!("{issue} {since} {}", joined(instructors));
         self.read(Op::TextCheck, line, repo, |at| {
@@ -1398,7 +1398,7 @@ impl Tracker for FakeGitHub {
                 history,
                 since,
                 instructors,
-                bot,
+                bots,
                 timeline_reaches(history, since),
             ))
         })
@@ -2107,7 +2107,7 @@ mod fake_github {
     fn identity() -> FactoryIdentity {
         FactoryIdentity {
             logins: vec![LOGIN.into()],
-            bot: None,
+            bots: Vec::new(),
         }
     }
 
@@ -2327,26 +2327,23 @@ mod fake_github {
         let refused = Approval::Refused(Refusal::EditedAfterLabel {
             labeled_at: "2026-01-01T00:00:00Z".into(),
         });
-        assert_eq!(
-            hub.approval(REPO, 1, &instructors(), None).unwrap(),
-            refused
-        );
+        assert_eq!(hub.approval(REPO, 1, &instructors(), &[]).unwrap(), refused);
         assert_eq!(
             hub.claimed_approval(REPO, 1, &identity(), &instructors())
                 .unwrap(),
             refused
         );
         assert_eq!(
-            hub.approval(REPO, 5, &instructors(), None).unwrap(),
+            hub.approval(REPO, 5, &instructors(), &[]).unwrap(),
             Approval::Refused(Refusal::LabelNotFound)
         );
         assert_eq!(
-            hub.text_check(REPO, 1, "2026-01-01T00:00:00Z", &instructors(), None)
+            hub.text_check(REPO, 1, "2026-01-01T00:00:00Z", &instructors(), &[])
                 .unwrap(),
             TextCheck::Changed
         );
         assert_eq!(
-            hub.text_check(REPO, 5, "2026-01-01T00:00:00Z", &instructors(), None)
+            hub.text_check(REPO, 5, "2026-01-01T00:00:00Z", &instructors(), &[])
                 .unwrap(),
             TextCheck::Unchanged
         );
@@ -2815,7 +2812,7 @@ mod fake_github_typed_calls {
     fn identity() -> FactoryIdentity {
         FactoryIdentity {
             logins: vec![LOGIN.into()],
-            bot: None,
+            bots: Vec::new(),
         }
     }
 
@@ -3052,11 +3049,11 @@ mod fake_github_typed_calls {
         hub.put_issue(REPO, 6, ready(history("alice", &[])));
         hub.put_issue(REPO, 7, ready(edited_by_mallory()));
         assert_eq!(
-            hub.approval(REPO, 6, &instructors(), None).unwrap(),
+            hub.approval(REPO, 6, &instructors(), &[]).unwrap(),
             approved_by_alice()
         );
         assert_eq!(
-            hub.approval(REPO, 7, &instructors(), None).unwrap(),
+            hub.approval(REPO, 7, &instructors(), &[]).unwrap(),
             edited_after_the_label()
         );
     }
@@ -3085,7 +3082,7 @@ mod fake_github_typed_calls {
         hub.put_issue(REPO, 7, ready(edited_by_mallory()));
         hub.put_issue(REPO, 8, ready(cut_off(history("alice", &[]))));
         let check = |issue| {
-            hub.text_check(REPO, issue, LABELED_AT, &instructors(), None)
+            hub.text_check(REPO, issue, LABELED_AT, &instructors(), &[])
                 .unwrap()
         };
         assert_eq!(check(6), TextCheck::Unchanged);
@@ -3108,7 +3105,7 @@ mod fake_github_typed_calls {
             )),
         );
         assert_eq!(
-            hub.text_check(REPO, 6, LABELED_AT, &instructors(), None)
+            hub.text_check(REPO, 6, LABELED_AT, &instructors(), &[])
                 .unwrap(),
             TextCheck::Unchanged
         );
@@ -3134,7 +3131,7 @@ mod fake_github_typed_calls {
         let hub = hub();
         hub.put_issue(REPO, 6, ready(history("mallory", &[])));
         assert_eq!(
-            hub.approval(REPO, 6, &instructors(), None).unwrap(),
+            hub.approval(REPO, 6, &instructors(), &[]).unwrap(),
             Approval::Refused(Refusal::LabeledByNonInstructor {
                 by: Some("mallory".into()),
                 labeled_at: LABELED_AT.into(),
@@ -3142,7 +3139,7 @@ mod fake_github_typed_calls {
         );
         hub.set_history(REPO, 6, history("alice", &[]));
         assert!(matches!(
-            hub.approval(REPO, 6, &instructors(), None).unwrap(),
+            hub.approval(REPO, 6, &instructors(), &[]).unwrap(),
             Approval::Approved { .. }
         ));
     }

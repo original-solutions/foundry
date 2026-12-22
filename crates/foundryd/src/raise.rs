@@ -29,6 +29,8 @@ pub enum Kind {
     ClaudeLoggedOut,
     KeyboardHeld,
     DirectorTokenMissing,
+    GatewayRefusesKeys,
+    StaticKeyInUse,
     RemovedMachineNotRevoked,
     ScheduledOverLimit,
 }
@@ -62,6 +64,8 @@ pub fn title(kind: Kind) -> &'static str {
         Kind::ClaudeLoggedOut => "Claude Code logged out",
         Kind::KeyboardHeld => "Keyboard held",
         Kind::DirectorTokenMissing => "Director's token is missing",
+        Kind::GatewayRefusesKeys => "Gateway refuses session keys",
+        Kind::StaticKeyInUse => "Sessions use the static gateway key",
         Kind::RemovedMachineNotRevoked => "Removed machine not revoked at the gateway",
         Kind::ScheduledOverLimit => "Scheduled session over its limit",
     }

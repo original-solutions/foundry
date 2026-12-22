@@ -4,7 +4,7 @@ export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "e
 
 export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, title?: string, detail?: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, };
 
-export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "removed_machine_not_revoked" | "scheduled_over_limit";
+export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "scheduled_over_limit";
 
 export type Blockers = { error: string, uncommitted: Array<string>, unpushed: Array<string>, submodules: Array<string>, detached: boolean, factory_sessions: Array<SessionId>, };
 
@@ -23,6 +23,8 @@ export type ConfigLimit = { key: string, value: number, default: boolean, };
 export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
+
+export type CouncilFindingState = "open" | "settled";
 
 export type CouncilSaved = { settings: CouncilSettings, };
 
@@ -93,6 +95,10 @@ export type Resumed = { terminal: TerminalId, };
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "paused" } | { "kind": "unknown" };
+
+export type RunFinding = { id: string, text: string, path?: string, line?: number, state: CouncilFindingState, };
+
+export type RunFindings = { findings: Array<RunFinding>, council_stop?: boolean, };
 
 export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, };
 

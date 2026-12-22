@@ -118,7 +118,7 @@ Each project whose factory is on and has a login gets a coverage line under the 
 
 When every known machine holds the login, the line is the compact "held on 3/3 machines" instead, with the login as its title. The line comes from `held` on the events state (see "What reaches the browser"). It uses the saved login, matched with the same case as placement, until a changed login is saved. A machine with no held record shows as "unknown", not "not on". Each machine name links to that machine's page. When no online machine reports holding the login, the line is amber and reads "No online machine reports holding this login.", unless every known machine holds it, when the compact line shows, in amber. A project with no login has no line.
 
-The Director login gets the same line under its field, from the same `coverage` and the same component, while the project's saved factory is on and has a saved Director login. A ruling or an answer reads the Director's token from the acting coordinator, so when the acting coordinator does not hold the login, or holds no record that says, the line is amber even when other machines hold it, and ends with that machine:
+The Director login gets the same line under its field, from the same `coverage` and the same component, while the project's saved factory is on and has a saved Director login. A ruling reads the Director's token from the acting coordinator, and an answer or a retry reads none ([director.md](director.md), D10), so when the acting coordinator does not hold the login, or holds no record that says, the line is amber even when other machines hold it, and ends with that machine:
 
 > fm-director · held on personal-mac · not on studio-mini · not on build-box, the acting coordinator
 
