@@ -911,7 +911,7 @@ impl Inner {
         }
         let origin = body.origin;
         drop(body);
-        self.trail(
+        self.note(
             origin,
             TrailEvent::Started {
                 session: id,
@@ -1460,46 +1460,46 @@ impl Inner {
             return Ok(body.state);
         }
         let kept = body.clone();
-        let first = self.no_first_prompt(body.origin).await;
+        let first = !self
+            .slot_holds(body.origin, |event| {
+                matches!(event, TrailEvent::FirstPrompt { .. })
+            })
+            .await?;
         self.take_prompt(&mut body, conversation, transcript).await;
         let unwritten = *body != kept;
         let answer = self.apply(live, &mut body, event, unwritten).await;
         if answer.is_err() {
             *body = kept;
-        } else {
-            let event = if first {
-                TrailEvent::FirstPrompt {
-                    transcript: body.transcript.clone(),
-                }
-            } else {
-                TrailEvent::Prompted
-            };
-            self.trail(body.origin, event).await;
+            return answer;
         }
+        let event = if first {
+            TrailEvent::FirstPrompt {
+                transcript: body.transcript.clone(),
+            }
+        } else {
+            TrailEvent::Prompted
+        };
+        self.trail(body.origin, event).await?;
         answer
     }
 
-    async fn no_first_prompt(&self, origin: Option<Origin>) -> bool {
+    async fn slot_holds(
+        &self,
+        origin: Option<Origin>,
+        found: fn(&TrailEvent) -> bool,
+    ) -> Result<bool, SessionError> {
         let Some(Origin::Scheduled { schedule, slot }) = origin else {
-            return false;
+            return Ok(false);
         };
-        match self
+        let held = self
             .on_store(move |store| store.slot_events(schedule, slot))
-            .await
-        {
-            Ok(held) => !held
-                .iter()
-                .any(|held| matches!(held.body.event, TrailEvent::FirstPrompt { .. })),
-            Err(error) => {
-                tracing::warn!(%schedule, "sessions: the slot's trail could not be read: {error}");
-                false
-            }
-        }
+            .await?;
+        Ok(held.iter().any(|held| found(&held.body.event)))
     }
 
-    async fn trail(&self, origin: Option<Origin>, event: TrailEvent) {
+    async fn trail(&self, origin: Option<Origin>, event: TrailEvent) -> Result<(), SessionError> {
         let Some(Origin::Scheduled { schedule, slot }) = origin else {
-            return;
+            return Ok(());
         };
         let me = self.me;
         let body = FactoryBody::ScheduleEvent(ScheduleEvent {
@@ -1508,11 +1508,24 @@ impl Inner {
             at: EpochMs(crate::wall::system_ms()),
             event,
         });
-        if let Err(error) = self
-            .on_store(move |store| store.write_own_factory(me, body).map(|_| ()))
+        self.on_store(move |store| store.write_own_factory(me, body).map(|_| ()))
             .await
-        {
-            tracing::warn!(%schedule, "sessions: a trail event could not be written: {error}");
+            .inspect_err(|error| {
+                tracing::warn!(%schedule, slot = slot.0, "sessions: a trail event could not be written: {error}");
+            })
+    }
+
+    async fn note(&self, origin: Option<Origin>, event: TrailEvent) {
+        let _ = self.trail(origin, event).await;
+    }
+
+    async fn ended(&self, origin: Option<Origin>, code: Option<i32>) {
+        let written = self
+            .slot_holds(origin, |event| matches!(event, TrailEvent::Ended { .. }))
+            .await
+            .unwrap_or(false);
+        if !written {
+            self.note(origin, TrailEvent::Ended { code }).await;
         }
     }
 
@@ -1601,15 +1614,14 @@ impl Inner {
                 let waiting_for = (next == SessionState::WaitingForYou)
                     .then(|| Self::waiting_for(live))
                     .flatten();
-                self.trail(body.origin, TrailEvent::State { to, waiting_for })
+                self.note(body.origin, TrailEvent::State { to, waiting_for })
                     .await;
             }
-            if moved
-                && next.is_ended()
-                && let Event::Exited(code) = event
-            {
-                self.trail(body.origin, TrailEvent::Ended { code }).await;
-            }
+        }
+        if next.is_ended()
+            && let Event::Exited(code) = event
+        {
+            self.ended(body.origin, code).await;
         }
         if matches!(
             event,

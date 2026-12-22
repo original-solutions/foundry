@@ -1066,6 +1066,8 @@ impl Store {
         schedule: ScheduleId,
         slot: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::SlotEvents)?;
         let (from, to) = range(&format!("{schedule}/{}", slot.0));
         let mut held = self.schedule_events_in(&from, &to)?;
         held.sort_by_key(|e| (e.owner, e.version));

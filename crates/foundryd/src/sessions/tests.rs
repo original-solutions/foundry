@@ -7554,6 +7554,125 @@ mod scheduled {
         }));
     }
 
+    fn ends(f: &Fixture) -> Vec<TrailEvent> {
+        trail(f)
+            .into_iter()
+            .filter(|e| matches!(e, TrailEvent::Ended { .. }))
+            .collect()
+    }
+
+    const ENDS_BY_ITS_HOOK: &str =
+        "- wait_input\n- hook: {event: SessionEnd}\n- wait_input\n- exit: 0\n";
+
+    #[tokio::test]
+    async fn a_session_that_finishes_by_its_end_hook_then_exits_writes_ended_once() {
+        let f = Fixture::new(ENDS_BY_ITS_HOOK).await;
+        let id = start_scheduled(&f).await;
+        f.enter(id).await;
+        f.until_state(id, SessionState::Finished).await;
+        f.enter(id).await;
+        until("its files to go", || f.files_gone(id)).await;
+        settle().await;
+
+        assert_eq!(ends(&f), [TrailEvent::Ended { code: Some(0) }]);
+    }
+
+    #[tokio::test]
+    async fn an_exit_applied_again_after_a_restart_writes_no_second_ended() {
+        let mut f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        f.enter(id).await;
+        until("its files to go", || f.files_gone(id)).await;
+        assert_eq!(ends(&f), [TrailEvent::Ended { code: Some(0) }]);
+
+        std::fs::write(f.settings_file(id), "{}").unwrap();
+        restart(&mut f).await;
+        until("its files to go again", || f.files_gone(id)).await;
+        settle().await;
+
+        assert_eq!(ends(&f), [TrailEvent::Ended { code: Some(0) }]);
+    }
+
+    #[tokio::test]
+    async fn a_trail_that_cannot_be_read_at_the_first_prompt_is_read_again_before_it_is_written() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        f.store.lock().unwrap().fail(Op::SlotEvents, 1);
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "first")).await,
+            StatusCode::NO_CONTENT
+        );
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::SlotEvents), 0);
+        assert_eq!(prompts(&f), [first_prompt()]);
+    }
+
+    #[tokio::test]
+    async fn a_first_prompt_that_cannot_be_written_is_written_once_the_store_answers() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 2);
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "first")).await,
+            StatusCode::NO_CONTENT
+        );
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::ApplyFactory), 0);
+        assert_eq!(prompts(&f), [first_prompt()]);
+    }
+
+    fn last_state(f: &Fixture) -> Option<TrailEvent> {
+        trail(f)
+            .into_iter()
+            .filter(|e| matches!(e, TrailEvent::State { .. }))
+            .last()
+    }
+
+    #[tokio::test]
+    async fn a_question_names_no_tool_used_before_the_newest_prompt() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+
+        for body in [
+            prompt("conv-1", "go"),
+            tool("ls"),
+            prompt("conv-1", "again"),
+            question("May I?"),
+        ] {
+            assert_eq!(loopback_hook(&f, id, body).await, StatusCode::NO_CONTENT);
+        }
+
+        assert_eq!(
+            last_state(&f),
+            Some(TrailEvent::State {
+                to: TrailState::WaitingForYou,
+                waiting_for: None,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_with_no_tool_since_the_prompt_names_none() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+
+        for body in [prompt("conv-1", "go"), question("May I?")] {
+            assert_eq!(loopback_hook(&f, id, body).await, StatusCode::NO_CONTENT);
+        }
+
+        assert_eq!(
+            last_state(&f),
+            Some(TrailEvent::State {
+                to: TrailState::WaitingForYou,
+                waiting_for: None,
+            })
+        );
+    }
+
     fn prompts(f: &Fixture) -> Vec<TrailEvent> {
         trail(f)
             .into_iter()
@@ -7756,13 +7875,11 @@ mod scheduled {
         })
         .await;
 
-        let other_dir = TempDir::new().unwrap();
-        let other = Arc::new(Mutex::new(
-            Store::open(other_dir.path().join("foundry.db")).unwrap(),
-        ));
+        let other = Fixture::new("- wait_input\n").await;
+        assert_ne!(other.me, f.me);
         let held = f.store.lock().unwrap().since(f.me, 0).unwrap();
         for record in &held {
-            other.lock().unwrap().apply(record, f.me).unwrap();
+            other.store.lock().unwrap().apply(record, f.me).unwrap();
         }
         let factory = f
             .store
@@ -7771,11 +7888,46 @@ mod scheduled {
             .factory_since(f.me, 0, usize::MAX)
             .unwrap();
         for record in &factory {
-            other.lock().unwrap().apply_factory(record, f.me).unwrap();
+            other
+                .store
+                .lock()
+                .unwrap()
+                .apply_factory(record, f.me)
+                .unwrap();
+        }
+        assert_eq!(
+            other
+                .store
+                .lock()
+                .unwrap()
+                .session(id)
+                .unwrap()
+                .unwrap()
+                .body
+                .origin,
+            Some(origin())
+        );
+
+        other.sessions.adopt().await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {}", f.token(id))).unwrap(),
+        );
+        for body in [prompt("conv-1", "again"), question("May I?")] {
+            let _ = hooks::hook(
+                State(other.sessions.inner.clone()),
+                ConnectInfo("127.0.0.1:40000".parse::<SocketAddr>().unwrap()),
+                UrlPath(id.to_string()),
+                headers.clone(),
+                Bytes::from_static(body.as_bytes()),
+            )
+            .await;
         }
         settle().await;
 
         let theirs: Vec<MachineId> = other
+            .store
             .lock()
             .unwrap()
             .schedule_events_since(EpochMs(0))

@@ -286,6 +286,7 @@ pub(crate) enum Op {
     SessionTurn,
     SessionsOf,
     Since,
+    SlotEvents,
     Workspace,
 }
 
