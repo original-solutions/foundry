@@ -59,19 +59,29 @@ pub(super) fn no_record() -> Cleaned {
     }
 }
 
+const NOT_LOGGED: &str = "a cleanup could not be logged";
+
 #[derive(Clone)]
 pub(super) struct CleanupLog(SharedStore);
 
 impl CleanupLog {
-    async fn write<T: Send + 'static>(
+    async fn write(
         &self,
+        work: impl FnOnce(&mut Store) -> Result<(), StoreError> + Send + 'static,
+    ) {
+        self.run(NOT_LOGGED, work).await;
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        failed: &'static str,
         work: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
     ) -> Option<T> {
         self.0
             .run(work)
             .await
             .inspect_err(|error| {
-                tracing::warn!(%error, "a cleanup could not be logged");
+                tracing::warn!(%error, "{failed}");
             })
             .ok()
     }
@@ -82,8 +92,10 @@ impl CleanupLog {
     }
 
     pub(super) async fn start(&self, folder: WorkspaceId, cleaned: Cleaned) -> Option<i64> {
-        self.write(move |store| store.start_cleanup(folder, unix_now(), &cleaned))
-            .await
+        self.run(NOT_LOGGED, move |store| {
+            store.start_cleanup(folder, unix_now(), &cleaned)
+        })
+        .await
     }
 
     pub(super) async fn measured(&self, row: Option<i64>, bytes: Option<u64>) {
@@ -123,7 +135,11 @@ impl Inner {
 impl Workspaces {
     pub(super) async fn settle_cleanups(&self) {
         let log = self.inner.cleanup_log();
-        let open = log.write(|store| store.open_cleanups()).await;
+        let open = log
+            .run("the cleanup log could not be read", |store| {
+                store.open_cleanups()
+            })
+            .await;
         for row in open.into_iter().flatten() {
             let Some(folder) = row.folder else { continue };
             if lock(&self.inner.deleting).contains(&folder) {
@@ -135,6 +151,9 @@ impl Workspaces {
                     .await;
             }
         }
-        log.write(|store| store.forget_cleanups(unix_now())).await;
+        log.run("old cleanups could not be deleted", |store| {
+            store.forget_cleanups(unix_now())
+        })
+        .await;
     }
 }
