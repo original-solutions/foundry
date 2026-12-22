@@ -70,7 +70,6 @@ use super::messages::{self, Message, WorkLeft};
 use super::text;
 use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
-use crate::factory::held::SANDBOX_REASON;
 use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -826,6 +825,7 @@ pub fn apply_actions(
                                 branch: stop.branch.clone(),
                                 commits_ahead: stop.commits_ahead,
                                 api_error: stop.api_error.clone(),
+                                sandbox: stop.sandbox,
                             },
                         };
                         let json = serde_json::to_string(&decision)
@@ -1401,6 +1401,8 @@ pub struct Stop {
     pub commits_ahead: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
 }
 
 impl Stop {
@@ -1470,28 +1472,22 @@ pub fn go_stuck(
     go_stuck_after(ctx, issue, at, code, stop, after_stop, Ending::Stop)
 }
 
+fn read_decision(seen: &Seen) -> Option<serde_json::Result<StuckStop>> {
+    seen.stuck_stop.as_deref().map(serde_json::from_str)
+}
+
 pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, RunError> {
-    seen.stuck_stop
-        .as_deref()
-        .map(|raw| {
-            serde_json::from_str::<StuckStop>(raw)
-                .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))
-        })
+    read_decision(seen)
         .transpose()
+        .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))
 }
 
 pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
-    seen.stuck_stop
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-        .map(|decision| decision.code)
+    Some(read_decision(seen)?.ok()?.code)
 }
 
 pub fn stopped_for_sandbox(seen: &Seen) -> bool {
-    seen.stuck_stop
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-        .is_some_and(|decision| decision.stop.reason == SANDBOX_REASON)
+    matches!(read_decision(seen), Some(Ok(decision)) if decision.stop.sandbox)
 }
 
 pub fn finish_decision(
@@ -3290,6 +3286,7 @@ mod tests {
         fn a_stuck_stop_with_no_model_error_writes_no_kind() {
             let (raw, _) = stuck_with(None);
             assert!(!raw.contains("api_error"), "{raw}");
+            assert!(!raw.contains("sandbox"), "{raw}");
         }
 
         #[test]

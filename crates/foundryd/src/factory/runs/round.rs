@@ -610,6 +610,7 @@ pub(super) fn start_first(
                     return Ok(Err(Stop {
                         reason: SANDBOX_REASON.into(),
                         detail: Some(what),
+                        sandbox: true,
                         ..Stop::default()
                     }));
                 }

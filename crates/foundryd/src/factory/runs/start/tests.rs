@@ -6310,14 +6310,14 @@ mod the_launch {
             reason: &'a str,
             interrupted: Option<(bool, Option<&'a str>)>,
             sandbox_waiting: bool,
-            stop_reason: Option<&'a str>,
+            stop: Option<Stop>,
             questions: bool,
         }
 
-        fn stuck_stop(code: &str, reason: &str) -> String {
+        fn stuck_stop(code: &str, stop: &Stop) -> String {
             let decision = crate::factory::runs::StuckStop {
                 code: code.into(),
-                stop: Stop::new(reason),
+                stop: stop.clone(),
             };
             format!("stuck-stop {}", serde_json::to_string(&decision).unwrap())
         }
@@ -6364,8 +6364,8 @@ mod the_launch {
             if e.sandbox_waiting {
                 rig.step(&run, "sandbox-waiting");
             }
-            if let Some(reason) = e.stop_reason {
-                rig.step(&run, &stuck_stop(e.reason, reason));
+            if let Some(stop) = &e.stop {
+                rig.step(&run, &stuck_stop(e.reason, stop));
             }
             if e.questions {
                 rig.write(
@@ -6514,12 +6514,19 @@ mod the_launch {
             use super::*;
             use crate::factory::held::SANDBOX_REASON;
 
+            fn held_too_long(reason: &str) -> Stop {
+                Stop {
+                    sandbox: true,
+                    ..Stop::new(reason)
+                }
+            }
+
             fn refused_resume() -> Earlier<'static> {
                 Earlier {
                     launched: Some("fac/8-1"),
                     interrupted: Some((false, Some("fac/8-1"))),
                     sandbox_waiting: true,
-                    stop_reason: Some(SANDBOX_REASON),
+                    stop: Some(held_too_long(SANDBOX_REASON)),
                     reason: StuckCode::ResumeLaunchFailed.as_str(),
                     ..Earlier::default()
                 }
@@ -6535,7 +6542,10 @@ mod the_launch {
                 }
                 rig.step(
                     &run,
-                    &stuck_stop(StuckCode::LaunchFailed.as_str(), SANDBOX_REASON),
+                    &stuck_stop(
+                        StuckCode::LaunchFailed.as_str(),
+                        &held_too_long(SANDBOX_REASON),
+                    ),
                 );
                 rig.ledger
                     .write(
@@ -6635,7 +6645,7 @@ mod the_launch {
                         1,
                         &Earlier {
                             sandbox_waiting,
-                            stop_reason: Some(messages::LAUNCH_FAILED),
+                            stop: Some(Stop::new(messages::LAUNCH_FAILED)),
                             ..refused_resume()
                         },
                     );
@@ -6645,6 +6655,37 @@ mod the_launch {
                     plain(&rig);
                     assert!(lookups(&rig).is_empty());
                 }
+            }
+
+            #[test]
+            fn is_known_by_the_recorded_cause_whatever_the_stop_says() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        stop: Some(held_too_long("an earlier wording of the reason")),
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        stop: Some(Stop::new(SANDBOX_REASON)),
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
             }
 
             fn retried_after_a_held_launch_ends_with(refusal: WorkerError) -> Checkout {
