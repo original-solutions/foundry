@@ -628,6 +628,10 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
         FactoryResumed::Unrestored(reason) => {
             Err(ApiError::Rejected(StatusCode::CONFLICT, redact(&reason)))
         }
+        FactoryResumed::NotTakenUp(reason) => Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            redact(&reason),
+        )),
     }
 }
 
@@ -3007,6 +3011,24 @@ mod tests {
                 status(resume_answer(id, FactoryResumed::Unrestored("why".into()))),
                 StatusCode::CONFLICT
             );
+        }
+
+        #[tokio::test]
+        async fn a_replacement_not_taken_up_is_unanswered_so_the_holder_asks_again() {
+            let answer = resume_answer(
+                SessionId::random(),
+                FactoryResumed::NotTakenUp("no holder at https://bot:pw0123@github.com/a".into()),
+            )
+            .unwrap_or_else(IntoResponse::into_response);
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["reason"], crate::sync::call::UNANSWERED, "{value}");
+            let said = value["error"].as_str().unwrap();
+            assert!(said.contains("no holder"), "{said}");
+            assert!(!said.contains("pw0123"), "{said}");
         }
 
         #[tokio::test]

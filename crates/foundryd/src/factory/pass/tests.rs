@@ -28161,6 +28161,32 @@ mod a_starting_ask {
         }
 
         #[test]
+        fn a_machine_back_from_being_away_has_a_minute_of_its_own_to_show_them() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            let next = next_run(&run);
+            passes(&mut rig);
+            rig.clock.advance(Duration::from_secs(5 * 60));
+            rig.view = StoreView::builder()
+                .online(me())
+                .unreachable(builder_machine(), Duration::from_secs(5 * 60))
+                .build();
+            passes(&mut rig);
+            assert_untouched(&rig, &next);
+            the_view_shows_neither(&mut rig);
+            for seconds in [30, 59] {
+                rig.clock.advance(Duration::from_secs(seconds));
+                passes(&mut rig);
+                assert_untouched(&rig, &next);
+            }
+            rig.clock.advance(Duration::from_secs(1));
+            passes(&mut rig);
+            assert!(ended(&rig, &next), "{:?}", names(&rig, &next));
+        }
+
+        #[test]
         fn a_session_and_workspace_shown_again_start_the_wait_afresh() {
             let mut rig = Rig::new();
             let run = started(&mut rig, None);

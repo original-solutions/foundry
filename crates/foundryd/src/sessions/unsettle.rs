@@ -48,6 +48,7 @@ pub enum FactoryResumed {
     Unknown,
     Gone,
     Unrestored(String),
+    NotTakenUp(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1205,8 +1206,8 @@ mod forget {
         }
 
         #[tokio::test]
-        async fn a_half_done_resume_not_taken_up_is_answered_and_keeps_the_old_session_for_a_later_ask()
-         {
+        async fn a_half_done_resume_not_taken_up_says_so_and_keeps_the_old_session_for_a_later_ask()
+        {
             let held = Held::new();
             let old = stuck(&held);
             let id = held.put(held.me, false, old.clone());
@@ -1225,7 +1226,7 @@ mod forget {
             .unwrap();
 
             let refused = resumed(&held, id, attempt(2), &starts, new.clone()).await;
-            assert_eq!(refused.unwrap(), started);
+            assert!(matches!(refused, Ok(FactoryResumed::NotTakenUp(_))));
             assert!(held.sessions.inner.live(new.id).is_none());
             assert!(!held.stored(id).deleted);
             assert!(marker.exists());
