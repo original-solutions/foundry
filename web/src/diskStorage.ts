@@ -100,25 +100,25 @@ export interface CleanupLog {
   done: CleanupRow[];
   freed: number;
   more: boolean;
+  oldest: number;
 }
 
-export const emptyLog: CleanupLog = { open: [], done: [], freed: 0, more: false };
+export const emptyLog: CleanupLog = { open: [], done: [], freed: 0, more: false, oldest: Infinity };
 
 const lowest = (rows: CleanupRow[]) => rows.reduce((low, r) => Math.min(low, r.id), Infinity);
 const highest = (rows: CleanupRow[]) => rows.reduce((high, r) => Math.max(high, r.id), -Infinity);
 const newestFirst = (rows: CleanupRow[]) => [...rows].sort((a, b) => b.id - a.id);
-
-export const oldestDone = (log: CleanupLog): number => lowest(log.done);
 
 export function logRows(log: CleanupLog): CleanupRow[] {
   const done = new Set(log.done.map((r) => r.id));
   return [...newestFirst(log.open.filter((r) => !done.has(r.id))), ...newestFirst(log.done)];
 }
 
+const merged = (held: CleanupRow[], rows: CleanupRow[]) => [...new Map([...held, ...rows].map((r) => [r.id, r])).values()];
+
 export function absorb(log: CleanupLog, rows: CleanupRow[]): CleanupLog {
-  const byId = new Map([...log.done, ...rows].map((r) => [r.id, r]));
-  const more = rows.length < LOG_PAGE ? false : lowest(rows) < lowest(log.done) || log.more;
-  return { ...log, done: [...byId.values()], more };
+  const more = rows.length < LOG_PAGE ? false : lowest(rows) < log.oldest || log.more;
+  return { ...log, done: merged(log.done, rows), more, oldest: Math.min(log.oldest, lowest(rows)) };
 }
 
 export async function readLog(machine: string, held: () => CleanupLog | undefined, signal?: AbortSignal): Promise<CleanupLog> {
@@ -127,19 +127,19 @@ export async function readLog(machine: string, held: () => CleanupLog | undefine
   const open = answer.rows.filter((r) => r.state !== "done");
   const first = answer.rows.filter((r) => r.state === "done");
   const pages = [first];
-  const next = async (from: number) => {
-    const { rows } = await fetchCleanups(machine, from, signal);
-    pages.push(rows);
-    return rows;
-  };
   const known = highest(before.done);
   let last = first;
-  while (before.done.length > 0 && last.length >= LOG_PAGE && lowest(last) > known) last = await next(lowest(last));
-  const oldest = lowest(before.done);
+  while (before.done.length > 0 && last.length >= LOG_PAGE && lowest(last) > known) {
+    last = (await fetchCleanups(machine, lowest(last), signal)).rows;
+    pages.push(last);
+  }
+  const ended: CleanupRow[] = [];
   for (const { id } of before.open) {
-    const seen = open.some((r) => r.id === id) || pages.some((page) => page.some((r) => r.id === id));
-    if (!seen && first.length >= LOG_PAGE && id > oldest) await next(id + 1);
+    const seen = [open, ended, ...pages].some((rows) => rows.some((r) => r.id === id));
+    if (seen || first.length < LOG_PAGE) continue;
+    const { rows } = await fetchCleanups(machine, id + 1, signal);
+    ended.push(...rows.filter((r) => before.open.some((was) => was.id === r.id)));
   }
   const log = pages.reduce(absorb, held() ?? emptyLog);
-  return { ...log, open, freed: answer.freed ?? 0 };
+  return { ...log, done: merged(log.done, ended), open, freed: answer.freed ?? 0 };
 }

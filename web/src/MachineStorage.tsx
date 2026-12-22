@@ -15,7 +15,6 @@ import {
   newestTerminal,
   NOT_KNOWN,
   NOT_MEASURED,
-  oldestDone,
   olderStorage,
   PAGE_EVERY,
   readLog,
@@ -247,7 +246,7 @@ function Log({ machine, now, projectName }: { machine: string; now: number; proj
       )}
       {older.error && <Problem>{couldNot("read older rows", older.error)}</Problem>}
       {data?.more && (
-        <button type="button" className={`${button} self-start`} disabled={older.isPending} onClick={() => older.mutate(oldestDone(data))}>
+        <button type="button" className={`${button} self-start`} disabled={older.isPending} onClick={() => older.mutate(data.oldest)}>
           Show older
         </button>
       )}
