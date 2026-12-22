@@ -1,19 +1,124 @@
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use axum::Router;
-use axum::http::StatusCode;
+use axum::extract::State;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use axum::{Json, Router};
+use foundry_proto::settings::{AwayKind, AwaySettings, Edit};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
+use super::{ApiError, Body, edit_status, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
+use crate::schedule;
 use crate::store::Store;
+
+const KEYS: [&str; 3] = ["digest_at", "zone", "notify"];
 
 pub fn router(coordinator: Arc<Coordinator>, _store: Arc<Mutex<Store>>) -> Router {
     Router::new()
-        .route(
-            "/api/away/settings",
-            post(|| async { StatusCode::NOT_IMPLEMENTED }),
-        )
+        .route("/api/away/settings", post(save))
         .with_state(coordinator)
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct AwaySaved {
+    settings: AwaySettings,
+}
+
+fn whole(sent: &Value) -> Result<&Map<String, Value>, ApiError> {
+    let Value::Object(body) = sent else {
+        return Err(unprocessable(
+            "the away settings are an object of digest_at, zone and notify".to_owned(),
+        ));
+    };
+    if let Some(key) = KEYS.into_iter().find(|key| !body.contains_key(*key)) {
+        return Err(unprocessable_field(
+            format!("the away settings are sent whole; this edit leaves out {key}"),
+            key,
+        ));
+    }
+    if let Some(key) = body.keys().find(|key| !KEYS.contains(&key.as_str())) {
+        return Err(unprocessable_field(
+            format!("the away settings have no field {key:?}"),
+            key,
+        ));
+    }
+    Ok(body)
+}
+
+fn is_digest_time(text: &str) -> bool {
+    let &[h1, h2, b':', m1, m2] = text.as_bytes() else {
+        return false;
+    };
+    [h1, h2, m1, m2].iter().all(u8::is_ascii_digit) && [h1, h2] <= *b"23" && [m1, m2] <= *b"59"
+}
+
+fn read_digest(sent: &Value) -> Result<String, ApiError> {
+    sent.as_str()
+        .filter(|text| is_digest_time(text))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            unprocessable_field(
+                "the digest time is HH:MM, 00:00 to 23:59".to_owned(),
+                "digest_at",
+            )
+        })
+}
+
+fn read_zone(sent: &Value) -> Result<String, ApiError> {
+    sent.as_str()
+        .filter(|name| schedule::zone(name).is_some())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            unprocessable_field(
+                format!("zone {sent} is not a time zone this build knows"),
+                "zone",
+            )
+        })
+}
+
+fn read_notify(sent: &Value) -> Result<BTreeSet<AwayKind>, ApiError> {
+    let Value::Array(kinds) = sent else {
+        return Err(unprocessable_field(
+            "the kinds the webhook sends are a list".to_owned(),
+            "notify",
+        ));
+    };
+    kinds
+        .iter()
+        .map(|kind| {
+            AwayKind::deserialize(kind).map_err(|_| {
+                unprocessable_field(
+                    format!("{kind} is not a kind the webhook can send"),
+                    "notify",
+                )
+            })
+        })
+        .collect()
+}
+
+async fn save(
+    State(coordinator): State<Arc<Coordinator>>,
+    Body(sent): Body<Value>,
+) -> Result<Response, ApiError> {
+    let body = whole(&sent)?;
+    let settings = AwaySettings {
+        digest_at: read_digest(&body["digest_at"])?,
+        zone: read_zone(&body["zone"])?,
+        notify: read_notify(&body["notify"])?,
+    };
+    match coordinator
+        .edit(Edit::SetAway {
+            settings: settings.clone(),
+        })
+        .await
+    {
+        Ok(_) => Ok(Json(AwaySaved { settings }).into_response()),
+        Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
+    }
 }
 
 #[cfg(test)]
