@@ -1554,6 +1554,18 @@ mod webhook {
             world.poster.tick().await;
             assert_eq!(stub.count(), 1);
         }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_item_too_old_to_post_is_still_listed_in_the_digest() {
+            let stub = Stub::ok().await;
+            let world = World::answered(&stub, FakeWall::at(noon())).digesting(full_digest);
+            let waits = raised(Kind::RunStuck, "one", noon() - NINETY_DAYS);
+            world.given.set(vec![waits.clone()]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+            let what = &digests(&stub)[0].1;
+            assert!(what.contains(&waits.sentence.unwrap()), "{what}");
+        }
     }
 
     async fn tried_at(stub: Arc<Stub>, within: Duration) -> (Vec<u64>, World) {
@@ -2430,7 +2442,7 @@ mod webhook {
             item(Kind::DiskLow, "one"),
             Item {
                 terminal: Some(terminal),
-                ..raised(Kind::SessionWaiting, "one", noon() - 1)
+                ..raised(Kind::SessionWaiting, "one", 1)
             },
         ]);
         world.poster.tick().await;
