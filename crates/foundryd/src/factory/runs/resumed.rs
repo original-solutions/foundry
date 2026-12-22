@@ -5,7 +5,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use super::gating;
-use super::progress::{Seen, UNREACHABLE_FOR, read_progress, resumed_in_place};
+use super::progress::{Seen, UNREACHABLE_FOR, read_progress, resumed_in_place, step_text};
 use super::round::model_of;
 use super::start::approval;
 use super::{RunContext, RunError, STUCK_HEADER, newest_own};
@@ -13,6 +13,7 @@ use crate::factory::director_records::Move;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
 };
+use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, Message};
 use crate::factory::worker::Resumed;
@@ -98,25 +99,91 @@ pub fn first_message(ctx: &RunContext<'_>, from: &RunId) -> Result<Message, RunE
         .resume_asks()
         .read_any(from)
         .map_err(|error| RunError::Invalid(error.to_string()))?;
-    first_for(
-        ctx,
-        from,
+    Ok(messages::resume_first(
         ask.as_ref()
             .and_then(|stored| stored.record.message.as_deref()),
-    )
+    ))
 }
 
-fn first_for(
+const OWED_FAILURE: &str = "owed-gate-failure ";
+
+pub(super) fn owed_failure_key(turn: u64) -> String {
+    format!("{OWED_FAILURE}{turn}")
+}
+
+fn owed_failure_turn(key: &str) -> Option<u64> {
+    key.strip_prefix(OWED_FAILURE)?.parse().ok()
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Carried {
+    Nothing,
+    Taken { key: String },
+    Sent,
+    Owed { from: RunId, events: Vec<RunEvent> },
+}
+
+impl Carried {
+    pub(super) fn holds_the_turn(&self) -> bool {
+        matches!(self, Carried::Sent | Carried::Owed { .. })
+    }
+}
+
+pub(super) fn carried(
     ctx: &RunContext<'_>,
     run: &RunId,
-    message: Option<&str>,
-) -> Result<Message, RunError> {
-    let first = messages::resume_first(message);
-    let events = ctx.ledger.read(run)?;
-    let room = messages::gate_failure_room(&first);
-    Ok(match gating::owed_failure(ctx, run, &events, room)? {
-        Some(failure) => messages::with_gate_failure(first, failure),
-        None => first,
+    events: &[RunEvent],
+    seen: &Seen,
+    turn: u64,
+) -> Result<Carried, RunError> {
+    let newest = seen
+        .sends
+        .iter()
+        .filter(|(_, sent)| sent.typed || sent.pending())
+        .filter_map(|(key, sent)| Some((owed_failure_turn(key)?, key, sent)))
+        .max_by_key(|(n, ..)| *n);
+    if let Some((n, key, sent)) = newest {
+        match (turn > n, sent.typed) {
+            (true, true) => return Ok(Carried::Nothing),
+            (true, false) => return Ok(Carried::Taken { key: key.clone() }),
+            (false, true) => return Ok(Carried::Sent),
+            (false, false) => {}
+        }
+    }
+    Ok(match unsent_before(ctx, run, events)? {
+        Some((from, events)) => Carried::Owed { from, events },
+        None => Carried::Nothing,
+    })
+}
+
+fn unsent_before(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<(RunId, Vec<RunEvent>)>, RunError> {
+    let mut run = run.clone();
+    let mut events = events.to_vec();
+    loop {
+        if !has(&events, names::COMMENT_FLOOR) || events.iter().any(failure_typed) {
+            return Ok(None);
+        }
+        let Some(from) = first_resumed_from(&events)
+            .and_then(|from| from.run.parse::<RunId>().ok())
+            .filter(|from| from.attempt() < run.attempt())
+        else {
+            return Ok(None);
+        };
+        let before = ctx.ledger.read(&from)?;
+        if gating::went_unsent(&before) {
+            return Ok(Some((from, before)));
+        }
+        (run, events) = (from, before);
+    }
+}
+
+fn failure_typed(event: &RunEvent) -> bool {
+    step_text(event).is_some_and(|text| {
+        matches!(Step::parse(&text), Step::SendTyped { key } if owed_failure_turn(&key).is_some())
     })
 }
 
@@ -165,7 +232,7 @@ pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, Run
         match ctx.worker()?.resume_session(
             ask.session,
             start,
-            first_for(ctx, run, ask.message.as_deref())?,
+            messages::resume_first(ask.message.as_deref()),
         ) {
             Ok(resumed) => Some(resumed),
             Err(refused) if refused.answered() => {
@@ -209,15 +276,18 @@ fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
         .is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
 }
 
-fn resumes(events: &[RunEvent], run: &RunId) -> bool {
+fn first_resumed_from(events: &[RunEvent]) -> Option<ResumedFrom> {
     let first = events
         .iter()
-        .find(|event| event.event == names::SESSION_LAUNCHED)
-        .and_then(|event| Event::from_parts(&event.event, &event.data));
-    matches!(
-        first,
-        Some(Event::SessionLaunched { resumed_from: Some(from), .. }) if from.run == run.to_string()
-    )
+        .find(|event| event.event == names::SESSION_LAUNCHED)?;
+    match Event::from_parts(&first.event, &first.data) {
+        Some(Event::SessionLaunched { resumed_from, .. }) => resumed_from,
+        _ => None,
+    }
+}
+
+fn resumes(events: &[RunEvent], run: &RunId) -> bool {
+    first_resumed_from(events).is_some_and(|from| from.run == run.to_string())
 }
 
 fn missing(

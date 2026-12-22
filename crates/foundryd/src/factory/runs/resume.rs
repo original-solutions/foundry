@@ -300,6 +300,7 @@ use super::progress::{
     own_build_name, parse_machine, pending_relaunch, read_progress, resume_interrupted,
     resume_name, step_text,
 };
+use super::resumed;
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, note_step,
     run_base, stuck_step, unreachable_long,
@@ -1609,7 +1610,8 @@ fn ended(
                     if matches!(
                         result_line::read(Some(&said.message), ctx.repo()),
                         SessionResult::Done { .. }
-                    ) {
+                    ) && !resumed::carried(ctx, run, events, seen, next)?.holds_the_turn()
+                    {
                         return Ok(None);
                     }
                     prepared(&said.message)
