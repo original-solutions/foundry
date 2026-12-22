@@ -8418,11 +8418,15 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 );
                             }
 
-                            #[test]
-                            fn a_ruling_whose_findings_are_gone_closes_saying_so() {
+                            type Shown = fn(&mut Flow, Option<Duration>);
+
+                            const SHOWN: [(&str, Shown); 2] =
+                                [("in view", speaking), ("not in view", no_workspace)];
+
+                            fn findings_gone(shown: Shown) -> Flow {
                                 let mut flow = arbitrated();
                                 start_unanswered(&mut flow);
-                                speaking(&mut flow, None);
+                                shown(&mut flow, None);
                                 flow.rig
                                     .ctx()
                                     .write_step(
@@ -8437,30 +8441,115 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                             .label("turn 1"),
                                     )
                                     .unwrap();
-                                sticks(&flow);
-                                closes(
-                                    &flow,
-                                    "The Director could not rule: the disputed findings are not on record.",
-                                    None,
-                                );
+                                flow
                             }
 
-                            #[test]
-                            fn a_ruling_not_sent_again_closes_with_the_reason() {
+                            fn not_sent_again(shown: Shown) -> Flow {
                                 let mut flow = arbitrated();
                                 start_unanswered(&mut flow);
-                                speaking(&mut flow, None);
+                                shown(&mut flow, None);
                                 flow.rig.settings.project.director = String::new();
-                                let step = pass(&flow);
-                                stuck_as(&flow, &step, "session-stuck");
-                                let text = events(&flow)[1].text.clone();
+                                flow
+                            }
+
+                            fn closes_not_sent_again(flow: &Flow) {
+                                let step = pass(flow);
+                                stuck_as(flow, &step, "session-stuck");
+                                let text = events(flow)[1].text.clone();
                                 assert!(
                                     text.starts_with(
                                         "the ruling asked earlier was not sent again: "
                                     ),
                                     "{text}"
                                 );
-                                closes(&flow, &text, None);
+                                closes(flow, &text, None);
+                            }
+
+                            const FINDINGS_GONE: &str = "The Director could not rule: the disputed findings are not on record.";
+
+                            #[test]
+                            fn a_ruling_whose_findings_are_gone_closes_saying_so() {
+                                for (which, shown) in SHOWN {
+                                    println!("{which}");
+                                    let flow = findings_gone(shown);
+                                    assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                                    sticks(&flow);
+                                    closes(&flow, FINDINGS_GONE, None);
+                                }
+                            }
+
+                            #[test]
+                            fn a_ruling_not_sent_again_closes_with_the_reason() {
+                                for (which, shown) in SHOWN {
+                                    println!("{which}");
+                                    closes_not_sent_again(&not_sent_again(shown));
+                                }
+                            }
+
+                            fn untold_with_the_build_session_unread(flow: &Flow) {
+                                let BuildStep::Ruling(ruled) =
+                                    building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
+                                else {
+                                    panic!("the build pass did not hand the run to the arbiter");
+                                };
+                                flow.rig.worker.fail_next_turn(WorkerError::Unreachable(
+                                    "the build session's machine is down".into(),
+                                ));
+                                let error = ruling::advance(
+                                    &flow.ruled().ctx(),
+                                    &flow.run,
+                                    &shared(),
+                                    &mut open_slots(),
+                                    &Alone,
+                                    &ruled,
+                                )
+                                .unwrap_err();
+                                assert!(
+                                    matches!(error, RunError::Worker(WorkerError::Unreachable(_))),
+                                    "{error:?}"
+                                );
+                                assert_eq!(kinds(flow), [DirectorEventKind::RulingAsked]);
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                                assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                            }
+
+                            #[test]
+                            fn a_failure_whose_build_session_cannot_be_read_closes_nothing_and_the_ruling_can_still_be_saved()
+                             {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                speaking(&mut flow, Some(gate::MACHINE_GONE_AFTER));
+                                flow.arbiter
+                                    .on_arbiter_read(Err(WorkerError::Unreachable("down".into())));
+                                untold_with_the_build_session_unread(&flow);
+
+                                speaking(&mut flow, None);
+                                finishes(&flow);
+                                assert_eq!(pass(&flow), sent_back_at(1));
+                                assert_eq!(
+                                    kinds(&flow),
+                                    [
+                                        DirectorEventKind::RulingAsked,
+                                        DirectorEventKind::RulingSaved
+                                    ]
+                                );
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                            }
+
+                            #[test]
+                            fn a_ruling_not_sent_again_closes_once_the_build_session_is_read() {
+                                let flow = not_sent_again(speaking);
+                                untold_with_the_build_session_unread(&flow);
+                                closes_not_sent_again(&flow);
+                            }
+
+                            #[test]
+                            fn a_ruling_whose_findings_are_gone_closes_once_the_build_session_is_read()
+                             {
+                                let flow = findings_gone(speaking);
+                                untold_with_the_build_session_unread(&flow);
+                                sticks(&flow);
+                                closes(&flow, FINDINGS_GONE, None);
                             }
 
                             #[test]

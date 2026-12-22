@@ -841,17 +841,21 @@ impl Arbiter<'_, '_> {
         ))
     }
 
+    fn stop_saying(&self, reason: String) -> Result<Stop, RunError> {
+        let said = self.said()?;
+        Ok(Stop {
+            reason,
+            session_text: said.as_deref().and_then(prepared),
+            ..Stop::default()
+        })
+    }
+
     fn could_not_rule(
         &self,
         failure: &Failure,
         posted: Option<&Posted>,
     ) -> Result<GateStep, RunError> {
-        let said = self.said()?;
-        let stop = Stop {
-            reason: arbiter::could_not_rule_text(failure, posted),
-            session_text: said.as_deref().and_then(prepared),
-            ..Stop::default()
-        };
+        let stop = self.stop_saying(arbiter::could_not_rule_text(failure, posted))?;
         self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
@@ -864,11 +868,12 @@ impl Arbiter<'_, '_> {
         posted: Option<&Posted>,
         work: Option<DirectorWork>,
     ) -> Result<GateStep, RunError> {
+        let text = arbiter::could_not_rule_text(failure, posted);
+        let stop = self.stop_saying(text.clone())?;
         if stopping.is_none() {
-            let text = arbiter::could_not_rule_text(failure, posted);
             self.tell_ended(log, k, None, &text, work)?;
         }
-        self.could_not_rule(failure, posted)
+        self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
     fn ask(
@@ -1351,35 +1356,26 @@ impl Arbiter<'_, '_> {
             let url = format!("{}#issuecomment-{id}", self.url);
             return self.save(log, ask, Some(url), rulings, None);
         }
-        if !told {
-            self.tell_ended(log, ask.k, None, why, None)?;
-        }
         let posted = arbiter::posted_text(&Posted {
             logins,
             pull_request: self.url.clone(),
         });
-        let said = self.said()?;
-        let stop = Stop {
-            reason: format!("{}; {why}. {posted}", result_line::SAID_STUCK),
-            session_text: said.as_deref().and_then(prepared),
-            ..Stop::default()
-        };
+        let stop = self.stop_saying(format!("{}; {why}. {posted}", result_line::SAID_STUCK))?;
+        if !told {
+            self.tell_ended(log, ask.k, None, why, None)?;
+        }
         self.stuck(StuckCode::SessionStuck, stop)
     }
 
     fn not_on_record(&self) -> Result<GateStep, RunError> {
-        let said = self.said()?;
-        let stop = Stop {
-            reason: NOT_ON_RECORD.into(),
-            session_text: said.as_deref().and_then(prepared),
-            ..Stop::default()
-        };
+        let stop = self.stop_saying(NOT_ON_RECORD.into())?;
         self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
     fn asked_not_on_record(&self, log: &Log, ask: &Ask) -> Result<GateStep, RunError> {
+        let stop = self.stop_saying(NOT_ON_RECORD.into())?;
         self.tell_ended(log, ask.k, None, NOT_ON_RECORD, None)?;
-        self.not_on_record()
+        self.stuck(arbiter::Stuck::CouldNotRule.into(), stop)
     }
 
     fn found_owned(

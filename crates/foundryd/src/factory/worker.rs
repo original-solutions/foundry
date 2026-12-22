@@ -1908,6 +1908,11 @@ impl FakeWorker {
         self
     }
 
+    pub fn fail_next_turn(&self, error: WorkerError) -> &Self {
+        self.lock().turn.push_front(Err(error));
+        self
+    }
+
     /// Queues an answer for [`Worker::tail`].
     pub fn on_tail(&self, answer: Result<String, WorkerError>) -> &Self {
         self.lock().tail.push_back(answer);
