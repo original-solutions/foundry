@@ -823,6 +823,7 @@ describe("MachineKept", () => {
       ["issued or static, epoch 7", { mode: "issued_or_static", epoch: 7 }],
       ["issued or static, epoch unknown", { mode: "issued_or_static" }],
       ["static key", { mode: "static" }],
+      ["static key", { mode: "static", epoch: 7, refused: "unavailable" }],
       ["refused: not-enrolled", { mode: "issued", epoch: 7, refused: "not-enrolled" }],
       ["refused: revoked", { mode: "issued_or_static", refused: "revoked" }],
     ])("reads %s", async (said, session_keys) => {
