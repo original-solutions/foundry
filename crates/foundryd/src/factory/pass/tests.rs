@@ -26530,6 +26530,10 @@ mod a_starting_ask {
     }
 
     fn replacement_runs(rig: &mut Rig, issue: u64, state: SessionState) {
+        replacement_runs_at(rig, issue, state, 0);
+    }
+
+    fn replacement_runs_at(rig: &mut Rig, issue: u64, state: SessionState, turn: u64) {
         let workspace = WorkspaceId(uuid::Uuid::from_u128(WORKSPACE));
         rig.view = StoreView::builder()
             .online(me())
@@ -26553,8 +26557,8 @@ mod a_starting_ask {
                 session: replacement(),
                 workspace,
                 project: project_id(),
-                turn: 0,
-                prompts: 0,
+                turn,
+                prompts: turn,
                 question: false,
             })
             .build();
@@ -27031,6 +27035,32 @@ mod a_starting_ask {
             body.contains(crate::factory::messages::GATE_FAILED_AFTER_END)
                 && body.starts_with("carry on"),
             "{body}"
+        );
+    }
+
+    #[test]
+    fn a_resumed_run_that_had_opened_its_pull_request_binds_and_gates_its_done_line() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        replacement_runs_at(&mut rig, 7, SessionState::Idle, 1);
+        rig.hub.lock().pulls.insert(12, "fac/7-1".into());
+        rig.worker.inner.on_turn(Ok(TurnText {
+            message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+            question: None,
+            api_error: None,
+        }));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let steps: Vec<String> = rig
+            .ledger
+            .read(&next_run(&run))
+            .unwrap()
+            .iter()
+            .filter_map(|event| event.data["step"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            steps.iter().any(|step| step.starts_with("gate")),
+            "{steps:?}"
         );
     }
 }
