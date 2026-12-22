@@ -1881,13 +1881,10 @@ mod foundry {
         resume_workspace_made(&mut rig, &run);
         for _ in 0..3 {
             rig.worker.on_start_session(Err(WorkerError::Held(
-                crate::factory::held::SANDBOX_REASON.into(),
+                crate::sandbox::SANDBOX_REASON.into(),
             )));
             let error = advance(&rig.ctx(), &run).unwrap_err().to_string();
-            assert!(
-                error.contains(crate::factory::held::SANDBOX_REASON),
-                "{error}"
-            );
+            assert!(error.contains(crate::sandbox::SANDBOX_REASON), "{error}");
         }
         assert!(!rig.finished(&run));
         rig.worker.on_start_session(Ok(resumed_session()));
@@ -1899,7 +1896,7 @@ mod foundry {
         use std::sync::atomic::Ordering;
 
         use super::*;
-        use crate::factory::held::SANDBOX_REASON;
+        use crate::sandbox::SANDBOX_REASON;
 
         #[test]
         fn a_resume_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {

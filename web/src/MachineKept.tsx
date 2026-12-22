@@ -12,7 +12,7 @@ import { SignInWithGithub } from "./SignInWithGithub";
 
 const LOGIN = new RegExp(LOGIN_PATTERN);
 
-const SESSIONS = "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway.";
+const SESSIONS = "Sessions started from now on use the new key, unless the gateway issues theirs. Running sessions keep the old one until they end. Revoke the old key at the gateway.";
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
 
@@ -305,7 +305,7 @@ async function clearKey(machine: MachineView, name: string) {
 }
 
 const clearWarning = (lower: string, machine: string, name: string) =>
-  `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "New sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
+  `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "Unless the gateway issues keys to that machine, new sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
 
 function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable, stored = "Stored." }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean; stored?: string }) {
   const [value, setValue] = useState("");
