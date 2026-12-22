@@ -1,4 +1,4 @@
-# 142. A factory session's tool calls are checked against roots kept in its folder, and an unknown tool is refused
+# 143. A factory session's tool calls are checked against roots kept in its folder, and an unknown tool is refused
 
 Status: accepted, 2026-12-23
 

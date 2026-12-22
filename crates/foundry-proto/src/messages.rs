@@ -92,7 +92,8 @@ pub const COUNCIL_REVIEW_SINCE: u16 = 43;
 pub const COUNCIL_SETTLE_SINCE: u16 = 44;
 pub const DIRECTOR_THREAD_SINCE: u16 = 45;
 pub const RESUME_COMMENTS_SINCE: u16 = 46;
-pub const SANDBOX_SINCE: u16 = 47;
+pub const STORAGE_SINCE: u16 = 47;
+pub const SANDBOX_SINCE: u16 = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -883,8 +884,8 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn a_factory_session_needs_the_protocol_after_resume_comments_and_this_build_speaks_it() {
-            assert_eq!(SANDBOX_SINCE, RESUME_COMMENTS_SINCE + 1);
+        fn a_factory_session_needs_the_protocol_after_the_storage_calls_and_this_build_speaks_it() {
+            assert_eq!(SANDBOX_SINCE, STORAGE_SINCE + 1);
             assert_eq!(PROTOCOL, SANDBOX_SINCE);
         }
     }
@@ -913,6 +914,16 @@ mod tests {
             assert_eq!(newer["council_settle"], serde_json::json!(true), "{newer}");
             let parsed: Capabilities = serde_json::from_value(older).unwrap();
             assert!(!parsed.council_settle);
+        }
+    }
+
+    mod storage {
+        use super::super::*;
+
+        #[test]
+        fn a_storage_read_needs_the_protocol_after_the_resume_comments_and_this_build_speaks_it() {
+            assert_eq!(STORAGE_SINCE, RESUME_COMMENTS_SINCE + 1);
+            const { assert!(PROTOCOL >= STORAGE_SINCE) };
         }
     }
 
