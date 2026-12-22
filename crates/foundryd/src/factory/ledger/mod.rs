@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(test)]
 use foundry_proto::factory::FactoryRecord;
-use foundry_proto::factory::{FactoryBody, RunEvent, RunId};
+use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
@@ -326,6 +326,22 @@ impl Ledger {
             pr_end,
         };
         self.write(run, &event, cause)
+    }
+
+    pub fn settle_council(&self, asked: &[CouncilSettleRecord]) -> Result<usize, StoreError> {
+        let mut store = self.lock();
+        let mut written = 0;
+        for settle in asked {
+            let held = store
+                .council_settles_of_issue(settle.run.repo(), settle.run.issue())?
+                .iter()
+                .any(|held| held.pr == settle.pr && held.finding == settle.finding);
+            if !held {
+                store.write_own_factory(self.me, FactoryBody::CouncilSettle(settle.clone()))?;
+                written += 1;
+            }
+        }
+        Ok(written)
     }
 }
 

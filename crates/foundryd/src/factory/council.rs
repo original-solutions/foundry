@@ -6,8 +6,10 @@ use foundry_proto::settings::CouncilLens;
 use crate::factory::github::read::is_instructor;
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Event, names};
+use crate::factory::ledger::read::CouncilHistory;
 use crate::factory::ledger::steps::{
-    CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, RoundKind, Step, council_number,
+    CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, PERSON_AT_FOUNDRY, RoundKind, Step,
+    council_number,
 };
 use crate::factory::text::short_sha;
 use crate::factory::worker::{CouncilFindingHeld, CouncilFindingState};
@@ -648,13 +650,30 @@ impl Record {
         pr: u64,
         kind: CouncilKind,
     ) -> Result<Record, StoreError> {
+        Ok(Record::of(&ledger.council_history(repo, issue)?, pr, kind))
+    }
+
+    pub fn of((events, settles): &CouncilHistory, pr: u64, kind: CouncilKind) -> Record {
         let mut record = Record::new(pr, kind);
-        for event in ledger.issue_events(repo, issue)? {
-            if let Some(step) = step_of(&event) {
+        for event in events {
+            if let Some(step) = step_of(event) {
                 record.fold(&step, event.ms);
             }
         }
-        Ok(record)
+        if kind == CouncilKind::Review {
+            record.settle(
+                settles
+                    .iter()
+                    .filter(|settle| settle.pr == pr)
+                    .map(|settle| Settle {
+                        id: settle.finding.clone(),
+                        login: PERSON_AT_FOUNDRY.to_owned(),
+                        reason: settle.reason.clone(),
+                    })
+                    .collect(),
+            );
+        }
+        record
     }
 
     fn fold(&mut self, step: &Step, ms: u64) {
@@ -724,6 +743,25 @@ impl Record {
             .values()
             .filter(|held| held.state == State::Open)
             .map(|held| held.id.clone())
+            .collect()
+    }
+
+    pub fn standing(&self) -> Vec<CouncilFindingHeld> {
+        self.held
+            .values()
+            .filter_map(|held| {
+                let state = match held.state {
+                    State::Open => CouncilFindingState::Open,
+                    State::Settled => CouncilFindingState::Settled,
+                    State::Pending | State::Closed => return None,
+                };
+                Some(CouncilFindingHeld {
+                    id: held.id.clone(),
+                    site: council_site(&held.site),
+                    text: held.text.clone(),
+                    state,
+                })
+            })
             .collect()
     }
 
@@ -820,6 +858,10 @@ pub struct Comment {
     pub body: String,
 }
 
+pub fn settle_reason(text: &str) -> String {
+    cut(text.trim())
+}
+
 pub fn settles(
     comments: &[Comment],
     instructors: &[String],
@@ -845,7 +887,7 @@ pub fn settles(
             else {
                 continue;
             };
-            let reason = reason.trim();
+            let reason = settle_reason(reason);
             let settles = record.get(id).is_some_and(|held| {
                 matches!(held.state, State::Open | State::Closed) && held.raised_ms < comment.at_ms
             });
@@ -853,7 +895,7 @@ pub fn settles(
                 found.push(Settle {
                     id: id.to_owned(),
                     login: author.to_owned(),
-                    reason: cut(reason),
+                    reason,
                 });
             }
         }

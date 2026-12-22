@@ -25,8 +25,8 @@ use crate::factory::runs::stuck::StuckCode;
 use crate::factory::runs::{RunContext, RunError, Stop, workspace_id};
 use crate::factory::text::short_sha;
 use crate::factory::worker::{
-    CouncilDone, CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart,
-    CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
+    CouncilDone, CouncilReviewRead, CouncilReviewStart, CouncilSeatStart, FactoryFile, ReviewRead,
+    ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::ReviewSetup;
@@ -771,22 +771,7 @@ impl Gate<'_, '_> {
             sent.to_owned()
         };
         let next_free = record.next_free();
-        let findings = (1..next_free)
-            .filter_map(|n| record.get(&format!("c{n}")))
-            .filter_map(|held| {
-                let state = match held.state {
-                    council::State::Open => CouncilFindingState::Open,
-                    council::State::Settled => CouncilFindingState::Settled,
-                    council::State::Pending | council::State::Closed => return None,
-                };
-                Some(CouncilFindingHeld {
-                    id: held.id.clone(),
-                    site: council::council_site(&held.site),
-                    text: held.text.clone(),
-                    state,
-                })
-            })
-            .collect();
+        let findings = record.standing();
         let seats = CouncilLens::ALL
             .into_iter()
             .map(|lens| {

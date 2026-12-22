@@ -226,8 +226,14 @@ fn council_outcome(text: &str) -> Option<CouncilOutcome> {
     let settles_ok = outcome
         .settled
         .iter()
-        .all(|settle| is_login(&settle.login) && !settle.reason.is_empty());
+        .all(|settle| settled_by(&settle.login) && !settle.reason.is_empty());
     settles_ok.then_some(outcome)
+}
+
+pub const PERSON_AT_FOUNDRY: &str = "person@foundry";
+
+fn settled_by(login: &str) -> bool {
+    login == PERSON_AT_FOUNDRY || is_login(login)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

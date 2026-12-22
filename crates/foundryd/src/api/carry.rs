@@ -297,7 +297,7 @@ fn target(path: &str) -> Option<Target> {
             "factory",
             "runs",
             run,
-            "stop" | "merge" | "resolve-conflicts",
+            "stop" | "merge" | "resolve-conflicts" | "settle",
         ] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)

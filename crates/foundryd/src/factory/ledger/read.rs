@@ -11,7 +11,7 @@
 //! cannot parse at all is an error, never skipped, since a run with an event left out reads
 //! as another run.
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{CouncilSettleRecord, RunEvent, RunId};
 use serde_json::Value;
 
 use super::Ledger;
@@ -48,15 +48,35 @@ impl Ledger {
     }
 
     pub fn issue_events(&self, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
-        let store = self.lock();
-        let mut read = Vec::new();
-        for run in store.runs_of(repo)? {
-            if run.issue() == issue {
-                read.extend(events(&store, &run)?);
-            }
-        }
-        Ok(read)
+        issue_events(&self.lock(), repo, issue)
     }
+
+    pub fn council_history(&self, repo: &str, issue: u64) -> Result<CouncilHistory, StoreError> {
+        council_history(&self.lock(), repo, issue)
+    }
+}
+
+pub type CouncilHistory = (Vec<RunEvent>, Vec<CouncilSettleRecord>);
+
+pub fn council_history(
+    store: &Store,
+    repo: &str,
+    issue: u64,
+) -> Result<CouncilHistory, StoreError> {
+    Ok((
+        issue_events(store, repo, issue)?,
+        store.council_settles_of_issue(repo, issue)?,
+    ))
+}
+
+fn issue_events(store: &Store, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
+    let mut read = Vec::new();
+    for run in store.runs_of(repo)? {
+        if run.issue() == issue {
+            read.extend(events(store, &run)?);
+        }
+    }
+    Ok(read)
 }
 
 /// The events of `run` that `store` holds, in order, as [`Ledger::read`] reads them.

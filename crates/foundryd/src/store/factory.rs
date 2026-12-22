@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
-    HostSession, MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
+    AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
+    HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use rusqlite::types::Type;
@@ -902,6 +902,39 @@ impl Store {
         self.newest_directors(&from, &to, |run| run.repo() == repo && run.issue() == issue)
     }
 
+    pub fn council_settles_of_issue(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<CouncilSettleRecord>, StoreError> {
+        const KIND: &str = "council_settle";
+        let Some((repo, from, to)) = issue_key_range(repo, issue) else {
+            return Ok(Vec::new());
+        };
+        let mut query = self.db.read(
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'council_settle' AND id >= ?1 AND id < ?2
+             ORDER BY id",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut settles = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            match decode_row(KIND, &id, &json)? {
+                FactoryBody::CouncilSettle(settle)
+                    if settle.run.repo() == repo && settle.run.issue() == issue =>
+                {
+                    settles.push(settle);
+                }
+                FactoryBody::CouncilSettle(_) => {}
+                other => return Err(wrong_kind_of(KIND, &id, &other)),
+            }
+        }
+        Ok(settles)
+    }
+
     pub fn director_records(&self, repo: &str) -> Result<Vec<StoredDirector>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(Vec::new());
@@ -1567,7 +1600,8 @@ fn apply_factory_in_tx(
         FactoryBody::Held(_)
         | FactoryBody::Turn(_)
         | FactoryBody::ManualWorkspace(_)
-        | FactoryBody::Account(_) => {}
+        | FactoryBody::Account(_)
+        | FactoryBody::CouncilSettle(_) => {}
     }
     match &record.body {
         FactoryBody::HostSession(HostSession { owner, .. })

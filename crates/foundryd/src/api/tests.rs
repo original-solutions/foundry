@@ -949,7 +949,8 @@ async fn the_first_events_frame_holds_what_each_machine_holds_and_the_protocols(
                 Some(&Capabilities {
                     machine_settings: true,
                     hosts: true,
-                    start_choices: true
+                    start_choices: true,
+                    council_settle: true
                 }),
                 "{capabilities:?}"
             );
