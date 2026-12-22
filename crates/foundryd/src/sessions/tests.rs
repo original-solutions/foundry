@@ -9668,6 +9668,52 @@ mod limit {
         assert_eq!(count(&run, |e| matches!(e, TrailEvent::Archived)), 1);
     }
 
+    #[tokio::test]
+    async fn archived_is_not_written_again_once_the_prune_has_deleted_it() {
+        let run = scheduled().await;
+        archive(&run.f, run.f.record(run.id).unwrap().body.workspace);
+        pass(&run).await;
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::Archived)), 1);
+        note(
+            &run.f,
+            ScheduleId::random(),
+            run.slot,
+            T0 + 1_000,
+            TrailEvent::Prompted,
+        );
+        run.f
+            .store
+            .lock()
+            .unwrap()
+            .forget_away_records_before(EpochMs(T0 + 1))
+            .unwrap();
+        assert_eq!(trail(&run), []);
+        pass(&run).await;
+        assert_eq!(trail(&run), []);
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_over_limit_cannot_be_written_is_left_running_until_it_can() {
+        let run = scheduled().await;
+        working(&run).await;
+        let db = rusqlite::Connection::open(run.f.data.path().join("foundry.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_trail BEFORE INSERT ON factory_records
+             WHEN NEW.kind = 'schedule_event'
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+        )
+        .unwrap();
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        assert_eq!(tried(&run), 0);
+        assert_eq!(overs(&run), []);
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+        db.execute_batch("DROP TRIGGER refuse_trail").unwrap();
+        pass(&run).await;
+        assert_eq!(overs(&run).len(), 1);
+        assert_eq!(tried(&run), 1);
+    }
+
     fn prompted_after_the_read(run: &Run) {
         let store = run.f.store.clone();
         let (me, schedule, slot) = (run.f.me, run.schedule, run.slot);

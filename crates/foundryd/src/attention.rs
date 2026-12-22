@@ -1551,6 +1551,9 @@ fn over_limit_item(
         _ => None,
     });
     let session = started.or(record.map(|r| r.body.id))?;
+    if record.is_some_and(|r| r.deleted) {
+        return None;
+    }
     let resumed = fleet.records.iter().any(
         |record| matches!(record, AnyRecord::Session(r) if r.body.resumed_from == Some(session)),
     );
@@ -1592,8 +1595,9 @@ fn over_limit_item(
     let outcome = match (action, ended) {
         (OnLimit::Stop, true) => match waiting_tool(events, over) {
             Some(tool) => format!(
-                "stopped after {limit} minutes while waiting for permission to use {tool}; \
-                 Resume it to carry on"
+                "stopped after {limit} minutes while waiting for permission to use {}; \
+                 Resume it to carry on",
+                redact(tool)
             ),
             None => format!("stopped after {limit} minutes; Resume it to carry on"),
         },
@@ -9300,17 +9304,101 @@ mod tests {
         }
 
         #[test]
-        fn a_deleted_session_record_alone_does_not_clear_the_item() {
+        fn the_item_stays_cleared_when_the_resumed_session_is_resumed_again() {
             let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
             case.over(OnLimit::Stop);
             case.ended(SessionState::Finished);
+            assert_eq!(case.items().len(), 1);
+            let me = case.world.me;
+            let mut first = case.world.session(me, SessionState::Working);
+            first.resumed_from = Some(case.session.id);
+            case.world.put_session(me, first.clone(), false);
+            let stopped = case.session.clone();
+            case.world.put_session(me, stopped, true);
+            assert_eq!(case.items(), []);
+            let mut second = case.world.session(me, SessionState::Working);
+            second.resumed_from = Some(first.id);
+            first.resumed_from = None;
+            case.world.put_session(me, first, true);
+            case.world.put_session(me, second, false);
+            assert_eq!(case.items(), []);
+        }
+
+        #[test]
+        fn the_item_clears_when_the_session_record_is_forgotten_or_expires() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            case.ended(SessionState::Finished);
+            assert_eq!(case.items().len(), 1);
             let (owner, mut gone) = (case.owner, case.session.clone());
             gone.resumed_from = None;
             case.world.put_session(owner, gone, true);
+            assert_eq!(case.items(), []);
+        }
+
+        #[test]
+        fn the_tool_a_stopped_session_waited_for_is_shown_with_its_secrets_hidden() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.state(
+                4_000,
+                TrailState::WaitingForYou,
+                Some("Fetch https://bot:hunter2@example.com/x"),
+            );
+            case.over(OnLimit::Stop);
+            case.ended(SessionState::Finished);
             assert_eq!(
                 case.detail(),
-                "nightly-deps on this-mac: stopped after 120 minutes; Resume it to carry on"
+                "nightly-deps on this-mac: stopped after 120 minutes while waiting for \
+                 permission to use Fetch https://***@example.com/x; Resume it to carry on"
             );
+        }
+
+        #[test]
+        fn two_nights_of_one_schedule_are_two_items_and_a_prompt_clears_only_its_own() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            let (monday, first_slot) = (case.session.id, case.slot);
+            let me = case.world.me;
+            let mut tuesday = case.world.session(me, SessionState::Working);
+            let second_slot = EpochMs(86_401_000);
+            tuesday.origin = Some(Origin::Scheduled {
+                schedule: case.schedule,
+                slot: second_slot,
+            });
+            case.world.put_session(me, tuesday.clone(), false);
+            case.slot = second_slot;
+            case.by_owner(
+                86_402_000,
+                TrailEvent::Started {
+                    session: tuesday.id,
+                    limit_minutes: LIMIT,
+                    on_limit: OnLimit::Stop,
+                },
+            );
+            case.by_owner(
+                95_000_000,
+                TrailEvent::OverLimit {
+                    action: OnLimit::Stop,
+                    limit_minutes: LIMIT,
+                },
+            );
+            let id = |session: SessionId| format!("scheduled_over_limit:{session}");
+            let read = |case: &Case| -> Vec<(String, Option<EpochMs>)> {
+                case.items()
+                    .into_iter()
+                    .map(|item| (item.id, item.raised_at))
+                    .collect()
+            };
+            assert_eq!(
+                read(&case),
+                [
+                    (id(monday), Some(EpochMs(OVER_AT))),
+                    (id(tuesday.id), Some(EpochMs(95_000_000))),
+                ]
+            );
+            case.slot = first_slot;
+            case.by_owner(96_000_000, TrailEvent::Prompted);
+            assert_eq!(read(&case), [(id(tuesday.id), Some(EpochMs(95_000_000)))]);
         }
 
         #[test]

@@ -197,7 +197,10 @@ impl Inner {
             }
         }
         for one in owned {
-            if one.workspace_gone && !holds(&one.trail, |e| matches!(e, TrailEvent::Archived)) {
+            if one.workspace_gone
+                && started(&one.trail, one.body.id).is_some()
+                && !holds(&one.trail, |e| matches!(e, TrailEvent::Archived))
+            {
                 self.note(one.schedule, one.slot, TrailEvent::Archived)
                     .await;
             }
