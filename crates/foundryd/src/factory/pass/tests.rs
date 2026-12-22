@@ -26981,6 +26981,7 @@ mod a_starting_ask {
             Some(ResumeState::Failed { .. })
         ));
         assert_eq!(rig.ledger.read(&next_run(&run)).unwrap(), vec![]);
+        rig.hub.issue(7, &["factory:ready"]);
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         let claimed = rig.ledger.read(&next_run(&run)).unwrap();

@@ -82,7 +82,12 @@ pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, Run
         None
     } else {
         let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
-        if detail.closed || detail.state != Some(State::Stuck) {
+        if detail.closed
+            || !detail
+                .labels
+                .iter()
+                .any(|label| label == State::Stuck.label())
+        {
             finish(ctx, ask, ResumeState::Deleted)?;
             return Ok(ResumedStep::Left);
         }
