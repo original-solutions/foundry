@@ -2248,6 +2248,23 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_codex_command_is_codex_unless_a_seam_names_another() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let node = built(dir.path()).await;
+            assert_eq!(node.sessions.codex(), ["codex"]);
+
+            let other = tempfile::tempdir_in("/tmp").unwrap();
+            let named = vec!["fake-codex".to_owned(), "--script".to_owned()];
+            let seams = Seams {
+                codex: Some(named.clone()),
+                ..Seams::default()
+            };
+            let home = other.path();
+            let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+            assert_eq!(node.sessions.codex(), named);
+        }
+
+        #[tokio::test]
         async fn a_built_nodes_factory_build_is_denied_the_names_its_tailscale_gives() {
             use std::os::unix::fs::PermissionsExt as _;
 

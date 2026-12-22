@@ -2335,7 +2335,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 121);
+            assert_eq!(distinct.len(), 122);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
