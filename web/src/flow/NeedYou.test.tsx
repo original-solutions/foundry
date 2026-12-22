@@ -242,6 +242,7 @@ describe("need you table rows", () => {
   it.each([
     ["machine_offline", "err"],
     ["disk_low", "warn"],
+    ["cleanup_failed", "warn"],
     ["update_refused", "warn"],
     ["claude_logged_out", "err"],
     ["webhook_failing", "warn"],
@@ -273,6 +274,18 @@ describe("need you table rows", () => {
     expect(actionsOf(card)).toEqual(["Open Settings", "Dismiss"]);
     expect(hrefOf(card, "Open Settings")).toBe("/settings");
     expect(secondary(within(card).getByRole("button", { name: "Dismiss" }))).toBe(true);
+  });
+});
+
+describe("cleanup failed", () => {
+  it("names the machine and how many folders, and opens that machine's settings", async () => {
+    fakeDaemon({});
+    const title = "Cleanup failed on foundry-studio";
+    const detail = "Foundry could not delete 2 folders and keeps trying.";
+    const card = await showCard(alertCard(item("cleanup_failed", { what: `${title}: ${detail}`, title, detail })));
+    expect(within(card).getByRole("heading", { name: title })).toBeDefined();
+    expectReason(card, detail, "warn");
+    expect(hrefOf(card, "Open Settings")).toBe(`/settings/machines/${ME}`);
   });
 });
 

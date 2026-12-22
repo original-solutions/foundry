@@ -49,6 +49,7 @@ const NEED: Record<AttentionKind, Row> = {
   director_token_missing: { tone: "warn", word: "project", goes: "settings_machines" },
   machine_offline: { tone: "err", word: "machine", goes: "machine" },
   disk_low: { tone: "warn", word: "machine", goes: "machine" },
+  cleanup_failed: { tone: "warn", word: "machine", goes: "machine" },
   update_refused: { tone: "warn", word: "machine", goes: "machine" },
   claude_logged_out: { tone: "err", word: "machine", goes: "machine" },
   gateway_unhealthy: { tone: "err", word: "machine", goes: "machine" },
