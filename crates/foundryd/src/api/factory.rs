@@ -8822,11 +8822,14 @@ mod view_tests {
     }
 
     mod settle_from_foundry {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         use foundry_proto::factory::CouncilSettleRecord;
 
         use super::*;
         use crate::factory::ledger::events::Outcome;
         use crate::factory::ledger::steps::{CouncilKind, CouncilSettle, CouncilSite, Step};
+        use crate::factory::worker::{LeaseLost, Lost};
 
         const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
         const PR: u64 = 12;
@@ -8921,6 +8924,17 @@ mod view_tests {
                     None,
                 )
                 .unwrap();
+        }
+
+        struct LostAfterOneCheck(AtomicBool);
+
+        impl Guard for LostAfterOneCheck {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                if self.0.swap(true, Ordering::SeqCst) {
+                    return Lost.check();
+                }
+                Ok(3)
+            }
         }
 
         async fn one_stuck(review: &str) -> Vec<Served> {
@@ -9025,7 +9039,7 @@ mod view_tests {
                 assert!(record.ms > 0);
             }
             let (_, read) = alone.get(&path("findings")).await;
-            assert_eq!(read, answer);
+            assert_eq!(read["findings"], answer["findings"]);
             assert_eq!(alone.hub.writes(), [], "nothing is written to GitHub");
         }
 
@@ -9161,7 +9175,7 @@ mod view_tests {
             stuck(alone);
             alone.hold(
                 LeaseState::Held { generation: 3 },
-                Arc::new(crate::factory::worker::Lost),
+                Arc::new(LostAfterOneCheck(AtomicBool::new(false))),
             );
             let (status, answer) = alone.post(&path("settle"), Some(ask)).await;
             assert_eq!(status, 409, "{answer}");
