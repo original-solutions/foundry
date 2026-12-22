@@ -1091,7 +1091,11 @@ impl Queue {
             at: EpochMs(crate::wall::system_ms()),
             event,
         };
-        let _ = on_store(api.store(), move |store| store.write_trail(me, event)).await;
+        let _ = on_store(api.store(), move |store| {
+            store.note_trail(me, event);
+            Ok::<_, StoreError>(())
+        })
+        .await;
     }
 }
 

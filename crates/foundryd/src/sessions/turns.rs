@@ -26,6 +26,7 @@ use foundry_proto::factory::{FactoryBody, SessionTurn};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::Session;
 use foundry_proto::state::SessionState;
+use foundry_proto::units::EpochMs;
 
 use super::state::next_state;
 use super::state::{Event, Hook};
@@ -340,6 +341,7 @@ impl Inner {
     /// a `PreToolUse` makes, and empty for any other hook. `prepared` says whether [`Inner::prepare`] already succeeded
     /// for this hook, and is set when it does, so a caller that tries again does not count the
     /// hook twice. A session that is not a live factory session just takes the event.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn hook_step(
         &self,
         live: &Arc<Live>,
@@ -348,11 +350,14 @@ impl Inner {
         api_error: Option<&str>,
         prompted: Option<(&str, Option<&str>)>,
         prepared: &mut bool,
+        at: EpochMs,
     ) -> Result<SessionState, SessionError> {
         let mut body = live.body.lock().await;
         let project = lock(&self.factory).marks.get(&live.id).copied();
         let Some(project) = project.filter(|_| self.is_live(live)) else {
-            return self.event_locked(live, &mut body, Event::Hook(hook)).await;
+            return self
+                .event_locked(live, &mut body, Event::Hook(hook), at)
+                .await;
         };
         if !*prepared {
             self.prepare(&body, hook, text, api_error).await?;
@@ -364,7 +369,7 @@ impl Inner {
         }
         let unwritten = *body != kept;
         let state = match self
-            .apply(live, &mut body, Event::Hook(hook), unwritten)
+            .apply(live, &mut body, Event::Hook(hook), unwritten, at)
             .await
         {
             Ok(state) => state,

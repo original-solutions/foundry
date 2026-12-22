@@ -7965,6 +7965,17 @@ mod scheduled {
             .count()
     }
 
+    fn session_records(f: &Fixture) -> usize {
+        f.store
+            .lock()
+            .unwrap()
+            .since(f.me, 0)
+            .unwrap()
+            .iter()
+            .filter(|record| matches!(record, AnyRecord::Session(_)))
+            .count()
+    }
+
     #[tokio::test]
     async fn a_started_that_cannot_be_written_fails_the_start_and_leaves_no_session_record() {
         let f = Fixture::new("- wait_input\n").await;
@@ -7984,6 +7995,7 @@ mod scheduled {
         assert!(start.is_err());
         assert_eq!(f.store.lock().unwrap().failing(Op::ApplyFactory), 0);
         assert_eq!(live_session_records(&f), 0);
+        assert_eq!(session_records(&f), 0);
         assert_eq!(started(&f), []);
     }
 
@@ -8023,6 +8035,89 @@ mod scheduled {
                 on_limit: OnLimit::Notify,
             }]
         );
+        let since = f.record(id).unwrap().body.since.unwrap();
+        assert_eq!(
+            times_of(&f, |e| matches!(e, TrailEvent::Started { .. })),
+            [EpochMs(since)]
+        );
+    }
+
+    fn times_of(f: &Fixture, which: impl Fn(&TrailEvent) -> bool) -> Vec<EpochMs> {
+        every_event(&f.store)
+            .into_iter()
+            .filter(|held| which(&held.event))
+            .map(|held| held.at)
+            .collect()
+    }
+
+    const RETRIED_FOR_MS: u64 = 1_000;
+
+    #[tokio::test]
+    async fn a_prompt_whose_record_is_written_on_a_retry_keeps_the_time_the_hook_arrived() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        f.store.lock().unwrap().fail(Op::Apply("session"), 4);
+        let arrived = crate::wall::system_ms();
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "go")).await,
+            StatusCode::NO_CONTENT
+        );
+        until_trail(&f, "the first prompt and its state", |t| {
+            t.iter()
+                .any(|e| matches!(e, TrailEvent::FirstPrompt { .. }))
+                && t.iter().any(|e| matches!(e, TrailEvent::State { .. }))
+        })
+        .await;
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::Apply("session")), 0);
+        let since = f.record(id).unwrap().body.since.unwrap();
+        assert!(since < arrived + RETRIED_FOR_MS, "{since} {arrived}");
+        let first = times_of(&f, |e| matches!(e, TrailEvent::FirstPrompt { .. }));
+        let state = times_of(&f, |e| matches!(e, TrailEvent::State { .. }));
+        assert_eq!(first, [EpochMs(since)]);
+        assert_eq!(state, [EpochMs(since)]);
+    }
+
+    #[tokio::test]
+    async fn an_exit_whose_record_is_written_on_a_retry_keeps_the_time_of_the_exit() {
+        let f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        f.store.lock().unwrap().fail(Op::Apply("session"), 4);
+        let exited = crate::wall::system_ms();
+        f.enter(id).await;
+        until("its files to go", || f.files_gone(id)).await;
+        settle().await;
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::Apply("session")), 0);
+        let since = f.record(id).unwrap().body.since.unwrap();
+        assert!(since < exited + RETRIED_FOR_MS, "{since} {exited}");
+        assert_eq!(
+            times_of(&f, |e| matches!(e, TrailEvent::Ended { .. })),
+            [EpochMs(since)]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exit_after_the_end_hook_is_stamped_with_the_exit_not_the_hook() {
+        let f = Fixture::new(ENDS_BY_ITS_HOOK).await;
+        let id = start_scheduled(&f).await;
+        f.enter(id).await;
+        f.until_state(id, SessionState::Finished).await;
+        let finished = f.record(id).unwrap().body.since.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let exited = crate::wall::system_ms();
+        f.enter(id).await;
+        until("its files to go", || f.files_gone(id)).await;
+        settle().await;
+
+        let ended = times_of(&f, |e| matches!(e, TrailEvent::Ended { .. }));
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert!(ended[0].0 >= exited, "{ended:?} {exited} {finished}");
     }
 
     #[tokio::test]

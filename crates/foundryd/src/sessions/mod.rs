@@ -186,14 +186,18 @@ fn trail_state(state: SessionState) -> Option<TrailState> {
 }
 
 /// A first prompt's text: trimmed, and none when blank.
-fn at_or_now(since: Option<u64>) -> EpochMs {
-    EpochMs(since.unwrap_or_else(crate::wall::system_ms))
-}
-
 fn first_prompt(text: &str) -> Option<String> {
     Some(text.trim())
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
+}
+
+fn at_or_now(since: Option<u64>) -> EpochMs {
+    EpochMs(since.unwrap_or_else(crate::wall::system_ms))
+}
+
+fn now() -> EpochMs {
+    EpochMs(crate::wall::system_ms())
 }
 
 impl crate::workspaces::tidy::Running for Sessions {
@@ -1020,7 +1024,7 @@ impl Inner {
                 on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
             },
         );
-        if let Err(error) = self.write_started(body.clone(), started).await {
+        if let Err(error) = self.write_with_trail(body.clone(), started).await {
             self.abandon(id, body, Some(terminal)).await;
             return Err(error);
         }
@@ -1313,10 +1317,11 @@ impl Inner {
             false,
             real.into_iter().collect(),
         );
-        if self.event(&live, Event::Exited(code)).await.is_err() {
+        let at = now();
+        if self.event_at(&live, Event::Exited(code), at).await.is_err() {
             let task = tokio::spawn({
                 let (inner, live) = (self.clone(), live.clone());
-                async move { record_exit(&inner, &live, code).await }
+                async move { record_exit(&inner, &live, code, at).await }
             });
             lock(&live.tasks).push(task.abort_handle());
         }
@@ -1628,8 +1633,17 @@ impl Inner {
     /// Applies `event` to the session and gives its state after. The record is written when
     /// the state changed. An event for a session whose start failed does nothing.
     async fn event(&self, live: &Arc<Live>, event: Event) -> Result<SessionState, SessionError> {
+        self.event_at(live, event, now()).await
+    }
+
+    async fn event_at(
+        &self,
+        live: &Arc<Live>,
+        event: Event,
+        at: EpochMs,
+    ) -> Result<SessionState, SessionError> {
         let mut body = live.body.lock().await;
-        self.event_locked(live, &mut body, event).await
+        self.event_locked(live, &mut body, event, at).await
     }
 
     async fn prompted(
@@ -1637,9 +1651,9 @@ impl Inner {
         live: &Arc<Live>,
         conversation: &str,
         transcript: Option<&str>,
+        at: EpochMs,
     ) -> Result<SessionState, SessionError> {
         let event = Event::Hook(Hook::UserPromptSubmit);
-        let at = EpochMs(crate::wall::system_ms());
         let mut body = live.body.lock().await;
         if !self.is_live(live) {
             return Ok(body.state);
@@ -1652,7 +1666,7 @@ impl Inner {
             .await?;
         self.take_prompt(&mut body, conversation, transcript).await;
         let unwritten = *body != kept;
-        let answer = self.apply(live, &mut body, event, unwritten).await;
+        let answer = self.apply(live, &mut body, event, unwritten, at).await;
         if answer.is_err() {
             *body = kept;
             return answer;
@@ -1713,7 +1727,16 @@ impl Inner {
     }
 
     async fn note(&self, origin: Option<Origin>, at: EpochMs, event: TrailEvent) {
-        let _ = self.trail(origin, at, event).await;
+        let Some(event) = Self::schedule_event(origin, at, event) else {
+            return;
+        };
+        let me = self.me;
+        let _ = self
+            .on_store(move |store| {
+                store.note_trail(me, event);
+                Ok(())
+            })
+            .await;
     }
 
     async fn ended(
@@ -1768,8 +1791,9 @@ impl Inner {
         live: &Arc<Live>,
         body: &mut Session,
         event: Event,
+        at: EpochMs,
     ) -> Result<SessionState, SessionError> {
-        self.apply(live, body, event, false).await
+        self.apply(live, body, event, false, at).await
     }
 
     async fn apply(
@@ -1778,6 +1802,7 @@ impl Inner {
         body: &mut Session,
         event: Event,
         unwritten: bool,
+        at: EpochMs,
     ) -> Result<SessionState, SessionError> {
         if !self.is_live(live) {
             return Ok(body.state);
@@ -1805,7 +1830,7 @@ impl Inner {
                 since: if next == body.state {
                     body.since
                 } else {
-                    Some(crate::wall::system_ms())
+                    Some(at.0)
                 },
                 ..body.clone()
             };
@@ -1816,18 +1841,14 @@ impl Inner {
                 let waiting_for = (next == SessionState::WaitingForYou)
                     .then(|| Self::waiting_for(live))
                     .flatten();
-                self.note(
-                    body.origin,
-                    at_or_now(body.since),
-                    TrailEvent::State { to, waiting_for },
-                )
-                .await;
+                self.note(body.origin, at, TrailEvent::State { to, waiting_for })
+                    .await;
             }
         }
         if next.is_ended()
             && let Event::Exited(code) = event
         {
-            self.ended(body.origin, at_or_now(body.since), code).await?;
+            self.ended(body.origin, at, code).await?;
         }
         if matches!(
             event,
@@ -1878,10 +1899,14 @@ impl Inner {
 
     /// Writes `body` as this machine's newest record of its session, on the blocking pool so a
     /// busy store never stalls an async worker.
-    async fn write_started(
+    async fn write(&self, body: Session) -> Result<(), SessionError> {
+        self.write_with_trail(body, None).await
+    }
+
+    async fn write_with_trail(
         &self,
         body: Session,
-        started: Option<ScheduleEvent>,
+        trail: Option<ScheduleEvent>,
     ) -> Result<(), SessionError> {
         let me = self.me;
         self.on_store(move |store| {
@@ -1894,24 +1919,8 @@ impl Inner {
                         body,
                     })
                 },
-                started,
+                trail,
             )?;
-            Ok(())
-        })
-        .await
-    }
-
-    async fn write(&self, body: Session) -> Result<(), SessionError> {
-        let me = self.me;
-        self.on_store(move |store| {
-            store.write_own(|version| {
-                AnyRecord::Session(Record {
-                    owner: me,
-                    version,
-                    deleted: false,
-                    body,
-                })
-            })?;
             Ok(())
         })
         .await
@@ -2467,14 +2476,14 @@ async fn exited(inner: &Inner, live: &Arc<Live>, terminal: TerminalId, cursor: &
         };
         tokio::time::sleep(wait).await;
     };
-    record_exit(inner, live, code).await;
+    record_exit(inner, live, code, now()).await;
 }
 
 /// Reports the child's exit with `code`. The end is not given up on: a session left running
 /// after its child is gone is wrong for good. It stops once the session is no longer live.
-async fn record_exit(inner: &Inner, live: &Arc<Live>, code: Option<i32>) {
+async fn record_exit(inner: &Inner, live: &Arc<Live>, code: Option<i32>, at: EpochMs) {
     let mut backoff = Backoff::new();
-    while let Err(error) = inner.event(live, Event::Exited(code)).await {
+    while let Err(error) = inner.event_at(live, Event::Exited(code), at).await {
         if !inner.is_live(live) {
             return;
         }

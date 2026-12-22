@@ -848,6 +848,7 @@ async fn apply(
 ) -> StatusCode {
     let mut backoff = Backoff::new();
     let mut prepared = false;
+    let at = super::now();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
     let captured = match &said.prompted {
         Some(prompted) if factory && live.body.lock().await.run.is_some() => Some((
@@ -872,14 +873,20 @@ async fn apply(
                     said.api_error.as_deref(),
                     captured,
                     &mut prepared,
+                    at,
                 )
                 .await
         } else if let Some(prompted) = &said.prompted {
             inner
-                .prompted(live, &prompted.conversation, prompted.transcript.as_deref())
+                .prompted(
+                    live,
+                    &prompted.conversation,
+                    prompted.transcript.as_deref(),
+                    at,
+                )
                 .await
         } else {
-            inner.event(live, Event::Hook(hook)).await
+            inner.event_at(live, Event::Hook(hook), at).await
         };
         let error = match tried {
             Ok(_) => return StatusCode::NO_CONTENT,

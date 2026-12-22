@@ -256,7 +256,11 @@ impl Here for Live {
 
     async fn trail(&self, event: ScheduleEvent) {
         let me = self.me;
-        let _ = on_store(&self.store, move |store| store.write_trail(me, event)).await;
+        let _ = on_store(&self.store, move |store| {
+            store.note_trail(me, event);
+            Ok::<_, crate::store::StoreError>(())
+        })
+        .await;
     }
 }
 
