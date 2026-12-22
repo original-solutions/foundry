@@ -7181,6 +7181,8 @@ mod prepare_ends_with_a_saved_round {
         }
 
         fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     async fn round(host: Arc<Saved>) -> ReviewRead {

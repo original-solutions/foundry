@@ -586,10 +586,12 @@ impl SessionKeys {
     }
 
     pub fn start_failed(&self, session: &str, why: &Refusal) {
-        if matches!(why, Refusal::TimedOut | Refusal::Failed { .. }) {
-            self.end(session);
-        } else {
-            lock(&self.state).asked.remove(session);
+        match why {
+            Refusal::TimedOut | Refusal::Failed { .. } => self.end(session),
+            Refusal::Ended => {}
+            _ => {
+                lock(&self.state).asked.remove(session);
+            }
         }
     }
 
@@ -643,7 +645,10 @@ impl SessionKeys {
     }
 
     pub fn static_key_began(&self, id: &str) {
-        lock(&self.state).static_use.insert(id.to_owned());
+        let mut state = lock(&self.state);
+        if !state.ended.contains_key(id) {
+            state.static_use.insert(id.to_owned());
+        }
     }
 
     pub fn static_key_ended(&self, id: &str) {
@@ -2133,6 +2138,18 @@ mod tests {
             revoked_once(&stub, "s-1");
             keys.end("s-1");
             assert_eq!(stub.count(), 1);
+        }
+
+        #[test]
+        fn the_static_key_begun_for_an_ended_round_is_not_counted_in_use() {
+            let stub = Stub::answering(vec![]);
+            let (keys, _) = cache(&stub);
+            keys.end("r-1");
+            keys.static_key_ended("r-1");
+            keys.static_key_began("r-1");
+            assert!(!keys.static_key_in_use());
+            keys.static_key_began("r-2");
+            assert!(keys.static_key_in_use());
         }
 
         #[test]

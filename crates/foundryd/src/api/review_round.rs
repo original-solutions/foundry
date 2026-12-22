@@ -71,6 +71,8 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
     fn issue(&self, round: String) -> BoxFuture<'static, Result<Option<RoundKey>, String>>;
 
     fn key_done(&self, key: RoundKey);
+
+    fn round_stopped(&self, round: String);
 }
 
 pub(crate) enum RoundKey {
@@ -127,10 +129,24 @@ fn let_go(found: Option<RoundKeys>, key: RoundKey) {
         return;
     };
     let keys = found.keys;
-    let done = move || match &key {
+    off_the_runtime(move || match &key {
         RoundKey::Issued { .. } => keys.end(key.round()),
         RoundKey::Static { .. } => keys.static_key_ended(key.round()),
+    });
+}
+
+fn stop_round(found: Option<RoundKeys>, round: String) {
+    let Some(found) = found else {
+        return;
     };
+    let keys = found.keys;
+    off_the_runtime(move || {
+        keys.end(&round);
+        keys.static_key_ended(&round);
+    });
+}
+
+fn off_the_runtime(done: impl FnOnce() + Send + 'static) {
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) => drop(runtime.spawn_blocking(done)),
         Err(_) => done(),
@@ -161,6 +177,7 @@ fn issue_round(found: RoundKeys, round: String) -> Result<Option<RoundKey>, Stri
         Err(refused) => refused,
     };
     tracing::warn!(%refused, "the gateway did not issue a review round's key");
+    keys.start_failed(&round, &refused.why);
     let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
     let key = round_choice(&refused.why, allowed, || {
         stored_gateway(install, secrets.as_deref())
@@ -177,6 +194,7 @@ fn issue_round(found: RoundKeys, round: String) -> Result<Option<RoundKey>, Stri
 
 struct HeldKey {
     host: Arc<dyn RoundHost>,
+    pending: Option<String>,
     key: Option<RoundKey>,
 }
 
@@ -190,6 +208,8 @@ impl Drop for HeldKey {
     fn drop(&mut self) {
         if let Some(key) = self.key.take() {
             self.host.key_done(key);
+        } else if let Some(round) = self.pending.take() {
+            self.host.round_stopped(round);
         }
     }
 }
@@ -330,6 +350,10 @@ impl RoundHost for LiveHost {
 
     fn key_done(&self, key: RoundKey) {
         let_go(self.sessions.round_keys(), key);
+    }
+
+    fn round_stopped(&self, round: String) {
+        stop_round(self.sessions.round_keys(), round);
     }
 }
 
@@ -568,16 +592,21 @@ async fn run(job: Job) {
             return job.ends(Phase::Lost, "the review session did not start");
         }
     };
-    let held = match host.issue(SessionId::random().to_string()).await {
-        Ok(key) => HeldKey {
-            host: host.clone(),
-            key,
-        },
+    let round = SessionId::random().to_string();
+    let mut held = HeldKey {
+        host: host.clone(),
+        pending: Some(round.clone()),
+        key: None,
+    };
+    let issued = host.issue(round).await;
+    held.pending = None;
+    match issued {
+        Ok(key) => held.key = key,
         Err(said) => {
             host.end(workspace).await;
             return job.ends(Phase::Lost, &said);
         }
-    };
+    }
     let mut tokenless: Vec<(String, String)> = env
         .iter()
         .filter(|(key, _)| key != REVIEW_TOKEN_VAR)
@@ -938,6 +967,7 @@ mod tests {
         keying: Mutex<issued_keys::Keying>,
         asked: Mutex<Vec<String>>,
         done: Mutex<Vec<(bool, String, String)>>,
+        stopped: Mutex<Vec<String>>,
     }
 
     impl RoundHost for Host {
@@ -1089,6 +1119,13 @@ mod tests {
                 let_go(live.found(), key);
             }
         }
+
+        fn round_stopped(&self, round: String) {
+            self.stopped.lock().unwrap().push(round.clone());
+            if let issued_keys::Keying::Live(live) = &*self.keying.lock().unwrap() {
+                stop_round(live.found(), round);
+            }
+        }
     }
 
     struct Rig {
@@ -1145,6 +1182,7 @@ mod tests {
                 keying: Mutex::new(issued_keys::Keying::Static),
                 asked: Mutex::default(),
                 done: Mutex::default(),
+                stopped: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
@@ -2515,6 +2553,7 @@ mod tests {
             calls: Mutex<Vec<(String, serde_json::Value)>>,
             minted: Mutex<Vec<String>>,
             queued: Mutex<VecDeque<(u16, String)>>,
+            hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         }
 
         impl Issuer {
@@ -2568,6 +2607,10 @@ mod tests {
                 };
                 if url.ends_with("/revoke") {
                     return answer(204, String::new());
+                }
+                let held = self.hold.lock().unwrap().take();
+                if let Some(held) = held {
+                    let _ = held.recv();
                 }
                 if let Some((status, body)) = self.queued.lock().unwrap().pop_front() {
                     return answer(status, body);
@@ -2732,6 +2775,74 @@ mod tests {
             let revokes = issuer.revokes();
             assert_eq!(revokes.len(), 1, "{:?}", issuer.calls());
             assert_eq!(revokes[0]["session"], round_of(&rig).as_str());
+        }
+
+        mod a_key_the_issuer_may_hold {
+            use super::*;
+
+            async fn until_asked(issuer: &Issuer) {
+                for _ in 0..1_000 {
+                    if !issuer.issues().is_empty() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("the issuer was never asked for a key");
+            }
+
+            #[tokio::test]
+            async fn a_round_stopped_while_its_key_is_being_issued_revokes_that_key_once() {
+                let (rig, issuer, keys) = rigged(KeysMode::Issued);
+                let (release, held) = std::sync::mpsc::channel();
+                *issuer.hold.lock().unwrap() = Some(held);
+                rig.begin(HEAD, 1);
+                until_asked(&issuer).await;
+                assert!(rig.rounds.stop(rig.workspace));
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                release.send(()).unwrap();
+                until_revoked(&issuer, 1).await;
+                rig.release();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+
+                let revokes = issuer.revokes();
+                assert_eq!(revokes.len(), 1, "{:?}", issuer.calls());
+                assert_eq!(revokes[0]["session"], round_of(&rig).as_str());
+                assert_eq!(issuer.minted().len(), 1);
+                assert!(!keys.static_key_in_use());
+                assert_eq!(*rig.host.stopped.lock().unwrap(), [round_of(&rig)]);
+                assert!(rig.host.done.lock().unwrap().is_empty());
+            }
+
+            #[tokio::test]
+            async fn a_round_whose_issue_got_no_usable_answer_revokes_the_key_the_gateway_may_have_made()
+             {
+                let (rig, issuer, _) = rigged(KeysMode::Issued);
+                issuer.queue(500, "<html>");
+                rig.begin(HEAD, 1);
+                rig.until(HEAD, ReviewState::Lost).await;
+                until_revoked(&issuer, 1).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+
+                assert_eq!(keys_seen(&rig), ["prepare=".to_owned()]);
+                let revokes = issuer.revokes();
+                assert_eq!(revokes.len(), 1, "{:?}", issuer.calls());
+                assert_eq!(revokes[0]["session"], round_of(&rig).as_str());
+            }
+
+            #[tokio::test]
+            async fn a_round_that_takes_its_key_and_lets_it_go_revokes_it_once_with_no_stop() {
+                let (rig, issuer, _) = rigged(KeysMode::Issued);
+                rig.begin(HEAD, 1);
+                rig.until_reviewing().await;
+                rig.release();
+                rig.until(HEAD, ReviewState::Done).await;
+                until_revoked(&issuer, 1).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+
+                assert_eq!(issuer.revokes().len(), 1, "{:?}", issuer.calls());
+                assert!(rig.host.stopped.lock().unwrap().is_empty());
+                assert_eq!(rig.host.done.lock().unwrap().len(), 1);
+            }
         }
 
         #[tokio::test]

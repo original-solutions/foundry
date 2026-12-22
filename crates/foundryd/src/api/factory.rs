@@ -3677,6 +3677,8 @@ mod review_session {
         }
 
         fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     fn owned(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
@@ -4373,6 +4375,8 @@ mod arbiter {
         }
 
         fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     pub(super) fn held(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
