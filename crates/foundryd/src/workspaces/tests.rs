@@ -13322,6 +13322,24 @@ mod cleanups {
     }
 
     #[tokio::test]
+    async fn a_folder_git_no_longer_lists_is_logged_once_with_its_size() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "adrift").await;
+        let size = written(
+            &detach(&setup, remote.project, "adrift").join("big.bin"),
+            30_000,
+        );
+
+        setup.workspaces.archive(id, true).await.unwrap();
+
+        let row = only(&setup).await;
+        is_for(&row, &setup, id, "worktree", "archived by hand");
+        assert!(row.folder.is_some());
+        assert!(row.bytes.unwrap() >= size, "{row:?}");
+    }
+
+    #[tokio::test]
     async fn an_archive_that_also_deletes_an_old_copy_logs_both() {
         let setup = Setup::new();
         let remote = setup.project(&[("README.md", "hello\n")]);
@@ -13580,6 +13598,56 @@ mod cleanups {
     }
 
     #[tokio::test]
+    async fn a_row_whose_folder_is_still_there_is_left_as_it_is() {
+        let setup = Setup::new();
+        let (waiting, failed) = (WorkspaceId::random(), WorkspaceId::random());
+        for folder in [waiting, failed] {
+            put_aside(&setup, folder);
+            let row = started(&setup, folder);
+            let mut store = setup.store.lock().unwrap();
+            store.measure_cleanup(row, 4_096).unwrap();
+            if folder == failed {
+                store.fail_cleanup(row, "Permission denied").unwrap();
+            }
+        }
+        let before = rows(&setup);
+        assert_eq!(
+            before.iter().map(|row| row.state).collect::<Vec<_>>(),
+            [CleanupState::Waiting, CleanupState::Failed]
+        );
+
+        setup.workspaces.settle_cleanups().await;
+
+        assert_eq!(rows(&setup), before);
+    }
+
+    #[tokio::test]
+    async fn an_error_this_build_does_not_know_is_logged_by_its_kind_alone() {
+        let mut setup = Setup::new();
+        with_mounts(
+            &mut setup,
+            Arc::new(|_| {
+                let why = "/some/path: denied";
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    why,
+                ))
+            }),
+        );
+        put_aside(&setup, WorkspaceId::random());
+
+        By::Tidy.settles(&setup.workspaces).await;
+        until(|| {
+            rows(&setup)
+                .iter()
+                .any(|row| row.state == CleanupState::Failed)
+        })
+        .await;
+
+        assert_eq!(rows(&setup)[0].error.as_deref(), Some("Permission denied"));
+    }
+
+    #[tokio::test]
     async fn a_failed_row_stays_failed_while_it_is_tried_again() {
         let mut setup = Setup::new();
         let paused = Arc::new(Paused::default());
@@ -13689,6 +13757,26 @@ mod cleanups {
         By::Tidy.settles(&setup.workspaces).await;
         let row = only(&setup).await;
         assert_eq!((row.bytes, row.tries), (None, 0));
+    }
+
+    #[tokio::test]
+    async fn a_log_that_cannot_be_read_or_pruned_is_not_warned_of_as_a_missing_row() {
+        let setup = Setup::new();
+        started(&setup, WorkspaceId::random());
+        rusqlite::Connection::open(setup.data.path().join("foundry.db"))
+            .unwrap()
+            .execute("UPDATE cleanups SET folder = 'unreadable'", [])
+            .unwrap();
+        setup.store.lock().unwrap().refuse_writes(true);
+        let logs = Logged::default();
+        let _guard = logs.capture();
+
+        setup.workspaces.settle_cleanups().await;
+
+        let text = logs.text();
+        assert!(text.contains("the cleanup log could not be read"), "{text}");
+        assert!(text.contains("old cleanups could not be deleted"), "{text}");
+        assert!(!text.contains("could not be logged"), "{text}");
     }
 
     #[tokio::test]
