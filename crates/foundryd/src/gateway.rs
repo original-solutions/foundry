@@ -2231,7 +2231,7 @@ mod tests {
 
         fn verifies(keys: &Keys, signature: &str, message: &[u8]) -> bool {
             let mut signature = signature.replace('-', "+").replace('_', "/");
-            while signature.len() % 4 != 0 {
+            while !signature.len().is_multiple_of(4) {
                 signature.push('=');
             }
             let public_key = keys.public_key();

@@ -611,10 +611,12 @@ impl SessionKeys {
             session,
         };
         let ask = || issue(&*self.transport, &self.keys, gateway, session, min_ttl);
+        let revoked = |issued: &Issued| {
+            let epoch = lock(&self.state).seen(gateway).epoch;
+            issued.epoch < epoch
+        };
         let mut result = ask();
-        if let Ok(issued) = &result
-            && issued.epoch < lock(&self.state).seen(gateway).epoch
-        {
+        if result.as_ref().is_ok_and(revoked) {
             result = ask();
         }
         let now = self.clock.now();
