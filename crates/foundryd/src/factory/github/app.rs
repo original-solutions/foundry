@@ -897,12 +897,12 @@ mod tests {
         assert_eq!(review.bot, "original-solutions-foundry[bot]");
         assert_eq!(
             github.calls(),
-            ["GET /app", PAGE_ONE, MINT_11, PAGE_ONE, MINT_11]
+            ["GET /app", PAGE_ONE, MINT_11, "GET /app", PAGE_ONE, MINT_11]
         );
         let bodies = github.bodies();
         assert_eq!(bodies[2], None);
         let body: serde_json::Value =
-            serde_json::from_str(bodies[4].as_deref().expect("a scoped mint has a body")).unwrap();
+            serde_json::from_str(bodies[5].as_deref().expect("a scoped mint has a body")).unwrap();
         assert_eq!(
             body,
             serde_json::json!({
@@ -1170,7 +1170,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bot_is_the_apps_slug_read_once_and_nothing_is_minted() {
+    fn the_bot_is_the_apps_slug_kept_from_one_read_until_a_mint_reads_it_again() {
         let wall = Wall::at(NOW);
         let github = Arc::new(github(&wall));
         let tokens = minter(holding(&["original-solutions"]), github.clone(), &wall);
@@ -1180,14 +1180,14 @@ mod tests {
         );
         assert_eq!(github.calls(), ["GET /app"]);
         assert_signed_at(&github.bearers()[0], NOW / 1000);
-        // Kept: neither a second read nor a mint reads the App again.
         assert_eq!(
             tokens.bot("original-solutions").unwrap(),
             "original-solutions-foundry[bot]"
         );
+        assert_eq!(github.calls(), ["GET /app"]);
         let token = tokens.token("original-solutions").unwrap();
         assert_eq!(token.bot, "original-solutions-foundry[bot]");
-        assert_eq!(github.calls(), ["GET /app", PAGE_ONE, MINT_11]);
+        assert_eq!(github.calls(), ["GET /app", "GET /app", PAGE_ONE, MINT_11]);
     }
 
     #[test]
@@ -1288,14 +1288,14 @@ mod tests {
         let again = tokens.token("original-solutions").unwrap();
         assert_eq!(again.token, first.token);
         assert_eq!(github.count(MINT_11), 1);
+        assert_eq!(github.count("GET /app"), 1);
 
         wall.set(renew_at);
         let renewed = tokens.token("original-solutions").unwrap();
         assert_eq!(renewed.token, "ghs_11_2");
         assert_eq!(renewed.expires_at, renew_at + HOUR);
         assert_eq!(github.count(MINT_11), 2);
-        // The App's slug is read once.
-        assert_eq!(github.count("GET /app"), 1);
+        assert_eq!(github.count("GET /app"), 2);
     }
 
     #[test]
@@ -1318,8 +1318,7 @@ mod tests {
         assert_eq!(tokens.token("rawphp").unwrap().token, second.token);
         assert_eq!(github.count(MINT_11), 1);
         assert_eq!(github.count(MINT_12), 1);
-        // One App held for both: its slug is read once.
-        assert_eq!(github.count("GET /app"), 1);
+        assert_eq!(github.count("GET /app"), 2);
     }
 
     #[test]
@@ -1831,8 +1830,7 @@ mod tests {
             "ghs_11_1"
         );
         assert_eq!(github.count(MINT_11), 2);
-        // The App's slug, read before the refusal, is not read again.
-        assert_eq!(github.count("GET /app"), 1);
+        assert_eq!(github.count("GET /app"), 2);
     }
 
     #[test]
@@ -1991,5 +1989,129 @@ mod tests {
             .unwrap()
             .as_millis() as u64;
         assert!((tokens.wall)().abs_diff(system) < 5_000);
+    }
+
+    mod a_renamed_app {
+        use super::*;
+
+        const OWNER: &str = "original-solutions";
+        const OLD: &str = "original-solutions-foundry[bot]";
+        const NEW: &str = "foundry-by-original-solutions[bot]";
+        const RENAMED: &str = r#"{"id":5972789,"slug":"foundry-by-original-solutions"}"#;
+
+        type AppRead = Arc<Mutex<Result<(u16, String), String>>>;
+
+        fn github_reading(wall: &Wall) -> (Arc<FakeGitHub>, AppRead) {
+            let fine = github(wall);
+            let read: AppRead = Arc::new(Mutex::new(Ok((200, SLUG.to_owned()))));
+            let reading = read.clone();
+            let github = FakeGitHub::new(move |call, bearer| {
+                if call != "GET /app" {
+                    return (fine.script)(call, bearer);
+                }
+                reading
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .map(|(status, body)| Reply { status, body })
+            });
+            (Arc::new(github), read)
+        }
+
+        fn answer(read: &AppRead, status: u16, body: &str) {
+            *read.lock().unwrap() = Ok((status, body.to_owned()));
+        }
+
+        #[test]
+        fn is_named_by_the_next_mint_and_by_the_bot_after_it() {
+            let wall = Wall::at(NOW);
+            let (github, read) = github_reading(&wall);
+            let tokens = minter(holding(&[OWNER]), github.clone(), &wall);
+            let first = tokens.token(OWNER).unwrap();
+            assert_eq!(first.bot, OLD);
+
+            answer(&read, 200, RENAMED);
+            let renew_at = first.expires_at - 5 * 60 * 1000;
+            wall.set(renew_at - 1);
+            assert_eq!(tokens.token(OWNER).unwrap(), first);
+            assert_eq!(tokens.bot(OWNER).unwrap(), OLD);
+            assert_eq!(github.count("GET /app"), 1);
+
+            wall.set(renew_at);
+            let renewed = tokens.token(OWNER).unwrap();
+            assert_eq!(renewed.token, "ghs_11_2");
+            assert_eq!(renewed.bot, NEW);
+            assert_eq!(tokens.bot(OWNER).unwrap(), NEW);
+            assert_eq!(github.count("GET /app"), 2);
+        }
+
+        #[test]
+        fn is_named_by_the_mint_of_a_review_and_of_a_reach() {
+            for mint in [
+                (|tokens| tokens.review(OWNER, "foundry").map(drop)) as fn(&AppTokens) -> _,
+                |tokens| tokens.reaches("original-solutions/foundry").map(drop),
+            ] {
+                let wall = Wall::at(NOW);
+                let (github, read) = github_reading(&wall);
+                let tokens = minter(holding(&[OWNER]), github, &wall);
+                assert_eq!(tokens.bot(OWNER).unwrap(), OLD);
+                answer(&read, 200, RENAMED);
+                mint(&tokens).unwrap();
+                assert_eq!(tokens.bot(OWNER).unwrap(), NEW);
+            }
+        }
+
+        #[test]
+        fn keeps_its_kept_name_through_a_mint_whose_read_of_it_fails() {
+            let failures = [
+                Err("GitHub did not answer".to_owned()),
+                Ok((401, "{}".to_owned())),
+                Ok((429, "{}".to_owned())),
+                Ok((200, "not the App".to_owned())),
+                Ok((200, r#"{"id":5972789,"slug":""}"#.to_owned())),
+            ];
+            for failure in failures {
+                let wall = Wall::at(NOW);
+                let (github, read) = github_reading(&wall);
+                let tokens = minter(holding(&[OWNER]), github.clone(), &wall);
+                let first = tokens.token(OWNER).unwrap();
+
+                *read.lock().unwrap() = failure.clone();
+                wall.set(first.expires_at);
+                let renewed = tokens.token(OWNER).unwrap();
+                assert_eq!(renewed.token, "ghs_11_2", "{failure:?}");
+                assert_eq!(renewed.bot, OLD, "{failure:?}");
+                assert_eq!(tokens.bot(OWNER).unwrap(), OLD, "{failure:?}");
+                assert_eq!(github.count("GET /app"), 2, "{failure:?}");
+
+                answer(&read, 200, RENAMED);
+                wall.set(renewed.expires_at);
+                assert_eq!(tokens.token(OWNER).unwrap().bot, NEW, "{failure:?}");
+                assert_eq!(tokens.bot(OWNER).unwrap(), NEW, "{failure:?}");
+            }
+        }
+
+        #[test]
+        fn is_not_given_the_kept_name_of_an_app_it_replaced() {
+            let wall = Wall::at(NOW);
+            let (github, read) = github_reading(&wall);
+            let secrets = holding(&[OWNER]);
+            let tokens = minter(secrets.clone(), github.clone(), &wall);
+            assert_eq!(tokens.token(OWNER).unwrap().bot, OLD);
+
+            secrets
+                .set(
+                    "github-app:original-solutions",
+                    &format!("42\n{}", test_app_pem()),
+                )
+                .unwrap();
+            answer(&read, 401, "{}");
+            let error = tokens.token(OWNER).unwrap_err();
+            assert!(
+                matches!(error, MintError::Refused { status: 401, .. }),
+                "{error}"
+            );
+            assert_eq!(github.count(MINT_11), 1);
+        }
     }
 }
