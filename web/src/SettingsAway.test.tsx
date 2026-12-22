@@ -1,3 +1,4 @@
+import { useRouterState } from "@tanstack/react-router";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -69,6 +70,11 @@ describe("away", () => {
       expect(helped).toEqual(["Session waiting for you", "Session stuck", "Session failed"]);
       expect(screen.getAllByText("Scheduled sessions only.")).toHaveLength(3);
     });
+  });
+
+  it("names the boxes as one group", async () => {
+    await show(undefined);
+    expect(within(screen.getByRole("group", { name: "Send to the webhook" })).getAllByRole("checkbox")).toHaveLength(TITLES.length);
   });
 
   describe("saving", () => {
@@ -162,6 +168,67 @@ describe("away", () => {
       await save();
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
       expect(posted(calls)[0].body).toEqual({ ...SAVED, digest_at: "08:15", notify: [] });
+    });
+
+    it("follows a newer fleet value after its own save, and the next edit posts on top of it", async () => {
+      const elsewhere: AwaySettings = { digest_at: "09:00", zone: "Europe/London", notify: ["session_stuck"] };
+      const mine: AwaySettings = { ...SAVED, digest_at: "08:15" };
+      const { calls } = fakeDaemon({}, json(200, { settings: mine }), json(200, { settings: { ...elsewhere, notify: ["session_stuck", "run_stuck"] } }));
+      await renderApp(<Harness />);
+      await screen.findByRole("heading", { name: "When nobody is watching" });
+      fireEvent.change(time(), { target: { value: "08:15" } });
+      await save();
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(time().value).toBe("08:15");
+
+      act(() => incoming({ seq: 2, away: elsewhere }));
+      expect(time().value).toBe("09:00");
+      expect(zone().value).toBe("Europe/London");
+      expect(checked()).toEqual(["Session stuck"]);
+      expect(bar()).toBeNull();
+
+      fireEvent.click(kind("Run stuck"));
+      await save();
+      await waitFor(() => expect(posted(calls)).toHaveLength(2));
+      expect(posted(calls).map((c) => c.body)).toEqual([mine, { ...elsewhere, notify: ["session_stuck", "run_stuck"] }]);
+    });
+  });
+
+  describe("leaving", () => {
+    const path = () => screen.getByRole("status", { name: "Path" }).textContent;
+    function Path() {
+      return <output aria-label="Path">{useRouterState({ select: (s) => s.location.pathname })}</output>;
+    }
+    async function withWayOut() {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const state = { ...emptyState, synced: true, settings: settings({ away: SAVED }) };
+      await renderApp(
+        <>
+          <Path />
+          <SettingsAway {...pageProps({ state, machines: [machine("id-a", { name: "alder", rank: 1 })] })} holds={() => true} />
+        </>,
+      );
+      await screen.findByRole("heading", { name: "When nobody is watching" });
+      return confirm;
+    }
+    const leave = () => fireEvent.click(screen.getByRole("link", { name: "alder: holds the webhook" }));
+    afterEach(() => vi.restoreAllMocks());
+
+    it("asks before leaving with an unsaved edit, and Cancel stays with the edit", async () => {
+      const confirm = await withWayOut();
+      const here = path();
+      fireEvent.change(time(), { target: { value: "08:15" } });
+      leave();
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      expect(path()).toBe(here);
+      expect(time().value).toBe("08:15");
+    });
+
+    it("leaves without asking when nothing was edited", async () => {
+      const confirm = await withWayOut();
+      leave();
+      await waitFor(() => expect(path()).toBe("/settings/machines/id-a"));
+      expect(confirm).not.toHaveBeenCalled();
     });
   });
 
