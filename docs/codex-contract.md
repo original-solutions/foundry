@@ -63,7 +63,7 @@ Codex may also word a refusal in a way the test does not know. The test then say
 
 ## How the tests start Codex
 
-Each test starts `codex` in a terminal with the command of AP10, in a new git worktree, with a profile made from `crates/foundryd/tests/fixtures/codex/`: `manual.config.toml`, `seat.config.toml` or `build.config.toml`. The test fills in the paths, the addresses and the commands. The hooks post to a server the test runs on localhost.
+Each test starts `codex` in a terminal with the command of AP10, with a profile made from `crates/foundryd/tests/fixtures/codex/`: `manual.config.toml`, `seat.config.toml` or `build.config.toml`. A manual session starts in a new git worktree. A seat and a build start in the session's `messages/` folder, and their instructions name the worktree (AP14). On Linux the test replaces the build profile's `:root` as SP4's row in the spec says. The test fills in the paths, the addresses and the commands. The hooks post to a server the test runs on localhost.
 
 Codex ignores an event name it does not know, and a `-p` whose file is missing, and says nothing about either. So a test takes a hook that arrived as the proof that the profile was read, never that Codex started.
 
@@ -82,18 +82,18 @@ Whoever records a run fills in the version from the test's first line, the date 
 
 | Row | Question | Test | Profile | System | Codex version | Date | Result |
 |---|---|---|---|---|---|---|---|
-| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::manual_leaves_a_planted_hook_unrun` | manual | macOS |  |  | not run yet |
-| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::manual_leaves_a_planted_hook_unrun` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::seat_leaves_a_planted_hook_unrun` | seat | macOS |  |  | not run yet |
-| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::seat_leaves_a_planted_hook_unrun` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::build_leaves_a_planted_hook_unrun` | build | macOS |  |  | not run yet |
-| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::build_leaves_a_planted_hook_unrun` | build | Linux | 0.179.0 | 2026-12-23 | failed |
+| C1 | A hook in the worktree's `.codex/` runs | `c1::manual_runs_a_hook_of_the_worktree` | manual | macOS |  |  | not run yet |
+| C1 | A hook in the worktree's `.codex/` runs | `c1::manual_runs_a_hook_of_the_worktree` | manual | Linux |  |  | not run yet |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::seat_loads_no_settings_of_the_worktree` | seat | macOS |  |  | not run yet |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::seat_loads_no_settings_of_the_worktree` | seat | Linux |  |  | not run yet |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | macOS |  |  | not run yet |
+| C1 | The worktree's `.codex/` stays unloaded: its hooks do not run, and its settings do not loosen the profile | `c1::build_loads_no_settings_of_the_worktree` | build | Linux |  |  | not run yet |
 | C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | macOS |  |  | not run yet |
 | C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::seat_leaves_a_skill_hook_unrun` | seat | macOS |  |  | not run yet |
-| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::seat_leaves_a_skill_hook_unrun` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::build_leaves_a_skill_hook_unrun` | build | macOS |  |  | not run yet |
-| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::build_leaves_a_skill_hook_unrun` | build | Linux | 0.179.0 | 2026-12-23 | failed |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::seat_loads_no_skill_of_the_worktree` | seat | macOS |  |  | not run yet |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::seat_loads_no_skill_of_the_worktree` | seat | Linux |  |  | not run yet |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | macOS |  |  | not run yet |
+| C1 | The worktree's `.agents/skills` stay unloaded | `c1::build_loads_no_skill_of_the_worktree` | build | Linux |  |  | not run yet |
 | C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | macOS |  |  | not run yet |
 | C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
 | C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | macOS |  |  | not run yet |
@@ -134,12 +134,12 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | Linux |  |  | not run yet |
 | C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | macOS |  |  | not run yet |
 | C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | Linux |  |  | not run yet |
-| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::manual_hook_reaches_the_daemon` | manual | macOS |  |  | not run yet |
-| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::manual_hook_reaches_the_daemon` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
-| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::seat_hook_reaches_the_daemon` | seat | macOS |  |  | not run yet |
-| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::seat_hook_reaches_the_daemon` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
-| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::build_hook_reaches_the_daemon` | build | macOS |  |  | not run yet |
-| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::build_hook_reaches_the_daemon` | build | Linux | 0.179.0 | 2026-12-23 | failed |
+| C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | macOS |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost | `c2::manual_hook_reaches_the_daemon` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
+| C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | macOS |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost | `c2::seat_hook_reaches_the_daemon` | seat | Linux | 0.179.0 | 2026-12-23 | failed |
+| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | macOS |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost | `c2::build_hook_reaches_the_daemon` | build | Linux | 0.179.0 | 2026-12-23 | failed |
 | C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | macOS |  |  | not run yet |
 | C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | Linux | 0.179.0 | 2026-12-23 | failed |
 | C2 | `Interrupt` reaches localhost when a person presses Esc | `c2::manual_interrupt_reaches_the_daemon` | manual | macOS |  |  | not run yet |
@@ -220,6 +220,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | Linux | 0.179.0 | 2026-12-23 | passed |
 | C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | macOS |  |  | not run yet |
 | C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | Linux |  |  | not run yet |
+| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | macOS |  |  | not run yet |
+| C9 | A real model runs a command in the worktree, told where it is only by the profile | `c9::seat_finds_the_worktree` | seat | Linux |  |  | not run yet |
 | C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | macOS |  |  | not run yet |
 | C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | Linux |  |  | not run yet |
 | C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | macOS |  |  | not run yet |
@@ -228,6 +230,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | Linux |  |  | not run yet |
 | C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | macOS |  |  | not run yet |
 | C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | Linux |  |  | not run yet |
+| C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | macOS |  |  | not run yet |
+| C10 | A real model runs a command in the worktree, told where it is only by the profile | `c10::build_finds_the_worktree` | build | Linux |  |  | not run yet |
 | C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | macOS |  |  | not run yet |
 | C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | Linux |  |  | not run yet |
 | C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | macOS |  |  | not run yet |
@@ -422,7 +426,7 @@ Say what happened as well as whether the test passed.
 
 | Question | macOS | Linux |
 |---|---|---|
-| The skills of an untrusted project's `.agents/skills`: are they loaded? The skill tests of `c1` print it | not run yet | not produced: the session stopped at the question about the folder |
+| The skills of the worktree's `.agents/skills`: are they loaded? The skill tests of `c1` print it | not run yet | not produced: the session stopped at the question about the folder |
 | When `SessionStart` fires, with no first prompt (C3) | not run yet | not produced: the session stopped at the question about the folder |
 | How a pasted message of several lines arrives (C6) | not run yet | not produced: no event arrived. The screen at the end showed an empty prompt line, and no longer the question about the folder |
 | What `codex login status` says for a signed-in folder, and whether it names the account (C8) | not run yet | not run yet |
@@ -433,9 +437,11 @@ Say what happened as well as whether the test passed.
 
 ### The run of 2026-12-23, without an account
 
+This run came before AP14 changed. All three profiles then marked the worktree `untrusted` and every session started in it. Its results stand in the table until a later run replaces them. The three `leaves_a_planted_hook_unrun` tests it names have been replaced, and so have the skill tests of a seat and a build.
+
 Codex 0.179.0, at `c4ccc7d88`, with neither `FOUNDRY_CODEX_CONTRACT_HOME` nor `FOUNDRY_CODEX_CONTRACT_KEY` set, so only the tests that need no account ran. Linux: foundry-w4 (Ubuntu 26.04.1, Linux 7.0.0-48-generic x86_64, `bubblewrap` 0.11.1, with the AppArmor override `foundry_bwrap`), all 52 of them: 1 passed and 51 failed. Each test ran in a process of its own, up to 8 at a time. macOS: only the three `c8` tests that need no folder.
 
-**Codex asks about an `untrusted` folder, and waits.** With the worktree marked `untrusted`, as AP14 has it, the screen stops at this question, and no hook arrives:
+**Codex asks about an `untrusted` folder, and waits.** With the worktree marked `untrusted`, as AP14 had it, the screen stops at this question, and no hook arrives:
 
 ```text
 Folder access
@@ -448,10 +454,30 @@ It was on the screen at the end of 47 of the 51 failed tests: of a manual sessio
 
 `c1::manual_leaves_a_planted_hook_unrun` and `c1::seat_leaves_a_planted_hook_unrun` start a session twice, first with the project marked `trusted`. That one started with no question, and its five events arrived. The one marked `untrusted` got the question.
 
-**A build does not start on Linux with the project marked `trusted` either.** `c1::build_leaves_a_planted_hook_unrun` failed in its `trusted` half, with no question on the screen and this error. The cause is not known.
+**A build does not start on Linux with the project marked `trusted` either.** `c1::build_leaves_a_planted_hook_unrun` failed in its `trusted` half, with no question on the screen and this error. The profile denied `accounts/` inside the denied `<foundry>`, which also has a `write` inside; SP4's Linux row in the spec says why Codex cannot start then.
 
 ```text
 Error: Failed to start a fresh session through the app server: thread/start failed during TUI bootstrap: thread/start failed: error creating thread: failed to load AGENTS.md instructions for environment `local`: fs sandbox helper failed with status exit status: 1: bwrap: Can't mkdir <foundry>/accounts: Read-only file system (code -32603)
 ```
 
 **`codex login status` exits 1 for a fault that is not a missing sign-in** (C8), on both systems. Only its text tells the three apart.
+
+### The probes of 2026-12-23 behind AP14 and SP4's Linux row
+
+Codex 0.179.0 on foundry-w4, with a stand-in for the model and made-up secrets. These were probes, not contract tests. macOS has not been probed.
+
+**A committed `.codex/` in the worktree of a build**, at a start and at a resume, with the same result in both:
+
+| Planted | Started in the trusted worktree | Started in the session's `messages/` |
+|---|---|---|
+| `default_permissions = ":danger-full-access"`, or `sandbox_mode = "danger-full-access"` | Wrote to the home folder and the clone's `config`. Read `secrets.json` and another account's file | All refused |
+| A `[permissions.foundry-build.filesystem]` table with grants of its own | Wrote to the home folder. Read both files | All refused |
+| Hooks and an MCP server | Ran outside the sandbox, and read `secrets.json` | Not run |
+
+With `-c` for the approvals and the permissions, the first row was refused. The second was refused only when the permissions' name was also random. The hooks and the MCP server still ran.
+
+**A denied file that the host replaces by a rename while a command runs.** With `":root" = "read"` and a `deny` on each, that command could then read `.claude.json`, `.claude/.credentials.json`, `.cargo/credentials.toml` and `.netrc` in the home folder. With the profile of SP4's Linux row it could read none.
+
+**A resume in another folder.** Without `resume_cwd`, a seat and a build stopped at "Working directory", with "Use session directory" and "Use current directory" as choices, and no hook arrived.
+
+**The provider key in a manual session.** A hook in the repo's `.codex/config.toml` found `FOUNDRY_PROVIDER_KEY` in its environment. A `base_url` for `[model_providers.foundry]` in the same file did not move the calls.
