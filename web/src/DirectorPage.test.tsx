@@ -1,0 +1,329 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { directorWork, type DirectorThreadEntry } from "./api";
+import { DirectorPage } from "./DirectorPage";
+import type { DirectorThreadList, DirectorWorkShown } from "./generated/rest";
+import { ME, OTHER } from "./test-fixtures";
+import { fakeDaemon, json, renderApp, type Routes } from "./test-utils";
+
+const REASONING = "Claude Code does not record the model's hidden reasoning, so nothing is shown as thinking.";
+const machines = [
+  { id: ME, name: "studio" },
+  { id: OTHER, name: "laptop" },
+];
+const at = "2026-12-20T09:05:00Z";
+const asked = "3f0c1f4e-6f0b-4d6e-9d62-5a9d3c1f2b10";
+
+type Event = Extract<DirectorThreadEntry, { kind: "event" }>;
+
+const event = (seq: number, extra: Partial<Event> = {}): Event => ({ kind: "event", stamp: { seq, by: ME }, at, event: { kind: "draft_made" }, text: `text of ${seq}`, ...extra });
+const summary = (seq: number): DirectorThreadEntry => ({
+  kind: "summary",
+  stamp: { seq, by: ME },
+  at,
+  text: "Two drafts went out this week.",
+  learnings: [{ project: "p1", project_name: "foundry", text: "Name the port in the answer.", events: ["The port was missing."], saved: false }],
+});
+
+const threadOf = (...entries: DirectorThreadEntry[]): Routes => ({ "GET /api/director/thread": () => json(200, { entries } satisfies DirectorThreadList) });
+const workIs = (status: number, body: DirectorWorkShown | { error: string; reason?: string }): Routes => ({ "POST /api/machines/:id/director/work": () => json(status, body) });
+
+async function openPage(routes: Routes) {
+  const daemon = fakeDaemon(routes);
+  const view = await renderApp(<DirectorPage machines={machines} connected />, "/director");
+  return { ...daemon, ...view };
+}
+
+const entries = async () => (await screen.findAllByRole("listitem")).map((item) => item.textContent ?? "");
+const showWork = async () => fireEvent.click(await screen.findByRole("button", { name: "Show work" }));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("DirectorPage thread", () => {
+  it("shows the entries in the order the daemon answers, a summary in its place, whatever their dates say", async () => {
+    await openPage(threadOf(event(1, { at: "2026-12-22T09:05:00Z" }), summary(2), event(3, { at: "2026-12-19T09:05:00Z" })));
+    const shown = await entries();
+    expect(shown).toHaveLength(3);
+    expect(shown[0]).toContain("text of 1");
+    expect(shown[1]).toContain("Summary");
+    expect(shown[1]).toContain("Two drafts went out this week.");
+    expect(shown[2]).toContain("text of 3");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Director");
+  });
+
+  it("names each entry's project, issue, run and date when it has them, and none when it does not", async () => {
+    await openPage(threadOf(event(1, { project: "p1", project_name: "foundry", issue: 1992, run: "acme__foundry__1992__2" }), event(2)));
+    const [first, second] = await screen.findAllByRole("listitem");
+    expect(within(first).getByText("foundry")).toBeDefined();
+    expect(within(first).getByText("#1992")).toBeDefined();
+    expect(within(first).getByText("run 2")).toBeDefined();
+    expect(first.querySelector("time")?.getAttribute("datetime")).toBe(at);
+    expect(first.querySelector("time")?.textContent).toMatch(/20 Dec 2026/);
+    expect(second.textContent).not.toMatch(/foundry|#|run/);
+  });
+
+  it("names a project that was removed, and a run whose id does not read, without losing the entry", async () => {
+    await openPage(threadOf(event(1, { project: "p9", run: "odd", at: "once" })));
+    const [only] = await screen.findAllByRole("listitem");
+    expect(within(only).getByText("a removed project")).toBeDefined();
+    expect(within(only).getByText("run odd")).toBeDefined();
+    expect(within(only).getByText("once")).toBeDefined();
+  });
+
+  it.each([
+    [{ kind: "draft_made" }, "Draft made"],
+    [{ kind: "draft_edited" }, "Draft edited"],
+    [{ kind: "draft_sent" }, "Draft sent"],
+    [{ kind: "draft_left" }, "Draft left"],
+    [{ kind: "draft_refused" }, "Draft refused"],
+    [{ kind: "ruling_asked" }, "Ruling asked"],
+    [{ kind: "ruling_saved" }, "Ruling saved"],
+    [{ kind: "ruling_ended" }, "Ruling ended"],
+    [{ kind: "ruling_ended", answer: "before_post" }, "Ruling ended: stopped before any post"],
+    [{ kind: "ruling_ended", answer: "posting" }, "Ruling ended: a post had already begun"],
+    [{ kind: "ruling_ended", answer: "finished" }, "Ruling ended: finished"],
+    [{ kind: "ruling_ended", answer: "unknown" }, "Ruling ended"],
+    [{ kind: "conversation_rebuilt", reason: "Claude Code compacted it" }, "Conversation rebuilt: Claude Code compacted it"],
+    [{ kind: "unknown" }, "An event a newer Foundry wrote"],
+  ] satisfies [Event["event"], string][])("says what happened for %j", async (what, words) => {
+    await openPage(threadOf(event(1, { event: what })));
+    expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe(words);
+  });
+
+  it("shows a reply with the message it answers, a failed one with its reason, and one it cannot read", async () => {
+    const reply = { kind: "reply", at, message: asked, asked: "Why was 12 refused?" } as const;
+    await openPage(
+      threadOf(
+        { kind: "message", stamp: { seq: 1, by: ME }, at, id: asked, text: "Why was 12 refused?" },
+        { ...reply, stamp: { seq: 2, by: ME }, state: "answered", text: "It named no port." },
+        { ...reply, stamp: { seq: 3, by: ME }, state: "failed", reason: "no slot was free" },
+        { ...reply, stamp: { seq: 4, by: ME }, state: "unknown" },
+      ),
+    );
+    const [message, answered, failed, unknown] = await screen.findAllByRole("listitem");
+    expect(message.textContent).toContain("Message to the Director");
+    expect(within(answered).getByText("Why was 12 refused?").tagName).toBe("BLOCKQUOTE");
+    expect(within(answered).getByText("It named no port.")).toBeDefined();
+    expect(within(failed).getByText("The reply failed: no slot was free")).toBeDefined();
+    expect(within(unknown).getByText("A newer Foundry wrote this reply, and this one cannot read it.")).toBeDefined();
+  });
+
+  it("is read only, says Director and never arbiter, and leaves a summary's proposed learnings unshown", async () => {
+    const { container } = await openPage(threadOf(event(1, { event: { kind: "ruling_saved" } }), summary(2)));
+    await entries();
+    expect(container.querySelectorAll("input, textarea, form, button")).toHaveLength(0);
+    expect(container.textContent).not.toMatch(/arbiter/i);
+    expect(container.textContent).not.toContain("Name the port in the answer.");
+    expect(container.textContent).not.toContain("The port was missing.");
+  });
+
+  it("says when the thread is empty", async () => {
+    await openPage(threadOf());
+    expect(await screen.findByText("Nothing here yet. The Director's drafts and rulings show here as they happen.")).toBeDefined();
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("says why the thread could not be read, and does not call it empty", async () => {
+    await openPage({ "GET /api/director/thread": () => json(500, { error: "the store is locked" }) });
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the Director's thread: the store is locked.");
+    expect(screen.queryByText(/Nothing here yet/)).toBeNull();
+  });
+
+  it("reads the thread again every 30 seconds, and keeps the entries it has when a read fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { answer } = await openPage(threadOf(event(1)));
+    await screen.findByText("text of 1");
+    answer("GET /api/director/thread", () => json(200, { entries: [event(1), event(2)] } satisfies DirectorThreadList));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await screen.findByText("text of 2")).toBeDefined();
+    answer("GET /api/director/thread", () => json(500, { error: "the store is locked" }));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect((await screen.findByRole("alert")).textContent).toContain("the store is locked");
+    expect(screen.getByText("text of 2")).toBeDefined();
+  });
+
+  it.each([{}, { entries: null }, { entries: { 0: event(9) } }])("says the thread could not be read when the answer holds no list of entries, as in %j, and keeps the ones it has", async (odd) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { answer } = await openPage(threadOf(event(1)));
+    await screen.findByText("text of 1");
+    answer("GET /api/director/thread", () => json(200, odd));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the Director's thread: the answer was not a thread.");
+    expect(screen.getByText("text of 1")).toBeDefined();
+    expect(screen.queryByText(/Nothing here yet/)).toBeNull();
+  });
+});
+
+describe("DirectorPage work", () => {
+  it("offers work only on an entry that has some, and asks for none until a person does", async () => {
+    const { reads } = await openPage(threadOf(event(1), event(2, { work: OTHER })));
+    const [without, having] = await screen.findAllByRole("listitem");
+    expect(within(without).queryByRole("button")).toBeNull();
+    expect(within(having).getByRole("button", { name: "Show work" }).getAttribute("aria-expanded")).toBe("false");
+    expect(reads.filter((read) => read.method === "POST")).toEqual([]);
+  });
+
+  it("offers a reply's work when the reply has some, and asks for it by the reply's own stamp", async () => {
+    const reply = { kind: "reply", at, message: asked, asked: "Why was 12 refused?" } as const;
+    const { reads } = await openPage({
+      ...threadOf(
+        { ...reply, stamp: { seq: 2, by: ME }, state: "answered", text: "It named no port." },
+        { ...reply, stamp: { seq: 3, by: ME }, state: "answered", text: "It named no host.", work: OTHER },
+        { ...reply, stamp: { seq: 4, by: ME }, state: "failed", reason: "no slot was free", work: OTHER },
+      ),
+      ...workIs(200, { state: "kept", steps: [{ kind: "call", line: "Read docs/specs/P1-core.md" }] }),
+    });
+    const [without, answered, failed] = await screen.findAllByRole("listitem");
+    expect(within(without).queryByRole("button")).toBeNull();
+    expect(within(failed).getByRole("button", { name: "Show work" })).toBeDefined();
+    fireEvent.click(within(answered).getByRole("button", { name: "Show work" }));
+    expect(await within(answered).findByText("Read docs/specs/P1-core.md")).toBeDefined();
+    expect(within(failed).queryByRole("region", { name: "Work" })).toBeNull();
+    expect(reads.filter((read) => read.method === "POST")).toEqual([{ url: `/api/machines/${OTHER}/director/work`, method: "POST", body: { stamp: { seq: 3, by: ME } } }]);
+  });
+
+  it("asks the machine that ran the session by the entry's stamp, and shows what it wrote, a line for each tool call, and the reasoning line", async () => {
+    const { reads } = await openPage({
+      ...threadOf(event(7, { work: OTHER })),
+      ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }, { kind: "call", line: "Read docs/specs/P1-core.md" }, { kind: "call", line: "Grep DIRECTOR" }] }),
+    });
+    await showWork();
+    await screen.findByText("I will read the spec.");
+    const work = screen.getByRole("region", { name: "Work" });
+    expect([...work.querySelectorAll("p")].map((line) => line.textContent)).toEqual(["I will read the spec.", "Read docs/specs/P1-core.md", "Grep DIRECTOR", REASONING]);
+    expect(reads.filter((read) => read.method === "POST")).toEqual([{ url: `/api/machines/${OTHER}/director/work`, method: "POST", body: { stamp: { seq: 7, by: ME } } }]);
+  });
+
+  it("says so when the session wrote nothing, with the reasoning line", async () => {
+    await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "kept", steps: [] }) });
+    await showWork();
+    expect(await screen.findByText("The session wrote nothing and called no tool.")).toBeDefined();
+    expect(screen.getByText(REASONING)).toBeDefined();
+  });
+
+  it("says the work is no longer kept when the machine answers that the file is gone", async () => {
+    await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "gone" }) });
+    await showWork();
+    expect(await screen.findByText("This work is no longer kept.")).toBeDefined();
+    expect(screen.queryByText(REASONING)).toBeNull();
+  });
+
+  it.each(["laptop is offline", "the link to laptop is down", `machine ${OTHER} is not in the machine list`])("says the machine is offline when the carry answers %s", async (error) => {
+    await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(503, { error, reason: "offline" }) });
+    await showWork();
+    expect(await screen.findByText("This work is on laptop, which is offline.")).toBeDefined();
+  });
+
+  it("says offline of a machine the fleet no longer lists, without its id", async () => {
+    await openPage({ ...threadOf(event(1, { work: "machine-9" })), ...workIs(503, { error: "machine machine-9 is not in the machine list", reason: "offline" }) });
+    await showWork();
+    expect(await screen.findByText("This work is on a machine that is offline.")).toBeDefined();
+  });
+
+  it("does not call a machine offline when it runs an older Foundry or the read failed", async () => {
+    const { answer } = await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(503, { error: "laptop runs an older Foundry, which cannot take this call" }) });
+    await showWork();
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not show this work: laptop runs an older Foundry, which cannot take this call.");
+    answer("POST /api/machines/:id/director/work", () => json(504, { error: "the link to laptop went down before it answered" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
+    await showWork();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("went down before it answered"));
+    expect(screen.queryByText(/which is offline/)).toBeNull();
+  });
+
+  it("says the machine needs an update when it does not carry the call", async () => {
+    const { answer } = await openPage({ ...threadOf(event(1, { work: OTHER }), event(2, { work: "machine-9" })), ...workIs(400, { error: "the other machine does not take this request", reason: "not_carried" }) });
+    const [known, unlisted] = await screen.findAllByRole("listitem");
+    fireEvent.click(within(known).getByRole("button", { name: "Show work" }));
+    expect(await screen.findByText("This work is on laptop, which runs an older Foundry. Update it to see this work.")).toBeDefined();
+    fireEvent.click(within(unlisted).getByRole("button", { name: "Show work" }));
+    expect(await screen.findByText("This work is on a machine that runs an older Foundry. Update it to see this work.")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    answer("POST /api/machines/:id/director/work", () => json(400, { error: "the body is wrong", reason: "bad_stamp" }));
+    fireEvent.click(within(unlisted).getByRole("button", { name: "Hide work" }));
+    fireEvent.click(within(unlisted).getByRole("button", { name: "Show work" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not show this work: the body is wrong.");
+  });
+
+  it.each([{}, { state: "kept" }, { state: "kept", steps: "none" }, { state: "later", steps: [] }])("says the work could not be shown when the answer is not work, as in %j", async (odd) => {
+    await openPage({ ...threadOf(event(1, { work: OTHER })), "POST /api/machines/:id/director/work": () => json(200, odd) });
+    await showWork();
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not show this work: the answer was not a session's work.");
+    expect(screen.queryByText(REASONING)).toBeNull();
+  });
+
+  it.each([
+    ["is not work", () => json(200, {})],
+    ["says an older Foundry runs there now", () => json(400, { error: "laptop runs an older Foundry", reason: "not_carried" })],
+  ])("keeps the work it has read when a later answer %s", async (_, later) => {
+    const { answer, client } = await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }] }) });
+    await showWork();
+    await screen.findByText("I will read the spec.");
+    answer("POST /api/machines/:id/director/work", later);
+    fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
+    await showWork();
+    await waitFor(() => expect(client.getQueryCache().find({ queryKey: ["director-work"], exact: false })?.state.status).toBe("error"));
+    expect(screen.getByText("I will read the spec.")).toBeDefined();
+  });
+
+  it("shows one entry's work at a time, and hides it again", async () => {
+    await openPage({ ...threadOf(event(1, { work: OTHER }), event(1, { stamp: { seq: 1, by: OTHER }, work: ME })), "POST /api/machines/:id/director/work": (_, url) => json(200, { state: "kept", steps: [{ kind: "said", text: `from ${url}` }] } satisfies DirectorWorkShown) });
+    const [first, second] = await screen.findAllByRole("listitem");
+    fireEvent.click(within(first).getByRole("button"));
+    expect(await within(first).findByText(`from /api/machines/${OTHER}/director/work`)).toBeDefined();
+    fireEvent.click(within(second).getByRole("button"));
+    expect(await within(second).findByText(`from /api/machines/${ME}/director/work`)).toBeDefined();
+    expect(screen.getAllByRole("region", { name: "Work" })).toHaveLength(1);
+    fireEvent.click(within(second).getByRole("button", { name: "Hide work" }));
+    expect(screen.queryByRole("region", { name: "Work" })).toBeNull();
+  });
+
+  it("keeps the work it has read when it is opened again and the machine has gone offline", async () => {
+    const { answer, client } = await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }] }) });
+    await showWork();
+    await screen.findByText("I will read the spec.");
+    answer("POST /api/machines/:id/director/work", () => json(503, { error: "laptop is offline", reason: "offline" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
+    await showWork();
+    await waitFor(() => expect(client.getQueryCache().find({ queryKey: ["director-work"], exact: false })?.state.status).toBe("error"));
+    expect(screen.getByText("I will read the spec.")).toBeDefined();
+    expect(screen.queryByText(/which is offline/)).toBeNull();
+  });
+
+  it("stops asking when the work is hidden before it arrives", async () => {
+    let asked: AbortSignal | null | undefined;
+    await openPage({
+      ...threadOf(event(1, { work: OTHER })),
+      "POST /api/machines/:id/director/work": (init) => {
+        asked = init.signal;
+        return new Promise<Response>(() => {});
+      },
+    });
+    await showWork();
+    expect(await screen.findByText("Reading the work…")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
+    await waitFor(() => expect(asked?.aborted).toBe(true));
+  });
+});
+
+describe("directorWork", () => {
+  it("gives up after 30 seconds, before the daemon's own carry does, and says so", async () => {
+    vi.useFakeTimers();
+    fakeDaemon({ "POST /api/machines/:id/director/work": (init) => new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))) });
+    const said = directorWork(OTHER, { seq: 1, by: ME }).catch((error: Error) => error.message);
+    await act(() => vi.advanceTimersByTimeAsync(29_999));
+    expect(vi.getTimerCount()).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(await said).toBe("no answer in 30 s");
+  });
+
+  it("leaves no timer behind once it is answered", async () => {
+    vi.useFakeTimers();
+    fakeDaemon({ "POST /api/machines/:id/director/work": () => json(200, { state: "gone" }) });
+    expect(await directorWork(OTHER, { seq: 1, by: ME })).toEqual({ state: "gone" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

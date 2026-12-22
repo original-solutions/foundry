@@ -46,7 +46,7 @@ describe("useCommands", () => {
   });
 
   it("offers no Sessions command on any screen, and no Factory, Shipping or Timeline view", async () => {
-    for (const on of ["terminal", "board", "machines", "settings"] as const) {
+    for (const on of ["terminal", "board", "machines", "director", "settings"] as const) {
       const { unmount } = await renderApp(<Palette screen={on} />);
       const titles = (await screen.findAllByRole("button")).map((b) => b.textContent);
       for (const gone of ["Sessions", "Factory", "Shipping", "Timeline", "Board"]) expect(titles.some((t) => t === gone || t?.startsWith(`${gone} (`))).toBe(false);
@@ -79,6 +79,7 @@ describe("useCommands", () => {
   it.each([
     ["Flow", "/"],
     ["Machines", "/machines"],
+    ["Director", "/director"],
     ["Settings", "/settings"],
   ])("goes to %s at %s", async (title, to) => {
     await renderApp(<Palette screen="terminal" />, "/terminals/x");
@@ -86,15 +87,16 @@ describe("useCommands", () => {
     expect((await screen.findByLabelText("path")).textContent).toBe(to);
   });
 
-  it("offers the views in the order of the top bar", async () => {
+  it("offers the views in the order of the top bar, with Director after Machines", async () => {
     await renderApp(<Palette screen="terminal" />);
     const titles = (await screen.findAllByRole("button")).map((b) => b.textContent);
-    expect(titles.slice(0, 3)).toEqual(["Flow", "Machines", "Settings"]);
+    expect(titles.slice(0, 4)).toEqual(["Flow", "Machines", "Director", "Settings"]);
   });
 
   it.each([
     ["board", "Flow"],
     ["machines", "Machines"],
+    ["director", "Director"],
     ["settings", "Settings"],
   ] as const)("says Here on %s alone when that is the screen", async (on, title) => {
     await renderApp(<Palette screen={on} />);
