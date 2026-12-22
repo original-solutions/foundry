@@ -35,6 +35,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 const GIT_LIMIT: Duration = Duration::from_secs(120);
 const TURN_LIMIT: Duration = Duration::from_secs(20 * 60);
 const FACTS_LIMIT: usize = 512 * 1024;
+const STDERR_TAIL: usize = 1024;
 const NO_GRAFTS: &str = "/dev/null/foundry-council-grafts";
 const NOTES: &str = ".dw/council.md";
 const STOPPED: &str = "the council review was stopped";
@@ -315,8 +316,25 @@ async fn run(command: std::process::Command, what: &str) -> Result<Vec<u8>, Stri
         None => Err(format!("{what} did not finish in time")),
         Some(Err(_)) => Err(format!("{what} could not run")),
         Some(Ok(out)) if out.status.success() => Ok(out.stdout),
-        Some(Ok(_)) => Err(format!("{what} failed")),
+        Some(Ok(out)) => {
+            tracing::warn!(stderr = %stderr_tail(&out.stderr), "{what} failed");
+            Err(format!("{what} failed"))
+        }
     }
+}
+
+fn stderr_tail(stderr: &[u8]) -> String {
+    let said = redact(&String::from_utf8_lossy(stderr))
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let mut from = said.len().saturating_sub(STDERR_TAIL);
+    while !said.is_char_boundary(from) {
+        from += 1;
+    }
+    said[from..].to_owned()
 }
 
 struct Scratch {
