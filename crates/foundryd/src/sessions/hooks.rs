@@ -442,7 +442,8 @@ impl Paths<'_> {
     fn readable(&self, path: &FsPath) -> bool {
         self.in_read_roots(path)
             || self.is_own_saved_output(path)
-            || !self.reach.denied.iter().any(|shut| in_any_case(path, shut))
+            || !(self.reach.denied.iter().any(|shut| in_any_case(path, shut))
+                || is_same_file_as_any(path, &self.reach.denied))
     }
 
     fn in_read_roots(&self, path: &FsPath) -> bool {
@@ -460,9 +461,9 @@ impl Paths<'_> {
 
     fn searched(&self, given: Option<&serde_json::Value>) -> Result<PathBuf, String> {
         let given = match given {
-            None | Some(serde_json::Value::Null) => match self.reach.worktree.to_str() {
-                Some(worktree) => worktree,
-                None => return Err(self.unread("the worktree")),
+            None | Some(serde_json::Value::Null) => match self.cwd.to_str() {
+                Some(cwd) => cwd,
+                None => return Err(self.unread("the working directory")),
             },
             Some(serde_json::Value::String(path)) => path,
             Some(_) => {
@@ -485,20 +486,15 @@ impl Paths<'_> {
     fn globbed(&self, path: Option<&serde_json::Value>, pattern: &str) -> Result<(), String> {
         let from = self.searched(path)?;
         let climbs = pattern.split(['/', '{', '}', ',']).any(|part| part == "..");
-        let mut alternatives = Vec::new();
-        let open = pattern.len() <= MOST_PATTERN_BYTES
-            && pattern.matches('{').count() <= MOST_BRACES
-            && !climbs
-            && expand(pattern, &mut alternatives)
-            && alternatives.iter().all(|pattern| {
-                let head = match pattern.strip_prefix('/') {
-                    Some(rest) => format!("/{}", literal_head(rest)),
-                    None => literal_head(pattern),
-                };
-                !head.starts_with('~')
-                    && resolve(&from.join(head)).is_some_and(|path| self.in_read_roots(&path))
-            });
-        if open {
+        let inside = |pattern: &String| {
+            let head = match pattern.strip_prefix('/') {
+                Some(rest) => format!("/{}", literal_head(rest)),
+                None => literal_head(pattern),
+            };
+            !head.starts_with('~')
+                && resolve(&from.join(head)).is_some_and(|path| self.in_read_roots(&path))
+        };
+        if !climbs && alternatives_of(pattern).is_ok_and(|each| each.iter().all(inside)) {
             Ok(())
         } else {
             Err(self.unread(pattern))
@@ -524,8 +520,28 @@ fn listed(roots: &[PathBuf]) -> String {
 }
 
 fn in_any_case(path: &FsPath, root: &FsPath) -> bool {
-    let lower = |path: &FsPath| PathBuf::from(path.to_string_lossy().to_lowercase());
-    lower(path).starts_with(lower(root))
+    let plain = |path: &FsPath| {
+        let mut path = PathBuf::from(path.to_string_lossy().to_lowercase());
+        while let Ok(within) = path.strip_prefix(DATA_VOLUME) {
+            path = FsPath::new("/").join(within);
+        }
+        path
+    };
+    plain(path).starts_with(plain(root))
+}
+
+const DATA_VOLUME: &str = "/system/volumes/data";
+
+fn is_same_file_as_any(path: &FsPath, roots: &[PathBuf]) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let named = |path: &FsPath| {
+        let found = std::fs::metadata(path).ok()?;
+        Some((found.dev(), found.ino()))
+    };
+    let shut: Vec<_> = roots.iter().filter_map(|root| named(root)).collect();
+    path.ancestors()
+        .filter_map(named)
+        .any(|found| shut.contains(&found))
 }
 
 fn without_climbs(path: &FsPath) -> PathBuf {
@@ -577,6 +593,14 @@ async fn host_outside(
             stuck_naming("host")
         ))
     };
+    let unanswered = || {
+        Err(format!(
+            "{host} could not be looked up, so this fetch was refused unchecked. This is not a \
+             refusal of the host. Wait a few seconds, then make the same call again. If it still \
+             cannot be looked up, {}",
+            stuck_naming("host")
+        ))
+    };
     let own = "is this machine or a machine of the fleet";
     let named = |name: &String| name.trim_end_matches('.').eq_ignore_ascii_case(host);
     if host == "localhost" || host.ends_with(".localhost") || hosts.iter().any(named) {
@@ -586,7 +610,7 @@ async fn host_outside(
         Ok(at) => vec![at],
         Err(_) => match tokio::time::timeout(LOOKED_UP_WITHIN, lookup).await {
             Ok(Ok(found)) if !found.is_empty() => found,
-            _ => return refused("could not be looked up"),
+            _ => return unanswered(),
         },
     };
     let fleet: Vec<IpAddr> = hosts
@@ -695,7 +719,7 @@ fn follow(path: &FsPath) -> Option<PathBuf> {
             continue;
         }
         let next = at.join(&part);
-        if is_process_file(&next) {
+        if has_no_fixed_target(&next) {
             return None;
         }
         match std::fs::symlink_metadata(&next) {
@@ -716,7 +740,7 @@ fn follow(path: &FsPath) -> Option<PathBuf> {
     Some(at)
 }
 
-fn is_process_file(path: &FsPath) -> bool {
+fn has_no_fixed_target(path: &FsPath) -> bool {
     let name = path.file_name().and_then(|name| name.to_str());
     let (Some(parent), Some(name)) = (path.parent(), name) else {
         return false;
@@ -724,6 +748,10 @@ fn is_process_file(path: &FsPath) -> bool {
     let process = matches!(name, "self" | "thread-self") || name.parse::<u32>().is_ok();
     (parent == FsPath::new("/proc") && process)
         || (parent == FsPath::new("/dev") && matches!(name, "fd" | "stdin" | "stdout" | "stderr"))
+        || (parent == FsPath::new("/")
+            && [".vol", ".nofollow", ".resolve"]
+                .iter()
+                .any(|by| name.eq_ignore_ascii_case(by)))
 }
 
 fn resolve(path: &FsPath) -> Option<PathBuf> {
@@ -801,23 +829,17 @@ fn heads_inside(
             "The {key} {pattern} reaches outside this seat's workspace, so this read was refused."
         ))
     };
-    if pattern.len() > MOST_PATTERN_BYTES {
-        return Err(Refusal::counted(format!(
-            "The {key} is longer than {MOST_PATTERN_BYTES} bytes, so this read was refused."
-        )));
-    }
-    if pattern.matches('{').count() > MOST_BRACES {
-        return Err(Refusal::counted(format!(
-            "The {key} {pattern} has more than {MOST_BRACES} braces, so this read was refused."
-        )));
-    }
+    let alternatives = alternatives_of(pattern).map_err(|over| {
+        let found = match over {
+            Over::Bytes => format!("is longer than {MOST_PATTERN_BYTES} bytes"),
+            Over::Braces => format!("{pattern} has more than {MOST_BRACES} braces"),
+            Over::Alternatives => {
+                format!("{pattern} has more than {MOST_ALTERNATIVES} alternatives")
+            }
+        };
+        Refusal::counted(format!("The {key} {found}, so this read was refused."))
+    })?;
     let base = path.and_then(serde_json::Value::as_str).unwrap_or_default();
-    let mut alternatives = Vec::new();
-    if !expand(pattern, &mut alternatives) {
-        return Err(Refusal::counted(format!(
-            "The {key} {pattern} has more than {MOST_ALTERNATIVES} alternatives, so this read was refused."
-        )));
-    }
     let mut walk = Walk {
         within,
         budget,
@@ -1091,6 +1113,26 @@ fn literal_head(pattern: &str) -> String {
         .take_while(|part| !part.contains(['*', '?', '[', '{', '}', '\\', '(']))
         .collect::<Vec<_>>()
         .join("/")
+}
+
+enum Over {
+    Bytes,
+    Braces,
+    Alternatives,
+}
+
+fn alternatives_of(pattern: &str) -> Result<Vec<String>, Over> {
+    if pattern.len() > MOST_PATTERN_BYTES {
+        return Err(Over::Bytes);
+    }
+    if pattern.matches('{').count() > MOST_BRACES {
+        return Err(Over::Braces);
+    }
+    let mut alternatives = Vec::new();
+    match expand(pattern, &mut alternatives) {
+        true => Ok(alternatives),
+        false => Err(Over::Alternatives),
+    }
 }
 
 fn expand(pattern: &str, into: &mut Vec<String>) -> bool {
