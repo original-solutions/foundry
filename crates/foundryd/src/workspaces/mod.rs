@@ -132,6 +132,7 @@ mod sweep;
 #[cfg(test)]
 mod tests;
 pub mod tidy;
+mod writable;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
@@ -791,6 +792,8 @@ struct Inner {
     /// The workspaces whose worktree an archive is removing, from just before it starts to
     /// after the record says archived ([`Removing`]).
     removing: Mutex<HashSet<WorkspaceId>>,
+    deleting: Arc<Mutex<HashSet<WorkspaceId>>>,
+    mounts: writable::MountsIn,
     /// The project of each workspace a factory marker of this machine names: read from the
     /// markers on disk at the start, then kept by [`Inner::mark`] and [`Inner::drop_marker`].
     factory: Mutex<HashMap<WorkspaceId, ProjectId>>,
@@ -845,6 +848,8 @@ impl Workspaces {
                 projects: Mutex::default(),
                 lifecycle: Mutex::default(),
                 removing: Mutex::default(),
+                deleting: Arc::default(),
+                mounts: writable::system_mounts(),
                 factory,
                 gateway_url: None,
                 review_link: None,
@@ -926,6 +931,14 @@ impl Workspaces {
         Arc::get_mut(&mut self.inner)
             .expect("set before the workspaces are shared")
             .gh_within = within;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_mounts(mut self, mounts: writable::MountsIn) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set before the workspaces are shared")
+            .mounts = mounts;
         self
     }
 
