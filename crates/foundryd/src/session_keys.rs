@@ -1,9 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use foundry_proto::factory::KeysMode;
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -24,6 +29,7 @@ const ANSWER_AT_MOST: u64 = 64 * 1024;
 const LONGEST_TTL: u64 = 3600;
 const TTL_RANGE: std::ops::RangeInclusive<u64> = 1800..=LONGEST_TTL;
 const ENDED_KEPT: Duration = Duration::from_secs(LONGEST_TTL);
+const REVOKED_MARK: &str = "session-key-revoked-";
 
 pub fn signed_bytes(method: &str, path: &str, time: u64, nonce: &str, body: &[u8]) -> Vec<u8> {
     let mut bytes = Keys::GATEWAY_CONTEXT.as_bytes().to_vec();
@@ -32,12 +38,16 @@ pub fn signed_bytes(method: &str, path: &str, time: u64, nonce: &str, body: &[u8
     bytes
 }
 
-fn request_part(method: &str, path: &str, time: u64, nonce: &str, body: &[u8]) -> Vec<u8> {
-    let hash: String = digest(&SHA256, body)
+fn sha256_hex(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect()
+}
+
+fn request_part(method: &str, path: &str, time: u64, nonce: &str, body: &[u8]) -> Vec<u8> {
+    let hash = sha256_hex(body);
     format!(
         "{}\n{path}\n{time}\n{nonce}\n{hash}",
         method.to_ascii_uppercase()
@@ -204,6 +214,26 @@ pub enum Refusal {
     TimedOut,
     Failed { status: Option<u16> },
     Ended,
+}
+
+impl Refusal {
+    pub fn code(&self) -> String {
+        match self {
+            Self::BadSignature => "bad-signature".to_owned(),
+            Self::StaleRequest => "stale-request".to_owned(),
+            Self::NonceReused => "nonce-reused".to_owned(),
+            Self::NotEnrolled => "not-enrolled".to_owned(),
+            Self::Revoked => "revoked".to_owned(),
+            Self::RateLimited => "rate-limited".to_owned(),
+            Self::Unavailable => "unavailable".to_owned(),
+            Self::TimedOut => "timed-out".to_owned(),
+            Self::Failed { status: None } => "unreachable".to_owned(),
+            Self::Failed {
+                status: Some(status),
+            } => format!("status-{status}"),
+            Self::Ended => "ended".to_owned(),
+        }
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -409,6 +439,9 @@ struct State {
     asked: BTreeMap<String, BTreeSet<String>>,
     issuing: BTreeSet<String>,
     ended: BTreeMap<String, Duration>,
+    last: Option<Refusal>,
+    revoked: BTreeSet<String>,
+    static_use: BTreeSet<String>,
 }
 
 impl State {
@@ -440,6 +473,32 @@ pub struct SessionKeys {
     keys: Keys,
     state: Mutex<State>,
     settled: Condvar,
+    mode: KeysMode,
+    data: Option<PathBuf>,
+}
+
+fn write_mark(path: &Path) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?
+        .sync_all()?;
+    sync_parent(path)
+}
+
+fn remove_mark(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => sync_parent(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn sync_parent(path: &Path) -> io::Result<()> {
+    path.parent()
+        .map_or(Ok(()), |dir| File::open(dir).and_then(|dir| dir.sync_all()))
 }
 
 struct Issuing<'a> {
@@ -462,6 +521,103 @@ impl SessionKeys {
             keys,
             state: Mutex::new(State::default()),
             settled: Condvar::new(),
+            mode: KeysMode::Static,
+            data: None,
+        }
+    }
+
+    pub fn with_mode(mut self, mode: KeysMode, data: &Path, gateway: Option<&str>) -> Self {
+        self.mode = mode;
+        self.data = Some(data.to_owned());
+        {
+            let mut state = lock(&self.state);
+            if gateway.is_some_and(|gateway| self.revoke_stands(&state, gateway)) {
+                state.last = Some(Refusal::Revoked);
+            }
+        }
+        self
+    }
+
+    pub fn mode(&self) -> KeysMode {
+        self.mode
+    }
+
+    pub fn last_refusal(&self) -> Option<Refusal> {
+        lock(&self.state).last.clone()
+    }
+
+    pub fn refused(&self) -> Option<String> {
+        self.last_refusal().map(|why| why.code())
+    }
+
+    pub fn static_key_allowed(&self, why: &Refusal) -> bool {
+        self.mode == KeysMode::IssuedOrStatic && !matches!(why, Refusal::Revoked | Refusal::Ended)
+    }
+
+    pub fn static_key_began(&self, id: &str) {
+        lock(&self.state).static_use.insert(id.to_owned());
+    }
+
+    pub fn static_key_ended(&self, id: &str) {
+        lock(&self.state).static_use.remove(id);
+    }
+
+    pub fn static_key_in_use(&self) -> bool {
+        !lock(&self.state).static_use.is_empty()
+    }
+
+    fn mark(&self, gateway: &str) -> Option<PathBuf> {
+        let hash = sha256_hex(gateway.trim_end_matches('/').as_bytes());
+        self.data
+            .as_ref()
+            .map(|data| data.join(format!("{REVOKED_MARK}{hash}")))
+    }
+
+    fn revoke_stands(&self, state: &State, gateway: &str) -> bool {
+        self.mode == KeysMode::IssuedOrStatic
+            && (state.revoked.contains(gateway.trim_end_matches('/'))
+                || self.mark(gateway).is_some_and(|mark| {
+                    !matches!(
+                        fs::symlink_metadata(mark),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound
+                    )
+                }))
+    }
+
+    fn keep_revoke(&self, state: &mut State, gateway: &str) {
+        state
+            .revoked
+            .insert(gateway.trim_end_matches('/').to_owned());
+        if let Some(Err(error)) = self.mark(gateway).map(|mark| write_mark(&mark)) {
+            tracing::warn!(
+                %error,
+                "that the gateway revoked this machine could not be kept for a restart"
+            );
+        }
+    }
+
+    fn forget_revoke(&self, state: &mut State, gateway: &str) {
+        state.revoked.remove(gateway.trim_end_matches('/'));
+        if let Some(Err(error)) = self.mark(gateway).map(|mark| remove_mark(&mark)) {
+            tracing::warn!(%error, "the mark of a revoke was not removed though a key was issued");
+        }
+    }
+
+    fn standing(&self, state: &mut State, gateway: &str, refused: Refused) -> Refused {
+        let stood = self.revoke_stands(state, gateway);
+        if self.mode != KeysMode::IssuedOrStatic || !(stood || refused.why == Refusal::Revoked) {
+            return refused;
+        }
+        if refused.why != Refusal::Revoked {
+            tracing::warn!(
+                %refused,
+                "a session key was not issued, and the gateway's revoke of this machine stands"
+            );
+        }
+        self.keep_revoke(state, gateway);
+        Refused {
+            why: Refusal::Revoked,
+            ..refused
         }
     }
 
@@ -558,9 +714,11 @@ impl SessionKeys {
         let result = issue(&*self.transport, &self.keys, gateway, session, min_ttl);
         let now = self.clock.now();
         let mut state = lock(&self.state);
-        match &result {
+        match result {
             Ok(issued) => {
                 state.backoff.remove(gateway);
+                state.last = None;
+                self.forget_revoke(&mut state, gateway);
                 if state.ended.contains_key(session) {
                     return Err(Refused::of(Refusal::Ended, None));
                 }
@@ -573,8 +731,11 @@ impl SessionKeys {
                         epoch: issued.epoch,
                     },
                 );
+                Ok(issued)
             }
             Err(refused) => {
+                let refused = self.standing(&mut state, gateway, refused);
+                state.last = Some(refused.why.clone());
                 state.backoff.insert(
                     gateway.to_owned(),
                     Backoff {
@@ -582,9 +743,9 @@ impl SessionKeys {
                         refused: refused.clone(),
                     },
                 );
+                Err(refused)
             }
         }
-        result
     }
 }
 

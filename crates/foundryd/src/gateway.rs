@@ -545,6 +545,73 @@ impl Source for Reader {
     }
 }
 
+const STATIC_KEY_RISK: &str = "a key in a session's environment can be copied and spends the whole \
+                               pool until it is replaced everywhere";
+
+pub struct SessionKeyItems {
+    keys: Arc<crate::session_keys::SessionKeys>,
+}
+
+impl SessionKeyItems {
+    pub fn new(keys: Arc<crate::session_keys::SessionKeys>) -> Self {
+        Self { keys }
+    }
+}
+
+fn refusal_told(why: crate::session_keys::Refusal) -> (String, String) {
+    use crate::session_keys::Refusal;
+    let (detail, todo) = match why {
+        Refusal::NotEnrolled => (
+            "this machine is not enrolled with the gateway",
+            "Run `foundryd keys show` on this machine and enroll the line it prints on the gateway",
+        ),
+        Refusal::Revoked => (
+            "the gateway has revoked this machine",
+            "If this machine should run sessions, enroll it on the gateway again",
+        ),
+        Refusal::StaleRequest => (
+            "this machine's clock is more than 2 minutes off the gateway's",
+            "Set this machine's clock right, or the gateway's if that is the one that is wrong",
+        ),
+        other => {
+            return (
+                format!("the gateway did not issue a session key: {other}"),
+                "See the daemon log, and check the gateway".to_owned(),
+            );
+        }
+    };
+    (detail.to_owned(), todo.to_owned())
+}
+
+impl Source for SessionKeyItems {
+    fn items(&self, fleet: &Fleet) -> Vec<Item> {
+        let refused = self.keys.last_refusal().map(|why| {
+            let (detail, todo) = refusal_told(why);
+            fleet.item_detailed(
+                Kind::GatewayRefusesKeys,
+                fleet.me,
+                fleet.me,
+                "Gateway refuses session keys".to_owned(),
+                detail,
+                todo,
+            )
+        });
+        let in_use = self.keys.static_key_in_use().then(|| {
+            fleet.item_detailed(
+                Kind::StaticKeyInUse,
+                fleet.me,
+                fleet.me,
+                "Sessions use the static gateway key".to_owned(),
+                STATIC_KEY_RISK.to_owned(),
+                "Fix what stops the gateway issuing session keys to this machine, then end the \
+                 sessions that started with the static key"
+                    .to_owned(),
+            )
+        });
+        refused.into_iter().chain(in_use).collect()
+    }
+}
+
 /// `wait` in whole minutes, rounded up, as `1 minute` or `12 minutes`.
 fn minutes(wait: Duration) -> String {
     let minutes = wait.as_secs().div_ceil(60).max(1);
@@ -1891,7 +1958,9 @@ mod tests {
         const RISK: &str = "a key in a session's environment can be copied and spends the whole \
                             pool until it is replaced everywhere";
 
-        struct Answers(Mutex<Option<Result<(u16, String), Unreached>>>);
+        type Answered = Result<(u16, String), Unreached>;
+
+        struct Answers(Mutex<Option<Answered>>);
 
         impl Transport for Answers {
             fn post(
@@ -1987,7 +2056,8 @@ mod tests {
 
         #[test]
         fn each_refusal_names_its_reason_and_what_to_do_and_nothing_secret() {
-            let cases: [(Result<(u16, &str), Unreached>, &str, &str); 10] = [
+            type Case<'a> = (Result<(u16, &'a str), Unreached>, &'a str, &'a str);
+            let cases: [Case; 10] = [
                 (Ok((401, "bad-signature")), "bad-signature", "daemon log"),
                 (Ok((401, "stale-request")), "clock", "clock"),
                 (Ok((401, "nonce-reused")), "nonce-reused", "daemon log"),

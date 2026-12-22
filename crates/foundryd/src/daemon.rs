@@ -513,6 +513,18 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .await?
     };
     let me = keys.me();
+    let session_keys = Arc::new(
+        crate::session_keys::SessionKeys::new(
+            clock.clone(),
+            Arc::new(crate::session_keys::Http),
+            keys.clone(),
+        )
+        .with_mode(
+            gateway_keys,
+            &home,
+            url.as_ref().ok().and_then(Option::as_deref),
+        ),
+    );
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
@@ -669,6 +681,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         trackers.clone(),
         secrets.clone(),
         leases.clone(),
+        session_keys.clone(),
     );
     let placing = api.clone();
     let attention_routes = api::attention::router(attention, peers.clone());
@@ -773,7 +786,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 secrets.clone(),
                 gateway_url,
-                gateway_keys,
+                session_keys,
                 claude,
                 home.clone(),
             )),
@@ -903,6 +916,7 @@ fn attention(
     trackers: crate::factory::Trackers,
     secrets: Arc<dyn secrets::Secrets>,
     leases: Arc<crate::factory::Leases>,
+    session_keys: Arc<crate::session_keys::SessionKeys>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
         me,
@@ -918,7 +932,8 @@ fn attention(
             .with_desk(Arc::new(desk))
             .with_source(gateway)
             .with_source(login)
-            .with_source(placements.clone()),
+            .with_source(placements.clone())
+            .with_source(Arc::new(gateway::SessionKeyItems::new(session_keys))),
     )
 }
 

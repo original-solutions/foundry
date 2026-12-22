@@ -113,7 +113,7 @@ pub async fn run(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
-    keys: KeysMode,
+    keys: Arc<crate::session_keys::SessionKeys>,
     claude: Vec<String>,
     data: PathBuf,
 ) {
@@ -149,7 +149,7 @@ pub(crate) async fn run_with(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     install: Option<String>,
-    keys: KeysMode,
+    keys: Arc<crate::session_keys::SessionKeys>,
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
     claude: Vec<String>,
@@ -218,13 +218,16 @@ pub(crate) async fn run_with(
             probed_at = Some(checked);
         }
         // No `last` makes the check write whatever it finds.
-        let (store, secrets, install, watch, link, probed, last, claude_code, command, path) = (
+        let (store, secrets, install, keys, watch, link, probed) = (
             store.clone(),
             secrets.clone(),
             install.clone(),
+            keys.clone(),
             watch.clone(),
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
+        );
+        let (last, claude_code, command, path) = (
             written.clone().filter(|_| !rewrite),
             claude_read.held(),
             claude.clone(),
@@ -250,7 +253,8 @@ pub(crate) async fn run_with(
                 &watch,
                 review_ok(&review),
                 install.as_deref(),
-                keys,
+                keys.mode(),
+                keys.refused(),
                 last,
                 Some(claude_code),
             );
@@ -349,6 +353,7 @@ fn check(
     review: bool,
     install: Option<&str>,
     keys: KeysMode,
+    refused: Option<String>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
 ) -> Result<MachineHeld, HeldError> {
@@ -358,7 +363,7 @@ fn check(
     let session_keys = (url != GatewayUrlSource::None).then_some(SessionKeys {
         mode: keys,
         epoch: None,
-        refused: None,
+        refused,
     });
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
