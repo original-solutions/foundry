@@ -20,6 +20,13 @@ pub trait Listing: Send + Sync + 'static {
         name: &str,
         protocol: Option<u16>,
     ) -> Result<Option<String>, StoreError>;
+    fn codex_refusal(
+        &self,
+        store: &Store,
+        held: &SharedSettings,
+        name: &str,
+        protocol: Option<u16>,
+    ) -> Result<Option<String>, StoreError>;
     fn set_machine(
         &self,
         machine: Machine,
@@ -41,9 +48,9 @@ impl Lister {
 
     /// Lists `machine`, which used a code, and says once the edit is numbered. A list holding it
     /// is left as it is, so a join sent again after a lost answer finds it there. An unreadable
-    /// list or factory records, a `protocol` below `RELAY_TURNS_SINCE` (or none) while relay is
-    /// on or a relay run has not ended, another machine with its name or address, or a failed
-    /// edit gives why, which is warned. The code is never logged.
+    /// list or factory records, a `protocol` that relay turns or the fleet's Codex accounts and
+    /// keys rule out, another machine with its name or address, or a failed edit gives why,
+    /// which is warned. The code is never logged.
     pub async fn list(&self, machine: Machine, protocol: Option<u16>) -> Result<(), String> {
         let id = machine.id;
         let held = on_store(&self.store, |store| store.settings())
@@ -56,7 +63,10 @@ impl Lister {
             let (held, coordinator, name) =
                 (held.clone(), self.coordinator.clone(), machine.name.clone());
             on_store(&self.store, move |store| {
-                coordinator.relay_refusal(store, &held, &name, protocol)
+                match coordinator.relay_refusal(store, &held, &name, protocol)? {
+                    Some(why) => Ok(Some(why)),
+                    None => coordinator.codex_refusal(store, &held, &name, protocol),
+                }
             })
             .await
             .map_err(|error| format!("the factory records could not be read: {error}"))?
@@ -518,7 +528,7 @@ mod tests {
             let joining = joining();
             listed
                 .lister
-                .list(joining.clone(), Some(RELAY_TURNS_SINCE))
+                .list(joining.clone(), Some(foundry_proto::messages::PROTOCOL))
                 .await
                 .unwrap();
             assert!(listed.held(joining.id).is_some());

@@ -66,8 +66,8 @@ use std::time::Duration;
 use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
-    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    AGENT_PROVIDERS_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -103,11 +103,11 @@ mod edit_rules;
 mod merge;
 
 use edit_rules::{
-    Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
-    changes_schedule_effort, changes_schedule_limit, held_back_for_director, held_back_for_pool,
-    held_back_for_relay, held_back_for_schedule_change, held_back_for_schedule_effort,
-    held_back_for_schedule_limit, held_pool, keep_director, keep_schedule_effort,
-    passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    Held, LESSON_ROLLOUT, SENTENCE, breaks, changes_director, changes_pool, changes_schedule,
+    changes_schedule_effort, changes_schedule_limit, codex_listing_refusal, held_back_for_codex,
+    held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
+    held_back_for_schedule_effort, held_back_for_schedule_limit, held_pool, keep_director,
+    keep_schedule_effort, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -153,13 +153,13 @@ pub enum CoordinatorError {
     Older { acting: MachineId, speaks: u16 },
     /// The edit was refused. `field` is the key of the field of the edited setting it names,
     /// when it names one ([`rules::field`]).
-    #[error("the edit was refused: {reason}")]
+    #[error("{}", said("the edit was refused: ", reason, field.as_deref()))]
     Refused {
         reason: String,
         field: Option<String>,
     },
     /// The edit breaks a project rule. `field` is as it is for [`CoordinatorError::Refused`].
-    #[error("the edit breaks a project rule: {reason}")]
+    #[error("{}", said("the edit breaks a project rule: ", reason, field.as_deref()))]
     Conflict {
         reason: String,
         field: Option<String>,
@@ -179,6 +179,11 @@ pub enum CoordinatorError {
     Unsettled { from: MachineId, acting: MachineId },
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+fn said(prefix: &str, reason: &str, field: Option<&str>) -> String {
+    let prefix = if field == Some(SENTENCE) { "" } else { prefix };
+    format!("{prefix}{reason}")
 }
 
 /// Why an acting machine that speaks `speaks` was not sent an edit, for
@@ -673,6 +678,12 @@ impl Coordinator {
         held: Held,
     ) -> CoordinatorError {
         let said = passed_on_refusal_of(edit, acting, speaks, held);
+        if held_back_for_codex(speaks, held) {
+            return CoordinatorError::Refused {
+                reason: said,
+                field: Some(SENTENCE.to_owned()),
+            };
+        }
         if held_back_for_relay(edit, speaks) {
             return CoordinatorError::Refused {
                 reason: format!("{} {said}", self.me),
@@ -694,8 +705,13 @@ impl Coordinator {
     /// A refusal from this machine of an edit that breaks a project rule, for `why`: a fixed
     /// phrase, as [`Coordinator::refused`] builds, naming `field` when it names one.
     fn conflict(&self, why: &str, field: Option<&str>, runs: Vec<UnendedRun>) -> CoordinatorError {
+        let reason = if field == Some(SENTENCE) {
+            why.to_owned()
+        } else {
+            format!("{} {why}", self.me)
+        };
         CoordinatorError::Conflict {
-            reason: format!("{} {why}", self.me),
+            reason,
             field: field.map(str::to_owned),
             runs,
         }
@@ -1280,6 +1296,11 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if held.codex.is_some() {
+            needs.max(AGENT_PROVIDERS_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1688,6 +1709,16 @@ impl crate::lister::Listing for Coordinator {
         protocol: Option<u16>,
     ) -> Result<Option<String>, StoreError> {
         relay_refusal(store, held, name, protocol)
+    }
+
+    fn codex_refusal(
+        &self,
+        store: &Store,
+        held: &SharedSettings,
+        name: &str,
+        protocol: Option<u16>,
+    ) -> Result<Option<String>, StoreError> {
+        codex_listing_refusal(store, held, name, protocol)
     }
 
     fn set_machine(
