@@ -7,6 +7,7 @@
 - Tailscale, signed in. The daemon listens on the Tailscale address and on localhost only.
 - `gh`, logged in to any GitHub account. `original-solutions/foundry` is public, and the daemon uses `gh` to find and download new releases.
 - Claude Code on the `PATH` of the user that runs the service.
+- On a Linux machine that takes factory runs: `bwrap`, `socat` and unprivileged user namespaces. See [Factory runs on Linux](#factory-runs-on-linux).
 
 ## Get the binary
 
@@ -103,6 +104,80 @@ sudo systemctl restart foundryd
 ```
 
 The unit runs as your user. Read the log with `journalctl -u foundryd`.
+
+### Factory runs on Linux
+
+A Linux machine that takes factory runs needs `bwrap`, `socat` and unprivileged user namespaces, which Claude Code's sandbox uses. On Debian and Ubuntu:
+
+```sh
+sudo apt install bubblewrap socat
+```
+
+The daemon runs without them, and the machine still takes manual sessions and tasks. It is held from factory work: it takes no factory build and no gate session. An issue waiting for a machine shows the reason as "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces", and `journalctl -u foundryd` says which check failed. The daemon checks every minute, so it needs no restart once they are there.
+
+A machine on a `foundryd` from before this check, a Mac included, takes no factory build and no gate session either. Its reason is "its foundryd does not say whether it can start the sandbox: update foundryd on it".
+
+To check a machine by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
+
+```sh
+bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc unshare -Ur true
+socat -V
+```
+
+A Mac needs nothing more and is not checked.
+
+#### Ubuntu
+
+This section covers Ubuntu 26.04 only. On stock Ubuntu 26.04 the first command above fails even with both packages installed: AppArmor's `bwrap-userns-restrict` profile denies every capability to what `bwrap` starts, so Claude Code's sandbox cannot make its nested user namespace. Two files allow it for what `bwrap` starts and leave `kernel.apparmor_restrict_unprivileged_userns` at 1.
+
+Ubuntu 24.04 also restricts unprivileged user namespaces by default, but it is not covered: its AppArmor 4.0 has no `abi/5.0`, which the first file names, so the file does not load there. No steps for it have been checked. Until the check above passes on it, a 24.04 machine takes no factory build or gate session.
+
+`/etc/apparmor.d/foundry_bwrap`:
+
+```text
+# Claude Code's sandbox makes a user namespace inside bwrap's. Ubuntu's unpriv_bwrap
+# denies every capability to bwrap's children, which stops it. This profile is
+# unpriv_bwrap with only the capabilities below allowed.
+# /etc/apparmor.d/local/bwrap-userns-restrict sends bwrap's children here.
+# Undo: delete both files, then
+#   apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+#   apparmor_parser -R on a copy of this file
+abi <abi/5.0>,
+
+include <tunables/global>
+
+profile foundry_bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+
+  allow pix /** -> &foundry_bwrap,
+
+  allow capability sys_admin,
+}
+```
+
+`/etc/apparmor.d/local/bwrap-userns-restrict`:
+
+```text
+priority=1 allow pix /** -> &bwrap//&foundry_bwrap,
+```
+
+Load them in this order, then run the check above again:
+
+```sh
+sudo apparmor_parser -r /etc/apparmor.d/foundry_bwrap
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
 
 ## Add a machine
 

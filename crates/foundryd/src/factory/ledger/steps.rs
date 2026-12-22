@@ -10,6 +10,7 @@ use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
 
 use crate::factory::council::{Risk, Win};
+use crate::factory::receipt::NeedsPerson;
 use crate::factory::text::is_commit_id;
 use crate::secrets::is_login;
 
@@ -197,6 +198,16 @@ fn council_pr(text: &str) -> Option<u64> {
     canonical::<u64>(text).filter(|pr| *pr > 0)
 }
 
+fn needs_person(text: &str) -> Option<Vec<NeedsPerson>> {
+    let items: Vec<NeedsPerson> = serde_json::from_str(text).ok()?;
+    let printed = needs_person_json(&items)?;
+    (!items.is_empty() && printed == text).then_some(items)
+}
+
+fn needs_person_json(items: &[NeedsPerson]) -> Option<String> {
+    Some(serde_json::to_string(items).ok()?.replace('@', "\\u0040"))
+}
+
 fn council_found(text: &str) -> Option<CouncilFound> {
     let found: CouncilFound = serde_json::from_str(text).ok()?;
     let site_ok = found
@@ -272,6 +283,10 @@ pub enum Step {
     GateSessionStarted {
         k: u32,
         session: String,
+    },
+    GateReceiptNeedsPerson {
+        k: u32,
+        items: Vec<NeedsPerson>,
     },
     GateReceiptPassed {
         k: u32,
@@ -663,6 +678,7 @@ pub enum Step {
         count: u64,
     },
     LaunchEndingSessions,
+    SandboxWaiting,
     LaunchTaken {
         count: String,
     },
@@ -814,6 +830,7 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("reconcile-session-ended", None) => Some(Step::ReconcileSessionEnded),
         ("launch-sending", None) => Some(Step::LaunchSending),
         ("launch-ending-sessions", None) => Some(Step::LaunchEndingSessions),
+        ("sandbox-waiting", None) => Some(Step::SandboxWaiting),
         ("approval-withdrawn", None) => Some(Step::ApprovalWithdrawn),
         ("approval-rechecked", None) => Some(Step::ApprovalRechecked),
         ("stuck-commenting", None) => Some(Step::StuckCommenting { above: None }),
@@ -1026,6 +1043,13 @@ fn parse_gate(text: &str) -> Option<Step> {
             Some(Step::GateSessionStarted {
                 k: lenient(k)?,
                 session: session.to_owned(),
+            })
+        }
+        ("gate-receipt-needs-person", Some(rest)) => {
+            let (k, json) = rest.split_once(' ')?;
+            Some(Step::GateReceiptNeedsPerson {
+                k: canonical(k)?,
+                items: needs_person(json)?,
             })
         }
         ("gate-receipt-passed", Some(rest)) => Some(Step::GateReceiptPassed { k: lenient(rest)? }),
@@ -1683,6 +1707,10 @@ impl fmt::Display for Step {
             Step::GateSessionStarted { k, session } => {
                 write!(f, "gate-session-started {k} {session}")
             }
+            Step::GateReceiptNeedsPerson { k, items } => {
+                let json = needs_person_json(items).ok_or(fmt::Error)?;
+                write!(f, "gate-receipt-needs-person {k} {json}")
+            }
             Step::GateReceiptPassed { k } => write!(f, "gate-receipt-passed {k}"),
             Step::GateReceiptFailed { k } => write!(f, "gate-receipt-failed {k}"),
             Step::GateSending { attempt, ordinal } => {
@@ -1940,6 +1968,7 @@ impl fmt::Display for Step {
             Step::LaunchResuming { branch } => write!(f, "launch-resuming {branch}"),
             Step::LaunchResending { count } => write!(f, "launch-resending {count}"),
             Step::LaunchEndingSessions => f.write_str("launch-ending-sessions"),
+            Step::SandboxWaiting => f.write_str("sandbox-waiting"),
             Step::LaunchTaken { count } => write!(f, "launch-taken {count}"),
             Step::LaunchResent { count } => write!(f, "launch-resent {count}"),
             Step::WorkspaceRequested { name } => write!(f, "workspace-requested {name}"),
@@ -2161,6 +2190,7 @@ mod tests {
             send_forms,
         };
         use crate::factory::council::Win;
+        use crate::factory::receipt::NeedsPerson;
         use foundry_proto::ids::SessionId;
         use foundry_proto::settings::CouncilLens;
 
@@ -2169,6 +2199,7 @@ mod tests {
                 Step::GateRequested { .. } => "GateRequested",
                 Step::GateSessionRequested { .. } => "GateSessionRequested",
                 Step::GateSessionStarted { .. } => "GateSessionStarted",
+                Step::GateReceiptNeedsPerson { .. } => "GateReceiptNeedsPerson",
                 Step::GateReceiptPassed { .. } => "GateReceiptPassed",
                 Step::GateReceiptFailed { .. } => "GateReceiptFailed",
                 Step::GateSending { .. } => "GateSending",
@@ -2255,6 +2286,7 @@ mod tests {
                 Step::LaunchResuming { .. } => "LaunchResuming",
                 Step::LaunchResending { .. } => "LaunchResending",
                 Step::LaunchEndingSessions => "LaunchEndingSessions",
+                Step::SandboxWaiting => "SandboxWaiting",
                 Step::LaunchTaken { .. } => "LaunchTaken",
                 Step::LaunchResent { .. } => "LaunchResent",
                 Step::WorkspaceRequested { .. } => "WorkspaceRequested",
@@ -2309,7 +2341,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 121);
+            assert_eq!(distinct.len(), 123);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2520,6 +2552,7 @@ mod tests {
                 Step::LaunchResuming { branch },
                 Step::LaunchResending { count: 0 },
                 Step::LaunchEndingSessions,
+                Step::SandboxWaiting,
                 Step::LaunchTaken { count: "1".into() },
                 Step::LaunchResent { count: "0".into() },
                 Step::WorkspaceRequested {
@@ -2761,6 +2794,19 @@ mod tests {
                     k: 2,
                     session: "00000000-0000-0000-0000-0000000006e2".into(),
                 },
+                Step::GateReceiptNeedsPerson {
+                    k: 2,
+                    items: vec![
+                        NeedsPerson {
+                            criterion: "It \"works\" on https://preview.example.com".into(),
+                            what: "@alice opens the page".into(),
+                        },
+                        NeedsPerson {
+                            criterion: "Second  one".into(),
+                            what: String::new(),
+                        },
+                    ],
+                },
                 Step::GateReceiptPassed { k: 2 },
                 Step::GateReceiptFailed { k: 2 },
                 Step::GateCreated {
@@ -2926,7 +2972,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 121);
+            assert_eq!(named.len(), 123);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -4271,10 +4317,50 @@ pub(crate) mod gate_forms {
 }
 
 #[cfg(test)]
+mod needs_person_through_the_ledger_hide {
+    use super::Step;
+    use crate::factory::ledger::testing::hiding;
+    use crate::factory::receipt::NeedsPerson;
+
+    fn step() -> Step {
+        Step::GateReceiptNeedsPerson {
+            k: 1,
+            items: vec![
+                NeedsPerson {
+                    criterion: "Opens https://preview.example.com".into(),
+                    what: "@alice".into(),
+                },
+                NeedsPerson {
+                    criterion: "Mails https://mail.example.com".into(),
+                    what: "a@b".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_link_in_one_field_and_an_at_in_the_next_come_back_whole_through_the_ledger_hide() {
+        let text = step().to_string();
+        assert!(!text.contains('@'), "{text}");
+        let hidden = hiding("ghp_0123456789abcdefghijklmnopqrstuvwxyzAB")(&text);
+        assert_eq!(hidden, text);
+        assert_eq!(Step::parse(&hidden), step());
+    }
+
+    #[test]
+    fn the_url_redaction_alone_leaves_the_step_whole() {
+        let text = step().to_string();
+        assert_eq!(crate::secrets::redact(&text), text);
+        assert_eq!(Step::parse(&crate::secrets::redact(&text)), step());
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod end_forms {
     pub(crate) const NAMES: &[&str] = &[
         "GateSessionRequested",
         "GateSessionStarted",
+        "GateReceiptNeedsPerson",
         "GateReceiptPassed",
         "GateReceiptFailed",
         "GateCreated",
@@ -4312,6 +4398,14 @@ pub(crate) mod end_forms {
         (
             "GateSessionStarted",
             "gate-session-started 1 00000000-0000-0000-0000-0000000006e1",
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"The first thing works.","what":"the pull request names the flag"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 2 [{"criterion":"A \"b\"\nc","what":"\u0040d [e](f) <!--"},{"criterion":"g","what":""}]"#,
         ),
         ("GateReceiptPassed", "gate-receipt-passed 1"),
         ("GateReceiptFailed", "gate-receipt-failed 2"),
@@ -4498,6 +4592,46 @@ pub(crate) mod end_forms {
         ("GateSessionStarted", "gate-session-started 1"),
         ("GateSessionStarted", "gate-session-started x s"),
         ("GateSessionStarted", "Gate-session-started 1 s"),
+        ("GateReceiptNeedsPerson", "gate-receipt-needs-person"),
+        ("GateReceiptNeedsPerson", "gate-receipt-needs-person 1"),
+        ("GateReceiptNeedsPerson", "gate-receipt-needs-person 1 "),
+        ("GateReceiptNeedsPerson", "gate-receipt-needs-person 1 []"),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person x [{"criterion":"a","what":"b"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 01 [{"criterion":"a","what":"b"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 {"criterion":"a","what":"b"}"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"b","token":"c"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [ {"criterion":"a","what":"b"} ]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"what":"b","criterion":"a"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"b"}] x"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"@b"}]"#,
+        ),
         ("GateReceiptPassed", "gate-receipt-passed"),
         ("GateReceiptPassed", "gate-receipt-passed x"),
         ("GateReceiptPassed", "gate-receipt-passed 1 2"),
@@ -4650,9 +4784,9 @@ pub(crate) mod end_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_seven_names_and_every_name_has_an_accepted_form()
+    fn every_form_is_tagged_with_one_of_the_twenty_eight_names_and_every_name_has_an_accepted_form()
     {
-        assert_eq!(NAMES.len(), 27);
+        assert_eq!(NAMES.len(), 28);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
@@ -5103,6 +5237,7 @@ pub(crate) mod launch_forms {
         "LaunchResuming",
         "LaunchResending",
         "LaunchEndingSessions",
+        "SandboxWaiting",
         "LaunchTaken",
         "LaunchResent",
         "WorkspaceRequested",
@@ -5146,6 +5281,7 @@ pub(crate) mod launch_forms {
         ("LaunchResending", "launch-resending 1"),
         ("LaunchResending", "launch-resending 18446744073709551615"),
         ("LaunchEndingSessions", "launch-ending-sessions"),
+        ("SandboxWaiting", "sandbox-waiting"),
         ("LaunchTaken", "launch-taken 1"),
         ("LaunchTaken", "launch-taken "),
         ("LaunchTaken", "launch-taken soon"),
@@ -5226,6 +5362,9 @@ pub(crate) mod launch_forms {
         ("LaunchEndingSessions", "launch-ending-sessions "),
         ("LaunchEndingSessions", "launch-ending-sessions 1"),
         ("LaunchEndingSessions", "launch-ending-sessionsx"),
+        ("SandboxWaiting", "sandbox-waiting "),
+        ("SandboxWaiting", "sandbox-waiting 1"),
+        ("SandboxWaiting", "sandbox-waitingx"),
         ("LaunchTaken", "launch-taken"),
         ("LaunchTaken", "launch-takenx 1"),
         ("LaunchResent", "launch-resent"),
@@ -5260,8 +5399,8 @@ pub(crate) mod launch_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_nineteen_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 19);
+    fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 20);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

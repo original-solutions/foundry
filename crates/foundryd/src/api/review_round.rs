@@ -1977,6 +1977,7 @@ mod tests {
                     claude_json: scratch.join(".claude.json"),
                     hook_port: 9,
                     gateway_url: None,
+                    sandbox: None,
                 },
             ));
             LiveHost::new(workspaces, sessions)

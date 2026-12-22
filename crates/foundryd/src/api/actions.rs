@@ -983,6 +983,7 @@ mod session_ending {
                     claude_json: dir.path().join(".claude.json"),
                     hook_port: 9,
                     gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                    sandbox: None,
                 },
             ));
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
