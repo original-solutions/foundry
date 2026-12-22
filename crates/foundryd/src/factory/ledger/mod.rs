@@ -201,6 +201,15 @@ impl Ledger {
         )
     }
 
+    pub fn resume_asks(&self) -> crate::factory::resume_asks::ResumeAsks {
+        crate::factory::resume_asks::ResumeAsks::new(
+            self.store.clone(),
+            self.me,
+            self.generation,
+            self.hide.clone(),
+        )
+    }
+
     /// The same ledger, stamping events with `wall`.
     pub fn with_wall(self, wall: WallClock) -> Self {
         Self { wall, ..self }
@@ -231,7 +240,7 @@ impl Ledger {
 
     /// The store, locked. A task that panicked while holding it leaves it consistent: SQLite
     /// rolls back what it did not commit.
-    fn lock(&self) -> MutexGuard<'_, Store> {
+    pub(in crate::factory) fn lock(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -246,12 +255,30 @@ impl Ledger {
         event: &Event,
         cause: &Cause,
     ) -> Result<RunEvent, LedgerError> {
-        let (name, mut data) = event.parts();
+        let mut written = self.write_all(run, &[(event.clone(), cause.clone())])?;
+        Ok(written.remove(0))
+    }
+
+    pub fn write_all(
+        &self,
+        run: &RunId,
+        events: &[(Event, Cause)],
+    ) -> Result<Vec<RunEvent>, LedgerError> {
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
         // Hiding reads the secret store, which can be slow, so it is done before the store is
         // locked. Nothing it hides depends on what the store holds.
-        hide_texts(&mut data, &*self.hide);
-        let cause = serde_json::to_value(cause.cleaned_with(&*self.hide))
-            .expect("a cause is an object of strings and a number");
+        let hidden: Vec<_> = events
+            .iter()
+            .map(|(event, cause)| {
+                let (name, mut data) = event.parts();
+                hide_texts(&mut data, &*self.hide);
+                let cause = serde_json::to_value(cause.cleaned_with(&*self.hide))
+                    .expect("a cause is an object of strings and a number");
+                (event, name, data, cause)
+            })
+            .collect();
         // The lock is held from the read to the write, so this machine's own writes of one
         // run never cross. What the ledger has read of the run is locked inside it, always in
         // that order.
@@ -269,27 +296,37 @@ impl Ledger {
         if tally.finished {
             return Err(LedgerError::AlreadyFinished { run: run.clone() });
         }
-        let ms = (self.wall)();
-        // Two numbers, which need no hiding.
-        if let (Event::Finished { .. }, Value::Object(fields)) = (event, &mut data) {
-            let first = tally.first.as_ref().map_or(ms, |(_, first)| *first);
-            let attempts = u32::try_from(tally.gate_attempts.len()).unwrap_or(u32::MAX);
-            fields.insert("total_ms".into(), ms.saturating_sub(first).into());
-            fields.insert("gate_attempts".into(), attempts.into());
+        let written: Vec<RunEvent> = hidden
+            .into_iter()
+            .map(|(event, name, mut data, cause)| {
+                let ms = (self.wall)();
+                // Two numbers, which need no hiding.
+                if let (Event::Finished { .. }, Value::Object(fields)) = (event, &mut data) {
+                    let first = tally.first.as_ref().map_or(ms, |(_, first)| *first);
+                    let attempts = u32::try_from(tally.gate_attempts.len()).unwrap_or(u32::MAX);
+                    fields.insert("total_ms".into(), ms.saturating_sub(first).into());
+                    fields.insert("gate_attempts".into(), attempts.into());
+                }
+                RunEvent {
+                    run: run.clone(),
+                    generation: self.generation,
+                    ts: format_ts(ms),
+                    ms,
+                    event: name.to_owned(),
+                    data,
+                    cause: Some(cause),
+                }
+            })
+            .collect();
+        let applied = store.write_own_run_events(self.me, written.clone())?;
+        let mut stored = false;
+        for ((version, applied), event) in applied.iter().zip(&written) {
+            if *applied == Applied::Stored {
+                tally.take(self.me, *version, event);
+                stored = true;
+            }
         }
-        let written = RunEvent {
-            run: run.clone(),
-            generation: self.generation,
-            ts: format_ts(ms),
-            ms,
-            event: name.to_owned(),
-            data,
-            cause: Some(cause),
-        };
-        let (version, applied) =
-            store.write_own_factory(self.me, FactoryBody::RunEvent(written.clone()))?;
-        if applied == Applied::Stored {
-            tally.take(self.me, version, &written);
+        if stored {
             tally.settle();
             let after = store.revision().ok();
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -627,6 +664,25 @@ pub(crate) mod testing {
         store.lock().unwrap().apply_factory(&record, owner).unwrap();
     }
 
+    pub fn put_resume_ask(
+        ledger: &Ledger,
+        owner: MachineId,
+        version: u64,
+        ask: foundry_proto::factory::ResumeAsk,
+    ) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::ResumeAsk(ask),
+        };
+        ledger
+            .store
+            .lock()
+            .unwrap()
+            .apply_factory(&record, owner)
+            .unwrap();
+    }
+
     /// Copies every factory record `from` holds of its owner `owner` into `to`, as a link does.
     pub fn sync(from: &Arc<Mutex<Store>>, owner: MachineId, to: &Arc<Mutex<Store>>) {
         let records = from
@@ -731,6 +787,12 @@ pub(crate) mod testing {
                     comment_id: "42".into(),
                 },
                 r#"{"comment_id":"42"}"#.into(),
+            ),
+            (
+                Event::CommentFloor {
+                    at: "2026-12-21T09:59:59Z".into(),
+                },
+                r#"{"at":"2026-12-21T09:59:59Z"}"#.into(),
             ),
             (step("review"), r#"{"step":"review"}"#.into()),
             (
@@ -987,7 +1049,7 @@ pub(crate) mod testing {
 mod tests {
     use std::collections::BTreeSet;
 
-    use foundry_proto::factory::{PrEnd, RunEvent, RunId};
+    use foundry_proto::factory::{FactoryBody, PrEnd, RunEvent, RunId};
     use foundry_proto::ids::MachineId;
     use serde_json::{Value, json};
 
@@ -1173,10 +1235,10 @@ mod tests {
             assert_eq!(read::runner_line(&held(&store, &id)[0]), line, "{name}");
             seen.insert(name);
         }
-        // Every one of the 33 event types has at least one exact line.
+        // Every one of the 34 event types has at least one exact line.
         let all: BTreeSet<String> = FIELDS.iter().map(|(name, _)| (*name).to_owned()).collect();
         assert_eq!(seen, all);
-        assert_eq!(seen.len(), 33);
+        assert_eq!(seen.len(), 34);
     }
 
     #[test]
@@ -3108,5 +3170,77 @@ mod tests {
         let runs = ledger.runs(repo).unwrap();
         assert_eq!(runs, fresh_runs());
         assert!(runs.iter().all(|info| info.id != run(9)));
+    }
+
+    mod several_events_in_one_write {
+        use super::*;
+        use crate::store::Op;
+
+        fn resumed() -> Vec<(Event, Cause)> {
+            ["one", "two", "three"]
+                .into_iter()
+                .map(|name| (step(name), test_cause()))
+                .collect()
+        }
+
+        #[test]
+        fn are_stored_in_order_in_one_transaction() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            let mut changes = store.lock().unwrap().changes();
+            let before = *changes.borrow_and_update();
+            let written = ledger.write_all(&run(8), &resumed()).unwrap();
+            assert_eq!(*changes.borrow_and_update(), before + 1);
+            assert_eq!(held(&store, &run(8)), written);
+            let steps: Vec<_> = written
+                .iter()
+                .map(|event| event.data["step"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(steps, ["one", "two", "three"]);
+        }
+
+        #[test]
+        fn are_read_back_after_the_ledger_had_cached_the_run() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            ledger.write(&run(8), &step("zero"), &test_cause()).unwrap();
+            assert_eq!(ledger.read(&run(8)).unwrap().len(), 1);
+            ledger.write_all(&run(8), &resumed()).unwrap();
+            assert_eq!(ledger.read(&run(8)).unwrap(), held(&store, &run(8)));
+            assert_eq!(ledger.read(&run(8)).unwrap().len(), 4);
+        }
+
+        #[test]
+        fn store_nothing_when_the_store_refuses() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            store.lock().unwrap().fail(Op::ApplyFactory, 1);
+            assert!(ledger.write_all(&run(8), &resumed()).is_err());
+            assert_eq!(held(&store, &run(8)), Vec::new());
+            ledger.write_all(&run(8), &resumed()).unwrap();
+            assert_eq!(held(&store, &run(8)).len(), 3);
+        }
+
+        #[test]
+        fn are_refused_on_a_run_that_has_finished() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            ledger
+                .finish(&run(8), Outcome::Stuck, None, None, &test_cause(), None)
+                .unwrap();
+            assert!(matches!(
+                ledger.write_all(&run(8), &resumed()),
+                Err(LedgerError::AlreadyFinished { .. })
+            ));
+            assert_eq!(held(&store, &run(8)).len(), 1);
+        }
+
+        #[test]
+        fn of_none_change_nothing() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            assert_eq!(ledger.write_all(&run(8), &[]).unwrap(), Vec::new());
+            assert_eq!(held(&store, &run(8)), Vec::new());
+        }
     }
 }

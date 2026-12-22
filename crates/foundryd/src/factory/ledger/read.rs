@@ -11,7 +11,7 @@
 //! cannot parse at all is an error, never skipped, since a run with an event left out reads
 //! as another run.
 
-use foundry_proto::factory::{CouncilSettleRecord, RunEvent, RunId};
+use foundry_proto::factory::{CouncilSettleRecord, ResumeAsk, RunEvent, RunId};
 use serde_json::Value;
 
 use super::Ledger;
@@ -45,6 +45,14 @@ impl Ledger {
                 .insert(run.clone(), read.clone());
         }
         Ok(read)
+    }
+
+    pub fn live_resume_ask(&self, run: &RunId) -> Result<Option<ResumeAsk>, StoreError> {
+        Ok(self.resume_asks().read(run)?.map(|stored| stored.record))
+    }
+
+    pub fn resume_starting(&self, run: &RunId) -> Result<bool, StoreError> {
+        Ok(self.live_resume_ask(run)?.is_some_and(|ask| ask.starting()))
     }
 
     pub fn issue_events(&self, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {
@@ -764,6 +772,53 @@ mod tests {
             .collect();
             assert_eq!(read, wanted);
             assert_eq!(ledger.issue_events("rawphp/softfac", 9).unwrap(), []);
+        }
+    }
+
+    mod comment_floor {
+        use serde_json::json;
+
+        use super::*;
+        use crate::factory::ledger::events::FIELDS;
+
+        #[test]
+        fn a_ledger_holding_a_comment_floor_reads_and_exports_with_the_previous_builds_event_list()
+        {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, ticking(T0, 1000));
+            let floor = Event::CommentFloor {
+                at: "2026-12-21T09:59:59Z".into(),
+            };
+            ledger.write(&run(8), &floor, &test_cause()).unwrap();
+            let read = ledger.read(&run(8)).unwrap();
+            assert_eq!(
+                read,
+                [at(
+                    0,
+                    "comment_floor",
+                    json!({"at": "2026-12-21T09:59:59Z"})
+                )]
+            );
+            assert_eq!(
+                Event::from_parts(&read[0].event, &read[0].data),
+                Some(floor)
+            );
+            assert!(FIELDS.iter().any(|(name, _)| *name == "comment_floor"));
+            let line = runner_line(&read[0]);
+            assert!(
+                line.contains(r#""event":"comment_floor","data":{"at":"2026-12-21T09:59:59Z"}"#),
+                "{line}"
+            );
+            let previous: Vec<&str> = FIELDS
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| *name != "comment_floor")
+                .collect();
+            assert_eq!(previous.len(), 33);
+            assert!(!previous.contains(&read[0].event.as_str()));
+            let mut kept = String::new();
+            kept.push_str(&read[0].data.to_string());
+            assert!(line.contains(&kept), "{line}");
         }
     }
 }

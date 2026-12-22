@@ -447,6 +447,8 @@ pub enum FactoryBody {
     Account(AccountRecord),
     #[serde(rename = "director")]
     Director(DirectorRecord),
+    #[serde(rename = "resume_ask")]
+    ResumeAsk(ResumeAsk),
     #[serde(rename = "council_settle")]
     CouncilSettle(CouncilSettleRecord),
 }
@@ -463,6 +465,7 @@ impl FactoryBody {
             Self::ManualWorkspace(_) => "host_workspace",
             Self::Account(_) => "account",
             Self::Director(_) => "director",
+            Self::ResumeAsk(_) => "resume_ask",
             Self::CouncilSettle(_) => "council_settle",
         }
     }
@@ -473,6 +476,7 @@ impl FactoryBody {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
+            Self::ResumeAsk(_) => crate::messages::FACTORY_RESUME_SINCE,
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
@@ -505,6 +509,7 @@ impl FactoryRecord {
             }
             FactoryBody::Account(account) => account.id.to_string(),
             FactoryBody::Director(director) => format!("{}/{}", director.run, director.generation),
+            FactoryBody::ResumeAsk(ask) => format!("{}/{}", ask.run, ask.generation),
             FactoryBody::CouncilSettle(settle) => {
                 format!("{}/{}/{}", settle.run, settle.finding, self.owner)
             }
@@ -546,6 +551,72 @@ impl HostRunBody {
     pub fn kind(&self) -> HostKind {
         match self {
             Self::Vims(_) => HostKind::Vims,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeAsk {
+    pub run: RunId,
+    pub generation: u64,
+    pub session: SessionId,
+    pub asked_by: ResumeAsker,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(flatten)]
+    pub state: ResumeState,
+}
+
+impl ResumeAsk {
+    pub fn starting(&self) -> bool {
+        self.state == ResumeState::Starting
+    }
+
+    pub fn failed(&self) -> Option<ResumeFailure> {
+        match self.state {
+            ResumeState::Failed { cause, .. } => Some(cause),
+            ResumeState::Starting | ResumeState::Deleted => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum ResumeAsker {
+    Card { machine: MachineId },
+    Comment { id: u64, login: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ResumeState {
+    Starting,
+    Failed {
+        cause: ResumeFailure,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Deleted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeFailure {
+    Gone,
+    Unknown,
+    Error,
+    Refused,
+    Unreachable,
+}
+
+impl ResumeFailure {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Gone => "gone",
+            Self::Unknown => "unknown",
+            Self::Error => "error",
+            Self::Refused => "refused",
+            Self::Unreachable => "unreachable",
         }
     }
 }
@@ -2939,6 +3010,11 @@ pub(crate) mod tests {
             FactoryRecord {
                 owner,
                 version: 10,
+                body: FactoryBody::ResumeAsk(resume_asks::ask()),
+            },
+            FactoryRecord {
+                owner,
+                version: 11,
                 body: FactoryBody::CouncilSettle(settle_from_foundry::settle()),
             },
         ]
@@ -3317,6 +3393,7 @@ pub(crate) mod tests {
             "host_workspace",
             "account",
             "director",
+            "resume_ask",
             "council_settle",
         ];
         assert_eq!(records().len(), kinds.len());
@@ -4547,6 +4624,7 @@ pub(crate) mod tests {
                 }
                 FactoryBody::Account(_) => crate::messages::ACCOUNTS_SINCE,
                 FactoryBody::Director(_) => crate::messages::DIRECTOR_SINCE,
+                FactoryBody::ResumeAsk(_) => crate::messages::FACTORY_RESUME_SINCE,
                 FactoryBody::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
                 _ => MIN_PROTOCOL,
             };
@@ -6708,6 +6786,99 @@ pub(crate) mod tests {
             let json = serde_json::to_string(&record()).unwrap();
             parse_error::<DirectorRecord>(&json.replace(r#""waiting""#, r#""pondering""#));
             parse_error::<DirectorRecord>(&json.replace(r#""needs_info""#, r#""gave_up""#));
+        }
+    }
+
+    pub(crate) mod resume_asks {
+        use super::*;
+
+        pub(crate) fn ask() -> ResumeAsk {
+            ResumeAsk {
+                run: new_run("original-solutions/foundry", 2057, 1),
+                generation: 4,
+                session: SessionId::random(),
+                asked_by: ResumeAsker::Card {
+                    machine: MachineId::random(),
+                },
+                message: None,
+                state: ResumeState::Starting,
+            }
+        }
+
+        #[test]
+        fn a_resume_ask_is_keyed_by_its_stuck_run_and_generation_and_needs_factory_resume_since() {
+            let record = FactoryRecord {
+                owner: MachineId::random(),
+                version: 5,
+                body: FactoryBody::ResumeAsk(ask()),
+            };
+            let key = record.key();
+            assert_eq!(key.kind, "resume_ask");
+            assert_eq!(key.id, "original-solutions__foundry__2057__1/4");
+            assert_eq!(record.body.kind(), "resume_ask");
+            assert_eq!(record.body.since(), crate::messages::FACTORY_RESUME_SINCE);
+            let json = serde_json::to_value(&record).unwrap();
+            assert_eq!(json["kind"], "resume_ask", "{json}");
+            assert_eq!(json["body"]["state"], "starting", "{json}");
+            assert_eq!(json["body"]["asked_by"]["by"], "card", "{json}");
+            assert!(json["body"].get("message").is_none(), "{json}");
+            assert_round_trip(&record);
+        }
+
+        #[test]
+        fn an_ask_from_a_comment_names_its_id_and_login_and_carries_its_message() {
+            let ask = ResumeAsk {
+                asked_by: ResumeAsker::Comment {
+                    id: 991,
+                    login: "tomkaczocha".into(),
+                },
+                message: Some("Rebase first.".into()),
+                ..ask()
+            };
+            let json = serde_json::to_value(&ask).unwrap();
+            assert_eq!(json["asked_by"]["by"], "comment", "{json}");
+            assert_eq!(json["asked_by"]["id"], 991, "{json}");
+            assert_eq!(json["asked_by"]["login"], "tomkaczocha", "{json}");
+            assert_eq!(json["message"], "Rebase first.", "{json}");
+            assert_round_trip(&ask);
+        }
+
+        #[test]
+        fn every_failure_cause_is_written_by_its_word_and_reads_back() {
+            let causes = [
+                (ResumeFailure::Gone, "gone"),
+                (ResumeFailure::Unknown, "unknown"),
+                (ResumeFailure::Error, "error"),
+                (ResumeFailure::Refused, "refused"),
+                (ResumeFailure::Unreachable, "unreachable"),
+            ];
+            for (cause, word) in causes {
+                let failed = ResumeAsk {
+                    state: ResumeState::Failed {
+                        cause,
+                        reason: Some("the machine said why".into()),
+                    },
+                    ..ask()
+                };
+                let json = serde_json::to_value(&failed).unwrap();
+                assert_eq!(json["state"], "failed", "{json}");
+                assert_eq!(json["cause"], word, "{json}");
+                assert_eq!(json["reason"], "the machine said why", "{json}");
+                assert_round_trip(&failed);
+            }
+            let deleted = ResumeAsk {
+                state: ResumeState::Deleted,
+                ..ask()
+            };
+            assert_eq!(serde_json::to_value(&deleted).unwrap()["state"], "deleted");
+            assert_round_trip(&deleted);
+        }
+
+        #[test]
+        fn a_state_or_asker_this_build_does_not_know_is_refused() {
+            let json = serde_json::to_string(&ask()).unwrap();
+            parse_error::<ResumeAsk>(&json.replace(r#""starting""#, r#""pondering""#));
+            parse_error::<ResumeAsk>(&json.replace(r#""card""#, r#""pigeon""#));
         }
     }
 
