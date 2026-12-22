@@ -1,6 +1,6 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, ProjectFactory, SharedSettings, UiMessage } from "./api";
+import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, PoolLine, ProjectFactory, SharedSettings, UiMessage } from "./api";
 import { emptyState, fleet } from "./fleet";
 import type { ArchiveRefused } from "./generated/wire";
 import { FleetViewProvider, useFleetView } from "./FleetView";
@@ -423,5 +423,105 @@ describe("a project's claims pause", () => {
   it("reads no pause for a project with neither switch on", () => {
     expect(claimsPaused(host(false, true), "p1", { ...OFF, paused: true })).toBe(false);
     expect(claimsPaused(shared, "p1", undefined)).toBe(false);
+  });
+});
+
+describe("what each problem asks of the reader", () => {
+  const running = (extra: Partial<FactoryStatus> = {}) => status({ credential: APP, pool: { state: "free" }, ...extra });
+  const card = async (extra: Partial<FactoryStatus>) => {
+    cleanup();
+    return project(await show(overview({ name: "foundry", status: running(extra) })), "foundry");
+  };
+
+  it("tells the reader to fix an idle reason, and counts it as one thing to do", async () => {
+    const foundry = await card({ idle: "the repo has no .dw/config.yml" });
+    expect(within(foundry).getByText("Fix what it names; the factory starts again on its next pass.")).toBeDefined();
+    expect(within(foundry).getByText("1 to do")).toBeDefined();
+  });
+
+  it("tells the reader to wait out GitHub's spent limit", async () => {
+    const foundry = await card({ idle: "GitHub's GraphQL limit for bot is spent until 2026-11-28T21:33:00.000Z" });
+    expect(within(foundry).getByText("Nothing to do: the factory starts again on its first pass after GitHub's limit resets.")).toBeDefined();
+    expect(within(foundry).getByText("Nothing to do")).toBeDefined();
+  });
+
+  it("gives the command that stores a missing token, on the machine that reported it, with a link to that machine's page", async () => {
+    const foundry = await card({ holds: false, not_holding: { kind: "no_token", login: "site-bot" }, credential: null });
+    expect(within(foundry).getByText("foundryd secret set github:site-bot").tagName).toBe("CODE");
+    expect(within(foundry).getByRole("link", { name: "studio" }).getAttribute("href")).toBe(`/settings/machines/${ME}`);
+    expect(within(foundry).getByText("1 to do")).toBeDefined();
+  });
+
+  it("asks nothing of the reader while another machine holds the lease, and does not count that machine's credential against it", async () => {
+    const foundry = await card({ holds: false, not_holding: { kind: "held_by", machine: OTHER, generation: 9 }, credential: null });
+    expect(foundry.textContent).toContain("Nothing to do here while laptop runs it. If its runs stall, check that it is on and can reach GitHub.");
+    expect(within(foundry).getByRole("link", { name: "laptop" }).getAttribute("href")).toBe(`/settings/machines/${OTHER}`);
+    expect(within(foundry).getByText("GitHub credential: none")).toBeDefined();
+    expect(within(foundry).getByText("Nothing to do")).toBeDefined();
+  });
+
+  it("names a machine it does not know without linking it", async () => {
+    const foundry = await card({ holds: false, not_holding: { kind: "held_by", machine: "m-gone", generation: 9 } });
+    expect(foundry.textContent).toContain("Nothing to do here while m-gone runs it.");
+    expect(within(foundry).queryByRole("link")).toBeNull();
+  });
+
+  it("asks for the GitHub App when the factory acts as a login, and for a credential when it has none", async () => {
+    const login = await card({ credential: { kind: "login", login: "bot" } });
+    expect(within(login).getByText("Install the GitHub App on the repo so the factory acts as its bot, not as bot.")).toBeDefined();
+    const none = await card({ credential: null });
+    expect(within(none).getByText("Install the GitHub App on the repo, or store a token for one of the project's logins.")).toBeDefined();
+  });
+
+  it("asks for factory.owner to go from the repo", async () => {
+    const foundry = await card({ owner_ignored: true });
+    expect(within(foundry).getByText("Delete factory.owner from the repo's .dw/config.yml.")).toBeDefined();
+  });
+
+  it("says workspaces still to be removed need nothing, and foreign claims need a decision", async () => {
+    const leftovers = await card({ to_remove: [{ kind: "vims", run: "r", name: "fac-1-1" }] });
+    expect(within(leftovers).getByText("Nothing to do: the factory tries to remove them again on each pass.")).toBeDefined();
+    expect(within(leftovers).getByText("Nothing to do")).toBeDefined();
+    const foreign = await card({ foreign: [{ issue: 3, title: "t", state: "claimed" }] });
+    expect(within(foreign).getByText("Foundry leaves these alone: let whatever claimed each one finish, or move it out of its factory label.")).toBeDefined();
+    expect(within(foreign).getByText("1 to do")).toBeDefined();
+  });
+
+  it("waits for a first status", async () => {
+    const region = await show(overview({ name: "foundry", status: null }));
+    const foundry = await project(region, "foundry");
+    expect(within(foundry).getByText("Wait for the factory's first pass. If this stays, check that a machine that coordinates is on.")).toBeDefined();
+    expect(within(foundry).getByText("Nothing to do")).toBeDefined();
+  });
+
+  it("says what a model pool that is not free asks, by its state and the fleet's setting", async () => {
+    const cases: [PoolLine, string][] = [
+      [{ state: "spent" }, "Nothing to do; it frees up on its own. To hold back issues without priority:high meanwhile, set When the model pool is spent above."],
+      [{ state: "no_accounts" }, "Enable an account on the gateway of the machine holding the lease."],
+      [{ state: "unknown" }, "Nothing to do here: a gateway that cannot be read raises Gateway unhealthy."],
+    ];
+    for (const [pool, todo] of cases) {
+      cleanup();
+      const region = await show(overview({ name: "foundry", status: running({ pool }) }, { name: "shop", status: running() }));
+      expect(within(await project(region, "foundry")).getByText(todo)).toBeDefined();
+    }
+    cleanup();
+    const deferred = { ...overview({ name: "foundry", status: running({ pool: { state: "spent" } }) }, { name: "shop", status: running({ pool: { state: "spent" } }) }), settings: { ...fleetSettings, pool: "defer_bulk" as const } };
+    const region = await show(deferred);
+    expect(within(region).getByText("Nothing to do: issues without priority:high are claimed again once capacity returns.")).toBeDefined();
+  });
+
+  it("puts a project with something to do before one that only waits, and counts every thing to do", async () => {
+    const region = await show(
+      overview(
+        { name: "waiting", status: running({ to_remove: [{ kind: "vims", run: "r", name: "fac-1-1" }] }) },
+        { name: "busy", status: running({ owner_ignored: true, credential: { kind: "login", login: "bot" } }) },
+      ),
+    );
+    const names = within(region)
+      .getAllByRole("region")
+      .map((r) => r.getAttribute("aria-label"));
+    expect(names).toEqual(["busy", "waiting"]);
+    expect(within(await project(region, "busy")).getByText("2 to do")).toBeDefined();
   });
 });

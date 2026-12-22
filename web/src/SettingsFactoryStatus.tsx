@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef } from "react";
 import { type ActingAs, type AnyRecord, type FactoryOverview, type FactoryStatus, type PoolLine, type PoolMode, type PoolState, type SharedSettings, type ToRemove as ToRemoveItem } from "./api";
 import { leaseHolder, projectLine } from "./factory";
@@ -110,13 +111,14 @@ interface Shown {
   status: FactoryStatus | undefined;
   factory: ReturnType<typeof effectiveFactory>;
   standing: Standing;
+  facts: Readout;
 }
 
-function sharedPool(statuses: (FactoryStatus | undefined)[], mode: PoolMode): { line: string; free: boolean } | undefined {
+function sharedPool(statuses: (FactoryStatus | undefined)[], mode: PoolMode): { line: string; pool: PoolLine } | undefined {
   const pools = statuses.flatMap((status) => (status?.pool ? [status.pool] : []));
   const lines = new Set(pools.map((pool) => poolLine(pool, mode)));
   if (pools.length < 2 || lines.size !== 1) return undefined;
-  return { line: [...lines][0], free: poolState(pools[0]) === "free" };
+  return { line: [...lines][0], pool: pools[0] };
 }
 
 function standing(on: boolean, status: FactoryStatus | undefined, poolShared: boolean): Standing {
@@ -128,53 +130,155 @@ function standing(on: boolean, status: FactoryStatus | undefined, poolShared: bo
   return "running";
 }
 
-function Flag({ on, children }: { on: boolean; children: string }) {
+type Part = string | { code: string } | { machine: string };
+
+interface Todo {
+  act: boolean;
+  parts: Part[];
+}
+
+const act = (...parts: Part[]): Todo => ({ act: true, parts });
+const wait = (...parts: Part[]): Todo => ({ act: false, parts });
+
+interface Problem {
+  key: string;
+  line?: string;
+  list?: "to_remove" | "foreign";
+  todo: Todo;
+}
+
+interface Readout {
+  problems: Problem[];
+  routine: string[];
+  todo: number;
+}
+
+const GITHUB_SPENT = " is spent until ";
+
+function idleTodo(reason: string): Todo {
+  if (reason.includes(GITHUB_SPENT)) return wait("Nothing to do: the factory starts again on its first pass after GitHub's limit resets.");
+  return act("Fix what it names; the factory starts again on its next pass.");
+}
+
+export function poolTodo(state: PoolState, mode: PoolMode): Todo | undefined {
+  if (state === "free") return undefined;
+  if (state === "no_accounts") return act("Enable an account on the gateway of the machine holding the lease.");
+  if (state === "unknown") return wait("Nothing to do here: a gateway that cannot be read raises Gateway unhealthy.");
+  if (mode === "defer_bulk") return wait("Nothing to do: issues without priority:high are claimed again once capacity returns.");
+  return wait("Nothing to do; it frees up on its own. To hold back issues without priority:high meanwhile, set When the model pool is spent above.");
+}
+
+function leaseTodo(entry: Entry, status: FactoryStatus | undefined, first: boolean): Todo | undefined {
+  if (!status) return wait("Wait for the factory's first pass. If this stays, check that a machine that coordinates is on.");
+  if (status.holds) return first ? undefined : idleTodo(status.idle ?? "");
+  const why = status.not_holding;
+  if (why?.kind === "no_token") return act("Run ", { code: `foundryd secret set github:${why.login}` }, " on ", entry.writer ? { machine: entry.writer } : "the machine that coordinates", ".");
+  if (why?.kind === "held_by") return wait("Nothing to do here while ", { machine: why.machine }, " runs it. If its runs stall, check that it is on and can reach GitHub.");
+  if (status.idle) return idleTodo(status.idle);
+  return act("Check that the machine holding the lease is on and can reach GitHub.");
+}
+
+function credentialTodo(status: FactoryStatus | undefined): Todo | undefined {
+  const credential = status?.credential;
+  if (credential?.kind === "app") return undefined;
+  if (credential?.kind === "login") return act(`Install the GitHub App on the repo so the factory acts as its bot, not as ${credential.login}.`);
+  if (!status?.holds) return undefined;
+  return act("Install the GitHub App on the repo, or store a token for one of the project's logins.");
+}
+
+function readout({ entry, status, factory }: Pick<Shown, "entry" | "status" | "factory">, mode: PoolMode, poolShared: boolean, name: (id: string) => string): Readout {
+  const problems: Problem[] = [];
+  const routine: string[] = [];
+  const note = (line: string, todo: Todo | undefined) => (todo ? problems.push({ key: line, line, todo }) : routine.push(line));
+  projectLine({ ...entry, factory }, status, name).forEach((line, i) => note(line, factory.on ? leaseTodo(entry, status, i === 0) : undefined));
+  if (status?.owner_ignored) note(OWNER_IGNORED, act("Delete factory.owner from the repo's .dw/config.yml."));
+  if (factory.on) note(`GitHub credential: ${credentialWords(status?.credential)}`, credentialTodo(status));
+  if (!poolShared && status?.pool) note(poolLine(status.pool, mode), factory.on ? poolTodo(poolState(status.pool), mode) : undefined);
+  if ((status?.to_remove ?? []).length > 0) problems.push({ key: "to_remove", list: "to_remove", todo: wait("Nothing to do: the factory tries to remove them again on each pass.") });
+  if ((status?.foreign ?? []).length > 0) problems.push({ key: "foreign", list: "foreign", todo: act("Foundry leaves these alone: let whatever claimed each one finish, or move it out of its factory label.") });
+  return { problems, routine, todo: problems.filter((p) => p.todo.act).length };
+}
+
+function TodoLine({ todo, name, known }: { todo: Todo; name: (id: string) => string; known: (id: string) => boolean }) {
   return (
-    <p className={`mt-1.5 flex items-baseline gap-2 text-sm ${on ? "font-medium text-(--set-text)" : "text-(--set-muted)"}`}>
-      <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px rounded-full ${on ? "bg-(--set-warn)" : "bg-(--set-border)"}`} />
-      {children}
+    <p className={`mt-0.5 flex items-baseline gap-2 pl-3.5 text-[0.8125rem] ${todo.act ? "text-(--set-text)" : "text-(--set-muted)"}`}>
+      <span aria-hidden className={todo.act ? "text-(--set-warn)" : "text-(--set-dim)"}>
+        →
+      </span>
+      <span>
+        {todo.parts.map((part, i) => {
+          if (typeof part === "string") return part;
+          if ("code" in part)
+            return (
+              <code key={i} className="rounded bg-(--set-raised) px-1 py-px font-mono text-xs whitespace-nowrap text-(--set-text) select-all">
+                {part.code}
+              </code>
+            );
+          if (!known(part.machine)) return name(part.machine);
+          return (
+            <Link key={i} to="/settings/machines/$machine" params={{ machine: part.machine }} className="underline decoration-(--set-dim) underline-offset-2 hover:text-(--set-text)">
+              {name(part.machine)}
+            </Link>
+          );
+        })}
+      </span>
     </p>
   );
 }
 
-function Lines({ shown, mode, poolShared, name }: { shown: Shown; mode: PoolMode; poolShared: boolean; name: (id: string) => string }) {
-  const { entry, status, factory } = shown;
-  const foreign = status?.foreign ?? [];
-  const pool = !poolShared && status?.pool ? status.pool : undefined;
+function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => string; known: (id: string) => boolean }) {
+  const { status, facts } = shown;
   return (
     <>
-      {projectLine({ ...entry, factory }, status, name).map((line) => (
-        <Flag key={line} on={factory.on && !line.startsWith("Holds the lease")}>
-          {line}
-        </Flag>
-      ))}
-      {status?.owner_ignored && <p className="mt-1.5 pl-3.5 text-xs text-(--set-warn)">{OWNER_IGNORED}</p>}
-      {factory.on && <Flag on={status?.credential?.kind !== "app"}>{`GitHub credential: ${credentialWords(status?.credential)}`}</Flag>}
-      {pool && <Flag on={poolState(pool) !== "free"}>{poolLine(pool, mode)}</Flag>}
-      {status && <ToRemove items={status.to_remove ?? []} level={6} />}
-      {foreign.length > 0 && (
-        <div className="mt-3">
-          <List label="Foreign claims" level={6}>
-            {foreign.map((claim) => (
-              <li key={claim.issue}>{`#${claim.issue} ${claim.title} · ${claim.state}`}</li>
-            ))}
-          </List>
+      {facts.problems.map((problem) => (
+        <div key={problem.key} className="mt-2.5">
+          {problem.line && (
+            <p className={`flex items-baseline gap-2 text-sm text-(--set-text) ${problem.todo.act ? "font-medium" : ""}`}>
+              <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px rounded-full ${problem.todo.act ? "bg-(--set-warn)" : "bg-(--set-dim)"}`} />
+              {problem.line}
+            </p>
+          )}
+          {problem.list === "to_remove" && status && <ToRemove items={status.to_remove ?? []} level={6} />}
+          {problem.list === "foreign" && (
+            <List label="Foreign claims" level={6}>
+              {(status?.foreign ?? []).map((claim) => (
+                <li key={claim.issue}>{`#${claim.issue} ${claim.title} · ${claim.state}`}</li>
+              ))}
+            </List>
+          )}
+          <TodoLine todo={problem.todo} name={name} known={known} />
         </div>
+      ))}
+      {facts.routine.length > 0 && (
+        <p className={`flex flex-wrap gap-x-1.5 text-xs text-(--set-dim) ${facts.problems.length > 0 ? "mt-2.5 border-t border-(--set-border) pt-2" : ""}`}>
+          {facts.routine.map((line, i) => (
+            <span key={line} className="flex gap-x-1.5">
+              {i > 0 && <span aria-hidden>·</span>}
+              <span>{line}</span>
+            </span>
+          ))}
+        </p>
       )}
     </>
   );
 }
 
-function Card({ shown, mode, poolShared, name }: { shown: Shown; mode: PoolMode; poolShared: boolean; name: (id: string) => string }) {
+type Names = { name: (id: string) => string; known: (id: string) => boolean };
+
+function Card({ shown, name, known }: { shown: Shown } & Names) {
+  const todo = shown.facts.todo;
   return (
-    <section aria-label={shown.entry.name} data-land={projectSpot(shown.entry.id)} className="rounded-lg border border-l-2 border-(--set-border) border-l-(--set-warn) bg-(--set-card) px-3 py-2.5">
-      <h5 className="font-medium text-(--set-text)">{shown.entry.name}</h5>
-      <Lines shown={shown} mode={mode} poolShared={poolShared} name={name} />
+    <section aria-label={shown.entry.name} data-land={projectSpot(shown.entry.id)} className={`rounded-lg border border-l-2 border-(--set-border) bg-(--set-card) px-3 py-2.5 ${todo > 0 ? "border-l-(--set-warn)" : "border-l-(--set-dim)"}`}>
+      <div className="flex items-baseline gap-2">
+        <h5 className="min-w-0 truncate font-medium text-(--set-text)">{shown.entry.name}</h5>
+        <span className={`ml-auto shrink-0 text-xs ${todo > 0 ? "font-medium text-(--set-warn)" : "text-(--set-dim)"}`}>{todo > 0 ? `${todo} to do` : "Nothing to do"}</span>
+      </div>
+      <Lines shown={shown} name={name} known={known} />
     </section>
   );
 }
 
-function Row({ shown, mode, poolShared, name, note }: { shown: Shown; mode: PoolMode; poolShared: boolean; name: (id: string) => string; note: string | undefined }) {
+function Row({ shown, name, known, note }: { shown: Shown; note: string | undefined } & Names) {
   return (
     <section aria-label={shown.entry.name} data-land={projectSpot(shown.entry.id)} className="border-t border-(--set-border) first:border-t-0">
       <details className="group">
@@ -187,7 +291,7 @@ function Row({ shown, mode, poolShared, name, note }: { shown: Shown; mode: Pool
           </span>
         </summary>
         <div className="px-3 pb-2.5 pl-[1.625rem]">
-          <Lines shown={shown} mode={mode} poolShared={poolShared} name={name} />
+          <Lines shown={shown} name={name} known={known} />
         </div>
       </details>
     </section>
@@ -209,6 +313,23 @@ function Off({ shown, mode, poolShared }: { shown: Shown; mode: PoolMode; poolSh
   );
 }
 
+function Fleet({ line, todo, name, known }: { line: string; todo: Todo | undefined } & Names) {
+  return (
+    <div className="mt-3">
+      <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${todo ? `text-(--set-text) ${todo.act ? "font-medium" : ""}` : "text-(--set-muted)"}`}>
+        <span className="text-[0.6875rem] font-medium tracking-wide text-(--set-dim) uppercase">Fleet</span>
+        {todo && <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px self-center rounded-full ${todo.act ? "bg-(--set-warn)" : "bg-(--set-dim)"}`} />}
+        <span>{line}</span>
+      </p>
+      {todo && (
+        <div className="sm:pl-[2.875rem]">
+          <TodoLine todo={todo} name={name} known={known} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Group({ label, children, plain = false }: { label: string; children: ReactNode; plain?: boolean }) {
   return (
     <div className="mt-5">
@@ -221,6 +342,7 @@ function Group({ label, children, plain = false }: { label: string; children: Re
 export function SettingsFactoryStatus({ state, machines, overview }: { state: FleetState; machines: MachineView[]; overview: FactoryOverview | undefined }) {
   const telemetry = useTelemetry();
   const name = machineName(machines, state.settings);
+  const known = (id: string) => name(id) !== id;
   const projects = overview?.projects ?? [];
   const refused = refusals(liveMachines(machines, state.records, telemetry?.latest), state.records, name);
   const mode = overview?.settings.pool ?? "ignore";
@@ -230,10 +352,11 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
   const pool = sharedPool(statuses, mode);
   const shown: Shown[] = projects.map((entry, i) => {
     const factory = effectiveFactory(entry, state.settings);
-    return { entry, status: statuses[i], factory, standing: standing(factory.on, statuses[i], !!pool) };
+    const status = statuses[i];
+    return { entry, status, factory, standing: standing(factory.on, status, !!pool), facts: readout({ entry, status, factory }, mode, !!pool, name) };
   });
   const of = (standing: Standing) => shown.filter((s) => s.standing === standing);
-  const attention = of("attention");
+  const attention = of("attention").sort((a, b) => Number(b.facts.todo > 0) - Number(a.facts.todo > 0));
   const running = of("running");
   const off = of("off");
   const holder = (s: Shown) => {
@@ -244,24 +367,18 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
     <div ref={root}>
       <Section title="Status" className="mt-8 pb-8">
         {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
-        {pool && (
-          <p className={`mt-3 flex flex-wrap items-baseline gap-x-2 text-sm ${pool.free ? "text-(--set-muted)" : "font-medium text-(--set-text)"}`}>
-            <span className="text-[0.6875rem] font-medium tracking-wide text-(--set-dim) uppercase">Fleet</span>
-            {!pool.free && <span aria-hidden className="size-1.5 shrink-0 -translate-y-px self-center rounded-full bg-(--set-warn)" />}
-            <span>{pool.line}</span>
-          </p>
-        )}
+        {pool && <Fleet line={pool.line} todo={poolTodo(poolState(pool.pool), mode)} name={name} known={known} />}
         {attention.length > 0 && (
           <Group label={`Needs a look · ${attention.length}`} plain>
             {attention.map((s) => (
-              <Card key={s.entry.id} shown={s} mode={mode} poolShared={!!pool} name={name} />
+              <Card key={s.entry.id} shown={s} name={name} known={known} />
             ))}
           </Group>
         )}
         {running.length > 0 && (
           <Group label={`Running · ${running.length}`}>
             {running.map((s) => (
-              <Row key={s.entry.id} shown={s} mode={mode} poolShared={!!pool} name={name} note={holder(s)} />
+              <Row key={s.entry.id} shown={s} name={name} known={known} note={holder(s)} />
             ))}
           </Group>
         )}
