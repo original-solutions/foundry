@@ -143,4 +143,4 @@
 - [141. Unattended work is owned by the reader of the digest](0141-unattended-work-is-owned-by-the-digest-reader.md)
 - [142. Why a workspace is still here is what the last tidy decided, and the storage answer reads nothing new](0142-why-a-workspace-is-still-here-is-what-the-last-tidy-decided.md)
 - [143. A factory session's tool calls are checked against roots kept in its folder, and an unknown tool is refused](0143-a-factory-sessions-tool-calls-are-checked-against-roots-kept-in-its-folder.md)
-- [144. A Director session with no project is known by its folder, and its gate slot by the coordinator](0144-a-director-session-with-no-project-is-known-by-its-folder.md)
+- [146. A Director session with no project is known by its folder, and its gate slot by the coordinator](0146-a-director-session-with-no-project-is-known-by-its-folder.md)
