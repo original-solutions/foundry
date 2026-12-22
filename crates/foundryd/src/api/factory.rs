@@ -9758,6 +9758,40 @@ mod council_review_routes {
     }
 
     #[tokio::test]
+    async fn a_shadow_run_is_a_council_run_and_no_arbiter_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = parked(dir.path());
+
+        let (status, said) = answer(
+            &api,
+            Worker::Council(id),
+            council(|body| body["run"] = "9-1-s1".into()),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.councils.has(id, "9-1-s1", HEAD));
+        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+        for refused in ["9-1-s0", "9-1-s01", "9-1-s", "9-1-a1-s1", "9-1-s1-a1"] {
+            let (status, said) = answer(
+                &api,
+                Worker::Council(id),
+                council(|body| body["run"] = refused.into()),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{refused}: {said}"
+            );
+        }
+        assert_eq!(
+            crate::api::arbiter::run_name("rawphp/softfac", "9-1-s1"),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn a_council_start_ends_no_factory_session_of_the_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let (api, id) = owned(dir.path());

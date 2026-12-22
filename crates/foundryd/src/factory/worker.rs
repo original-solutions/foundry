@@ -2842,6 +2842,37 @@ mod tests {
         assert!(only_archived.workspace_named(project(1), "run").is_none());
     }
 
+    mod live_workspaces {
+        use super::*;
+
+        #[test]
+        fn a_projects_live_factory_workspaces_are_listed_and_no_other() {
+            let m = machine(1);
+            let at = |n: u128, name: &str| {
+                workspace_record(m, WorkspaceId(id(n)), name).with(|w| w.project = project(1))
+            };
+            let view = StoreView::builder()
+                .workspace(at(10, "fac/8-1-s1"))
+                .workspace(at(11, "fac/8-1"))
+                .workspace(at(12, "fac/9-1-s2").gone())
+                .workspace(at(13, "my-branch"))
+                .workspace(at(14, "fac/7-1-s1").with(|w| w.project = project(2)))
+                .build();
+            let listed = |view: &dyn FleetView, project| {
+                let mut names: Vec<String> = view
+                    .live_workspaces(project)
+                    .into_iter()
+                    .map(|record| record.body.name.clone())
+                    .collect();
+                names.sort();
+                names
+            };
+            assert_eq!(listed(&view, project(1)), ["fac/8-1", "fac/8-1-s1"]);
+            assert_eq!(listed(&view, project(2)), ["fac/7-1-s1"]);
+            assert!(listed(&view, project(3)).is_empty());
+        }
+    }
+
     #[test]
     fn workspace_named_finds_a_factory_workspace_whose_record_arrived_after_its_create() {
         let (_dir, mut store) = open();

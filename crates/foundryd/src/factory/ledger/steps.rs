@@ -2185,6 +2185,7 @@ mod tests {
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
                 Step::CouncilPosted { .. } => "CouncilPosted",
+                Step::CouncilShadow { .. } => "CouncilShadow",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -2294,6 +2295,12 @@ mod tests {
                     base: "b".repeat(40),
                 },
                 Step::CouncilStarted { k: 3 },
+                Step::CouncilShadow {
+                    k: 3,
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    complete: true,
+                    comment: 99,
+                },
                 Step::CouncilEnded {
                     k: 3,
                     end: CouncilEnd {
@@ -3547,6 +3554,7 @@ mod tests {
                             | Step::CouncilStarted { .. }
                             | Step::CouncilEnded { .. }
                             | Step::CouncilPosted { .. }
+                            | Step::CouncilShadow { .. }
                             | Step::Unknown(_)
                     ),
                     "{text:?}"
@@ -5167,6 +5175,7 @@ pub(crate) mod council_forms {
         "CouncilStarted",
         "CouncilEnded",
         "CouncilPosted",
+        "CouncilShadow",
     ];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
@@ -5204,6 +5213,14 @@ pub(crate) mod council_forms {
             r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":null,"diff_facts_failed":"the diff's facts were too large to keep"}"#,
         ),
         ("CouncilPosted", r#"council-posted 2 99"#),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 incomplete 100"#,
+        ),
     ];
 
     pub(crate) const LENIENT: &[(&str, &str)] = &[
@@ -5253,6 +5270,27 @@ pub(crate) mod council_forms {
         (
             "CouncilRequested",
             r#"council-requested 01 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace 1"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 done 99"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 0"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 02 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99"#,
+        ),
+        ("CouncilShadow", r#"council-shadow 2 abc complete 99"#),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99 1"#,
         ),
         ("CouncilStarted", r#"council-started"#),
         ("CouncilStarted", r#"council-started 2 3"#),
