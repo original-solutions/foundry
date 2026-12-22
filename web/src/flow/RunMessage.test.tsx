@@ -34,10 +34,10 @@ describe("RunMessage", () => {
     expect(classes(head)).not.toContain("text-(--flow-err)");
   });
 
-  it("draws the frames' 1 px flow-border stroke as an outline that takes no room, on DirectorBlock's raised box", () => {
+  it("uses DirectorBlock's box classes, with a 1 px negative margin so its border takes no more room than the frames' outline", () => {
     const { box } = draw("gate red three times");
-    expect(classes(box)).toEqual(expect.arrayContaining(["outline-1", "outline-offset-[-0.5px]", "outline-(--flow-border)", "outline-solid", "rounded-md", "bg-(--flow-raised)", "px-2.5", "py-2", "flex", "flex-col", "gap-1"]));
-    expect(classes(box)).not.toContain("border");
+    expect(classes(box)).toEqual(expect.arrayContaining(["rounded-md", "border", "border-(--flow-border)", "bg-(--flow-raised)", "px-2.5", "py-2", "flex", "flex-col", "gap-1", "-m-px"]));
+    expect(box.className).not.toMatch(/outline/);
   });
 
   it("writes the reason in flow-text at 12/17, not in the tone colour, with its first letter capitalised", () => {
