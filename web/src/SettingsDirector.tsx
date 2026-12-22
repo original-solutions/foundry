@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode } from "react";
 import { ApiError, refusedField } from "./api";
-import { numberIn } from "./dial";
+import { numberIn, stepped } from "./dial";
 import { addLearning, changeLearning, directorCounts, directorCountsKey as countsKey, directorDefaults, directorLearningsKey as learningsKey, listLearnings, removeLearning, saveDirector } from "./directorApi";
 import { Stepper } from "./FactoryDial";
 import { DefaultHelp, Locked, LockedReason, UseDefault } from "./SettingsFactory";
@@ -24,6 +24,8 @@ interface DirectorTexts {
   stuck_retry: StuckRetryMode;
   disputed_finding: DisputedFindingMode;
   answers_per_issue: string;
+  compact_at: string;
+  days_kept: string;
 }
 
 const NEEDS_INFO_OFFERED: NeedsInfoMode[] = ["off", "draft"];
@@ -32,22 +34,43 @@ const DISPUTED_FINDING_OFFERED: DisputedFindingMode[] = ["off", "rule"];
 
 const ANSWERS_MIN = 1;
 const ANSWERS_MAX = 5;
+const COMPACT_MIN = 50000;
+const COMPACT_MAX = 500000;
+const COMPACT_STEP = 10000;
+const DAYS_MIN = 1;
+const DAYS_MAX = 14;
 
 const fields: Field<DirectorTexts>[] = [
   { key: "needs_info", label: directorCopy.needs_info.label, show: (v) => modeText[v as Mode] ?? String(v) },
   { key: "stuck_retry", label: directorCopy.stuck_retry.label, show: (v) => modeText[v as Mode] ?? String(v) },
   { key: "disputed_finding", label: directorCopy.disputed_finding.label, show: (v) => modeText[v as Mode] ?? String(v) },
   { key: "answers_per_issue", label: directorCopy.answers_per_issue.label, numeric: true },
+  { key: "compact_at", label: directorCopy.compact_at.label, numeric: true },
+  { key: "days_kept", label: directorCopy.days_kept.label, numeric: true },
 ];
 
-const texts = (s: DirectorSettings): DirectorTexts => ({ needs_info: s.needs_info, stuck_retry: s.stuck_retry, disputed_finding: s.disputed_finding ?? "off", answers_per_issue: String(s.answers_per_issue) });
+const texts = (s: DirectorSettings): DirectorTexts => ({
+  needs_info: s.needs_info,
+  stuck_retry: s.stuck_retry,
+  disputed_finding: s.disputed_finding ?? "off",
+  answers_per_issue: String(s.answers_per_issue),
+  compact_at: String(s.compact_at ?? directorDefaults.compact_at),
+  days_kept: String(s.days_kept ?? directorDefaults.days_kept),
+});
 
 const byDefault = texts(directorDefaults);
 
-const answersWithin = (text: string) => {
+const within = (text: string, min: number, max: number) => {
   const n = numberIn(text);
-  return Number.isInteger(n) ? String(Math.min(ANSWERS_MAX, Math.max(ANSWERS_MIN, n))) : text;
+  return Number.isInteger(n) ? String(Math.min(max, Math.max(min, n))) : text;
 };
+
+const compactWithin = (text: string, from: string, saved: string) => {
+  const lowered = text === stepped(from, saved, COMPACT_STEP, -1);
+  return within(text, lowered ? COMPACT_MIN : -Infinity, COMPACT_MAX);
+};
+
+const Note: FC<{ text: string }> = ({ text }) => <p className="mt-1 text-xs text-(--set-muted)">{text}</p>;
 
 const failed = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
@@ -216,6 +239,8 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
       answers_per_issue: numberIn(values.answers_per_issue),
       paused: held.paused,
       disputed_finding: values.disputed_finding,
+      compact_at: numberIn(values.compact_at),
+      days_kept: numberIn(values.days_kept),
     });
     const sent = Object.keys(draft.edits) as (keyof DirectorTexts)[];
     const settle = draft.send(sent);
@@ -250,6 +275,8 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
   const stuckRetry = mode("stuck_retry", directorCopy.stuck_retry.help, STUCK_RETRY_OFFERED);
   const disputed = mode("disputed_finding", directorCopy.disputed_finding.help, DISPUTED_FINDING_OFFERED);
   const answersLimit = withDefault("answers_per_issue", directorCopy.answers_per_issue.help);
+  const compactAt = withDefault("compact_at", directorCopy.compact_at.help);
+  const daysKept = withDefault("days_kept", directorCopy.days_kept.help);
 
   const mark = (key: keyof DirectorTexts) => {
     const note = refusals.find((r) => r.key === key);
@@ -290,9 +317,23 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
         <Row label={directorCopy.answers_per_issue.label} help={answersLimit.help} htmlFor={`${id}-answers`} land="answers_per_issue" {...mark("answers_per_issue")}>
           <Locked access={access}>
-            <Stepper id={`${id}-answers`} name={directorCopy.answers_per_issue.label} value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", answersWithin(value))} />
+            <Stepper id={`${id}-answers`} name={directorCopy.answers_per_issue.label} value={values.answers_per_issue} saved={now.answers_per_issue} step={1} onChange={(value) => set("answers_per_issue", within(value, ANSWERS_MIN, ANSWERS_MAX))} />
             {answersLimit.reset}
           </Locked>
+        </Row>
+        <Row label={directorCopy.compact_at.label} help={compactAt.help} htmlFor={`${id}-compact`} land="compact_at" {...mark("compact_at")}>
+          <Locked access={access}>
+            <Stepper id={`${id}-compact`} name={directorCopy.compact_at.label} value={values.compact_at} saved={now.compact_at} step={COMPACT_STEP} onChange={(value) => set("compact_at", compactWithin(value, values.compact_at, now.compact_at))} />
+            {compactAt.reset}
+          </Locked>
+          <Note text={directorCopy.compact_at.note} />
+        </Row>
+        <Row label={directorCopy.days_kept.label} help={daysKept.help} htmlFor={`${id}-days`} land="days_kept" {...mark("days_kept")}>
+          <Locked access={access}>
+            <Stepper id={`${id}-days`} name={directorCopy.days_kept.label} value={values.days_kept} saved={now.days_kept} step={1} onChange={(value) => set("days_kept", within(value, DAYS_MIN, DAYS_MAX))} />
+            {daysKept.reset}
+          </Locked>
+          <Note text={directorCopy.days_kept.note} />
         </Row>
       </Section>
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
