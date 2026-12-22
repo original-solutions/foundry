@@ -11,6 +11,7 @@ import { nextSteps } from "./next";
 import { liveRun, ME, onCommit, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { AttentionItem } from "./attention/attention";
 import type { FactoryOverview, MachineList, Placement, PlacementPreview } from "./generated/rest";
+import { STORAGE_SINCE } from "./generated/limits";
 import { Backoff } from "./socket";
 import { fakeDaemon, FakeSocket, json, mockFetch, type Call, type FakeDaemon, type Routes } from "./test-utils";
 
@@ -748,6 +749,18 @@ describe("App", () => {
     expect(within(here).getByText("online")).toBeDefined();
     expect(within(away).getByText("offline")).toBeDefined();
     expect(screen.queryByText("unknown")).toBeNull();
+  });
+
+  it("opens a machine's Storage page from its card, and tells an older machine by the protocol in the daemon's frame", async () => {
+    mockActions();
+    const fleet = settings({ machines: [{ id: ME, name: "studio", address: "127.0.0.1", key: "" }, { id: OTHER, name: "laptop", address: "100.64.0.2", key: "" }] });
+    const router = await open("/machines", { type: "state", protocol: STORAGE_SINCE, protocols: { [ME]: STORAGE_SINCE, [OTHER]: STORAGE_SINCE - 1 }, records: [sample(ME, 1), sample(OTHER, 1)], settings: fleet, online: [ME, OTHER] });
+    const laptop = await screen.findByRole("article", { name: "laptop" });
+    expect(within(laptop).getByText("Update this machine to see its storage.")).toBeDefined();
+    fireEvent.click(within(laptop).getByRole("link", { name: "Storage" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Storage on laptop" })).toBeDefined();
+    expect(router.state.location.pathname).toBe(`/machines/${OTHER}/storage`);
+    expect(screen.getByText("laptop runs an older Foundry. Update it to see its storage.")).toBeDefined();
   });
 
   it("takes each machine's status and the acting machine from the daemon's frames, over what the online set and priority would give", async () => {

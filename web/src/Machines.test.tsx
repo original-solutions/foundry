@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord } from "./api";
 import { fleet, liveMachines } from "./fleet";
 import { Machines } from "./Machines";
+import { STORAGE_SINCE } from "./generated/limits";
+import type { Measured, StorageAnswer } from "./generated/rest";
 import { PREVIEW_EVERY } from "./poll";
 import { remember } from "./samples";
 import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -541,5 +543,77 @@ describe("the Vims pool card", () => {
     const off = { ...twoMachines, project_host: { p1: { ...vimsHost, on: false } } };
     await renderApp(<Machines machines={live(records, off, {}, [ME])} history={{}} here={ME} connected factory={statuses} settings={off} />);
     expect(screen.queryByRole("article", { name: "Vims" })).toBeNull();
+  });
+});
+
+describe("what fills each disk", () => {
+  const at = () => Math.floor(Date.now() / 1000) - 24 * 60;
+  const measured = (over: Partial<Measured> = {}): Measured => ({ at: at(), size: 500e9, worktrees: 60e9, build_files: 90e9, clones: 12.5e9, foundry: 2.5e9, other: 235e9, free: 100e9, unread: 0, ...over });
+  const storage = (answer: Partial<StorageAnswer>) => () => json(200, { measured: null, workspaces: [], unclaimed: [], outside: [], ...answer } satisfies StorageAnswer);
+  const both = [sample(ME, 1), sample(OTHER, 1)];
+  const page = (online: string[], protocols?: Record<string, number>) => renderApp(<Machines machines={live(both, twoMachines, {}, online)} history={{}} here={ME} connected protocols={protocols} />);
+  const asked = (reads: { url: string }[]) => reads.map((r) => r.url).filter((url) => url.endsWith("/storage"));
+  afterEach(() => vi.useRealTimers());
+
+  it("shows the six parts as a bar and as text with sizes, their age, and the Storage link", async () => {
+    fakeDaemon({ [`POST /api/machines/${ME}/storage`]: storage({ measured: measured() }) });
+    await page([ME]);
+    const studio = card("studio");
+    expect(await within(studio).findByText("Measured 24 min ago")).toBeDefined();
+    const legend = within(studio).getByRole("list", { name: "What fills the disk" });
+    expect(within(legend).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Worktrees60.0 GB", "Build files90.0 GB", "Project clones12.5 GB", "Foundry2.5 GB", "Other235.0 GB", "Free100.0 GB"]);
+    const bar = within(studio).getByRole("img", { name: "Disk by what fills it" });
+    expect([...bar.children].map((part) => (part as HTMLElement).style.flexGrow)).toEqual(["60", "90", "12.5", "2.5", "235", "100"]);
+    expect(within(studio).getByRole("link", { name: "Storage" }).getAttribute("href")).toBe(`/machines/${ME}/storage`);
+  });
+
+  it("shows the sizes and no bar when Other is not known", async () => {
+    fakeDaemon({ [`POST /api/machines/${ME}/storage`]: storage({ measured: measured({ other: null }) }) });
+    await page([ME]);
+    const legend = await within(card("studio")).findByRole("list", { name: "What fills the disk" });
+    expect(within(legend).getByText("60.0 GB")).toBeDefined();
+    expect(within(card("studio")).queryByRole("img", { name: "Disk by what fills it" })).toBeNull();
+  });
+
+  it("reads Not measured yet before the first measurement", async () => {
+    fakeDaemon({ [`POST /api/machines/${ME}/storage`]: storage({}) });
+    await page([ME]);
+    expect(await within(card("studio")).findByText("Not measured yet")).toBeDefined();
+  });
+
+  it("shows an offline machine its free disk and no bar, and asks it nothing", async () => {
+    const { reads } = fakeDaemon({ [`POST /api/machines/${ME}/storage`]: storage({ measured: measured() }) });
+    await page([ME]);
+    await within(card("studio")).findByText("Measured 24 min ago");
+    const laptop = card("laptop");
+    expect(within(laptop).getByText("Disk free")).toBeDefined();
+    expect(within(laptop).queryByRole("list", { name: "What fills the disk" })).toBeNull();
+    expect(within(laptop).queryByText(/Not measured yet|Update this machine/)).toBeNull();
+    expect(asked(reads)).toEqual([`/api/machines/${ME}/storage`]);
+  });
+
+  it("tells an older machine by its protocol, and asks it nothing", async () => {
+    const { reads } = fakeDaemon({ [`POST /api/machines/${ME}/storage`]: storage({ measured: measured() }) });
+    await page([ME, OTHER], { [ME]: STORAGE_SINCE, [OTHER]: STORAGE_SINCE - 1 });
+    expect(within(card("laptop")).getByText("Update this machine to see its storage.")).toBeDefined();
+    await within(card("studio")).findByText("Measured 24 min ago");
+    expect(asked(reads)).toEqual([`/api/machines/${ME}/storage`]);
+  });
+
+  it("asks each online machine once when the page opens, and again every 10 minutes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { reads } = fakeDaemon({});
+    await page([ME, OTHER], { [ME]: STORAGE_SINCE, [OTHER]: STORAGE_SINCE });
+    await waitFor(() => expect(asked(reads).sort()).toEqual([`/api/machines/${ME}/storage`, `/api/machines/${OTHER}/storage`].sort()));
+    await act(() => vi.advanceTimersByTimeAsync(9 * 60_000));
+    expect(asked(reads)).toHaveLength(2);
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(asked(reads)).toHaveLength(4);
+  });
+
+  it("says why it could not read a machine's storage", async () => {
+    fakeDaemon({ [`POST /api/machines/${ME}/storage`]: () => json(503, { error: "the machine did not answer" }) });
+    await page([ME]);
+    expect(await within(card("studio")).findByText("Could not read the storage: the machine did not answer.")).toBeDefined();
   });
 });
