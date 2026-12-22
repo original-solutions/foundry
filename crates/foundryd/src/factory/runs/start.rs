@@ -33,7 +33,9 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
-use super::progress::{Seen, own_build_name, read_progress, resumed_in_place, step_text};
+use super::progress::{
+    Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
+};
 use super::round::{
     FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
     start_first, stuck_step, untouched,
@@ -949,10 +951,7 @@ fn claim_refusal(
     }
     let newest = ctx.ledger.next_attempt(repo, issue)?.saturating_sub(1);
     if let Ok(newest) = RunId::new(repo, issue, newest)
-        && ctx
-            .ledger
-            .live_resume_ask(&newest)?
-            .is_some_and(|ask| ask.starting())
+        && ctx.ledger.resume_starting(&newest)?
     {
         return Ok(Some(ClaimOutcome::Skipped {
             reason: format!("run {newest} is being resumed"),
@@ -1045,12 +1044,7 @@ fn finish_begun_path(
                 .machine
                 .as_deref()
                 .and_then(|machine| machine.parse::<Target>().ok())
-            && let Some(record) = find_workspace(
-                ctx,
-                &own_build_name(run, seen),
-                target,
-                seen.workspace.as_deref().map(workspace_id).transpose()?,
-            )
+            && let Some(record) = find_build(ctx, run, seen, target)?
             && let Some(terminal) = record.body.setup
             && let Ok(tail) = ctx.tail(terminal)
         {
@@ -1647,6 +1641,19 @@ fn find_workspace(
     .cloned()
 }
 
+fn find_build(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    target: Target,
+) -> Result<Option<Record<Workspace>>, RunError> {
+    if let Some(kept) = kept_workspace(run, seen) {
+        return Ok(ctx.view.workspace(kept).cloned());
+    }
+    let wanted = seen.workspace.as_deref().map(workspace_id).transpose()?;
+    Ok(find_workspace(ctx, &build_name(run), target, wanted))
+}
+
 /// Where the run's build stands until its session starts: asks for the workspace, waits for its
 /// record and its setup, checks the text since the approval the run recorded, and starts the
 /// session.
@@ -1666,9 +1673,8 @@ fn build(
         .ok_or_else(|| {
             RunError::Invalid(format!("run {run} has no machine its build is asked of"))
         })?;
-    let name = own_build_name(run, seen);
-    let wanted = seen.workspace.as_deref().map(workspace_id).transpose()?;
-    let found = find_workspace(ctx, &name, target, wanted);
+    let name = build_name(run);
+    let found = find_build(ctx, run, seen, target)?;
     let cause = Cause::new(CauseStep::Start, "launch-decided");
     // What the launch is decided on, once, and recorded before the workspace is asked for.
     let (base, resumed) = if seen.workspace_requested.is_some() {

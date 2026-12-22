@@ -185,8 +185,8 @@ use foundry_proto::state::SessionState;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, UNREACHABLE_FOR, live_workspaces, pending_relaunch, read_progress,
-    resumed_in_place, step_text, watched_text_stop,
+    Live, Seen, UNREACHABLE_FOR, kept_workspace, live_workspaces, pending_relaunch, read_progress,
+    step_text, watched_text_stop,
 };
 use super::stuck::StuckCode;
 use super::{
@@ -1067,11 +1067,8 @@ fn sweep(
     events: &[RunEvent],
     seen: &Seen,
 ) -> Result<ReconcileStep, RunError> {
-    if holds_resumed_workspace(ctx, run)? {
-        return Ok(ReconcileStep::Unchanged);
-    }
     let live = live_workspaces(ctx, run, events);
-    if live.is_empty() {
+    if live.is_empty() || a_later_attempt_holds(ctx, run, &live)? {
         return Ok(ReconcileStep::Unchanged);
     }
     if (seen.state == Some(State::Stuck) || begun(seen)) && !kept_long_enough(ctx, events, seen) {
@@ -1110,21 +1107,25 @@ fn sweep(
     })
 }
 
-fn holds_resumed_workspace(ctx: &RunContext<'_>, run: &RunId) -> Result<bool, RunError> {
-    if ctx
-        .ledger
-        .live_resume_ask(run)?
-        .is_some_and(|ask| ask.starting())
-    {
+fn a_later_attempt_holds(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    live: &[Live],
+) -> Result<bool, RunError> {
+    if ctx.ledger.resume_starting(run)? {
         return Ok(true);
     }
-    let next = RunId::new(run.repo(), run.issue(), run.attempt() + 1).map_err(RunError::Invalid)?;
-    let events = ctx.ledger.read(&next)?;
-    if events.is_empty() {
-        return Ok(false);
+    let next = ctx.ledger.next_attempt(run.repo(), run.issue())?;
+    for attempt in run.attempt().saturating_add(1)..next {
+        let later = RunId::new(run.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
+        let seen = read_progress(&ctx.ledger.read(&later)?);
+        if kept_workspace(&later, &seen).is_some_and(|kept| live.iter().any(|w| w.id == kept))
+            && (!seen.finished || ctx.ledger.resume_starting(&later)?)
+        {
+            return Ok(true);
+        }
     }
-    let seen = read_progress(&events);
-    Ok(!seen.finished && resumed_in_place(&next, &seen).as_ref() == Some(run))
+    Ok(false)
 }
 
 fn end_kept_session(

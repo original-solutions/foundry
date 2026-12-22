@@ -27,7 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::record::{Record, Workspace};
 use serde_json::Value;
 
 use super::{RunContext, RunError, StuckCode, TextAnswer};
@@ -40,7 +41,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
 use crate::factory::text::elapsed_ms;
-use crate::factory::worker::Target;
+use crate::factory::worker::{FleetView, Target};
 
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
@@ -1966,8 +1967,25 @@ pub(crate) fn resumed_in_place(run: &RunId, seen: &Seen) -> Option<RunId> {
         .then_some(from)
 }
 
-pub(crate) fn own_build_name(run: &RunId, seen: &Seen) -> String {
-    build_name(&resumed_in_place(run, seen).unwrap_or_else(|| run.clone()))
+pub(super) fn kept_workspace(run: &RunId, seen: &Seen) -> Option<WorkspaceId> {
+    resumed_in_place(run, seen)?;
+    launched_workspace(seen)
+}
+
+pub(super) fn launched_workspace(seen: &Seen) -> Option<WorkspaceId> {
+    seen.worktree.as_deref()?.parse().ok().map(WorkspaceId)
+}
+
+pub(super) fn build_workspaces<'a>(
+    view: &'a dyn FleetView,
+    project: ProjectId,
+    run: &RunId,
+    seen: &Seen,
+) -> Vec<&'a Record<Workspace>> {
+    match kept_workspace(run, seen) {
+        Some(kept) => view.workspace(kept).into_iter().collect(),
+        None => view.workspaces_named(project, &build_name(run)),
+    }
 }
 
 /// The k-th resume workspace's name: `fac/<N>-<attempt>-r<k>`.
@@ -2008,7 +2026,6 @@ impl Live {
 }
 
 pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEvent]) -> Vec<Live> {
-    let own = own_build_name(run, &read_progress(events));
     let gates = events
         .iter()
         .filter_map(step_text)
@@ -2030,10 +2047,9 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
         })
         .max()
         .unwrap_or(0);
-    let mut named = vec![(own, false)];
-    named.extend(
-        (1..=highest_resumes(events).saturating_add(1)).map(|k| (resume_name(run, k), false)),
-    );
+    let mut named: Vec<(String, bool)> = (1..=highest_resumes(events).saturating_add(1))
+        .map(|k| (resume_name(run, k), false))
+        .collect();
     named.extend(
         (1..=highest_feedback_round(events).saturating_add(1))
             .map(|k| (feedback_name(run, k), false)),
@@ -2041,16 +2057,25 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
     named.extend((1..=gates.saturating_add(1)).map(|k| (gate::name(run, k), true)));
     named.extend((1..=gates.saturating_add(1)).map(|k| (gate::review_name(run, k), true)));
     named.extend((1..=rulings).map(|k| (gate::arbiter_name(run, k), true)));
+    let build = build_workspaces(ctx.view, ctx.project.id, run, &read_progress(events));
+    let others = named.iter().flat_map(|(name, is_gate)| {
+        ctx.view
+            .workspaces_named(ctx.project.id, name)
+            .into_iter()
+            .map(|record| (record, *is_gate))
+    });
     let mut found: Vec<Live> = Vec::new();
-    for (name, is_gate) in named {
-        for record in ctx.view.workspaces_named(ctx.project.id, &name) {
-            if found.iter().all(|live| live.id != record.body.id) {
-                found.push(Live {
-                    id: record.body.id,
-                    machine: record.owner,
-                    gate: is_gate,
-                });
-            }
+    for (record, gate) in build
+        .into_iter()
+        .map(|record| (record, false))
+        .chain(others)
+    {
+        if found.iter().all(|live| live.id != record.body.id) {
+            found.push(Live {
+                id: record.body.id,
+                machine: record.owner,
+                gate,
+            });
         }
     }
     found
@@ -4087,7 +4112,7 @@ mod tests {
         }
     }
 
-    mod own_build_name {
+    mod the_build_workspace {
         use foundry_proto::ids::WorkspaceId;
 
         use super::*;
@@ -4158,21 +4183,24 @@ mod tests {
         }
 
         #[test]
-        fn a_run_resumed_in_place_names_the_workspace_of_the_run_it_resumed() {
+        fn a_run_resumed_in_place_keeps_the_workspace_its_launch_names() {
             let seen = seen_of(&in_place());
-            assert_eq!(own_build_name(&run_id(2), &seen), "fac/8-1");
+            assert_eq!(
+                kept_workspace(&run_id(2), &seen),
+                Some(WorkspaceId(uuid::Uuid::from_u128(0xa11)))
+            );
         }
 
         #[test]
-        fn a_plain_run_names_its_own_workspace() {
+        fn a_plain_run_keeps_none() {
             let seen = seen_of(&[line(1, "claimed", json!({})), launched(2)]);
-            assert_eq!(own_build_name(&run_id(2), &seen), "fac/8-2");
+            assert_eq!(kept_workspace(&run_id(2), &seen), None);
         }
 
         #[test]
-        fn branch_resume_still_names_its_own_workspace() {
+        fn a_branch_resume_keeps_none() {
             let seen = seen_of(&branch_resume());
-            assert_eq!(own_build_name(&run_id(2), &seen), "fac/8-2");
+            assert_eq!(kept_workspace(&run_id(2), &seen), None);
         }
 
         #[test]

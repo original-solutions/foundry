@@ -5,7 +5,10 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 
 use super::gating;
-use super::progress::{Seen, UNREACHABLE_FOR, read_progress, resumed_in_place, step_text};
+use super::progress::{
+    Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
+    step_text, workspace_machine,
+};
 use super::round::model_of;
 use super::start::approval;
 use super::{RunContext, RunError, STUCK_HEADER, newest_own};
@@ -16,6 +19,7 @@ use crate::factory::ledger::events::{
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages::{self, Message};
+use crate::factory::resume_asks::ResumeAskError;
 use crate::factory::worker::Resumed;
 use crate::sessions::expiry::past_window;
 use crate::sessions::factory::FactoryStart;
@@ -89,16 +93,8 @@ pub fn from(run: &RunId, events: &[RunEvent]) -> Option<RunId> {
     resumed_in_place(run, &seen)
 }
 
-pub fn owns(run: &RunId, events: &[RunEvent]) -> bool {
-    from(run, events).is_some()
-}
-
 pub fn first_message(ctx: &RunContext<'_>, from: &RunId) -> Result<Message, RunError> {
-    let ask = ctx
-        .ledger
-        .resume_asks()
-        .read_any(from)
-        .map_err(|error| RunError::Invalid(error.to_string()))?;
+    let ask = ctx.ledger.resume_asks().read_any(from)?;
     Ok(messages::resume_first(
         ask.as_ref()
             .and_then(|stored| stored.record.message.as_deref()),
@@ -191,7 +187,10 @@ fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(
     ctx.ledger
         .resume_asks()
         .finish(ask, state)
-        .map_err(|error| RunError::Invalid(error.to_string()))
+        .map_err(|error| match error {
+            ResumeAskError::Store(error) => RunError::Store(error),
+            other => RunError::Invalid(other.to_string()),
+        })
 }
 
 pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, RunError> {
@@ -270,10 +269,14 @@ pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, Run
 }
 
 fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
-    seen.machine
-        .as_deref()
-        .and_then(|machine| machine.parse::<Target>().ok())
-        .is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
+    placed_on(seen).is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
+}
+
+fn placed_on(seen: &Seen) -> Option<Target> {
+    launched_workspace(seen)
+        .and_then(|workspace| workspace_machine(seen, workspace))
+        .map(Target::Machine)
+        .or_else(|| run_machine(seen)?.parse().ok())
 }
 
 fn first_resumed_from(events: &[RunEvent]) -> Option<ResumedFrom> {
@@ -304,7 +307,10 @@ fn missing(
         if !at.claimed {
             missing.push((
                 Event::Claimed {
-                    machine: before.machine.clone().unwrap_or_default(),
+                    machine: placed_on(before)
+                        .map(|target| target.to_string())
+                        .or_else(|| before.machine.clone())
+                        .unwrap_or_default(),
                     github_user: ctx.acting_login(before).to_owned(),
                 },
                 cause.clone(),
@@ -430,11 +436,7 @@ fn finish_on_github(
     let at = ctx.seen(next)?;
     ctx.assign(issue, ctx.acting_login(before))?;
     ctx.set_state(issue, State::Building)?;
-    let target = before
-        .machine
-        .as_deref()
-        .and_then(|machine| machine.parse::<Target>().ok());
-    let machine = target.map_or_else(
+    let machine = placed_on(before).map_or_else(
         || before.machine.clone().unwrap_or_default(),
         |target| ctx.target_name(target),
     );

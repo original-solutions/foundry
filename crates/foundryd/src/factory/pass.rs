@@ -1916,10 +1916,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 other => return Ok(format!("resume: {other:?}")),
             }
         }
-        let resuming = ctx
-            .ledger
-            .live_resume_ask(run)?
-            .is_some_and(|ask| ask.starting());
+        let resuming = ctx.ledger.resume_starting(run)?;
         if !resuming && !matches!(state, None | Some(State::Triage | State::NeedsInfo)) {
             match stop::reconcile(&ctx, run)? {
                 ReconcileStep::Unchanged
@@ -2894,9 +2891,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                     }
                     let resuming = self
                         .ledger
-                        .live_resume_ask(&done.run.run)
-                        .map_err(|_| Ended::Lost)?
-                        .is_some_and(|ask| ask.starting());
+                        .resume_starting(&done.run.run)
+                        .map_err(|_| Ended::Lost)?;
                     if let (false, Some(retrier), Some(seen)) = (resuming, retrier, &progress) {
                         retrier
                             .retry(&done.run.run, seen)
@@ -2973,9 +2969,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                 for record in &left_waiting {
                     let resuming = self
                         .ledger
-                        .live_resume_ask(&record.run)
-                        .map_err(|_| Ended::Lost)?
-                        .is_some_and(|ask| ask.starting());
+                        .resume_starting(&record.run)
+                        .map_err(|_| Ended::Lost)?;
                     if !resuming {
                         idle.push(record.clone());
                     }

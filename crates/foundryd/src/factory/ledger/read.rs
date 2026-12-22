@@ -11,7 +11,7 @@
 //! cannot parse at all is an error, never skipped, since a run with an event left out reads
 //! as another run.
 
-use foundry_proto::factory::{ResumeAsk, ResumeState, RunEvent, RunId};
+use foundry_proto::factory::{ResumeAsk, RunEvent, RunId};
 use serde_json::Value;
 
 use super::Ledger;
@@ -48,11 +48,11 @@ impl Ledger {
     }
 
     pub fn live_resume_ask(&self, run: &RunId) -> Result<Option<ResumeAsk>, StoreError> {
-        Ok(self
-            .lock()
-            .resume_ask(run)?
-            .map(|stored| stored.record)
-            .filter(|ask| ask.state != ResumeState::Deleted))
+        Ok(self.resume_asks().read(run)?.map(|stored| stored.record))
+    }
+
+    pub fn resume_starting(&self, run: &RunId) -> Result<bool, StoreError> {
+        Ok(self.live_resume_ask(run)?.is_some_and(|ask| ask.starting()))
     }
 
     pub fn issue_events(&self, repo: &str, issue: u64) -> Result<Vec<RunEvent>, StoreError> {

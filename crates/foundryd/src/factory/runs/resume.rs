@@ -296,8 +296,8 @@ use foundry_proto::state::SessionState;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    self, Current, Seen, UNREACHABLE_FOR, feedback_name, highest_feedback_round, highest_resumes,
-    own_build_name, parse_machine, pending_relaunch, read_progress, resume_interrupted,
+    self, Current, Seen, UNREACHABLE_FOR, build_workspaces, feedback_name, highest_feedback_round,
+    highest_resumes, parse_machine, pending_relaunch, read_progress, resume_interrupted,
     resume_name, step_text,
 };
 use super::resumed;
@@ -551,7 +551,7 @@ fn named_workspaces<'a>(
 ) -> Vec<(Kind, &'a Record<Workspace>)> {
     let mut found = Vec::new();
     found.extend(
-        view.workspaces_named(project, &own_build_name(run, seen))
+        build_workspaces(view, project, run, seen)
             .into_iter()
             .map(|record| (Kind::Build, record)),
     );

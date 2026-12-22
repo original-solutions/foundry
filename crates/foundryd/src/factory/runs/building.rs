@@ -6925,6 +6925,13 @@ mod tests {
         }
 
         impl FleetView for Refusing<'_> {
+            fn workspace(
+                &self,
+                id: WorkspaceId,
+            ) -> Option<&foundry_proto::record::Record<foundry_proto::record::Workspace>>
+            {
+                self.inner.workspace(id)
+            }
             fn workspaces_named(
                 &self,
                 project: ProjectId,

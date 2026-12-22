@@ -46,10 +46,6 @@ impl ResumeAsks {
         }
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
     pub fn read(&self, run: &RunId) -> Result<Option<StoredResumeAsk>, StoreError> {
         Ok(self
             .lock()
@@ -63,7 +59,17 @@ impl ResumeAsks {
 
     pub fn finish(&self, ask: &ResumeAsk, state: ResumeState) -> Result<(), ResumeAskError> {
         let mut store = self.lock();
+        if let Some(held) = store.resume_ask(&ask.run)?
+            && held.record.generation > self.generation
+        {
+            return Err(ResumeAskError::Superseded {
+                run: ask.run.clone(),
+                held: held.record.generation,
+                mine: self.generation,
+            });
+        }
         let record = ResumeAsk {
+            generation: self.generation,
             state,
             ..ask.clone()
         };
@@ -126,9 +132,7 @@ impl ResumeAsks {
 }
 
 pub fn count_starting(ledger: &Ledger, repo: &str) -> Result<u32, StoreError> {
-    let Ok(asks) = ledger.resume_asks().of_project(repo) else {
-        return Ok(0);
-    };
+    let asks = ledger.resume_asks().of_project(repo)?;
     let mut started = 0;
     for held in asks.iter().filter(|held| held.record.starting()) {
         let run = &held.record.run;

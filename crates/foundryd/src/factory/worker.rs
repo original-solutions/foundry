@@ -1001,6 +1001,8 @@ pub trait FleetView: Send + Sync {
         self.workspaces_named(project, name).into_iter().next()
     }
 
+    fn workspace(&self, id: WorkspaceId) -> Option<&Record<Workspace>>;
+
     /// Every workspace of `project` named `name` that is not archived, in the order held.
     fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>>;
 
@@ -1056,6 +1058,12 @@ pub trait FleetView: Send + Sync {
 }
 
 impl FleetView for StoreView {
+    fn workspace(&self, id: WorkspaceId) -> Option<&Record<Workspace>> {
+        self.workspaces
+            .iter()
+            .find(|r| !r.deleted && r.body.id == id)
+    }
+
     /// The order held is by owner machine id, then version, for [`StoreView::read`], and the
     /// order given for the builder.
     fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
@@ -1521,6 +1529,10 @@ impl HostedView<'_> {
 }
 
 impl FleetView for HostedView<'_> {
+    fn workspace(&self, id: WorkspaceId) -> Option<&Record<Workspace>> {
+        self.fleet.workspace(id)
+    }
+
     fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>> {
         let mut found = self.fleet.workspaces_named(project, name);
         if let Some((_, host)) = self.host {

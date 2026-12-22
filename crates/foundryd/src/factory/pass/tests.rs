@@ -323,6 +323,9 @@ impl PoolView for FlipsToFree {
 struct HostOnline<'a>(&'a StoreView, bool);
 
 impl FleetView for HostOnline<'_> {
+    fn workspace(&self, id: WorkspaceId) -> Option<&Record<Workspace>> {
+        self.0.workspace(id)
+    }
     fn workspaces_named(&self, p: ProjectId, n: &str) -> Vec<&Record<Workspace>> {
         self.0.workspaces_named(p, n)
     }
