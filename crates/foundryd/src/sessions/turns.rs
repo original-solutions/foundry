@@ -834,4 +834,20 @@ mod tests {
         assert_eq!(turn_file(folder, 3), folder.join("turns").join("3.txt"));
         assert_eq!(question_file(folder), folder.join("question.txt"));
     }
+
+    mod issued_keys {
+        use super::*;
+
+        #[test]
+        fn an_issued_key_is_hidden_by_its_form_though_no_session_was_given_it() {
+            let key = format!("fsk_{}", "k".repeat(48));
+            let hider = Hider {
+                memory: Vec::new(),
+                secrets: Some(Arc::new(crate::secrets::MemorySecrets::default())),
+            };
+            let hidden = hider.hide(&format!("the key was {key} here"));
+            assert!(!hidden.contains(&key), "{hidden}");
+            assert!(hidden.starts_with("the key was "), "{hidden}");
+        }
+    }
 }
