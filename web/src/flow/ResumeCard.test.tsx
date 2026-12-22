@@ -7,7 +7,7 @@ import { Shell, type ShellValue } from "../pages";
 import { heldUp, ME } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, type Reply } from "../test-utils";
 import { FlowCard } from "./FlowCard";
-import { look } from "./NeedYou";
+import { look } from "./look";
 import type { FlowCard as Placed } from "./place";
 
 const RUN = "o__r__42__1";

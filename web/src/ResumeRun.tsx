@@ -1,12 +1,13 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { type HeldUp, resumeRun } from "./api";
-import { RETRY_SENT, retryable, retryItem } from "./attention/attention";
+import { RETRY_SENT, retryable, retryItem, runOfItem } from "./attention/attention";
 import { useFleetView } from "./FleetView";
-import { buildRecorded } from "./fleet";
+import { buildRecorded, canResume } from "./fleet";
 import { flowAttentionKey, useFlowAttention } from "./flow/attention";
 import { refused, useForgetRefused } from "./flow/forgetRefused";
-import { button, lostFocus } from "./Modal";
+import { look as flowButton } from "./flow/look";
+import { button, fieldLook, lostFocus } from "./Modal";
 
 const ASKED = "Resume asked. The factory takes it up on its next pass.";
 const STARTING = "Resume is starting. The run goes back to building once its session is up.";
@@ -22,22 +23,20 @@ const LOOKS = {
   flow: {
     panel: "gap-1.5",
     label: "text-(--flow-muted)",
-    box: "border-(--flow-border) bg-(--flow-bg) leading-[17px] text-(--flow-text) placeholder:text-(--flow-dim) focus:border-(--flow-muted)",
-    act: "inline-flex h-[26px] items-center rounded-[5px] bg-(--flow-raised) px-2.5 text-xs leading-[normal] font-semibold text-(--flow-text) disabled:opacity-60 max-md:h-10 max-md:rounded-lg max-md:px-4 max-md:text-sm",
+    box: "border border-(--flow-border) bg-(--flow-bg) leading-[17px] text-(--flow-text) placeholder:text-(--flow-dim) outline-none focus:border-(--flow-muted)",
+    act: `${flowButton(false)} disabled:opacity-60`,
     error: "text-(--flow-err)",
     said: "text-(--flow-muted)",
   },
   page: {
     panel: "w-full gap-2 text-left",
     label: "text-neutral-400",
-    box: "border-neutral-700 bg-neutral-950 text-neutral-100 placeholder:text-neutral-500 focus:border-neutral-500",
+    box: fieldLook,
     act: `${button} text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`,
     error: "text-red-400",
     said: "text-neutral-400",
   },
 } as const;
-
-const canResume = (held: HeldUp) => held.kind === "stuck" && held.sessions.length > 0 && (held.retryable || held.code === undefined);
 
 export function useRunResume(held: HeldUp | undefined, recorded: boolean) {
   const client = useQueryClient();
@@ -64,6 +63,7 @@ export function useRunResume(held: HeldUp | undefined, recorded: boolean) {
   const error = !starting && last?.status === "error" && last.seen === seen ? last.error : null;
   const offered = held !== undefined && recorded && canResume(held);
   const shown = offered && open && !starting && !asked;
+  if (starting && open) setOpen(false);
 
   useEffect(() => {
     const cache = client.getMutationCache();
@@ -155,7 +155,7 @@ export function ResumePanel({ resume, look }: { resume: RunResume; look: Look })
               readOnly={resume.pending}
               placeholder="Optional"
               onChange={(event) => resume.setMessage(event.target.value)}
-              className={`w-full resize-y rounded-md border px-2.5 py-2 text-xs outline-none max-md:text-base ${looks.box}`}
+              className={`w-full resize-y rounded-md px-2.5 py-2 text-xs max-md:text-base ${looks.box}`}
             />
           </label>
           <div className="flex flex-wrap gap-1.5 max-md:gap-2">
@@ -186,7 +186,7 @@ export function StuckRun({ held }: { held: HeldUp }) {
   const client = useQueryClient();
   const { state } = useFleetView();
   const resume = useRunResume(held, buildRecorded(state.records, held.run));
-  const item = useFlowAttention().items?.find((i) => i.kind === "run_stuck" && retryable(i) && i.id.slice(i.id.indexOf(":") + 1).split(":")[0] === held.run);
+  const item = useFlowAttention().items?.find((i) => retryable(i) && runOfItem(i) === held.run);
   const retry = useMutation({
     mutationFn: (id: string) => retryItem(id),
     onSettled: () => client.invalidateQueries({ queryKey: flowAttentionKey }),

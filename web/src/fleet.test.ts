@@ -1336,7 +1336,7 @@ describe("a factory build session", () => {
   const factoryOf = (extra: Partial<FactoryStatus>): Record<string, FactoryStatus> => ({ p1: { ...status("p1", 1), ...extra } });
 
   it("lists a stuck run's ended build session whose terminal record is deleted, with its run", () => {
-    expect(listed(factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck" })] }))).toEqual([
+    expect(listed(factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck", retryable: true })] }))).toEqual([
       { id: "s1", terminal: "t1", model: "opus", name: "fac/12-1", workspace: "fac/12-1", workspaceId: "w1", state: "failed", since: NOW - 1000, run: RUN, project: "p1", stuck: true },
       { id: "s2", terminal: "t2", model: "opus", name: "fac/12-1", workspace: "fac/12-1", workspaceId: "w1", state: "failed", since: NOW - 1000 },
     ]);

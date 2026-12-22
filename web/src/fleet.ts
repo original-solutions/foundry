@@ -194,11 +194,18 @@ export interface SettledSession {
   project?: string;
   replaced?: string;
   stuck?: true;
+  onlyFresh?: true;
 }
 
 export type SettledRecord = SettledSession & { owner: string; version: number };
 
-export const STUCK_BUILD = "Stuck. Resume it, or retry for a fresh run.";
+export const canResume = (held: HeldUp): boolean => held.kind === "stuck" && held.sessions.length > 0 && (held.retryable || held.code === undefined);
+
+const onlyFresh = (held: HeldUp): boolean => !held.retryable && !canResume(held);
+
+export const stuckText = (fresh: boolean | undefined): string => (fresh ? "Stuck. Set factory:ready to start a fresh run." : "Stuck. Resume it, or retry for a fresh run.");
+
+export const stuckBuildText = (held: HeldUp): string => stuckText(onlyFresh(held));
 
 export const RUN_ENDED = "Ended. It resumes through its run.";
 
@@ -583,9 +590,10 @@ function listedSettled(machines: MachineView[], statuses: Record<string, Factory
   if (!machines.some((m) => m.settled?.some((s) => s.run !== undefined))) return machines;
   const held = buildSessionHeld(statuses);
   const letGo = buildSessionLetGo(statuses);
+  const fresh = new Set(Object.values(statuses ?? {}).flatMap((status) => status.held_up.filter(onlyFresh).map((h) => h.run)));
   const marked = ({ replaced, ...s }: SettledSession): SettledSession => {
     const run = [s.run, replaced].find((of) => of !== undefined && held(of, s.project) === "stuck");
-    return run === undefined ? s : { ...s, run, stuck: true };
+    return run === undefined ? s : { ...s, run, stuck: true, ...(fresh.has(run) ? { onlyFresh: true } : {}) };
   };
   return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => !letGo(s)).map(marked) } : machine));
 }
