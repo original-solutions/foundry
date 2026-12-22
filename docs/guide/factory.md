@@ -151,7 +151,7 @@ While an issue is held, the factory comments on it once for its newest stuck att
 A stuck run can offer either button, both or neither. They sit side by side on its card, in the card's peek and on the stuck build session's own page.
 
 - **Retry** starts a fresh session. It moves the issue from `factory:stuck` back to `factory:ready`, and the next attempt carries on from the run's branch without the earlier conversation.
-- **Resume** continues the same Claude conversation, in the run's own workspace, as the run's next attempt. It shows while the build session's conversation is recorded, which it is for 7 days after the session ended, and the factory either marks the run retryable or gives no reason why it can't be.
+- **Resume** continues the same Claude conversation, in the run's own workspace, as the run's next attempt. It shows while the build session's conversation is recorded, the run's approval is recorded, and the factory either marks the run retryable or gives no reason why it can't be. The factory refuses a resume once the session ended more than 7 days ago. The button is usually gone by then, but it stays while the session's exited terminal has not been cleared, and pressing it shows the refusal.
 
 **Resume** opens a box, **Message for the resumed session**. Use it to answer what the session asked or to say what changed, or leave it empty. **Resume now** sends it and **Cancel** closes the box. The card then says "Resume asked. The factory takes it up on its next pass." While the session starts, the button reads **Resuming…**, and once the session is up the card moves to **Building**.
 
