@@ -26915,4 +26915,39 @@ mod a_starting_ask {
             names(&rig, &next_run(&run))
         );
     }
+
+    #[test]
+    fn a_resumed_session_that_ends_before_its_first_turn_sticks_the_new_run() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        replacement_runs(&mut rig, 7, SessionState::Failed);
+        rig.worker
+            .inner
+            .on_turn(Err(crate::factory::worker::WorkerError::NotWritten(
+                "turn 1 will not be written".into(),
+            )));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        for _ in 0..4 {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+        }
+
+        let events = names(&rig, &next_run(&run));
+        assert!(events.iter().any(|name| name == "stuck"), "{events:?}");
+        let code = rig
+            .ledger
+            .read(&next_run(&run))
+            .unwrap()
+            .into_iter()
+            .find(|event| event.event == "stuck")
+            .and_then(|event| event.cause)
+            .map(|cause| cause["reason"].clone());
+        assert!(
+            format!("{code:?}").contains("session-failed-at-launch"),
+            "{code:?}"
+        );
+    }
 }
