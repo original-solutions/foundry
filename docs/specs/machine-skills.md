@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by Tom 2026-12-20, version 5. Brainstormed with Tom on 2026-12-20. Reviewed by council over four rounds (claude, gemini, grok, astra, glmu): rounds 3 and 4 had no blocking item from any seat, and all five approve version 4; its round-4 fixes (the frontmatter alias, the placing host on the run, the drain pin) are folded in. Version 5 changes only the install command MS3 and MS8 quote (#2074), on Tom's approval. It replaces P5's library and delivery ([P5-skills.md](P5-skills.md)) and P6's write-back ([P6-skill-lessons.md](P6-skill-lessons.md), §4), and keeps P6's capture. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom 2026-12-20, version 4; version 5 is proposed. Brainstormed with Tom on 2026-12-20. Reviewed by council over four rounds (claude, gemini, grok, astra, glmu): rounds 3 and 4 had no blocking item from any seat, and all five approve version 4; its round-4 fixes (the frontmatter alias, the placing host on the run, the drain pin) are folded in. Version 5 changes only the install command MS3 and MS8 quote (#2074) and waits for Tom's approval. It replaces P5's library and delivery ([P5-skills.md](P5-skills.md)) and P6's write-back ([P6-skill-lessons.md](P6-skill-lessons.md), §4), and keeps P6's capture. See [docs/specs/README.md](README.md) for build status.
 
 Pending amendments: [council.md](council.md) (approved) adds council seats to the sessions MS1 and MS9 leave out.
 
@@ -28,7 +28,7 @@ Version 3 changes:
 
 Version 4 changes: a skill's identity is its folder name, with P5's frontmatter names mapped on migration; both Vims shapes mark their folder trusted; a local factory build re-checks `factory-build` before launch; the placing host owns a Vims run's first delivery; the drain exception covers only the session's own repo; issue A leaves the Vims bundle path alone until B; wording left over from version 2 is fixed.
 
-Version 5 changes: MS3 and MS8 quote the install command with the clone joined to the install by `;` instead of `&&`, so pasting it on a machine where `~/rawphp-skills` already exists still installs `factory-build` (#2074, from [onboarding-personas.md](onboarding-personas.md) OP2 version 4); MS8's bare reason is 288 characters, under `REASON_MAX_CHARS`.
+Version 5 changes (proposed, waiting for Tom's approval): MS3 and MS8 quote the install command with the clone joined to the install by `;` instead of `&&`, so pasting it on a machine where `~/rawphp-skills` already exists still installs `factory-build` (#2074, from [onboarding-personas.md](onboarding-personas.md) OP2 version 4); MS8's bare reason is 288 characters, under `REASON_MAX_CHARS`.
 
 ## Why
 

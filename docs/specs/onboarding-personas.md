@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by Tom 2026-12-20, version 4. See [docs/specs/README.md](README.md) for build status. Written from two read-only audits of the code (provider coupling, onboarding journey and test infrastructure) and an alignment pass over every spec and open issue on `main` at `105b74a11`. Version 2 is a second alignment pass at `c111d8841`, beside [council.md](council.md): review comes from the council, CLIProxyAPI and Vims leave the public journeys, and OP10 is settled by scoped-session-credentials SK7. Version 3 folds in what filing its Phase 0 and 1 issues (#1928 to #1938) settled. Version 4 changes only the install command OP2 quotes (#2074), on Tom's approval. Not reviewed by the council.
+Status: approved by Tom 2026-12-20, version 3; version 4 is proposed. See [docs/specs/README.md](README.md) for build status. Written from two read-only audits of the code (provider coupling, onboarding journey and test infrastructure) and an alignment pass over every spec and open issue on `main` at `105b74a11`. Version 2 is a second alignment pass at `c111d8841`, beside [council.md](council.md): review comes from the council, CLIProxyAPI and Vims leave the public journeys, and OP10 is settled by scoped-session-credentials SK7. Version 3 folds in what filing its Phase 0 and 1 issues (#1928 to #1938) settled. Version 4 changes only the install command OP2 quotes (#2074) and waits for Tom's approval. Not reviewed by the council.
 
 Version 3 changes:
 
@@ -13,7 +13,7 @@ Version 3 changes:
 - Tom's runbook stays outside this public repo.
 - Each Phase 0 and 1 item names its issue.
 
-Version 4 changes:
+Version 4 changes (proposed, waiting for Tom's approval):
 
 - OP2's install command joins the clone to the install with `;` instead of `&&`, so it still installs `factory-build` on a machine where `~/rawphp-skills` already exists (#2074). It is two characters shorter, so MS8's bare reason stays under the 300-character cap on a run's reason.
 
