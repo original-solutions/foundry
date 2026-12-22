@@ -330,6 +330,7 @@ mod archive;
 mod ci;
 pub use ci::read_required_checks;
 mod reviewing;
+pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
 mod send_back;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1879,7 +1880,11 @@ impl Log {
             | Step::RulingSecretCommenting { .. }
             | Step::RulingSecretPosted { .. }
             | Step::CouncilFinding { .. }
-            | Step::CouncilSaved { .. } => {}
+            | Step::CouncilSaved { .. }
+            | Step::CouncilShadowAsked { .. }
+            | Step::CouncilShadowChosen { .. }
+            | Step::CouncilShadowStarted { .. }
+            | Step::CouncilShadow { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,
