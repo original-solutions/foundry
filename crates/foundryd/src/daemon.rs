@@ -1893,6 +1893,7 @@ mod tests {
                 assert_eq!(config.gateway_url.as_deref(), Some(URL));
                 assert_eq!(config.holder, dir.path().join("foundry-holder"));
                 assert_eq!(config.claude_json, dir.path().join(".claude.json"));
+                assert_eq!(config.seams.tailscale, Some(tailscale_cli()));
             }
             assert!(matches!(config_for("isued"), Err(DaemonError::KeysMode)));
         }
@@ -2026,20 +2027,120 @@ mod tests {
         const PORT: u16 = 17_433;
 
         async fn built(home: &Path) -> Node {
+            built_with(home, home.join("foundry-holder"), None, Seams::default()).await
+        }
+
+        async fn built_with(
+            home: &Path,
+            holder: PathBuf,
+            gateway_url: Option<String>,
+            seams: Seams,
+        ) -> Node {
             build(NodeConfig {
                 home: home.join("data"),
                 port: PORT,
                 secrets: shared_store(secrets::MemorySecrets::default()),
                 exe: home.join("foundryd"),
-                holder: home.join("foundry-holder"),
+                holder,
                 claude_json: home.join(".claude.json"),
-                gateway_url: None,
+                gateway_url,
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
-                seams: Seams::default(),
+                seams,
             })
             .await
             .unwrap()
+        }
+
+        fn binary(name: &str) -> PathBuf {
+            let exe = std::env::current_exe().unwrap();
+            let path = exe.parent().and_then(Path::parent).unwrap().join(name);
+            assert!(path.exists(), "{} is not built", path.display());
+            path
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_factory_build_is_denied_the_names_its_tailscale_gives() {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let home = dir.path();
+            make_home(&home.join("data")).unwrap();
+            let skill = home.join(".claude/skills/factory-build");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: factory-build\ndescription: build\n---\nbody\n",
+            )
+            .unwrap();
+            let script = home.join("script.yaml");
+            std::fs::write(&script, "- wait_input\n").unwrap();
+            let cli = home.join("tailscale");
+            let status = r#"{"Self": {}, "Peer": {"k": {"DNSName": "box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.9"]}}}"#;
+            std::fs::write(&cli, format!("#!/bin/sh\necho '{status}'\n")).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let seams = Seams {
+                claude: Some(vec![
+                    binary("foundry-fake-agent").to_string_lossy().into_owned(),
+                    "--script".into(),
+                    script.to_string_lossy().into_owned(),
+                ]),
+                user_home: Some(home.to_path_buf()),
+                tailscale: Some(cli),
+                ..Seams::default()
+            };
+            let gateway = Some("http://127.0.0.1:9/gateway".into());
+            let node = built_with(home, binary("foundry-holder"), gateway, seams).await;
+            {
+                let mut store = node.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: MachineId::random(),
+                    name: "worker-one".into(),
+                    address: "100.64.0.9".into(),
+                    key: Hex::default(),
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let kept = node.api.secrets.clone().unwrap();
+            kept.set(secrets::GATEWAY, "vk_madeUpGatewayKey").unwrap();
+            kept.set(
+                "github:os-factory",
+                "ghp_madeUpFactoryToken1234567890abcdEFGH",
+            )
+            .unwrap();
+            let worktree = home.join("worktree");
+            std::fs::create_dir(&worktree).unwrap();
+
+            let id = node
+                .sessions
+                .start_factory(
+                    foundry_proto::ids::WorkspaceId::random(),
+                    &worktree,
+                    sessions::factory::FactoryStart {
+                        project: foundry_proto::ids::ProjectId::random(),
+                        login: "os-factory".into(),
+                        model: "sonnet".into(),
+                        effort: "low".into(),
+                        run: None,
+                    },
+                    crate::factory::messages::Message {
+                        line: "/factory-build acme/widgets#7".into(),
+                        body: None,
+                    },
+                )
+                .await
+                .unwrap();
+
+            let settings = home.join(format!("data/sessions/{id}.json"));
+            let settings: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+            node.sessions.end_factory_session(id).await.unwrap();
+            assert_eq!(
+                settings["sandbox"]["network"]["deniedDomains"],
+                serde_json::json!(["100.64.0.9", "worker-one", "box", "box.tail1.ts.net"])
+            );
         }
 
         #[tokio::test]

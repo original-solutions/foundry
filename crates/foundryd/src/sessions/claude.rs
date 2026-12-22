@@ -3180,7 +3180,7 @@ mod tests {
 
         #[test]
         fn a_temporary_folder_too_long_for_the_sandboxs_sockets_gets_a_short_name() {
-            let link = short_tmp(Path::new(LINUX_FOLDER), Path::new("/tmp")).unwrap();
+            let link = short_tmp_in(Path::new(LINUX_FOLDER), Path::new("/tmp")).unwrap();
             assert_eq!(
                 link,
                 Path::new("/tmp/foundry-67e55044-10b1-426f-9247-bb680e5fe0c8")
@@ -3193,59 +3193,70 @@ mod tests {
         fn a_temporary_folder_is_named_short_only_past_the_socket_limit() {
             let socket = "/tmp/claude-socks-0123456789abcdef.sock".len();
             let fits = format!("/{}", "a".repeat(107 - socket - 1));
-            assert_eq!(short_tmp(Path::new(&fits), Path::new("/tmp")), None);
+            assert_eq!(short_tmp_in(Path::new(&fits), Path::new("/tmp")), None);
             let over = format!("{fits}a");
-            assert!(short_tmp(Path::new(&over), Path::new("/tmp")).is_some());
+            assert!(short_tmp_in(Path::new(&over), Path::new("/tmp")).is_some());
         }
 
         #[test]
-        fn a_short_name_is_made_once_and_goes_with_its_folder() {
+        fn a_short_temporary_folder_is_a_private_folder_kept_across_starts_until_removed() {
             let m = machinery();
-            let target = private_dir(&m.folder.join(TMP)).unwrap();
-            let link = m.root.join("short");
-            link_tmp(&link, &target).unwrap();
-            link_tmp(&link, &target).unwrap();
-            assert_eq!(std::fs::read_link(&link).unwrap(), target);
-            unlink_tmp(&link, &m.folder);
-            assert!(std::fs::symlink_metadata(&link).is_err());
-            assert!(target.is_dir());
+            let short = m.root.join("short");
+            make_short_tmp(&short).unwrap();
+            let held = std::fs::symlink_metadata(&short).unwrap();
+            assert!(held.is_dir());
+            assert_eq!(held.permissions().mode() & 0o777, 0o700);
+            std::fs::write(short.join("kept"), "x").unwrap();
+            make_short_tmp(&short).unwrap();
+            assert!(short.join("kept").exists());
+            remove_short_tmp(&short).unwrap();
+            assert!(std::fs::symlink_metadata(&short).is_err());
+            remove_short_tmp(&short).unwrap();
         }
 
         #[test]
-        fn a_short_name_something_else_holds_is_refused_and_left() {
+        fn a_short_name_held_by_anything_but_a_private_folder_is_refused_and_left() {
             let m = machinery();
-            let target = private_dir(&m.folder.join(TMP)).unwrap();
-            let link = m.root.join("short");
-            symlink(&m.data, &link).unwrap();
-            let refused = link_tmp(&link, &target);
-            assert!(
-                matches!(refused, Err(SessionError::Refused(_))),
-                "{refused:?}"
-            );
-            unlink_tmp(&link, &m.folder);
-            assert_eq!(std::fs::read_link(&link).unwrap(), m.data);
+            let (link, open, file) = (m.root.join("l"), m.root.join("o"), m.root.join("f"));
+            let private = private_dir(&m.root.join("private")).unwrap();
+            symlink(&private, &link).unwrap();
+            std::fs::create_dir(&open).unwrap();
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o770)).unwrap();
+            std::fs::write(&file, "x").unwrap();
+            for held in [&link, &open, &file] {
+                let refused = make_short_tmp(held);
+                assert!(
+                    matches!(refused, Err(SessionError::Refused(_))),
+                    "{held:?} {refused:?}"
+                );
+                remove_short_tmp(held).unwrap();
+                assert!(std::fs::symlink_metadata(held).is_ok(), "{held:?}");
+            }
+            assert!(private.is_dir());
         }
 
         #[cfg(target_os = "linux")]
         #[test]
-        fn a_sandboxed_start_links_a_long_temporary_folder_and_its_removal_takes_the_link() {
+        fn a_long_temporary_folder_starts_with_a_real_short_one_that_may_be_written_and_goes_with_it()
+         {
             let m = machinery();
             let folder = m
                 .data
                 .join("a".repeat(40))
                 .join(foundry_proto::ids::SessionId::random().to_string());
-            let link = tmp_link(&folder).unwrap();
-            sandbox(&Bounds {
+            let short = short_tmp(&folder).unwrap();
+            let given = sandbox(&Bounds {
                 folder: &folder,
                 ..m.bounds()
             })
             .unwrap();
-            assert_eq!(
-                std::fs::canonicalize(&link).unwrap(),
-                std::fs::canonicalize(folder.join(TMP)).unwrap()
-            );
+            assert!(std::fs::symlink_metadata(&short).unwrap().is_dir());
+            let writes = list(&block(&given), "filesystem", "allowWrite");
+            for path in [&short, &folder.join(TMP)] {
+                assert!(writes.contains(&path.display().to_string()), "{writes:?}");
+            }
             crate::sessions::factory::remove_folder(&folder).unwrap();
-            assert!(std::fs::symlink_metadata(&link).is_err());
+            assert!(std::fs::symlink_metadata(&short).is_err());
             assert!(!folder.exists());
         }
 
@@ -3311,8 +3322,8 @@ mod tests {
             std::fs::create_dir(root.join("real")).unwrap();
             symlink(root.join("real"), root.join(".ssh")).unwrap();
             let mut settings = json!({});
-            deny_read(&mut settings, &root.join(".ssh"));
-            deny_read(&mut settings, Path::new("/none/a[1]"));
+            deny_read(&mut settings, &root.join(".ssh"), Path::new("/w"));
+            deny_read(&mut settings, Path::new("/none/a[1]"), Path::new("/w"));
             let root = root.display();
             assert_eq!(
                 settings["permissions"]["deny"],
@@ -3327,14 +3338,137 @@ mod tests {
             );
         }
 
-        #[test]
-        fn claude_codes_projects_folder_denies_its_transcripts_and_not_saved_tool_output() {
+        fn denied(projects: &Path, worktree: &Path) -> Vec<String> {
             let mut settings = json!({});
-            deny_read(&mut settings, Path::new("/none/.claude/projects"));
-            assert_eq!(
-                settings["permissions"]["deny"],
-                json!(["Read(//none/.claude/projects/**/*.jsonl)"])
+            deny_read(&mut settings, projects, worktree);
+            let start = format!("Read(/{}", projects.display());
+            texts_of(&settings["permissions"]["deny"])
+                .into_iter()
+                .map(|rule| {
+                    let end = rule.strip_prefix(&start).unwrap();
+                    end.strip_suffix(')').unwrap().to_owned()
+                })
+                .collect()
+        }
+
+        fn texts_of(list: &Value) -> Vec<String> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|text| text.as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        fn projects(m: &Machinery, names: &[&str]) -> PathBuf {
+            let projects = m.root.join("projects");
+            for name in names {
+                std::fs::create_dir_all(projects.join(name)).unwrap();
+            }
+            projects
+        }
+
+        #[test]
+        fn claude_codes_projects_folder_denies_its_transcripts_and_every_other_projects_folder() {
+            let m = machinery();
+            let projects = projects(
+                &m,
+                &[
+                    "-w-a-1",
+                    "-w-a-2",
+                    "-w-a-2x",
+                    "-w-a",
+                    "-w-a-1--claude",
+                    "[x]",
+                    "q",
+                ],
             );
+            assert_eq!(
+                denied(&projects, Path::new("/w/a.1")),
+                [
+                    "/**/*.jsonl",
+                    "/-w-a-1-*/**",
+                    "/-w-a-2*/**",
+                    "/-w-a/**",
+                    r"/\[*/**",
+                    "/q*/**",
+                ]
+            );
+        }
+
+        #[test]
+        fn a_projects_folder_differing_from_the_sessions_own_only_in_case_is_not_denied() {
+            let m = machinery();
+            let projects = projects(&m, &["-W-A-1", "-W-B"]);
+            assert_eq!(
+                denied(&projects, Path::new("/w/a/1")),
+                ["/**/*.jsonl", "/-W-B*/**"]
+            );
+        }
+
+        #[test]
+        fn a_worktree_path_over_claude_codes_limit_keeps_the_folder_its_cut_name_starts() {
+            let m = machinery();
+            let long = format!("/{}", "w".repeat(210));
+            let own = format!("-{}-1a2b3c", "w".repeat(199));
+            let projects = projects(&m, &[&own, "-w"]);
+            assert_eq!(
+                denied(&projects, Path::new(&long)),
+                ["/**/*.jsonl", "/-w/**"]
+            );
+        }
+
+        #[test]
+        fn a_projects_folder_that_is_missing_adds_no_rule_and_one_that_cannot_be_listed_is_denied()
+        {
+            let m = machinery();
+            let missing = m.root.join("none/projects");
+            assert_eq!(denied(&missing, Path::new("/w")), ["/**/*.jsonl"]);
+            std::fs::create_dir(m.root.join("none")).unwrap();
+            std::fs::write(&missing, "a file").unwrap();
+            assert_eq!(denied(&missing, Path::new("/w")), ["/**/*.jsonl", "/**"]);
+        }
+
+        #[test]
+        fn foundrys_own_files_are_denied_to_the_file_tools_by_both_spellings() {
+            let m = machinery();
+            let link = m.root.join("link");
+            symlink(&m.data, &link).unwrap();
+            let mut settings = json!({});
+            deny_foundry(&mut settings, &link);
+            let reads = [
+                "secrets.json*",
+                "store.sqlite*",
+                "sessions/*.curl",
+                "sessions/*.given",
+                "terminals/**",
+            ];
+            let edits = [
+                "sessions/*.json",
+                "clones/*/hooks/**",
+                "clones/*/config",
+                "versions/**",
+                "git-askpass",
+            ];
+            let mut wanted: Vec<String> = [&link, &m.data]
+                .iter()
+                .flat_map(|data| {
+                    let data = data.display();
+                    reads
+                        .iter()
+                        .map(|end| format!("Read(/{data}/{end})"))
+                        .chain(
+                            reads
+                                .iter()
+                                .chain(&edits)
+                                .map(|end| format!("Edit(/{data}/{end})")),
+                        )
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let mut held = texts_of(&settings["permissions"]["deny"]);
+            wanted.sort();
+            held.sort();
+            assert_eq!(held, wanted);
         }
     }
 

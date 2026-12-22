@@ -7441,9 +7441,15 @@ exec "$agent" "$@""#;
                 .unwrap_or_default()
         }
 
-        fn only_credentials_denied(settings: &serde_json::Value) -> bool {
+        fn no_hub_edit_denied(f: &Fx, settings: &serde_json::Value) -> bool {
+            let mut foundry = serde_json::json!({});
+            claude::deny_foundry(&mut foundry, f.data.path());
+            let foundry = rules(&foundry, "deny");
             let denied = rules(settings, "deny");
-            !denied.is_empty() && denied.iter().all(|rule| rule.starts_with("Read("))
+            !denied.is_empty()
+                && denied
+                    .iter()
+                    .all(|rule| rule.starts_with("Read(") || foundry.contains(rule))
         }
 
         async fn seen(f: &Fx, id: SessionId) -> Vec<String> {
@@ -7513,7 +7519,7 @@ exec "$agent" "$@""#;
                 let args = seen(&g, id).await;
                 assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
                 let settings = settings_of(&g, id);
-                assert!(only_credentials_denied(&settings), "{settings}");
+                assert!(no_hub_edit_denied(&g, &settings), "{settings}");
                 assert!(
                     !rules(&settings, "allow")
                         .iter()
@@ -7590,7 +7596,7 @@ exec "$agent" "$@""#;
             let args = seen(&f, gated).await;
             assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
             assert!(!stage_of(&f).exists());
-            assert!(only_credentials_denied(&settings_of(&f, gated)));
+            assert!(no_hub_edit_denied(&f, &settings_of(&f, gated)));
         }
 
         #[tokio::test]
@@ -7910,6 +7916,60 @@ exec "$agent" "$@""#;
                         "{kind:?} {rule} {denied:?}"
                     );
                 }
+            }
+        }
+
+        #[tokio::test]
+        async fn every_factory_kind_is_refused_foundrys_own_files_and_a_plain_session_is_not() {
+            let f = Fx::new(HELD).await;
+            let data = real(f.data.path());
+            let wanted = [
+                format!("Read(/{data}/secrets.json*)"),
+                format!("Read(/{data}/sessions/*.given)"),
+                format!("Edit(/{data}/clones/*/hooks/**)"),
+            ];
+            for kind in [
+                Start::Build,
+                Start::Gate,
+                Start::Review,
+                Start::Arbiter,
+                Start::Director,
+                Start::Council,
+                Start::Plain,
+            ] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let denied = denies(&settings);
+                for rule in &wanted {
+                    assert_eq!(
+                        denied.contains(&rule.as_str()),
+                        kind != Start::Plain,
+                        "{kind:?} {rule} {denied:?}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_factory_session_is_refused_the_other_projects_folders_and_not_its_own() {
+            let f = Fx::new(HELD).await;
+            let projects = f.git_home.path().join(".claude/projects");
+            let own: String = real(f.worktree.path())
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            for name in [own.as_str(), "other"] {
+                std::fs::create_dir_all(projects.join(name)).unwrap();
+            }
+            let start_of = format!("Read(/{}/", real(&projects));
+            for kind in [Start::Build, Start::Gate, Start::Review, Start::Arbiter] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let ends: Vec<&str> = denies(&settings)
+                    .into_iter()
+                    .filter_map(|rule| rule.strip_prefix(&start_of))
+                    .collect();
+                assert_eq!(ends, ["**/*.jsonl)", "o*/**)"], "{kind:?}");
             }
         }
 
