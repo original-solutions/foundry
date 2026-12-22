@@ -2143,7 +2143,7 @@ mod tests {
                     at: AT.into(),
                     text: "One draft.".into(),
                     learnings: vec![],
-                    covers: vec![place(1)],
+                    covers: vec![],
                 }),
                 FactoryBody::DirectorSaved(DirectorSaved {
                     summary: place(4),

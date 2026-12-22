@@ -1,3 +1,4 @@
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::director_thread::{
@@ -386,7 +387,7 @@ mod tests {
                         text: leak.clone(),
                     }],
                 }],
-                vec![event.place],
+                vec![],
             )
             .unwrap();
 
@@ -410,12 +411,16 @@ mod tests {
             text: "It cannot be clicked twice.".into(),
         };
         let reply = thread.reply(id, answer.clone()).unwrap();
+        let covers = vec![Stamp {
+            seq: 1,
+            by: machine(2),
+        }];
         let summary = thread
-            .summary("One draft.", vec![], vec![event.place, message.place])
+            .summary("One draft.", vec![], covers.clone())
             .unwrap();
         assert_eq!((message.id, message.text.as_str()), (id, "Why?"));
         assert_eq!((reply.message, &reply.answer), (id, &answer));
-        assert_eq!(summary.covers, [event.place, message.place]);
+        assert_eq!(summary.covers, covers);
         assert_eq!(
             [event.place, message.place, reply.place, summary.place].map(|place| place.seq),
             [1, 2, 3, 4]

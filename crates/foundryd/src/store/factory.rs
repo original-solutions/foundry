@@ -12,11 +12,12 @@
 //! change to a kind name or an id layout in `foundry-proto` fails those tests rather than
 //! leaving a read empty.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use foundry_proto::away::{AwayPost, Posted, ScheduleEvent};
 use foundry_proto::director_thread::{
-    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, in_thread_order,
+    DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+    DirectorReply, DirectorSaved, DirectorSummary, in_thread_order,
 };
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
@@ -483,6 +484,7 @@ impl Store {
         };
         let (stored, outcome) = self.db.write(touched, |tx| {
             let mut stored = Vec::new();
+            let mut listed = None;
             let mut buf = Vec::with_capacity(512);
             let outcome: Result<(), StoreError> = (|| {
                 for (idx, arrived) in records.iter().enumerate() {
@@ -498,6 +500,7 @@ impl Store {
                         record,
                         arrived.arrived_as(),
                         &from_str,
+                        &mut listed,
                         &mut buf,
                     )? {
                         Applied::Stored => stored.push(idx),
@@ -682,6 +685,7 @@ impl Store {
         let mut thread = Vec::new();
         for (kind, id, version, json) in rows {
             match decode_row(&kind, &id, &json) {
+                Ok(body) if is_emptied(&body) => {}
                 Ok(body) => match body.place() {
                     Some(place) if body.kind() == kind => thread.push((place, body)),
                     _ => return Err(wrong_kind_of(&kind, &id, &body)),
@@ -1949,7 +1953,14 @@ fn write_own_in_tx(
         version,
         body,
     };
-    let applied = apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
+    let applied = apply_factory_in_tx(
+        tx,
+        &record,
+        None,
+        &owner.to_string(),
+        &mut None,
+        &mut Vec::new(),
+    )?;
     Ok((version, applied))
 }
 
@@ -2012,11 +2023,199 @@ fn highest_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
     Ok(highest)
 }
 
+#[derive(Default)]
+struct Listed {
+    events: HashSet<Stamp>,
+    messages: HashSet<DirectorMessageId>,
+}
+
+impl Listed {
+    fn read(tx: &Transaction<'_>) -> Result<Self, StoreError> {
+        let mut listed = Self::default();
+        let mut query = tx.prepare_cached(
+            "SELECT kind, id, record FROM factory_records WHERE kind = 'director_summary'",
+        )?;
+        for row in thread_rows(&mut query)? {
+            if let FactoryBody::DirectorSummary(summary) = row.body {
+                listed.events.extend(summary.covers);
+            }
+        }
+        if listed.events.is_empty() {
+            return Ok(listed);
+        }
+        let mut query = tx.prepare_cached(
+            "SELECT kind, id, record FROM factory_records WHERE kind = 'director_message'",
+        )?;
+        for row in thread_rows(&mut query)? {
+            if let FactoryBody::DirectorMessage(message) = row.body
+                && listed.events.contains(&message.place)
+            {
+                listed.messages.insert(message.id);
+            }
+        }
+        Ok(listed)
+    }
+
+    fn names(&self, body: &FactoryBody) -> bool {
+        match body {
+            FactoryBody::DirectorEvent(event) => self.events.contains(&event.place),
+            FactoryBody::DirectorMessage(message) => self.events.contains(&message.place),
+            FactoryBody::DirectorReply(reply) => {
+                self.events.contains(&reply.place) || self.messages.contains(&reply.message)
+            }
+            _ => false,
+        }
+    }
+}
+
+struct ThreadRow {
+    kind: String,
+    id: String,
+    body: FactoryBody,
+}
+
+fn thread_rows(query: &mut rusqlite::Statement<'_>) -> Result<Vec<ThreadRow>, StoreError> {
+    let rows = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(kind, id, json)| {
+            let body = decode_row(&kind, &id, &json).ok()?;
+            Some(ThreadRow { kind, id, body })
+        })
+        .collect())
+}
+
+fn emptied(body: FactoryBody) -> FactoryBody {
+    match body {
+        FactoryBody::DirectorEvent(event) => FactoryBody::DirectorEvent(DirectorEvent {
+            place: event.place,
+            at: String::new(),
+            project: None,
+            issue: None,
+            run: None,
+            event: DirectorEventKind::Unknown,
+            text: String::new(),
+            work: None,
+        }),
+        FactoryBody::DirectorMessage(message) => FactoryBody::DirectorMessage(DirectorMessage {
+            at: String::new(),
+            text: String::new(),
+            ..message
+        }),
+        FactoryBody::DirectorReply(reply) => FactoryBody::DirectorReply(DirectorReply {
+            at: String::new(),
+            answer: DirectorAnswer::Unknown,
+            ..reply
+        }),
+        other => other,
+    }
+}
+
+fn is_emptied(body: &FactoryBody) -> bool {
+    match body {
+        FactoryBody::DirectorEvent(DirectorEvent { at, .. })
+        | FactoryBody::DirectorMessage(DirectorMessage { at, .. })
+        | FactoryBody::DirectorReply(DirectorReply { at, .. }) => at.is_empty(),
+        _ => false,
+    }
+}
+
+fn discard_listed(tx: &Transaction<'_>, listed: &Listed) -> Result<(), StoreError> {
+    let mut query = tx.prepare_cached(
+        "SELECT kind, id, record FROM factory_records
+         WHERE kind IN ('director_event', 'director_message', 'director_reply')",
+    )?;
+    for ThreadRow { kind, id, body } in thread_rows(&mut query)? {
+        if !listed.names(&body) {
+            continue;
+        }
+        let (owner, version, newest): (String, i64, bool) = tx
+            .prepare_cached(
+                "SELECT owner, version,
+                        version = (SELECT MAX(version) FROM factory_records AS every
+                                   WHERE every.owner = held.owner)
+                 FROM factory_records AS held WHERE kind = ?1 AND id = ?2",
+            )?
+            .query_row(params![kind, id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        if !newest && !matches!(body, FactoryBody::DirectorMessage(_)) {
+            tx.prepare_cached("DELETE FROM factory_records WHERE kind = ?1 AND id = ?2")?
+                .execute(params![kind, id])?;
+        } else if !is_emptied(&body) {
+            let record = FactoryRecord {
+                owner: parse_machine(0, &owner)?,
+                version: from_sql(version),
+                body: emptied(body),
+            };
+            tx.prepare_cached(
+                "UPDATE factory_records SET record = ?3 WHERE kind = ?1 AND id = ?2",
+            )?
+            .execute(params![kind, id, serde_json::to_string(&record)?])?;
+        }
+    }
+    Ok(())
+}
+
+fn refuse_listed(
+    tx: &Transaction<'_>,
+    record: &FactoryRecord,
+    listed: &mut Option<Listed>,
+) -> Result<bool, StoreError> {
+    if !matches!(
+        record.body,
+        FactoryBody::DirectorEvent(_)
+            | FactoryBody::DirectorMessage(_)
+            | FactoryBody::DirectorReply(_)
+    ) {
+        return Ok(false);
+    }
+    let listed = match listed {
+        Some(listed) => listed,
+        None => listed.insert(Listed::read(tx)?),
+    };
+    if !listed.names(&record.body) {
+        return Ok(false);
+    }
+    if let FactoryBody::DirectorMessage(message) = &record.body
+        && listed.messages.insert(message.id)
+    {
+        let key = record.key();
+        let kept = FactoryRecord {
+            owner: record.owner,
+            version: record.version,
+            body: emptied(record.body.clone()),
+        };
+        tx.prepare_cached(
+            "INSERT INTO factory_records (kind, id, owner, version, record)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (kind, id) DO NOTHING",
+        )?
+        .execute(params![
+            key.kind,
+            key.id,
+            record.owner.to_string(),
+            to_sql("version", record.version)?,
+            serde_json::to_string(&kept)?
+        ])?;
+        discard_listed(tx, listed)?;
+    }
+    Ok(true)
+}
+
 fn apply_factory_in_tx(
     tx: &Transaction<'_>,
     record: &FactoryRecord,
     arrived_as: Option<&str>,
     owner: &str,
+    listed: &mut Option<Listed>,
     buf: &mut Vec<u8>,
 ) -> Result<Applied, StoreError> {
     let version = to_sql("version", record.version)?;
@@ -2074,6 +2273,9 @@ fn apply_factory_in_tx(
         Some((_, held_version)) if version <= held_version => return Ok(Applied::Stale),
         _ => {}
     }
+    if refuse_listed(tx, record, listed)? {
+        return Ok(Applied::Stale);
+    }
     let json = match arrived_as {
         Some(json) => json,
         None => {
@@ -2088,6 +2290,9 @@ fn apply_factory_in_tx(
          ON CONFLICT (kind, id) DO UPDATE SET version = excluded.version, record = excluded.record",
     )?
     .execute(params![key.kind, key.id, owner, version, json])?;
+    if let FactoryBody::DirectorSummary(_) = record.body {
+        discard_listed(tx, listed.insert(Listed::read(tx)?))?;
+    }
     Ok(Applied::Stored)
 }
 
@@ -4315,7 +4520,7 @@ mod arrived_as_sent {
                     at: AT.into(),
                     text: "One draft.".into(),
                     learnings: vec![],
-                    covers: vec![place(1)],
+                    covers: vec![place(99)],
                 }),
                 "/body/later",
                 json!("kept"),
