@@ -62,6 +62,7 @@ use listen::{Tailscale, list_this_machine, serve_on};
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
 const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
+const POST_WITHIN: Duration = Duration::from_secs(10);
 
 const OPEN_FILES: u64 = 10240;
 
@@ -700,6 +701,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
+    let webhook = Arc::new(crate::digest::webhook::Failing::default());
     let attention = attention(
         me,
         &store,
@@ -718,9 +720,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         secrets.clone(),
         leases.clone(),
         session_keys.clone(),
+        webhook.clone(),
     );
     let placing = api.clone();
-    let attention_routes = api::attention::router(attention, peers.clone());
+    let attention_routes = api::attention::router(attention.clone(), peers.clone());
     let project_routes = api::projects::router(coordinator.clone(), store.clone()).merge(
         api::projects::config_router(
             coordinator.clone(),
@@ -876,8 +879,28 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 store.clone(),
                 placing.placements.clone(),
-                wall,
+                wall.clone(),
             )),
+        ),
+        (
+            "the notify webhook",
+            Box::pin(
+                crate::digest::webhook::Poster::new(crate::digest::webhook::Parts {
+                    me,
+                    attention,
+                    store: store.clone(),
+                    peers: peers.clone(),
+                    coordinator: coordinator.clone(),
+                    secrets: secrets.clone(),
+                    wall,
+                    clock: clock.clone(),
+                    port,
+                    within: POST_WITHIN,
+                    statuses: crate::api::factory::believed_statuses,
+                    failing: webhook,
+                })
+                .run(),
+            ),
         ),
         (
             "the factory",
@@ -970,6 +993,7 @@ fn attention(
     secrets: Arc<dyn secrets::Secrets>,
     leases: Arc<crate::factory::Leases>,
     session_keys: Arc<crate::session_keys::SessionKeys>,
+    webhook: Arc<crate::digest::webhook::Failing>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
         me,
@@ -989,7 +1013,8 @@ fn attention(
             .with_source(Arc::new(gateway::SessionKeyItems::new(
                 session_keys,
                 gateway,
-            ))),
+            )))
+            .with_source(webhook),
     )
 }
 
@@ -1397,6 +1422,7 @@ mod tests {
         let placements = Arc::new(Queue::new(me));
         let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
+        let webhook = Arc::new(crate::digest::webhook::Failing::default());
         let attention = attention(
             me,
             &store,
@@ -1419,6 +1445,7 @@ mod tests {
                 Arc::new(crate::session_keys::Http),
                 Keys::open(Arc::new(crate::secrets::MemorySecrets::default())).unwrap(),
             )),
+            webhook.clone(),
         );
         placements.wait(
             Want {
@@ -1440,6 +1467,19 @@ mod tests {
             items.iter().any(|item| item.kind == Kind::PlacementWaiting),
             "{items:?}"
         );
+        webhook.stand(true);
+        let items = attention.items().await.unwrap();
+        assert!(
+            items.iter().any(|item| item.kind == Kind::WebhookFailing),
+            "{items:?}"
+        );
+    }
+
+    mod webhook {
+        #[test]
+        fn one_post_to_the_webhook_has_10_seconds() {
+            assert_eq!(super::POST_WITHIN, std::time::Duration::from_secs(10));
+        }
     }
 
     /// A retry reaches GitHub only as a login the store holds a usable token for, and a GitHub
@@ -2553,6 +2593,7 @@ mod tests {
                     "the Claude Code login check",
                     "placement",
                     "schedules",
+                    "the notify webhook",
                     "the factory",
                     "the relay",
                     "the cut-off",

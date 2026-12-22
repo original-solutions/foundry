@@ -1436,7 +1436,7 @@ pub fn view_router(view: View) -> Router {
 /// The status believed of each project of `settings`, with the machine that wrote it, read from
 /// `store`, with `online` the machines heard from: see [`status::believed`]. A project none is
 /// believed of is left out.
-pub(super) fn believed_statuses(
+pub(crate) fn believed_statuses(
     store: &Store,
     settings: &SharedSettings,
     online: &BTreeSet<MachineId>,
