@@ -1379,4 +1379,116 @@ mod director_thread {
             );
         }
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_fleets_calls_run_a_hand_off_on_this_machine_from_its_place_to_its_end() {
+        use foundry_proto::record::{AnyRecord, MachineSample, Record};
+        use foundry_proto::settings::{Limits, SharedSettings};
+        use foundry_proto::units::Bytes as Size;
+
+        use crate::factory::director_thread::sessions::{ThreadFile, ThreadSessions, ThreadStart};
+        use crate::factory::fleet::FleetThreads;
+        use crate::factory::pass::Book;
+
+        let f = Fx::new(TURN).await;
+        {
+            let mut store = f.api.store.lock().unwrap();
+            store
+                .write_own(|version| {
+                    AnyRecord::MachineSample(Record {
+                        owner: f.me,
+                        version,
+                        deleted: false,
+                        body: MachineSample {
+                            free_memory: Size(8_000_000_000),
+                            free_data_volume: Size(100_000_000_000),
+                            ..MachineSample::fixture()
+                        },
+                    })
+                })
+                .unwrap();
+            let mut settings = SharedSettings {
+                seq: 1,
+                ..SharedSettings::default()
+            };
+            settings
+                .factory
+                .get_or_insert_with(Default::default)
+                .max_gates = 1;
+            settings.limits.insert(
+                f.me,
+                Limits {
+                    max_sessions: 4,
+                    max_load_per_core: 1.0,
+                    min_free_disk: Size(10_000_000_000),
+                },
+            );
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        let threads: Arc<dyn ThreadSessions> = Arc::new(FleetThreads::new(
+            factory::reach(&f.api),
+            tokio::runtime::Handle::current(),
+            Arc::new(Book::default()),
+        ));
+        let file = |name: &str| {
+            vec![ThreadFile {
+                name: name.to_owned(),
+                text: name.to_owned(),
+            }]
+        };
+        let (calls, first) = (threads.clone(), file("note-1.txt"));
+        let (placed, refused, session) = tokio::task::spawn_blocking(move || {
+            let placed = calls.place(ThreadKind::HandOff).unwrap();
+            let refused = calls.place(ThreadKind::HandOff);
+            let start = ThreadStart {
+                kind: ThreadKind::HandOff,
+                effort: "high".to_owned(),
+                files: first,
+                line: LINE.to_owned(),
+            };
+            (placed, refused, calls.start(placed, start).unwrap())
+        })
+        .await
+        .unwrap();
+        assert_eq!(placed, f.me);
+        assert!(!refused.unwrap_err().paused);
+        assert_eq!(f.hand_offs(), [session.workspace.to_string()]);
+        f.until_rest(&session, 1).await;
+
+        let (calls, second, to) = (threads.clone(), file("note-2.txt"), session.clone());
+        tokio::task::spawn_blocking(move || calls.send(&to, second, NEXT.to_owned()))
+            .await
+            .unwrap()
+            .unwrap();
+        f.until_rest(&session, 2).await;
+
+        let (calls, of) = (threads.clone(), session.clone());
+        let (read, ended, after) =
+            tokio::task::spawn_blocking(move || (calls.read(&of), calls.end(&of), calls.read(&of)))
+                .await
+                .unwrap();
+        assert_eq!(
+            read.unwrap().state,
+            ThreadState::Rest {
+                turn: 2,
+                text: "the second answer".to_owned()
+            }
+        );
+        assert_eq!(ended, Ok(()));
+        assert!(
+            matches!(
+                after,
+                Ok(ThreadRead {
+                    state: ThreadState::Ended { .. },
+                    ..
+                })
+            ),
+            "{after:?}"
+        );
+        assert!(f.hand_offs().is_empty());
+        let again = tokio::task::spawn_blocking(move || threads.place(ThreadKind::HandOff))
+            .await
+            .unwrap();
+        assert_eq!(again, Ok(f.me));
+    }
 }
