@@ -291,7 +291,7 @@ mod tests {
     use foundry_proto::factory::{IdentityKey, Provider};
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
-    use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL, PeerMessage};
+    use foundry_proto::messages::{ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, PROTOCOL, PeerMessage};
     use foundry_proto::settings::{
         Machine, ProviderAccounts, SessionDefaults, SettingKey, SharedSettings, Stamp, StampKey,
     };
@@ -324,6 +324,13 @@ mod tests {
 
     impl Served {
         async fn new(settings: impl FnOnce(MachineId, &mut SharedSettings)) -> Self {
+            Self::linked(settings, &[]).await
+        }
+
+        async fn linked(
+            settings: impl FnOnce(MachineId, &mut SharedSettings),
+            links: &[(MachineId, u16)],
+        ) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -332,6 +339,9 @@ mod tests {
             held.machines.push(machine(me, "studio", "100.64.0.1"));
             settings(me, &mut held);
             store.apply_settings(held).unwrap();
+            for (peer, protocol) in links {
+                store.note_factory_link(*peer, *protocol).unwrap();
+            }
             let store = Arc::new(Mutex::new(store));
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
@@ -675,6 +685,88 @@ mod tests {
             }
 
             assert_eq!(served.settings(), before);
+        }
+    }
+
+    mod codex {
+        use super::*;
+
+        async fn beside_a_laptop_at(protocol: u16) -> Served {
+            let laptop = MachineId::random();
+            let settings = |_, settings: &mut SharedSettings| {
+                settings
+                    .machines
+                    .push(machine(laptop, "laptop", "100.64.0.2"));
+                settings.accounts.providers.insert(
+                    Provider::Codex,
+                    ProviderAccounts {
+                        order: vec![who(1), who(2)],
+                        disabled: set_of(&[1]),
+                        ..ProviderAccounts::default()
+                    },
+                );
+            };
+            Served::linked(settings, &[(laptop, protocol)]).await
+        }
+
+        fn held(served: &Served) -> ProviderAccounts {
+            served.settings().accounts.providers[&Provider::Codex].clone()
+        }
+
+        fn order() -> Value {
+            json!({ "provider": "codex", "order": [who(2), who(1)] })
+        }
+
+        fn account(n: u8) -> Value {
+            json!({ "provider": "codex", "identity": who(n) })
+        }
+
+        #[tokio::test]
+        async fn an_order_or_enable_is_refused_beside_an_older_machine_and_changes_nothing() {
+            let served = beside_a_laptop_at(AGENT_PROVIDERS_SINCE - 1).await;
+            let before = served.settings();
+            for (path, wanted) in [
+                ("/api/accounts/order", order()),
+                ("/api/accounts/enable", account(1)),
+            ] {
+                let (status, body) = served.post(path, &wanted).await;
+                assert_eq!(status, 409, "{path}: {body}");
+                assert_eq!(
+                    error_of(&body),
+                    "laptop runs an older Foundry, which cannot run Codex. Update it, or remove \
+                     it from the fleet, then try again.",
+                    "{path}"
+                );
+                assert_eq!(served.settings(), before, "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_disable_and_a_remove_are_stored_beside_an_older_machine() {
+            let served = beside_a_laptop_at(AGENT_PROVIDERS_SINCE - 1).await;
+
+            let (status, body) = served.post("/api/accounts/disable", &account(2)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(held(&served).disabled, set_of(&[1, 2]));
+
+            let (status, body) = served.post("/api/accounts/remove", &account(1)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(held(&served).removed, set_of(&[1]));
+            assert_eq!(served.claude(), ProviderAccounts::default());
+        }
+
+        #[tokio::test]
+        async fn an_order_and_an_enable_are_stored_when_every_machine_speaks_the_constant() {
+            let served = beside_a_laptop_at(AGENT_PROVIDERS_SINCE).await;
+
+            let (status, body) = served.post("/api/accounts/order", &order()).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(held(&served).order, vec![who(2), who(1)]);
+
+            let (status, body) = served.post("/api/accounts/enable", &account(1)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(held(&served).disabled, set_of(&[]));
+            assert_eq!(served.claude(), ProviderAccounts::default());
         }
     }
 
