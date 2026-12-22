@@ -146,13 +146,17 @@ Run the commands below with the same `FOUNDRY_HOME` you gave `install`, as `<hom
 
 ### GitHub tokens and the default login
 
-Store a token for each GitHub login the machine may act as. The command reads one line from stdin and never prints it:
+The machine needs a token for each GitHub login it may act as. The simplest way is to sign in: in the web app, open Settings → Machines, open the machine's page and click **Sign in with GitHub** under **GitHub logins**. It runs GitHub CLI's own sign-in on that machine, so there is no token to make or paste, and it needs [`gh`](https://cli.github.com) installed there. [What a machine keeps](guide/settings.md#what-a-machine-keeps) says what the page shows and how to read the result.
+
+The other way is a token you made by hand. The command reads one line from stdin and never prints it:
 
 ```sh
 foundryd secret set github:<login>
 ```
 
-A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. A classic token with the `repo` and `workflow` scopes covers that, and so does the token of a `gh` login, which has both. Write the login in the case GitHub shows it, because the factory looks the token up by its exact name. No restart is needed.
+Write the login in the case GitHub shows it, because the factory looks the token up by its exact name. Signing in does this for you.
+
+A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. Signing in asks GitHub for what that needs, and a classic token with the `repo` and `workflow` scopes covers it too. Neither gives the account access to a repo it does not already have. No restart is needed.
 
 Then name the machine's default login:
 
