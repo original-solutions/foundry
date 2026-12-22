@@ -139,4 +139,5 @@
 - [137. A folder in removing/ is settled under the workspace's lock and deleted under a new name](0137-a-folder-in-removing-is-settled-under-one-lock-and-deleted-under-a-new-name.md)
 - [138. Each machine measures its own disk, from a plan made before the walk](0138-each-machine-measures-its-own-disk.md)
 - [139. A cleanup is logged by the deletion, and the log never decides one](0139-a-cleanup-is-logged-by-the-deletion-and-never-decides-one.md)
-- [140. A factory session's tool calls are checked against roots kept in its folder, and an unknown tool is refused](0140-a-factory-sessions-tool-calls-are-checked-against-roots-kept-in-its-folder.md)
+- [140. Session keys are issued per session and renewed through the helper](0140-session-keys-are-issued-per-session-and-renewed-through-the-helper.md)
+- [141. A factory session's tool calls are checked against roots kept in its folder, and an unknown tool is refused](0141-a-factory-sessions-tool-calls-are-checked-against-roots-kept-in-its-folder.md)
