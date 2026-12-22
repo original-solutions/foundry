@@ -1548,6 +1548,10 @@ mod session_credentials {
     ];
 
     const BASE_URL_NAMERS: &[(&str, &str)] = &[
+        (
+            "api/review_round.rs",
+            "BASE_URL_VAR sends the review round's child to the gateway that issued its key",
+        ),
         ("gateway.rs", "Gateway::env gives a child the gateway's URL"),
         (
             "sessions/claude.rs",
