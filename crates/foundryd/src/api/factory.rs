@@ -146,7 +146,6 @@ use foundry_proto::factory::{
     VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::FACTORY_RESUME_SINCE;
 use foundry_proto::settings::{
     CouncilLens, EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
@@ -167,16 +166,13 @@ use crate::factory::github::write::create_label_if_missing;
 use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State as LifecycleState;
-use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
-use crate::factory::pass::launched;
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
-use crate::factory::resume_asks::{New, ResumeAskError};
+use crate::factory::runs::RunError;
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
+use crate::factory::runs::resumed::{self, Asking, NotAsked};
 use crate::factory::runs::stop::{self, StopAnswer};
-use crate::factory::runs::{RunError, resumed};
-use crate::factory::runs::{TEXT_STOP_CODES, recorded_code};
 use crate::factory::vims::admission::{self, Asker, ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
@@ -184,7 +180,7 @@ use crate::factory::vims::rules;
 use crate::factory::worker::{
     CouncilReviewRead, CouncilReviewStart, DirectorRead, DirectorStart, DirectorState, FactoryFile,
     FileRead, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState, RulingStop,
-    RulingStopRead, Target,
+    RulingStopRead,
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -468,16 +464,18 @@ impl Sent {
                  control character"
             )));
         }
-        if body
-            .as_ref()
-            .is_some_and(|body| body.len() > BODY_LIMIT || body.contains('\0'))
-        {
-            return Err(unprocessable(format!(
-                "a message's body is at most {BODY_LIMIT} bytes, with no NUL"
-            )));
-        }
+        body_fits(body.as_deref())?;
         Ok(Message { line, body })
     }
+}
+
+fn body_fits(body: Option<&str>) -> Result<(), ApiError> {
+    if body.is_some_and(|body| body.len() > BODY_LIMIT || body.contains('\0')) {
+        return Err(unprocessable(format!(
+            "a message's body is at most {BODY_LIMIT} bytes, with no NUL"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1964,6 +1962,7 @@ async fn resume_run(
         } else {
             read(&body)?
         };
+        body_fits(asked.message.as_deref())?;
         return resume_here(&view, run, project, generation, asked.message).await;
     }
     to_lease_holder(
@@ -1989,178 +1988,54 @@ async fn resume_here(
     generation: u64,
     message: Option<String>,
 ) -> Result<Response, ApiError> {
-    let read_run = run.clone();
-    let (events, settings, next) = on_store(&view.store, move |store| {
-        Ok((
-            crate::factory::ledger::read::events(store, &read_run)?,
-            store.settings()?,
-            crate::factory::ledger::list::next_attempt(store, read_run.repo(), read_run.issue())?,
-        ))
-    })
-    .await?;
-    if events.is_empty() {
-        return Err(ApiError::NotFound(format!("no run {run} here")));
-    }
-    let refuse =
-        |said: String| async move { Err::<Response, ApiError>(conflict(view.hide(said).await)) };
-    if next != run.attempt().saturating_add(1) {
-        return refuse(format!("run {run} is not the newest attempt of its issue")).await;
-    }
-    let seen = read_progress(&events);
-    if seen.state != Some(LifecycleState::Stuck) || !seen.finished {
-        return refuse(format!("run {run} is not stuck")).await;
-    }
-    if recorded_code(&seen).is_some_and(|code| TEXT_STOP_CODES.contains(&code)) {
-        return refuse(format!(
-            "run {run} stopped over its issue's text, so it is not resumed"
-        ))
-        .await;
-    }
-    if Target::claimed_host(seen.machine.as_deref()).is_some() {
-        return refuse(format!("run {run} ran on Vims, so it is not resumed")).await;
-    }
-    let Some((workspace, session)) = launched(&events).1 else {
-        return refuse(format!("run {run} has no session to resume")).await;
-    };
     let secrets = view.secrets.clone();
     let hide: crate::factory::ledger::Hide =
         Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
     let me = view.peers.me();
     let ledger = Ledger::new(view.store.clone(), me, generation, hide);
-    let now = ledger.now_ms();
-    let of_run = run.clone();
-    let found = on_store(&view.store, move |store| {
-        resumed::build_session(store, &of_run, workspace, session, now)
-    })
-    .await?;
-    let owner = match found {
-        Ok(owner) => owner,
-        Err(said) => return refuse(said).await,
-    };
-    let Some(approved_at) = seen.approved_at.clone() else {
-        return refuse(format!(
-            "run {run} has no approval to check its issue's text against"
-        ))
-        .await;
-    };
-    let issue = run.issue();
-    let verdict = on_tracker(
-        view,
-        &settings,
-        project,
-        run.repo(),
-        "the resume was not asked",
-        move |tracker, repo| {
-            let labels = tracker.issue_labels(repo, &[issue])?;
-            let Some(card) = labels.get(&issue) else {
-                return Ok(Err(format!("issue {issue} is not on GitHub")));
-            };
-            if card.closed {
-                return Ok(Err(format!("issue {issue} is closed")));
-            }
-            if !card
-                .labels
-                .iter()
-                .any(|label| label == LifecycleState::Stuck.label())
-            {
-                return Ok(Err(format!(
-                    "issue {issue} no longer carries {}",
-                    LifecycleState::Stuck.label()
-                )));
-            }
-            let instructors = match config::instructors(tracker, repo)? {
-                Ok(instructors) => instructors,
-                Err(said) => return Ok(Err(said)),
-            };
-            match tracker.text_check(repo, issue, &approved_at, &instructors, None)? {
-                TextCheck::Unchanged => Ok(Ok(())),
-                _ => Ok(Err(format!(
-                    "the text of issue {issue} changed since it was approved"
-                ))),
-            }
-        },
-    )
-    .await?;
-    if let Err(said) = verdict {
-        return refuse(said).await;
-    }
-    let online = view.peers.online();
-    let checked = settings.clone();
-    let (free, behind) = on_store(&view.store, move |store| {
-        Ok((
-            crate::placement::why_not(store, &checked, &online, owner)?,
-            store.fleet_behind(me, FACTORY_RESUME_SINCE)?,
-        ))
-    })
-    .await?;
-    if let Some(why) = free {
-        return refuse(format!(
-            "the session's machine is not free ({why}), so run {run} is not resumed; try again \
-             once it is"
-        ))
-        .await;
-    }
-    if let Some((machine, speaks)) = behind {
-        let name = settings.machine_name(machine);
-        return refuse(match speaks {
-            Some(speaks) => format!(
-                "machine {name} speaks protocol {speaks}, below {FACTORY_RESUME_SINCE}, so run \
-                 {run} is not resumed"
-            ),
-            None => {
-                format!("the protocol of machine {name} is not known, so run {run} is not resumed")
-            }
+    let (peers, book) = (view.peers.clone(), view.leases.book());
+    let (github, bot) = (view.github.clone(), view.bot.clone());
+    let of = run.clone();
+    let asked = blocking(move || {
+        let asking = Asking {
+            ledger: &ledger,
+            project,
+            book: &book,
+            online: &|| peers.online(),
+            asked_by: ResumeAsker::Card { machine: me },
+            message,
+        };
+        resumed::ask(asking, &of, |settings| {
+            let tracker = github?(of.repo(), &logins_of(settings, project))?;
+            let owner = of.repo().split_once('/').map(|(owner, _)| owner)?;
+            Some((tracker, bot.and_then(|bot| bot(owner))))
         })
-        .await;
-    }
-    let asks = ledger.resume_asks();
-    let probe = run.clone();
-    let existing = blocking({
-        let asks = asks.clone();
-        move || asks.read(&probe)
     })
-    .await??;
-    if existing.is_some_and(|held| held.record.starting()) {
-        return refuse(format!("run {run} already has a resume starting")).await;
-    }
-    let max = settings.factory.as_ref().map_or_else(
-        || FactorySettings::default().max_runs,
-        |factory| factory.max_runs,
-    );
-    let book = view.leases.book();
-    let ticket = book.ticket(project);
-    if !book.take_run(ticket, max) {
-        return refuse("no run slot is free, so the resume was not asked".to_owned()).await;
-    }
-    let new = New {
-        run: run.clone(),
-        session,
-        asked_by: ResumeAsker::Card { machine: me },
-        message,
-    };
-    let written = blocking(move || asks.write(new)).await?;
-    match written {
-        Ok(_) => view.answer_made(serde_json::json!({ "asked": true })).await,
-        Err(error) => {
-            book.give_run(ticket);
-            match error {
-                ResumeAskError::Superseded { .. } => {
-                    refuse(format!(
-                        "the lease was lost before the resume was asked, so it was not: {error}"
-                    ))
-                    .await
-                }
-                ResumeAskError::Starting { .. } => {
-                    refuse(format!("run {run} already has a resume starting")).await
-                }
-                other => Err(ApiError::Rejected(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    view.hide(format!("the resume could not be recorded: {other}"))
-                        .await,
-                )),
-            }
+    .await?;
+    let refused = match asked {
+        Ok(()) => {
+            return view.answer_made(serde_json::json!({ "asked": true })).await;
         }
-    }
+        Err(refused) => refused,
+    };
+    let (status, said) = match refused {
+        NotAsked::NoRun => return Err(ApiError::NotFound(format!("no run {run} here"))),
+        NotAsked::Store(error) => return Err(error.into()),
+        NotAsked::Refused(said) | NotAsked::NoRoom(said) => (StatusCode::CONFLICT, said),
+        NotAsked::NoTracker => (
+            StatusCode::CONFLICT,
+            format!(
+                "this machine holds no GitHub credential for {}, so the resume was not asked",
+                run.repo()
+            ),
+        ),
+        NotAsked::Tracker(error) => (super::projects::status_of(&error), error.to_string()),
+        NotAsked::Unrecorded(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("the resume could not be recorded: {error}"),
+        ),
+    };
+    Err(ApiError::Rejected(status, view.hide(said).await))
 }
 
 async fn merge_run(
@@ -2365,6 +2240,14 @@ impl From<TrackerError> for Refused {
     }
 }
 
+fn logins_of(settings: &SharedSettings, project: ProjectId) -> Vec<String> {
+    crate::factory::watched(settings)
+        .into_iter()
+        .find(|watched| watched.project == project)
+        .map(|watched| watched.logins)
+        .unwrap_or_default()
+}
+
 async fn on_tracker<T: Send + 'static>(
     view: &View,
     settings: &SharedSettings,
@@ -2373,11 +2256,7 @@ async fn on_tracker<T: Send + 'static>(
     not_done: &str,
     work: impl FnOnce(&dyn Tracker, &str) -> Result<T, Refused> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let logins = crate::factory::watched(settings)
-        .into_iter()
-        .find(|watched| watched.project == project)
-        .map(|watched| watched.logins)
-        .unwrap_or_default();
+    let logins = logins_of(settings, project);
     let github = view.github.clone();
     let looked = repo.to_owned();
     let worked = blocking(move || {

@@ -1,8 +1,13 @@
+use std::collections::BTreeSet;
+use std::ops::Deref;
+
 use foundry_proto::factory::{
-    DirectorState, DirectorStateName, DirectorStop, ResumeAsk, ResumeAsker, ResumeFailure,
-    ResumeState, RunEvent, RunId, Target,
+    DirectorState, DirectorStateName, DirectorStop, FactorySettings, ResumeAsk, ResumeAsker,
+    ResumeFailure, ResumeState, RunEvent, RunId, Target,
 };
-use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::messages::FACTORY_RESUME_SINCE;
+use foundry_proto::settings::SharedSettings;
 
 use super::gating;
 use super::progress::{
@@ -11,16 +16,22 @@ use super::progress::{
 };
 use super::round::model_of;
 use super::start::approval;
-use super::{RunContext, RunError, STUCK_HEADER, newest_own};
+use super::{RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, recorded_code};
+use crate::factory::config;
 use crate::factory::director_records::Move;
+use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
 };
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
+use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{self, Message};
-use crate::factory::resume_asks::ResumeAskError;
+use crate::factory::pass::{Book, launched};
+use crate::factory::resume_asks::{New, ResumeAskError};
 use crate::factory::worker::Resumed;
+use crate::placement::why_not;
 use crate::sessions::expiry::past_window;
 use crate::sessions::factory::FactoryStart;
 use crate::store::{Store, StoreError};
@@ -71,6 +82,197 @@ pub fn build_session(
         )));
     }
     Ok(Ok(record.owner))
+}
+
+pub struct Asking<'a> {
+    pub ledger: &'a Ledger,
+    pub project: ProjectId,
+    pub book: &'a Book,
+    pub online: &'a dyn Fn() -> BTreeSet<MachineId>,
+    pub asked_by: ResumeAsker,
+    pub message: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum NotAsked {
+    NoRun,
+    Refused(String),
+    NoRoom(String),
+    NoTracker,
+    Tracker(TrackerError),
+    Store(StoreError),
+    Unrecorded(ResumeAskError),
+}
+
+impl From<TrackerError> for NotAsked {
+    fn from(error: TrackerError) -> Self {
+        NotAsked::Tracker(error)
+    }
+}
+
+impl From<StoreError> for NotAsked {
+    fn from(error: StoreError) -> Self {
+        NotAsked::Store(error)
+    }
+}
+
+struct Resumable {
+    session: SessionId,
+    owner: MachineId,
+    approved_at: String,
+}
+
+pub fn ask<P>(
+    asking: Asking<'_>,
+    run: &RunId,
+    tracker: impl FnOnce(&SharedSettings) -> Option<(P, Option<String>)>,
+) -> Result<(), NotAsked>
+where
+    P: Deref,
+    P::Target: Tracker,
+{
+    let found = resumable(asking.ledger, run)?;
+    let settings = asking.ledger.lock().settings()?;
+    let (tracker, bot) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
+    issue_allows(&*tracker, run, &found.approved_at, bot.as_deref())?;
+    machine_allows(
+        &asking.ledger.lock(),
+        &settings,
+        &(asking.online)(),
+        asking.ledger.me(),
+        found.owner,
+        run,
+    )?;
+    let asks = asking.ledger.resume_asks();
+    if asks.read(run)?.is_some_and(|held| held.record.starting()) {
+        return Err(already(run));
+    }
+    let max = settings.factory.as_ref().map_or_else(
+        || FactorySettings::default().max_runs,
+        |factory| factory.max_runs,
+    );
+    let ticket = asking.book.ticket(asking.project);
+    if !asking.book.take_run(ticket, max) {
+        return Err(NotAsked::NoRoom(
+            "no run slot is free, so the resume was not asked".into(),
+        ));
+    }
+    let written = asks.write(New {
+        run: run.clone(),
+        session: found.session,
+        asked_by: asking.asked_by,
+        message: asking.message,
+    });
+    let Err(error) = written else {
+        return Ok(());
+    };
+    asking.book.give_run(ticket);
+    Err(match error {
+        ResumeAskError::Superseded { .. } => NotAsked::Refused(format!(
+            "the lease was lost before the resume was asked, so it was not: {error}"
+        )),
+        ResumeAskError::Starting { .. } => already(run),
+        other => NotAsked::Unrecorded(other),
+    })
+}
+
+fn already(run: &RunId) -> NotAsked {
+    NotAsked::Refused(format!("run {run} already has a resume starting"))
+}
+
+fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
+    let events = ledger.read(run)?;
+    if events.is_empty() {
+        return Err(NotAsked::NoRun);
+    }
+    let refused = |said: String| Err(NotAsked::Refused(said));
+    if ledger.next_attempt(run.repo(), run.issue())? != run.attempt().saturating_add(1) {
+        return refused(format!("run {run} is not the newest attempt of its issue"));
+    }
+    let seen = read_progress(&events);
+    if seen.state != Some(State::Stuck) || !seen.finished {
+        return refused(format!("run {run} is not stuck"));
+    }
+    if recorded_code(&seen).is_some_and(|code| TEXT_STOP_CODES.contains(&code)) {
+        return refused(format!(
+            "run {run} stopped over its issue's text, so it is not resumed"
+        ));
+    }
+    if Target::claimed_host(seen.machine.as_deref()).is_some() {
+        return refused(format!("run {run} ran on Vims, so it is not resumed"));
+    }
+    let Some((workspace, session)) = launched(&events).1 else {
+        return refused(format!("run {run} has no session to resume"));
+    };
+    let owner = build_session(&ledger.lock(), run, workspace, session, ledger.now_ms())?
+        .map_err(NotAsked::Refused)?;
+    let Some(approved_at) = seen.approved_at else {
+        return refused(format!(
+            "run {run} has no approval to check its issue's text against"
+        ));
+    };
+    Ok(Resumable {
+        session,
+        owner,
+        approved_at,
+    })
+}
+
+fn issue_allows<T: Tracker + ?Sized>(
+    tracker: &T,
+    run: &RunId,
+    approved_at: &str,
+    bot: Option<&str>,
+) -> Result<(), NotAsked> {
+    let (repo, issue) = (run.repo(), run.issue());
+    let refused = |said: String| Err(NotAsked::Refused(said));
+    let labels = tracker.issue_labels(repo, &[issue])?;
+    let Some(card) = labels.get(&issue) else {
+        return refused(format!("issue {issue} is not on GitHub"));
+    };
+    if card.closed {
+        return refused(format!("issue {issue} is closed"));
+    }
+    let stuck = State::Stuck.label();
+    if !card.labels.iter().any(|label| label == stuck) {
+        return refused(format!("issue {issue} no longer carries {stuck}"));
+    }
+    let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
+    match tracker.text_check(repo, issue, approved_at, &instructors, bot)? {
+        TextCheck::Unchanged => Ok(()),
+        _ => refused(format!(
+            "the text of issue {issue} changed since it was approved"
+        )),
+    }
+}
+
+fn machine_allows(
+    store: &Store,
+    settings: &SharedSettings,
+    online: &BTreeSet<MachineId>,
+    me: MachineId,
+    owner: MachineId,
+    run: &RunId,
+) -> Result<(), NotAsked> {
+    if let Some(why) = why_not(store, settings, online, owner)? {
+        return Err(NotAsked::NoRoom(format!(
+            "the session's machine is not free ({why}), so run {run} is not resumed; try again \
+             once it is"
+        )));
+    }
+    let Some((machine, speaks)) = store.fleet_behind(me, FACTORY_RESUME_SINCE)? else {
+        return Ok(());
+    };
+    let name = settings.machine_name(machine);
+    Err(NotAsked::Refused(match speaks {
+        Some(speaks) => format!(
+            "machine {name} speaks protocol {speaks}, below {FACTORY_RESUME_SINCE}, so run {run} \
+             is not resumed"
+        ),
+        None => {
+            format!("the protocol of machine {name} is not known, so run {run} is not resumed")
+        }
+    }))
 }
 
 fn next_of(run: &RunId) -> Result<RunId, RunError> {

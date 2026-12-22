@@ -240,7 +240,7 @@ impl Ledger {
 
     /// The store, locked. A task that panicked while holding it leaves it consistent: SQLite
     /// rolls back what it did not commit.
-    fn lock(&self) -> MutexGuard<'_, Store> {
+    pub(in crate::factory) fn lock(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
