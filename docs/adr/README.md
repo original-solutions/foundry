@@ -142,3 +142,4 @@
 - [140. Session keys are issued per session and renewed through the helper](0140-session-keys-are-issued-per-session-and-renewed-through-the-helper.md)
 - [141. Unattended work is owned by the reader of the digest](0141-unattended-work-is-owned-by-the-digest-reader.md)
 - [142. Why a workspace is still here is what the last tidy decided, and the storage answer reads nothing new](0142-why-a-workspace-is-still-here-is-what-the-last-tidy-decided.md)
+- [144. A Director session with no project is known by its folder, and its gate slot by the coordinator](0144-a-director-session-with-no-project-is-known-by-its-folder.md)
