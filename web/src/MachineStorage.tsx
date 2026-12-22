@@ -156,7 +156,7 @@ function Workspaces({ workspaces, projectName }: { workspaces: StoredWorkspace[]
       {bySize(workspaces).map((w) => {
         const total = workspaceTotal(w);
         return (
-          <div key={w.id} role="row" className={`${ROW} border-t border-neutral-800 py-2.5 first-of-type:border-t-0 md:first-of-type:border-t`}>
+          <div key={w.id} role="row" className={`${ROW} border-t border-neutral-800 py-2.5 nth-2:border-t-0 md:nth-2:border-t`}>
             <span role="cell" className="col-span-3 min-w-0 wrap-anywhere text-neutral-400 md:col-span-1">
               {projectName(w.project)}
             </span>
