@@ -19,7 +19,7 @@ macro_rules! factory_build_install {
         concat!(
             "git clone ",
             crate::git_auth::github_web!(),
-            "rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+            "rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
         )
     };
 }
