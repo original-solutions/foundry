@@ -577,7 +577,7 @@ pub fn dispute(
     turn: u64,
     message: &str,
 ) -> Result<Dispute, RunError> {
-    if !ctx.config.review_gate {
+    if !ctx.config.review_gate || ctx.config.review == crate::factory::config::Review::Council {
         return Ok(Dispute::None);
     }
     let log = Log::read(events);
@@ -1972,6 +1972,53 @@ mod dispute_across_resumes_and_rounds {
         rig.settings.director.disputed_finding = DisputedFindingMode::Rule;
         rig.project.fleet_login = LOGIN.into();
         rig
+    }
+
+    mod council {
+        use super::*;
+        use crate::factory::config::Review;
+
+        #[test]
+        fn only_a_review_gate_review_can_be_disputed() {
+            for (review, review_gate, asked) in [
+                (Review::ReviewGate, true, true),
+                (Review::Shadow, true, true),
+                (Review::Council, true, false),
+                (Review::Off, false, false),
+            ] {
+                let mut rig = rig();
+                rig.config.review = review;
+                rig.config.review_gate = review_gate;
+                let events = [
+                    launched(1, "s1"),
+                    review_saved(2),
+                    step(
+                        3,
+                        Step::GateFailing {
+                            attempt: 1,
+                            kind: "review".into(),
+                        },
+                    ),
+                    event(
+                        4,
+                        Event::GateSentBack {
+                            attempt: 1,
+                            run_ordinal: 1,
+                        },
+                    ),
+                ];
+                let expected = if asked {
+                    Dispute::Ask(vec!["F1".into()])
+                } else {
+                    Dispute::None
+                };
+                assert_eq!(
+                    dispute(&rig.ctx(), &events, 2, STOP).unwrap(),
+                    expected,
+                    "{review:?}"
+                );
+            }
+        }
     }
 
     #[test]
