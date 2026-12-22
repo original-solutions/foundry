@@ -880,6 +880,40 @@ mod record {
     }
 
     #[test]
+    fn a_council_whose_end_is_on_record_already_is_not_ended_twice() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        let end = Step::council_ended(
+            2,
+            crate::factory::ledger::steps::CouncilEnd {
+                seats: vec![crate::factory::ledger::steps::CouncilSeatEnd {
+                    lens: CouncilLens::Correctness,
+                    model: "opus".into(),
+                    effort: "high".into(),
+                    ready: false,
+                    win: None,
+                    risk: None,
+                }],
+                clean: false,
+                diff_facts: None,
+                diff_facts_failed: "unread".into(),
+            },
+        );
+        flow.rig
+            .ctx()
+            .write_step(
+                &flow.run,
+                &end,
+                &crate::factory::ledger::testing::test_cause(),
+            )
+            .unwrap();
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        flow.go();
+        assert_eq!(flow.count("council-ended "), 1);
+        assert_eq!(flow.count("council-saved "), 1);
+    }
+
+    #[test]
     fn a_second_run_starts_from_the_first_runs_ids() {
         let mut flow = begin(Review::Council);
         flow.rig.config.limits.review_rounds = 1;
@@ -1022,6 +1056,32 @@ mod posting {
         assert_eq!(flow.could_not(), ["no login can post the review: no app"]);
         assert!(!flow.has("gate-unseen "));
         assert!(posted(&flow).is_empty());
+        flow.rig.tracker = tracker(&fake, poster());
+        for _ in 0..4 {
+            if flow.count("council-requested ") == 2 {
+                break;
+            }
+            let step = flow.go();
+            assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        }
+        flow.until("council-started ", 1);
+        assert_eq!(flow.starts()[1].review, 2);
+        assert_eq!(flow.starts()[1].findings.len(), 1);
+    }
+
+    #[test]
+    fn a_pass_whose_post_is_lost_marks_nothing_ready_until_it_is_posted() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.rig.fake.fail(Op::CouncilPost, 1);
+        flow.rig.worker.on_council_state(Ok(passed()));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(flow.has("council-saved "));
+        assert!(!flow.has("council-posted "));
+        assert!(!flow.has("gate-ready-marked "));
+        assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+        assert_eq!(posted(&flow).len(), 1);
+        assert!(flow.at("council-posted ") < flow.at("gate-ready-marked "));
     }
 
     #[test]
