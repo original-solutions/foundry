@@ -1511,6 +1511,7 @@ pub(in crate::factory::runs::gating::tests) mod review_stage {
                     logins: vec![LOGIN.into()],
                     skill: true,
                     review: can,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )

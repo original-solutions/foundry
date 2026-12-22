@@ -3807,6 +3807,7 @@ mod review_session {
                 claude_json: dir.join(".claude.json"),
                 hook_port: 9,
                 gateway_url: None,
+                sandbox: None,
             },
         ));
         Api::new(store, peers, terminals, workspaces, sessions, Vec::new())
@@ -4284,6 +4285,7 @@ mod arbiter {
                 claude_json: dir.join(".claude.json"),
                 hook_port: 9,
                 gateway_url: None,
+                sandbox: None,
             },
         ));
         let mut api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
@@ -8231,6 +8233,7 @@ mod view_tests {
                         version,
                         body: FactoryBody::Held(MachineHeld {
                             writes_lessons: false,
+                            sandbox: None,
                             vims: None,
                             logins: vec!["fleet-bot".to_owned()],
                             skill: false,
@@ -11719,6 +11722,21 @@ mod account_refusal {
         assert_eq!(
             body,
             serde_json::json!({ "error": said, "reason": "account_at_limit" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_factory_start_refused_for_the_sandbox_is_503_with_the_sentence_and_the_reason() {
+        let response = start_refused(SessionError::Sandbox("no bwrap".into())).into_response();
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "no bwrap", "reason": "sandbox_refused" })
         );
     }
 }

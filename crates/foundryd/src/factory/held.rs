@@ -95,6 +95,16 @@ const PYTHON: &str = "python3";
 
 pub const REVIEW_PROBE_EVERY: Duration = Duration::from_secs(60 * 60);
 
+pub const SANDBOX_CHECK_EVERY: Duration = Duration::from_secs(60);
+
+pub const SANDBOX_REASON: &str =
+    "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces";
+
+pub const SANDBOX_NOT_SAID: &str =
+    "its foundryd does not say whether it can start the sandbox: update foundryd on it";
+
+pub const SANDBOX_REFUSED: &str = "sandbox_refused";
+
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
 const CLAUDE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -107,6 +117,128 @@ pub(crate) struct ReviewCheck {
     pub(crate) python: PathBuf,
 }
 
+#[derive(Clone, Debug)]
+pub struct SandboxCheck {
+    pub bwrap: PathBuf,
+    pub socat: PathBuf,
+}
+
+impl SandboxCheck {
+    pub fn of_this_machine() -> Option<Self> {
+        cfg!(target_os = "linux").then(|| Self {
+            bwrap: PathBuf::from("bwrap"),
+            socat: PathBuf::from("socat"),
+        })
+    }
+
+    pub(crate) fn run(&self, clock: &dyn Clock) -> Result<(), String> {
+        ran(
+            "a user namespace inside bwrap",
+            Command::new(&self.bwrap).args([
+                "--unshare-user",
+                "--unshare-pid",
+                "--dev-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "unshare",
+                "-Ur",
+                "true",
+            ]),
+            clock,
+        )?;
+        ran("socat -V", Command::new(&self.socat).arg("-V"), clock)?;
+        Ok(())
+    }
+}
+
+struct SandboxWatch {
+    check: Option<SandboxCheck>,
+    running: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    began: Option<Duration>,
+    able: bool,
+    unable: Option<String>,
+}
+
+impl SandboxWatch {
+    fn new(check: Option<SandboxCheck>) -> Self {
+        Self {
+            able: check.is_none(),
+            check,
+            running: None,
+            began: None,
+            unable: None,
+        }
+    }
+
+    fn begin_when_due(&mut self, clock: &Arc<dyn Clock>) {
+        let now = clock.now();
+        if let Some(check) = &self.check
+            && self.running.is_none()
+            && self
+                .began
+                .is_none_or(|at| now.saturating_sub(at) >= SANDBOX_CHECK_EVERY)
+        {
+            let (check, clock) = (check.clone(), clock.clone());
+            self.running = Some(tokio::task::spawn_blocking(move || check.run(&*clock)));
+            self.began = Some(now);
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+    }
+
+    async fn first(&mut self, clock: &Arc<dyn Clock>, until: Duration) {
+        while let Some(running) = self.running.as_mut()
+            && clock.now() < until
+        {
+            let done = tokio::select! {
+                done = running => Some(done),
+                () = tokio::time::sleep(POLL) => None,
+            };
+            if let Some(done) = done {
+                self.running = None;
+                self.read(done);
+            }
+        }
+    }
+
+    async fn read_finished(&mut self) {
+        if let Some(done) = self.running.take_if(|running| running.is_finished()) {
+            self.read(done.await);
+        }
+    }
+
+    fn read(&mut self, done: Result<Result<(), String>, tokio::task::JoinError>) {
+        let result = done.unwrap_or_else(|error| {
+            Err(if error.is_panic() {
+                "the sandbox check panicked"
+            } else {
+                "the sandbox check was cancelled"
+            }
+            .to_owned())
+        });
+        self.able = result.is_ok();
+        match result {
+            Ok(()) => {
+                if self.unable.take().is_some() {
+                    tracing::info!("this machine can start the sandbox again");
+                }
+            }
+            Err(why) => {
+                if self.unable.as_ref() != Some(&why) {
+                    tracing::warn!(%why, "{SANDBOX_REASON}");
+                    self.unable = Some(why);
+                }
+            }
+        }
+    }
+}
+
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
@@ -116,6 +248,7 @@ pub async fn run(
     install: Option<String>,
     keys: Arc<crate::session_keys::SessionKeys>,
     reader: Arc<crate::gateway::Reader>,
+    sandbox: Option<SandboxCheck>,
     claude: Vec<String>,
     data: PathBuf,
 ) {
@@ -134,6 +267,7 @@ pub async fn run(
         reader,
         skill,
         review,
+        sandbox,
         claude,
         Some(data),
         crate::clock::system(),
@@ -156,6 +290,7 @@ pub(crate) async fn run_with(
     reader: Arc<crate::gateway::Reader>,
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
+    sandbox: Option<SandboxCheck>,
     claude: Vec<String>,
     data: Option<PathBuf>,
     clock: Arc<dyn Clock>,
@@ -185,6 +320,8 @@ pub(crate) async fn run_with(
             .flatten()
     });
     let mut reading = Some(read_in_background(&claude, &clock));
+    let mut sandbox = SandboxWatch::new(sandbox);
+    sandbox.begin_when_due(&clock);
     while let Some(first) = reading.as_mut()
         && clock.now().saturating_sub(started) < CHECK_EVERY
     {
@@ -197,6 +334,7 @@ pub(crate) async fn run_with(
             reading = None;
         }
     }
+    sandbox.first(&clock, started + CHECK_EVERY).await;
     loop {
         let checked = clock.now();
         if let Some(done) = reading.take_if(|reading| reading.is_finished()) {
@@ -221,6 +359,9 @@ pub(crate) async fn run_with(
             probing = Some(tokio::task::spawn_blocking(move || probe(&review, &*clock)));
             probed_at = Some(checked);
         }
+        sandbox.read_finished().await;
+        sandbox.begin_when_due(&clock);
+        let able = sandbox.able;
         // No `last` makes the check write whatever it finds.
         let (store, secrets, install, keys, watch, link, probed) = (
             store.clone(),
@@ -257,6 +398,7 @@ pub(crate) async fn run_with(
                 &*secrets,
                 &watch,
                 review_ok(&review),
+                able,
                 install.as_deref(),
                 keys.mode(),
                 |gateway| keys.refused(gateway),
@@ -302,6 +444,7 @@ pub(crate) async fn run_with(
             && !probing
                 .as_ref()
                 .is_some_and(tokio::task::JoinHandle::is_finished)
+            && !sandbox.finished()
         {
             let Some(read) = reading.as_mut() else {
                 tokio::time::sleep(POLL).await;
@@ -357,6 +500,7 @@ fn check(
     secrets: &dyn Secrets,
     watch: &Mutex<HubWatch>,
     review: bool,
+    sandbox: bool,
     install: Option<&str>,
     keys: KeysMode,
     refused: impl Fn(&str) -> Option<String>,
@@ -436,6 +580,7 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
+        sandbox: Some(sandbox),
         notify_webhook: names
             .as_ref()
             .map(|names| names.iter().any(|name| name == secrets::NOTIFY_WEBHOOK)),
@@ -727,6 +872,14 @@ mod tests {
         rig_with(dir, review, vec![claude.display().to_string()])
     }
 
+    fn rig_with(
+        dir: tempfile::TempDir,
+        review: Option<ReviewCheck>,
+        claude: Vec<String>,
+    ) -> (Rig, Arc<AtomicUsize>) {
+        rig_checking(dir, review, None, claude)
+    }
+
     fn fake_claude(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
 
@@ -769,9 +922,10 @@ mod tests {
         )
     }
 
-    fn rig_with(
+    fn rig_checking(
         dir: tempfile::TempDir,
         review: Option<ReviewCheck>,
+        sandbox: Option<SandboxCheck>,
         claude: Vec<String>,
     ) -> (Rig, Arc<AtomicUsize>) {
         let store = Arc::new(Mutex::new(
@@ -795,6 +949,7 @@ mod tests {
             unread(),
             Some(skill.clone()),
             review,
+            sandbox,
             claude,
             Some(dir.path().to_path_buf()),
             clock.clone(),
@@ -868,6 +1023,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                sandbox: Some(true),
                 session_keys: None,
                 claude: Some(ClaudeCode {
                     version: Some("2.1.322".into()),
@@ -1163,6 +1319,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
+            false,
             None,
             KeysMode::Static,
             |_| None,
@@ -1178,6 +1335,7 @@ mod tests {
             me,
             &secrets,
             &Mutex::default(),
+            false,
             false,
             None,
             KeysMode::Static,
@@ -1233,6 +1391,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
+            false,
             None,
             KeysMode::Static,
             |_| None,
@@ -1285,6 +1444,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
+            false,
             None,
             KeysMode::Static,
             |_| None,
@@ -1309,6 +1469,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
+            false,
             None,
             KeysMode::Static,
             |_| None,
@@ -1329,6 +1490,7 @@ mod tests {
                 me,
                 &unreadable,
                 &Mutex::default(),
+                false,
                 false,
                 None,
                 KeysMode::Static,
@@ -1358,6 +1520,7 @@ mod tests {
                 &secrets,
                 &Mutex::default(),
                 false,
+                false,
                 None,
                 KeysMode::Static,
                 |_| None,
@@ -1380,6 +1543,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
+            false,
             None,
             KeysMode::Static,
             |_| None,
@@ -1398,6 +1562,7 @@ mod tests {
             me,
             &secrets,
             &Mutex::default(),
+            false,
             false,
             None,
             KeysMode::Static,
@@ -1498,6 +1663,7 @@ mod tests {
             unread(),
             None,
             None,
+            None,
             Vec::new(),
             None,
             clock.clone(),
@@ -1582,6 +1748,7 @@ mod tests {
             &secrets,
             &Mutex::default(),
             false,
+            false,
             None,
             KeysMode::Static,
             |_| None,
@@ -1592,6 +1759,197 @@ mod tests {
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
         assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(stale));
+    }
+
+    mod sandbox {
+        use std::os::unix::fs::PermissionsExt;
+
+        use super::*;
+
+        struct Tools {
+            bwrap: PathBuf,
+            socat: PathBuf,
+            nested: PathBuf,
+            log: PathBuf,
+        }
+
+        fn script(path: &Path, text: &str) {
+            std::fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        fn tools(dir: &Path) -> Tools {
+            let tools = Tools {
+                bwrap: dir.join("bwrap"),
+                socat: dir.join("socat"),
+                nested: dir.join("nested"),
+                log: dir.join("sandbox-calls"),
+            };
+            std::fs::write(&tools.nested, "0").unwrap();
+            script(
+                &tools.bwrap,
+                &format!(
+                    "echo \"bwrap $*\" >> '{}'\ncase \" $* \" in *' unshare '*) echo 'unshare: write failed' >&2; exit $(cat '{}');; esac",
+                    tools.log.display(),
+                    tools.nested.display(),
+                ),
+            );
+            script(
+                &tools.socat,
+                &format!("echo \"socat $*\" >> '{}'", tools.log.display()),
+            );
+            tools
+        }
+
+        fn sandbox_rig(edit: impl FnOnce(&Tools)) -> (Rig, Tools) {
+            let dir = tempfile::tempdir().unwrap();
+            let tools = tools(dir.path());
+            edit(&tools);
+            let check = SandboxCheck {
+                bwrap: tools.bwrap.clone(),
+                socat: tools.socat.clone(),
+            };
+            let claude = fake_claude(dir.path()).display().to_string();
+            let (rig, _) = rig_checking(dir, None, Some(check), vec![claude]);
+            (rig, tools)
+        }
+
+        async fn first_sandbox(edit: impl FnOnce(&Tools)) -> Option<bool> {
+            let (rig, _tools) = sandbox_rig(edit);
+            version_after(&rig, None).await.expect("a record at once");
+            held(&rig).unwrap().sandbox
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_first_record_says_a_machine_whose_check_passes_can_start_it() {
+            let (rig, tools) = sandbox_rig(|_| {});
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(held(&rig).unwrap().sandbox, Some(true));
+            assert_eq!(
+                std::fs::read_to_string(&tools.log).unwrap(),
+                "bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc unshare -Ur true\nsocat -V\n"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_bwrap_starts_but_makes_no_second_user_namespace_cannot() {
+            assert_eq!(
+                first_sandbox(|tools| std::fs::write(&tools.nested, "1").unwrap()).await,
+                Some(false)
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_without_bwrap_cannot() {
+            assert_eq!(
+                first_sandbox(|tools| std::fs::remove_file(&tools.bwrap).unwrap()).await,
+                Some(false)
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_without_socat_cannot() {
+            assert_eq!(
+                first_sandbox(|tools| std::fs::remove_file(&tools.socat).unwrap()).await,
+                Some(false)
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_whose_socat_is_there_and_does_not_run_cannot() {
+            assert_eq!(
+                first_sandbox(|tools| script(&tools.socat, "exit 127")).await,
+                Some(false)
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_is_not_checked_can() {
+            let rig = rig();
+            version_after(&rig, None).await.expect("a record at once");
+            assert_eq!(held(&rig).unwrap().sandbox, Some(true));
+        }
+
+        #[test]
+        fn a_linux_machine_is_checked_with_its_own_bwrap_and_socat_and_a_mac_is_not() {
+            let tools = SandboxCheck::of_this_machine().map(|check| (check.bwrap, check.socat));
+            let expected = cfg!(target_os = "linux").then(|| ("bwrap".into(), "socat".into()));
+            assert_eq!(tools, expected);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_change_is_written_after_the_next_check_with_no_restart() {
+            let (rig, tools) = sandbox_rig(|tools| std::fs::write(&tools.nested, "1").unwrap());
+            let first = version_after(&rig, None).await;
+            assert_eq!(held(&rig).unwrap().sandbox, Some(false));
+
+            std::fs::write(&tools.nested, "0").unwrap();
+            pass(&rig, SANDBOX_CHECK_EVERY).await;
+            let second = changed(&rig, first).await;
+            assert_eq!(held(&rig).unwrap().sandbox, Some(true));
+
+            std::fs::write(&tools.nested, "1").unwrap();
+            pass(&rig, SANDBOX_CHECK_EVERY).await;
+            changed(&rig, second).await;
+            assert_eq!(held(&rig).unwrap().sandbox, Some(false));
+        }
+
+        async fn changed(rig: &Rig, before: Option<u64>) -> Option<u64> {
+            for _ in 0..1_000 {
+                if version(rig) != before {
+                    break;
+                }
+                pass(rig, Duration::ZERO).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_ne!(version(rig), before, "a new record");
+            version(rig)
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn it_is_not_checked_again_before_the_interval() {
+            let (rig, tools) = sandbox_rig(|_| {});
+            version_after(&rig, None).await.expect("a record at once");
+            for _ in 0..3 {
+                pass(&rig, CHECK_EVERY).await;
+                let_a_check_run();
+            }
+            let calls = std::fs::read_to_string(&tools.log).unwrap();
+            assert_eq!(calls.lines().count(), 2, "{calls}");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_check_that_hangs_holds_up_no_record_and_counts_as_unable() {
+            let (rig, _tools) = sandbox_rig(|tools| script(&tools.bwrap, "exec sleep 38"));
+            for _ in 0..1_000 {
+                if version(&rig).is_some() {
+                    break;
+                }
+                pass(&rig, Duration::from_secs(1)).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(held(&rig).expect("a record").sandbox, Some(false));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_check_that_hangs_after_it_has_passed_counts_as_unable() {
+            let (rig, tools) = sandbox_rig(|_| {});
+            let first = version_after(&rig, None).await;
+            assert_eq!(held(&rig).unwrap().sandbox, Some(true));
+
+            let hangs = tools.bwrap.with_extension("hangs");
+            script(&hangs, "exec sleep 39");
+            std::fs::rename(&hangs, &tools.bwrap).unwrap();
+            pass(&rig, SANDBOX_CHECK_EVERY).await;
+            for _ in 0..1_000 {
+                if version(&rig) != first {
+                    break;
+                }
+                pass(&rig, Duration::from_secs(1)).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(held(&rig).unwrap().sandbox, Some(false));
+        }
     }
 
     mod writes_lessons {
@@ -1631,6 +1989,7 @@ mod tests {
                 MachineId::random(),
                 secrets,
                 &Mutex::default(),
+                false,
                 false,
                 install,
                 KeysMode::Static,
@@ -1681,6 +2040,7 @@ mod tests {
                     MachineId::random(),
                     &secrets,
                     &Mutex::default(),
+                    false,
                     false,
                     install,
                     KeysMode::Static,
@@ -1736,6 +2096,7 @@ mod tests {
                 MachineId::random(),
                 secrets,
                 &Mutex::default(),
+                false,
                 false,
                 install,
                 keys,
@@ -1876,6 +2237,7 @@ mod tests {
                 unread(),
                 None,
                 None,
+                None,
                 Vec::new(),
                 None,
                 clock.clone(),
@@ -1912,6 +2274,7 @@ mod tests {
                 Some(INSTALL.to_owned()),
                 keys_in(KeysMode::Issued),
                 unread(),
+                None,
                 None,
                 None,
                 Vec::new(),
@@ -2575,6 +2938,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
+                false,
                 install,
                 mode,
                 |_| None,
@@ -2728,6 +3092,7 @@ mod tests {
                     self.reader.clone(),
                     None,
                     None,
+                    None,
                     Vec::new(),
                     None,
                     self.clock.clone(),
@@ -2806,6 +3171,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
+                false,
                 None,
                 KeysMode::Static,
                 |_| None,
@@ -2880,6 +3246,7 @@ mod tests {
                     MachineId::random(),
                     &secrets,
                     &Mutex::default(),
+                    false,
                     false,
                     None,
                     KeysMode::Static,
@@ -3483,6 +3850,7 @@ mod tests {
                 secrets,
                 &Mutex::default(),
                 false,
+                true,
                 None,
                 KeysMode::Static,
                 |_| None,

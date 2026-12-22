@@ -401,6 +401,7 @@ mod shared_host_and_result {
                 claude_json: dir.join(".claude.json"),
                 hook_port: 9,
                 gateway_url: None,
+                sandbox: None,
             },
         ));
         let id = WorkspaceId::random();
