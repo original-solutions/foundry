@@ -88,6 +88,7 @@ pub(super) async fn answered(
         text,
         api_error,
         prompted,
+        transcript: transcript_of(&payload).map(str::to_owned),
     };
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
@@ -683,6 +684,14 @@ struct Said {
     text: String,
     api_error: Option<String>,
     prompted: Option<Prompted>,
+    transcript: Option<String>,
+}
+
+fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
+    payload
+        .get("transcript_path")
+        .and_then(|path| path.as_str())
+        .filter(|path| !path.is_empty())
 }
 
 fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
@@ -693,13 +702,9 @@ fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
     if conversation.is_empty() || conversation.starts_with('-') {
         return None;
     }
-    let transcript = payload
-        .get("transcript_path")
-        .and_then(|path| path.as_str())
-        .filter(|path| !path.is_empty());
     Some(Prompted {
         conversation: conversation.to_owned(),
-        transcript: transcript.map(str::to_owned),
+        transcript: transcript_of(payload).map(str::to_owned),
     })
 }
 
@@ -793,6 +798,9 @@ async fn apply(
     at_rest: Option<bool>,
     give_up_at: Instant,
 ) -> StatusCode {
+    if let Some(path) = &said.transcript {
+        inner.keep_transcript(live.id, path);
+    }
     let mut backoff = Backoff::new();
     let mut prepared = false;
     let factory = lock(&inner.factory).marks.contains_key(&live.id);

@@ -35,6 +35,7 @@ use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
 const MARK: &str = "factory";
+const DIRECTOR_OWNER: &str = "director";
 
 /// The name of the file beside the mark that holds the session's workspace.
 const WORKSPACE: &str = "workspace";
@@ -107,6 +108,102 @@ impl CouncilStart {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarkOwner {
+    Project(ProjectId),
+    Director,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarkKind {
+    Build,
+    Gate,
+    Review,
+    Draft,
+    Ruling,
+    HandOff,
+    Conversation,
+}
+
+impl MarkKind {
+    const ALL: [Self; 7] = [
+        Self::Build,
+        Self::Gate,
+        Self::Review,
+        Self::Draft,
+        Self::Ruling,
+        Self::HandOff,
+        Self::Conversation,
+    ];
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Gate => "gate",
+            Self::Review => "review",
+            Self::Draft => "draft",
+            Self::Ruling => "ruling",
+            Self::HandOff => "hand-off",
+            Self::Conversation => "conversation",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Mark {
+    pub owner: MarkOwner,
+    pub kind: Option<MarkKind>,
+}
+
+impl Mark {
+    fn of(project: ProjectId, kind: MarkKind) -> Self {
+        Self {
+            owner: MarkOwner::Project(project),
+            kind: Some(kind),
+        }
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let mut lines = text.lines().map(str::trim);
+        let owner = match lines.next()? {
+            DIRECTOR_OWNER => MarkOwner::Director,
+            project => MarkOwner::Project(ProjectId(uuid::Uuid::parse_str(project).ok()?)),
+        };
+        let word = lines.next();
+        let kind = MarkKind::ALL
+            .into_iter()
+            .find(|kind| Some(kind.word()) == word);
+        Some(Self { owner, kind })
+    }
+
+    pub fn project(self) -> Option<ProjectId> {
+        match self.owner {
+            MarkOwner::Project(project) => Some(project),
+            MarkOwner::Director => None,
+        }
+    }
+
+    fn keeps_transcript(self) -> bool {
+        match self.kind {
+            Some(
+                MarkKind::Draft | MarkKind::Ruling | MarkKind::HandOff | MarkKind::Conversation,
+            ) => true,
+            Some(MarkKind::Build | MarkKind::Gate | MarkKind::Review) | None => false,
+        }
+    }
+}
+
+impl std::fmt::Display for Mark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.owner {
+            MarkOwner::Project(project) => writeln!(f, "{project}")?,
+            MarkOwner::Director => writeln!(f, "{DIRECTOR_OWNER}")?,
+        }
+        self.kind
+            .map_or(Ok(()), |kind| writeln!(f, "{}", kind.word()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FactoryArgs {
     Local,
     Watching,
@@ -114,13 +211,14 @@ pub(super) enum FactoryArgs {
     Council,
 }
 
-/// The factory sessions, live or ended, and the project each is for, and how many times each
+/// The factory sessions, live or ended, and the mark each has, and how many times each
 /// workspace's factory sessions were ended.
 #[derive(Default)]
 pub(super) struct FactoryState {
     /// A session is in it from the moment it is live in its start, is taken out if the start
     /// fails, or was found by adopt.
-    pub marks: HashMap<SessionId, ProjectId>,
+    pub marks: HashMap<SessionId, Mark>,
+    pub transcripts: HashMap<SessionId, String>,
     pub gate: HashSet<SessionId>,
     /// Per workspace, the number of `end_factory` calls so far.
     pub ended: HashMap<WorkspaceId, u64>,
@@ -151,6 +249,7 @@ impl FactoryState {
     /// Takes a session whose start failed out of everything but the ends asked for.
     pub fn forget(&mut self, id: SessionId) {
         self.marks.remove(&id);
+        self.transcripts.remove(&id);
         self.gate.remove(&id);
         self.workspaces.remove(&id);
         self.counts.remove(&id);
@@ -160,7 +259,7 @@ impl FactoryState {
 
 /// What [`Inner::start`] adds for a factory session. It holds the token, so it has no `Debug`.
 pub(super) struct FactoryLaunch {
-    pub project: ProjectId,
+    pub mark: Mark,
     pub effort: String,
     /// The child's extra environment: the token and the askpass.
     pub env: Vec<(String, String)>,
@@ -210,7 +309,7 @@ fn refusals_in(path: &Path) -> u32 {
 /// `hider`, whose path is given.
 pub(super) fn write_files(
     folder: &Path,
-    project: ProjectId,
+    mark: Mark,
     workspace: WorkspaceId,
     body: Option<&str>,
     hider: &turns::Hider,
@@ -219,7 +318,7 @@ pub(super) fn write_files(
     if gate {
         claude::write_new_private(&folder.join(GATE), b"gate")?;
     }
-    claude::write_new_private(&folder.join(MARK), project.to_string().as_bytes())?;
+    claude::write_new_private(&folder.join(MARK), mark.to_string().as_bytes())?;
     claude::write_new_private(&folder.join(WORKSPACE), workspace.to_string().as_bytes())?;
     body.map(|body| write_body(folder, &hider.hide_body(body)?))
         .transpose()
@@ -855,7 +954,7 @@ impl Sessions {
             })
             .await??;
             let launch = FactoryLaunch {
-                project: start.project,
+                mark: Mark::of(start.project, MarkKind::Build),
                 effort: start.effort,
                 env,
                 generation,
@@ -884,7 +983,8 @@ impl Sessions {
         start: GateStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        self.start_gate_kind(workspace, worktree, start, first, FactoryArgs::Local)
+        let mark = Mark::of(start.project, MarkKind::Gate);
+        self.start_gate_kind(workspace, worktree, start, first, mark, FactoryArgs::Local)
             .await
     }
 
@@ -895,8 +995,16 @@ impl Sessions {
         start: GateStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        self.start_gate_kind(workspace, worktree, start, first, FactoryArgs::Watching)
-            .await
+        let mark = Mark::of(start.project, MarkKind::Review);
+        self.start_gate_kind(
+            workspace,
+            worktree,
+            start,
+            first,
+            mark,
+            FactoryArgs::Watching,
+        )
+        .await
     }
 
     pub async fn start_arbiter_session(
@@ -906,12 +1014,7 @@ impl Sessions {
         start: ArbiterStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        let start = GateStart {
-            project: start.project,
-            model: claude::ARBITER_MODEL.into(),
-            effort: start.effort,
-        };
-        self.start_gate_kind(workspace, worktree, start, first, FactoryArgs::Arbiter)
+        self.start_reader(workspace, worktree, start, first, MarkKind::Ruling)
             .await
     }
 
@@ -922,8 +1025,33 @@ impl Sessions {
         start: ArbiterStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        self.start_arbiter_session(workspace, worktree, start, first)
+        self.start_reader(workspace, worktree, start, first, MarkKind::Draft)
             .await
+    }
+
+    async fn start_reader(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        start: ArbiterStart,
+        first: Message,
+        kind: MarkKind,
+    ) -> Result<SessionId, SessionError> {
+        let mark = Mark::of(start.project, kind);
+        let start = GateStart {
+            project: start.project,
+            model: claude::ARBITER_MODEL.into(),
+            effort: start.effort,
+        };
+        self.start_gate_kind(
+            workspace,
+            worktree,
+            start,
+            first,
+            mark,
+            FactoryArgs::Arbiter,
+        )
+        .await
     }
 
     pub async fn start_council_session(
@@ -938,8 +1066,19 @@ impl Sessions {
             model: start.model,
             effort: start.effort,
         };
-        self.start_gate_kind(workspace, worktree, start, first, FactoryArgs::Council)
-            .await
+        let mark = Mark {
+            owner: MarkOwner::Project(start.project),
+            kind: None,
+        };
+        self.start_gate_kind(
+            workspace,
+            worktree,
+            start,
+            first,
+            mark,
+            FactoryArgs::Council,
+        )
+        .await
     }
 
     pub fn seat_reads_refused(&self, session: SessionId) -> u32 {
@@ -979,6 +1118,7 @@ impl Sessions {
         worktree: &Path,
         start: GateStart,
         first: Message,
+        mark: Mark,
         args: FactoryArgs,
     ) -> Result<SessionId, SessionError> {
         check_body(&first)?;
@@ -995,7 +1135,7 @@ impl Sessions {
             let (home, checked) = (inner.git_home(), worktree.clone());
             blocking(move || owner_setup_refusal(home.as_deref(), &checked)).await??;
             let launch = FactoryLaunch {
-                project: start.project,
+                mark,
                 effort: start.effort,
                 env: git_auth::helpers_off_env(),
                 generation,
@@ -1021,15 +1161,17 @@ impl Sessions {
         lock(&self.inner.factory).gate.contains(&session)
     }
 
-    /// The project session `session` is a factory session of, whether it still runs or has
-    /// ended. `None` for a P1 session and for one this daemon knows nothing of.
     pub fn is_factory(&self, session: SessionId) -> Option<ProjectId> {
-        lock(&self.inner.factory).marks.get(&session).copied()
+        lock(&self.inner.factory).marks.get(&session)?.project()
+    }
+
+    pub fn transcript(&self, session: SessionId) -> Option<String> {
+        lock(&self.inner.factory).transcripts.get(&session).cloned()
     }
 
     /// The factory sessions of `project` that still run, sorted.
     pub fn factory_sessions(&self, project: ProjectId) -> Vec<SessionId> {
-        self.factory_sessions_of(|of| of == project)
+        self.factory_sessions_of(|mark| mark.project() == Some(project))
     }
 
     pub fn factory_sessions_but_seats(&self, project: ProjectId) -> Vec<SessionId> {
@@ -1047,11 +1189,11 @@ impl Sessions {
         self.factory_sessions_of(|_| true)
     }
 
-    fn factory_sessions_of(&self, project: impl Fn(ProjectId) -> bool) -> Vec<SessionId> {
+    fn factory_sessions_of(&self, wanted: impl Fn(Mark) -> bool) -> Vec<SessionId> {
         let mut sessions: Vec<_> = lock(&self.inner.factory)
             .marks
             .iter()
-            .filter(|(id, p)| project(**p) && self.inner.live(**id).is_some())
+            .filter(|(id, mark)| wanted(**mark) && self.inner.live(**id).is_some())
             .map(|(id, _)| *id)
             .collect();
         sessions.sort();
@@ -1160,6 +1302,17 @@ impl Sessions {
 }
 
 impl Inner {
+    pub(super) fn keep_transcript(&self, id: SessionId, path: &str) {
+        let mut state = lock(&self.factory);
+        if state
+            .marks
+            .get(&id)
+            .is_some_and(|mark| mark.keeps_transcript())
+        {
+            state.transcripts.insert(id, path.to_owned());
+        }
+    }
+
     pub(super) fn seat_worktree(&self, id: SessionId) -> Option<PathBuf> {
         lock(&self.factory)
             .seats
@@ -1362,10 +1515,12 @@ impl Inner {
                 .iter()
                 .filter(|(id, ws)| state.archived.contains(ws) && self.live(**id).is_none())
                 .filter(|(id, _)| {
-                    state
-                        .counts
-                        .get(id)
-                        .is_none_or(|tally| tally.want == tally.stored)
+                    let projects = state.marks.get(id).is_none_or(|m| m.project().is_some());
+                    !projects
+                        || state
+                            .counts
+                            .get(id)
+                            .is_none_or(|tally| tally.want == tally.stored)
                 })
                 .map(|(id, ws)| (*id, *ws))
                 .collect()
@@ -1409,6 +1564,7 @@ impl Inner {
                     let mut state = lock(&self.factory);
                     state.workspaces.remove(&session);
                     state.counts.remove(&session);
+                    state.transcripts.remove(&session);
                     if !state.workspaces.values().any(|ws| *ws == workspace) {
                         state.archived.remove(&workspace);
                     }
@@ -1439,7 +1595,8 @@ impl Inner {
                 .iter()
                 .filter(|(_, tally)| tally.want != tally.stored)
                 .filter_map(|(id, _)| {
-                    Some((*id, *state.workspaces.get(id)?, *state.marks.get(id)?))
+                    let project = state.marks.get(id)?.project()?;
+                    Some((*id, *state.workspaces.get(id)?, project))
                 })
                 .collect()
         };
@@ -1494,12 +1651,11 @@ impl Inner {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let session = uuid::Uuid::parse_str(&name).map(SessionId);
                 let gate = entry.path().join(GATE).is_file();
-                let project = std::fs::read_to_string(&mark)
+                let mark = std::fs::read_to_string(&mark)
                     .ok()
-                    .and_then(|text| uuid::Uuid::parse_str(text.trim()).ok())
-                    .map(ProjectId);
-                match (session, project) {
-                    (Ok(session), Some(project)) => {
+                    .and_then(|text| Mark::read(&text));
+                match (session, mark) {
+                    (Ok(session), Some(mark)) => {
                         // Without it the session is simply never swept.
                         let workspace = std::fs::read_to_string(entry.path().join(WORKSPACE))
                             .ok()
@@ -1508,7 +1664,7 @@ impl Inner {
                         let seat = std::fs::read(entry.path().join(COUNCIL))
                             .ok()
                             .map(|bytes| PathBuf::from(OsString::from_vec(bytes)));
-                        found.push((session, project, workspace, gate, seat));
+                        found.push((session, mark, workspace, gate, seat));
                     }
                     _ => tracing::warn!(
                         folder = %name,
@@ -1522,8 +1678,8 @@ impl Inner {
         .unwrap_or_default();
         let any = !found.is_empty();
         let mut state = lock(&self.factory);
-        for (session, project, workspace, gate, seat) in found {
-            state.marks.insert(session, project);
+        for (session, mark, workspace, gate, seat) in found {
+            state.marks.insert(session, mark);
             if let Some(worktree) = seat {
                 state.seats.insert(session, Seat::new(worktree));
             }
