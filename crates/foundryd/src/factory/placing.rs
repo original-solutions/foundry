@@ -33,6 +33,7 @@ use foundry_proto::messages::{
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
+use crate::factory::held::{SANDBOX_NOT_SAID, SANDBOX_REASON};
 use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
@@ -674,7 +675,18 @@ fn not_held(
     ) {
         why.extend(claude_code_reason(held));
     }
+    if matches!(need, Need::Run | Need::GateSession | Need::Council) {
+        why.extend(sandbox_reason(held));
+    }
     (!why.is_empty()).then(|| why.join(", "))
+}
+
+fn sandbox_reason(held: &MachineHeld) -> Option<String> {
+    match held.sandbox {
+        Some(true) => None,
+        Some(false) => Some(SANDBOX_REASON.to_owned()),
+        None => Some(SANDBOX_NOT_SAID.to_owned()),
+    }
 }
 
 fn claude_code_reason(held: &MachineHeld) -> Option<String> {
@@ -757,6 +769,7 @@ mod tests {
         MachineHeld {
             logins: logins.iter().map(|l| (*l).to_owned()).collect(),
             skill,
+            sandbox: Some(true),
             ..Default::default()
         }
     }
@@ -2486,6 +2499,141 @@ mod tests {
                 Ok(Target::Machine(mac))
             );
             assert_eq!(one.on(mac), 1);
+        }
+    }
+
+    mod sandbox {
+        use super::*;
+        use foundry_proto::factory::ClaudeCode;
+        use foundry_proto::messages::PROTOCOL;
+
+        const REASON: &str =
+            "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces";
+
+        const NOT_SAID: &str =
+            "its foundryd does not say whether it can start the sandbox: update foundryd on it";
+
+        fn able(sandbox: bool) -> MachineHeld {
+            MachineHeld {
+                review: true,
+                sandbox: Some(sandbox),
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        fn one_machine(held: MachineHeld) -> (MachineId, StoreView, SharedSettings) {
+            let (mac, _, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, held)
+                .online(mac)
+                .speaks(mac, PROTOCOL)
+                .build();
+            (mac, view, settings)
+        }
+
+        #[test]
+        fn a_run_a_gate_session_and_a_council_gate_are_refused_with_the_reason() {
+            let (mac, view, settings) = one_machine(able(false));
+            let why = vec![format!("mac: {REASON}")];
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Err(why.clone())
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true).map_err(|refused| refused.reasons),
+                Err(why)
+            );
+            for need in [Need::Run, Need::GateSession, Need::Council] {
+                assert!(could_take(&view, &BTreeSet::new(), LOGIN, need).is_empty());
+                assert_eq!(
+                    not_held(view.held(Target::Machine(mac)), Some(PROTOCOL), LOGIN, need),
+                    Some(REASON.to_owned())
+                );
+            }
+        }
+
+        #[test]
+        fn a_gate_an_arbiter_and_a_director_are_not_refused() {
+            let (mac, view, settings) = one_machine(able(false));
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, false),
+                Ok(Target::Machine(mac))
+            );
+            for need in [Need::Gate, Need::Arbiter, Need::Director] {
+                assert_eq!(could_take(&view, &BTreeSet::new(), LOGIN, need), vec![mac]);
+            }
+        }
+
+        #[test]
+        fn a_record_that_does_not_name_the_sandbox_takes_neither_and_says_to_update_foundryd() {
+            let held: MachineHeld = serde_json::from_str(&format!(
+                r#"{{"logins":["{LOGIN}"],"skill":true,"review":true}}"#
+            ))
+            .unwrap();
+            let (mac, view, settings) = one_machine(held);
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Err(vec![format!("mac: {NOT_SAID}")])
+            );
+            for need in [Need::Run, Need::GateSession, Need::Council] {
+                assert!(could_take(&view, &BTreeSet::new(), LOGIN, need).is_empty());
+                assert_eq!(
+                    not_held(view.held(Target::Machine(mac)), Some(PROTOCOL), LOGIN, need),
+                    Some(NOT_SAID.to_owned())
+                );
+            }
+            for need in [Need::Gate, Need::Arbiter, Need::Director] {
+                assert_eq!(could_take(&view, &BTreeSet::new(), LOGIN, need), vec![mac]);
+            }
+        }
+
+        #[test]
+        fn a_machine_that_can_start_it_takes_a_run_and_a_gate_session() {
+            let (mac, view, settings) = one_machine(able(true));
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(mac))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Ok(Target::Machine(mac))
+            );
+        }
+
+        #[test]
+        fn a_run_and_a_gate_session_go_to_the_machine_that_can_start_it() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 2, 0.8))
+                .held(mac, able(false))
+                .held(vps, able(true))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Ok(Target::Machine(vps))
+            );
+            assert_eq!(
+                place_gate(&view, &settings, LOGIN, true),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn the_reason_comes_after_the_claude_code_one() {
+            let (_, view, settings) = one_machine(MachineHeld {
+                claude: Some(ClaudeCode { version: None }),
+                ..able(false)
+            });
+            assert_eq!(
+                place_run(&view, &settings, LOGIN, &mut Reserved::default()),
+                Err(vec![format!("mac: Claude Code version unknown, {REASON}")])
+            );
         }
     }
 

@@ -538,6 +538,7 @@ mod a_busy_fleet_makes_the_gate_wait {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )

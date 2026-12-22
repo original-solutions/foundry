@@ -32,6 +32,7 @@ pub enum Kind {
     GatewayRefusesKeys,
     StaticKeyInUse,
     RemovedMachineNotRevoked,
+    WebhookFailing,
 }
 
 impl fmt::Display for Kind {
@@ -66,6 +67,7 @@ pub fn title(kind: Kind) -> &'static str {
         Kind::GatewayRefusesKeys => "Gateway refuses session keys",
         Kind::StaticKeyInUse => "Sessions use the static gateway key",
         Kind::RemovedMachineNotRevoked => "Removed machine not revoked at the gateway",
+        Kind::WebhookFailing => "Webhook not delivering",
     }
 }
 
