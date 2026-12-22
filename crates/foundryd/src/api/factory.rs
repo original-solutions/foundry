@@ -10533,6 +10533,135 @@ mod view_tests {
             }
         }
 
+        fn retry_run() -> RunId {
+            RunId::new(REPO, run_id().issue(), 2).unwrap()
+        }
+
+        fn retried(machine: &Served, review: Option<Step>, said: &str) {
+            let stop = Stop {
+                reason: "the session stopped and said it was stuck".to_owned(),
+                ..Stop::default()
+            };
+            let decision = StuckStop {
+                code: StuckCode::SessionStuck,
+                stop: stop.clone(),
+            };
+            let decided = Step::StuckStop {
+                decision: serde_json::to_string(&decision).unwrap(),
+            };
+            let told = recorded_reason(&Stop {
+                session_text: Some(said.to_owned()),
+                ..stop
+            });
+            let changed = |step: Step| Event::StepChanged {
+                step: step.to_string(),
+            };
+            let ledger = machine.ledger(3);
+            let cause = Cause::new(CauseStep::Gate, "test");
+            let events = [
+                Event::StateChanged {
+                    from: State::Triage,
+                    to: State::Building,
+                },
+                Event::PrOpened {
+                    pr: PR,
+                    url: format!("https://github.com/{REPO}/pull/{PR}"),
+                },
+            ]
+            .into_iter()
+            .chain(review.map(changed))
+            .chain([
+                changed(decided),
+                Event::Stuck {
+                    reason: told,
+                    branch: None,
+                    commits_ahead: None,
+                },
+            ]);
+            for event in events {
+                ledger.write(&retry_run(), &event, &cause).unwrap();
+            }
+            ledger
+                .finish(&retry_run(), Outcome::Stuck, None, None, &cause, None)
+                .unwrap();
+        }
+
+        fn second_review(open: &[&str]) -> Step {
+            Step::CouncilSaved {
+                pr: PR,
+                kind: CouncilKind::Review,
+                review: 2,
+                head: HEAD.to_owned(),
+                base: HEAD.to_owned(),
+                clean: open.is_empty(),
+                open: open.iter().map(|id| (*id).to_owned()).collect(),
+                closed: Vec::new(),
+                settled: Vec::new(),
+            }
+        }
+
+        async fn settled_on(machine: &Served, run: &RunId, ids: &[&str]) {
+            let ask = json!({ "ids": ids, "reason": "fine" });
+            let route = format!("/api/factory/runs/{run}/settle");
+            let (status, answer) = machine.post(&route, Some(ask)).await;
+            assert_eq!(status, 200, "{answer}");
+        }
+
+        async fn council_stop_of(machine: &Served, run: &RunId) -> Value {
+            let route = format!("/api/factory/runs/{run}/findings");
+            let (status, answer) = machine.get(&route).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["findings"].as_array().unwrap().len(), 3, "{answer}");
+            answer["council_stop"].clone()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_finding_settled_on_an_earlier_attempt_does_not_make_a_retrys_stop_the_councils()
+        {
+            let disputed = Some("I dispute c1: it is covered.");
+            let fleet = stopped(StuckCode::SessionStuck, "it was stuck", disputed).await;
+            let machine = &fleet[0];
+            settled_on(machine, &run_id(), &["c1", "c2"]).await;
+            let said = "c1 was settled by a person, but the credentials are missing.";
+            retried(machine, None, said);
+            assert_eq!(council_stop_of(machine, &retry_run()).await, Value::Null);
+            assert_eq!(council_stop_of(machine, &run_id()).await, json!(true));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_retrys_stop_over_a_finding_still_open_is_the_councils_after_its_settle_too() {
+            let disputed = Some("I dispute c1: it is covered.");
+            let fleet = stopped(StuckCode::SessionStuck, "it was stuck", disputed).await;
+            let machine = &fleet[0];
+            settled_on(machine, &run_id(), &["c1"]).await;
+            retried(machine, None, "I dispute c2: it is covered.");
+            assert_eq!(council_stop_of(machine, &retry_run()).await, json!(true));
+            settled_on(machine, &retry_run(), &["c2"]).await;
+            assert_eq!(council_stop_of(machine, &retry_run()).await, json!(true));
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_retrys_stop_over_a_finding_its_own_review_left_open_is_the_councils() {
+            for (open, expected) in [
+                (["c1", "c2"].as_slice(), json!(true)),
+                (["c2"].as_slice(), Value::Null),
+            ] {
+                let fleet = stopped(StuckCode::SessionStuck, "it was stuck", None).await;
+                let machine = &fleet[0];
+                settled_on(machine, &run_id(), &["c1", "c2"]).await;
+                retried(
+                    machine,
+                    Some(second_review(open)),
+                    "I dispute c1: it is covered.",
+                );
+                assert_eq!(
+                    council_stop_of(machine, &retry_run()).await,
+                    expected,
+                    "{open:?}"
+                );
+            }
+        }
+
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_run_with_no_council_review_has_no_findings_and_an_unknown_run_is_404() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
