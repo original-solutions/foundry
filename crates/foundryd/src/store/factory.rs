@@ -505,7 +505,6 @@ impl Store {
         Ok(links)
     }
 
-    /// Notes that the last link to `peer` spoke `protocol`.
     pub fn fleet_behind(
         &self,
         me: MachineId,
@@ -521,6 +520,7 @@ impl Store {
         Ok(held.behind(me, &protocols, needs))
     }
 
+    /// Notes that the last link to `peer` spoke `protocol`.
     pub fn note_factory_link(&mut self, peer: MachineId, protocol: u16) -> Result<(), StoreError> {
         self.db.write(Touched::Fleet, |tx| {
             tx.prepare_cached(
