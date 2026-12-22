@@ -162,9 +162,16 @@ pub(super) fn done_with(verdicts: [CouncilVerdict; 3], clean: bool) -> CouncilRe
             .collect(),
         clean_pass: clean,
         next_free: 1,
-        diff_facts: Some("0a1b".into()),
+        diff_facts: Some(one_small_change()),
         diff_facts_failed: String::new(),
     })
+}
+
+pub(super) fn one_small_change() -> String {
+    b":100644 100644 1111111 2222222 M\x00src/lib.rs\x003\t1\tsrc/lib.rs\x00"
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub(super) fn passed() -> CouncilReviewRead {
@@ -1013,6 +1020,23 @@ mod state {
             ["the council could not be started: no such workspace"]
         );
         flow.unspent();
+    }
+
+    #[test]
+    fn a_waiting_council_whose_machine_came_back_on_an_older_build_could_not_run() {
+        let below = foundry_proto::messages::COUNCIL_REVIEW_SINCE - 1;
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.rig.view = std::mem::take(&mut flow.rig.view).speaking(machine(), below);
+        due(&flow);
+        waits(&flow);
+        assert_eq!(
+            flow.could_not(),
+            [format!(
+                "the gate's machine speaks protocol {below}, below COUNCIL_REVIEW_SINCE"
+            )]
+        );
+        assert_eq!(flow.starts().len(), 1);
     }
 
     #[test]

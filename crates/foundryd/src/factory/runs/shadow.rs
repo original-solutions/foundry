@@ -5,11 +5,12 @@ use std::time::Duration;
 use foundry_proto::factory::{HostKind, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
-use foundry_proto::settings::SharedSettings;
+use foundry_proto::settings::{CouncilLens, SharedSettings};
 
 use super::binding;
 use super::gating::{
-    COUNCIL_LOST, COUNCIL_START_EVERY, SEAT_SILENT, council_findings, reviewed_by_review_gate,
+    COUNCIL_LOST, COUNCIL_START_EVERY, CouncilOf, SEAT_SILENT, UNSEEN_PASSES,
+    reviewed_by_review_gate,
 };
 use super::progress::{Seen, read_progress, step_text};
 use super::{RunContext, RunError};
@@ -17,23 +18,28 @@ use crate::factory::config::Review;
 use crate::factory::council::{self, MergeFacts, RequiredCheck, SeatVerdict};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, Mergeable};
-use crate::factory::github::{CouncilPoster, NoPoster, PullRequest};
+use crate::factory::github::{CouncilPoster, PullRequest};
 use crate::factory::ledger::LedgerError;
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::ledger::steps::{CouncilKind, CouncilSeatEnd, Step};
 use crate::factory::placing::{self, GateRoom};
 use crate::factory::worker::{
-    CouncilDone, CouncilReviewRead, CouncilReviewStart, CreateWorkspace, Target, WorkerError,
+    CouncilDone, CouncilFindingState, CouncilReviewRead, CouncilReviewStart, CreateWorkspace,
+    Target, WorkerError,
 };
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
-const IDS_KEPT_FOR_ONE_REVIEW: u64 = 120;
+const TURNS: usize = 2;
+const IDS_KEPT_FOR_ONE_REVIEW: u64 =
+    (council::FINDING_LIMIT * CouncilLens::ALL.len() * TURNS) as u64;
 const COMMENT: &str = "the shadow review's comment";
 
 #[derive(Debug, Default)]
 pub struct Shadows {
     kept: BTreeMap<String, Kept>,
     faults: BTreeMap<String, String>,
+    chosen: BTreeMap<String, RunId>,
+    unseen: BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +63,19 @@ struct Shadow {
     k: u32,
     head: String,
     workspace: Option<WorkspaceId>,
+    machine: Option<MachineId>,
+}
+
+struct Put {
+    workspace: String,
+    base: String,
+    given: Vec<String>,
+    started: bool,
+}
+
+struct Given {
+    base: String,
+    open: Vec<String>,
 }
 
 struct Driver<'a, 'b> {
@@ -64,11 +83,6 @@ struct Driver<'a, 'b> {
     shared: &'a SharedSettings,
     room: &'a dyn GateRoom,
     me: MachineId,
-}
-
-enum Placed {
-    Taken,
-    NoRoom,
 }
 
 pub fn drive(
@@ -124,6 +138,81 @@ fn recorded(events: &[RunEvent]) -> Vec<(u32, String)> {
         .collect()
 }
 
+fn put(events: &[RunEvent], k: u32) -> Option<Put> {
+    let mut last = None;
+    for step in events.iter().filter_map(step_text) {
+        match Step::parse(&step) {
+            Step::CouncilShadowAsked {
+                k: of,
+                workspace,
+                base,
+                given,
+            } if of == k => {
+                last = Some(Put {
+                    workspace,
+                    base,
+                    given,
+                    started: false,
+                });
+            }
+            Step::CouncilShadowStarted { k: of } if of == k => {
+                if let Some(put) = &mut last {
+                    put.started = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    last
+}
+
+fn given(kept: Option<&Kept>, events: &[RunEvent], k: u32) -> Option<Given> {
+    match kept {
+        Some(kept) => Some(Given {
+            base: kept.start.base.clone(),
+            open: open_in(&kept.start),
+        }),
+        None => put(events, k).map(|put| Given {
+            base: put.base,
+            open: put.given,
+        }),
+    }
+}
+
+fn open_in(start: &CouncilReviewStart) -> Vec<String> {
+    start
+        .findings
+        .iter()
+        .filter(|held| held.state == CouncilFindingState::Open)
+        .map(|held| held.id.clone())
+        .collect()
+}
+
+fn saved(events: &[RunEvent], which: impl Fn(u32) -> bool) -> bool {
+    events.iter().filter_map(step_text).any(|text| {
+        matches!(
+            Step::parse(&text),
+            Step::CouncilSaved { kind: CouncilKind::Shadow, review, .. } if which(review)
+        )
+    })
+}
+
+fn within(mut steps: Vec<Step>, given: &Given, newer: bool, record: &council::Record) -> Vec<Step> {
+    for step in &mut steps {
+        if let Step::CouncilSaved { open, closed, .. } = step {
+            closed.retain(|id| !newer && given.open.contains(id));
+            if newer {
+                open.retain(|id| {
+                    record
+                        .get(id)
+                        .is_none_or(|held| held.state != council::State::Closed)
+                });
+            }
+        }
+    }
+    steps
+}
+
 fn pull_request_of(seen: &Seen) -> Option<u64> {
     seen.last_pr.as_ref().map(|last| last.pr)
 }
@@ -142,6 +231,7 @@ impl Driver<'_, '_> {
                     k,
                     head: record.body.base.clone(),
                     workspace: Some(record.body.id),
+                    machine: Some(record.owner),
                 })
             })
             .collect()
@@ -177,6 +267,10 @@ impl Driver<'_, '_> {
         shadows.faults.retain(|about, _| {
             shown.contains(about.as_str()) || unfinished.iter().any(|run| run.to_string() == *about)
         });
+        shadows.chosen.retain(|_, run| unfinished.contains(run));
+        shadows
+            .unseen
+            .retain(|name, _| shown.contains(name.as_str()));
     }
 
     fn kept(&self, name: &str) -> Option<Kept> {
@@ -196,37 +290,77 @@ impl Driver<'_, '_> {
             return self.archive(shadow);
         }
         let kept = self.kept(&shadow.name);
-        if let Some(kept) = &kept {
-            if kept.sent.is_some_and(|sent| sent.workspace != workspace) {
-                return self.ctx.archive(workspace);
-            }
-            if let Some(reason) = &kept.refused {
-                return self.incomplete(shadow, &read_progress(&events), reason);
-            }
-            if kept.sent.is_none() {
-                return self.send(shadow, workspace, kept.clone());
-            }
+        let put = put(&events, shadow.k);
+        let placed_in = kept
+            .as_ref()
+            .and_then(|kept| kept.sent)
+            .map(|sent| sent.workspace.to_string())
+            .or_else(|| put.as_ref().map(|put| put.workspace.clone()));
+        if placed_in.is_some_and(|placed| placed != workspace.to_string()) {
+            return self.ctx.archive(workspace);
+        }
+        let could_not = |why: &str| self.incomplete(shadow, &read_progress(&events), why);
+        if let Some(reason) = kept.as_ref().and_then(|kept| kept.refused.as_ref()) {
+            return could_not(reason);
+        }
+        if let Some(reason) = shadow
+            .machine
+            .and_then(|machine| self.ctx.machine_gone(Target::Machine(machine)))
+        {
+            return could_not(&reason);
+        }
+        if let Some(kept) = kept.as_ref().filter(|kept| kept.sent.is_none()) {
+            return self.send(shadow, workspace, kept.clone());
         }
         let run = worker_run(&shadow.run, shadow.k);
-        match self
+        let read = self
             .ctx
             .worker()?
-            .council_state(workspace, &run, &shadow.head)
-        {
-            Ok(CouncilReviewRead::Running | CouncilReviewRead::Unknown)
-            | Err(WorkerError::Unreachable(_)) => Ok(()),
+            .council_state(workspace, &run, &shadow.head);
+        if matches!(&read, Ok(state) if !matches!(state, CouncilReviewRead::Unknown)) {
+            self.ctx.reads().shadows.unseen.remove(&shadow.name);
+        }
+        match read {
+            Ok(CouncilReviewRead::Running) | Err(WorkerError::Unreachable(_)) => Ok(()),
             Ok(CouncilReviewRead::Waits { .. }) => self.ask_again(shadow, workspace, &events, kept),
-            Ok(CouncilReviewRead::Lost) => {
-                self.incomplete(shadow, &read_progress(&events), COUNCIL_LOST)
+            Ok(CouncilReviewRead::Lost)
+                if kept.is_none() && !put.is_some_and(|put| put.started) =>
+            {
+                self.send(shadow, workspace, self.fresh(shadow, &events)?)
             }
-            Ok(CouncilReviewRead::CouldNotRun { reason, .. }) => {
-                self.incomplete(shadow, &read_progress(&events), &reason)
-            }
+            Ok(CouncilReviewRead::Lost) => could_not(COUNCIL_LOST),
+            Ok(CouncilReviewRead::CouldNotRun { reason, .. }) => could_not(&reason),
             Ok(CouncilReviewRead::Done(done)) => {
                 self.complete(shadow, &events, kept.as_ref(), done)
             }
-            Err(error) => Err(error.into()),
+            Ok(CouncilReviewRead::Unknown) if self.reads_left(shadow) => Ok(()),
+            Ok(CouncilReviewRead::Unknown) => {
+                could_not("the council review's state is one this build does not know")
+            }
+            Err(error) if self.reads_left(shadow) => Err(error.into()),
+            Err(error) => could_not(&format!(
+                "the council review's state could not be read: {error}"
+            )),
         }
+    }
+
+    fn reads_left(&self, shadow: &Shadow) -> bool {
+        let mut reads = self.ctx.reads();
+        let unseen = reads.shadows.unseen.entry(shadow.name.clone()).or_default();
+        *unseen += 1;
+        *unseen < UNSEEN_PASSES
+    }
+
+    fn fresh(&self, shadow: &Shadow, events: &[RunEvent]) -> Result<Kept, RunError> {
+        let seen = read_progress(events);
+        let pr = self.pull_request(&seen)?;
+        Ok(Kept {
+            run: shadow.run.clone(),
+            start: self.start(shadow, pr, &seen)?,
+            created: true,
+            sent: None,
+            refused: None,
+        })
     }
 
     fn ask_again(
@@ -247,17 +381,7 @@ impl Driver<'_, '_> {
                 }
                 kept
             }
-            None => {
-                let seen = read_progress(events);
-                let pr = self.pull_request(&seen)?;
-                Kept {
-                    run: shadow.run.clone(),
-                    start: self.start(shadow, pr, &seen)?,
-                    created: true,
-                    sent: None,
-                    refused: None,
-                }
-            }
+            None => self.fresh(shadow, events)?,
         };
         self.send(shadow, workspace, kept)
     }
@@ -268,17 +392,38 @@ impl Driver<'_, '_> {
         workspace: WorkspaceId,
         mut kept: Kept,
     ) -> Result<(), RunError> {
+        kept.created = true;
+        self.keep(&shadow.name, kept.clone());
+        let given = open_in(&kept.start);
+        let last = put(&self.ctx.ledger.read(&shadow.run)?, shadow.k).filter(|put| {
+            put.workspace == workspace.to_string()
+                && put.base == kept.start.base
+                && put.given == given
+        });
+        if last.is_none() {
+            let asked = Step::CouncilShadowAsked {
+                k: shadow.k,
+                workspace: workspace.to_string(),
+                base: kept.start.base.clone(),
+                given,
+            };
+            self.write(&shadow.run, &asked)?;
+        }
         let sent = self
             .ctx
             .worker()?
             .start_council(workspace, kept.start.clone());
-        kept.created = true;
         match sent {
             Ok(()) => {
                 kept.sent = Some(Sent {
                     workspace,
                     at: self.ctx.clock.now(),
                 });
+                self.keep(&shadow.name, kept);
+                if !last.is_some_and(|put| put.started) {
+                    self.write(&shadow.run, &Step::CouncilShadowStarted { k: shadow.k })?;
+                }
+                return Ok(());
             }
             Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => kept.sent = None,
             Err(error) => kept.refused = Some(self.ctx.council_refused(error)),
@@ -299,13 +444,16 @@ impl Driver<'_, '_> {
                 .filter(|shadow| shadow.run == *run)
                 .map(|shadow| (shadow.k, shadow.head.clone())),
         );
-        for asked in reviewed_by_review_gate(&events) {
+        let requests = reviewed_by_review_gate(&events);
+        let newest = requests.last().map(|asked| asked.k);
+        for asked in requests {
             let shadow = Shadow {
                 name: gate::shadow_name(run, asked.k),
                 run: run.clone(),
                 k: asked.k,
                 head: asked.head,
                 workspace: None,
+                machine: None,
             };
             if taken
                 .iter()
@@ -313,8 +461,11 @@ impl Driver<'_, '_> {
             {
                 continue;
             }
-            taken.push((shadow.k, shadow.head.clone()));
             let kept = self.kept(&shadow.name);
+            if kept.is_none() && !self.chosen(&shadow, newest, pr)? {
+                continue;
+            }
+            taken.push((shadow.k, shadow.head.clone()));
             if kept.as_ref().is_some_and(|kept| kept.created) {
                 continue;
             }
@@ -322,14 +473,32 @@ impl Driver<'_, '_> {
                 self.incomplete(&shadow, &seen, &reason)?;
                 continue;
             }
-            if let Placed::NoRoom = self.launch(&shadow, pr, &seen)? {
-                break;
-            }
+            self.launch(&shadow, pr, &seen)?;
         }
         Ok(())
     }
 
-    fn launch(&self, shadow: &Shadow, pr: u64, seen: &Seen) -> Result<Placed, RunError> {
+    fn chosen(&self, shadow: &Shadow, newest: Option<u32>, pr: u64) -> Result<bool, RunError> {
+        if self.ctx.reads().shadows.chosen.contains_key(&shadow.name) {
+            return Ok(true);
+        }
+        if newest != Some(shadow.k) {
+            return Ok(false);
+        }
+        let pull = self.ctx.tracker()?.pull_request(self.ctx.repo(), pr)?;
+        let current =
+            pull.is_some_and(|pull| pull.open && pull.head_sha.eq_ignore_ascii_case(&shadow.head));
+        if current {
+            self.ctx
+                .reads()
+                .shadows
+                .chosen
+                .insert(shadow.name.clone(), shadow.run.clone());
+        }
+        Ok(current)
+    }
+
+    fn launch(&self, shadow: &Shadow, pr: u64, seen: &Seen) -> Result<(), RunError> {
         let ctx = self.ctx;
         let poster = self.poster()?;
         let Ok(machine) = self.room.place(
@@ -340,16 +509,15 @@ impl Driver<'_, '_> {
             &shadow.run,
             &shadow.name,
         ) else {
-            return Ok(Placed::NoRoom);
+            return Ok(());
         };
         let pull = ctx.tracker()?.pull_request(ctx.repo(), pr)?;
         if !pull.is_some_and(|pull| pull.open) {
-            return Ok(Placed::Taken);
+            return Ok(());
         }
         let marker = council::shadow_marker(&shadow.run, shadow.k, &shadow.head);
         if let Some(comment) = poster.marked(ctx.repo(), pr, &marker)? {
-            self.record(shadow, seen, Vec::new(), false, comment)?;
-            return Ok(Placed::Taken);
+            return self.record(shadow, seen, Vec::new(), false, comment);
         }
         let mut kept = Kept {
             run: shadow.run.clone(),
@@ -392,29 +560,23 @@ impl Driver<'_, '_> {
             }
             Err(error) => return Err(error),
         }
-        Ok(Placed::Taken)
+        Ok(())
     }
 
     fn start(&self, shadow: &Shadow, pr: u64, seen: &Seen) -> Result<CouncilReviewStart, RunError> {
-        let ctx = self.ctx;
-        let tracker = ctx.tracker()?;
-        let record = ctx.council_record(shadow.run.issue(), pr, CouncilKind::Shadow)?;
-        let (title, pull_request_body) = tracker.pull_request_text(ctx.repo(), pr)?;
-        Ok(CouncilReviewStart {
-            project: ctx.project.id,
-            repo: ctx.repo().to_owned(),
-            pull_request: pr,
+        let record = self
+            .ctx
+            .council_record(shadow.run.issue(), pr, CouncilKind::Shadow)?;
+        let of = CouncilOf {
             run: worker_run(&shadow.run, shadow.k),
             review: u64::from(shadow.k),
+            issue: shadow.run.issue(),
+            pr,
             base: self.tip(seen)?,
             head: shadow.head.clone(),
-            issue_body: tracker.issue(ctx.repo(), shadow.run.issue())?.body,
-            title,
-            pull_request_body,
-            findings: council_findings(&record),
             next_free: self.next_free(shadow, &record),
-            seats: ctx.council_seats(self.shared),
-        })
+        };
+        self.ctx.council_start(self.shared, of, &record)
     }
 
     fn next_free(&self, shadow: &Shadow, record: &council::Record) -> u64 {
@@ -456,15 +618,7 @@ impl Driver<'_, '_> {
     }
 
     fn poster(&self) -> Result<std::sync::Arc<dyn CouncilPoster>, RunError> {
-        self.ctx
-            .tracker()?
-            .council_poster()
-            .map_err(|error| match error {
-                NoPoster::Later(error) => RunError::Tracker(error),
-                NoPoster::Never(why) | NoPoster::Missing(why) => {
-                    RunError::Invalid(format!("no login can post the review: {why}"))
-                }
-            })
+        self.ctx.council_poster()?.map_err(RunError::Invalid)
     }
 
     fn posted(
@@ -514,12 +668,15 @@ impl Driver<'_, '_> {
         let pr = self.pull_request(&seen)?;
         let tip = self.tip(&seen)?;
         let record = ctx.council_record(shadow.run.issue(), pr, CouncilKind::Shadow)?;
+        let given = given(kept, events, shadow.k);
         let steps = council::complete(
             &record,
             &council::Completed {
                 review: shadow.k,
                 head: shadow.head.clone(),
-                base: kept.map_or_else(|| tip.clone(), |kept| kept.start.base.clone()),
+                base: given
+                    .as_ref()
+                    .map_or_else(String::new, |given| given.base.clone()),
                 passed_in_turn_one: done.clean_pass,
                 seats: verdicts,
             },
@@ -530,36 +687,31 @@ impl Driver<'_, '_> {
             let facts = MergeFacts {
                 clean_pass: Some(done.clean_pass),
                 seats: verdicts_given(&seats),
-                diff_facts: done.diff_facts.map(String::into_bytes),
+                diff_facts: done.diff_facts.and_then(|facts| crate::join::unhex(&facts)),
                 settled_by_person_or_ruling: Some(settled(&after, events)),
-                base_is_tip: kept.map(|kept| kept.start.base == tip),
+                base_is_tip: given.as_ref().map(|given| given.base == tip),
                 ..self.as_it_stands(shadow, events, &seen, pr, pull.as_ref())?
             };
-            let open = after.open();
-            let held: Vec<&council::Held> = open.iter().filter_map(|id| after.get(id)).collect();
+            let held: Vec<&council::Held> = steps
+                .iter()
+                .filter_map(|step| match step {
+                    Step::CouncilSaved { open, .. } => Some(open),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|id| after.get(id))
+                .collect();
             Ok(council::shadow_text(&facts, &seats, &held, hide))
         })?;
-        self.record(
-            shadow,
-            &seen,
-            self.unwritten(shadow, events, steps),
-            true,
-            comment,
-        )?;
+        let written = match given {
+            Some(given) if !saved(events, |review| review == shadow.k) => {
+                let newer = saved(events, |review| review > shadow.k);
+                within(steps, &given, newer, &record)
+            }
+            _ => Vec::new(),
+        };
+        self.record(shadow, &seen, written, true, comment)?;
         self.archive(shadow)
-    }
-
-    fn unwritten(&self, shadow: &Shadow, events: &[RunEvent], steps: Vec<Step>) -> Vec<Step> {
-        let saved = events.iter().any(|event| {
-            step_text(event).is_some_and(|text| {
-                matches!(
-                    Step::parse(&text),
-                    Step::CouncilSaved { kind: CouncilKind::Shadow, review, .. }
-                        if review == shadow.k
-                )
-            })
-        });
-        if saved { Vec::new() } else { steps }
     }
 
     fn as_it_stands(
@@ -658,27 +810,38 @@ impl Driver<'_, '_> {
             comment,
         };
         for step in steps.into_iter().chain([last]) {
-            let label = match step {
-                Step::CouncilFinding { .. } => "council-finding",
-                Step::CouncilSaved { .. } => "council-saved",
-                _ => "council-shadow",
-            };
-            match self
-                .ctx
-                .write_step(&shadow.run, &step, &Cause::new(CauseStep::Gate, label))
-            {
-                Err(RunError::Ledger(LedgerError::AlreadyFinished { .. })) => return Ok(()),
-                written => written?,
+            if !self.write(&shadow.run, &step)? {
+                return Ok(());
             }
         }
         Ok(())
+    }
+
+    fn write(&self, run: &RunId, step: &Step) -> Result<bool, RunError> {
+        let label = match step {
+            Step::CouncilFinding { .. } => "council-finding",
+            Step::CouncilSaved { .. } => "council-saved",
+            Step::CouncilShadowAsked { .. } => "council-shadow-asked",
+            Step::CouncilShadowStarted { .. } => "council-shadow-started",
+            _ => "council-shadow",
+        };
+        match self
+            .ctx
+            .write_step(run, step, &Cause::new(CauseStep::Gate, label))
+        {
+            Err(RunError::Ledger(LedgerError::AlreadyFinished { .. })) => Ok(false),
+            written => written.map(|_| true),
+        }
     }
 
     fn archive(&self, shadow: &Shadow) -> Result<(), RunError> {
         if let Some(workspace) = shadow.workspace {
             self.ctx.archive(workspace)?;
         }
-        self.ctx.reads().shadows.kept.remove(&shadow.name);
+        let shadows = &mut self.ctx.reads().shadows;
+        shadows.kept.remove(&shadow.name);
+        shadows.chosen.remove(&shadow.name);
+        shadows.unseen.remove(&shadow.name);
         Ok(())
     }
 }

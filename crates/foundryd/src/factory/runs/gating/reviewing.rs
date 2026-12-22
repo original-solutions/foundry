@@ -3,6 +3,7 @@ use super::{
     Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
     session_shown, stop_council_in,
 };
+use std::sync::Arc;
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
@@ -14,7 +15,7 @@ use crate::factory::config;
 use crate::factory::council;
 use crate::factory::gate;
 use crate::factory::gate_spend;
-use crate::factory::github::NoPoster;
+use crate::factory::github::{CouncilPoster, NoPoster};
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, CouncilSeatEnd, SessionStuck};
 use crate::factory::messages::{self, Message, prepare_output_tail};
@@ -32,6 +33,16 @@ use crate::factory::worker::{
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::ReviewSetup;
 use crate::workspaces::review_result::ReviewExit;
+
+pub(in crate::factory::runs) struct CouncilOf {
+    pub run: String,
+    pub review: u64,
+    pub issue: u64,
+    pub pr: u64,
+    pub base: String,
+    pub head: String,
+    pub next_free: u64,
+}
 
 const COUNCIL_NO_CHANGE: &str =
     "the council was asked to review a head it already reviewed with findings still open";
@@ -756,43 +767,32 @@ impl Gate<'_, '_> {
 
     fn council_start(&self, req: &Req) -> Result<Result<CouncilReviewStart, String>, RunError> {
         let ctx = self.ctx;
-        let tracker = ctx.tracker()?;
-        let repo = ctx.repo();
-        match tracker.council_poster() {
-            Ok(_) => {}
-            Err(NoPoster::Later(error)) => return Err(RunError::Tracker(error)),
-            Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
-                return Ok(Err(format!("no login can post the review: {why}")));
-            }
+        if let Err(why) = ctx.council_poster()? {
+            return Ok(Err(why));
         }
         let record = self.council_record()?;
-        let (title, pull_request_body) = tracker.pull_request_text(repo, self.pr)?;
-        let issue = tracker.issue(repo, self.issue)?;
         let sent = req.council.as_ref().map_or("", |council| &council.base);
         let base = if sent.is_empty() {
             let (seen, _) = self.fresh()?;
-            tracker.branch_tip(repo, self.base(&seen))?.to_lowercase()
+            ctx.tracker()?
+                .branch_tip(ctx.repo(), self.base(&seen))?
+                .to_lowercase()
         } else {
             sent.to_owned()
         };
-        Ok(Ok(CouncilReviewStart {
-            project: ctx.project.id,
-            repo: repo.to_owned(),
-            pull_request: self.pr,
+        let of = CouncilOf {
             run: gate::worker_run(self.run, req.k),
             review: req
                 .council
                 .as_ref()
                 .map_or(1, |council| u64::from(council.review)),
+            issue: self.issue,
+            pr: self.pr,
             base,
             head: req.sha.clone(),
-            issue_body: issue.body,
-            title,
-            pull_request_body,
-            findings: council_findings(&record),
             next_free: record.next_free(),
-            seats: ctx.council_seats(self.shared),
-        }))
+        };
+        ctx.council_start(self.shared, of, &record).map(Ok)
     }
 
     fn read_council(
@@ -1104,14 +1104,8 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn gate_machine_gone(&self, req: &Req) -> Option<String> {
-        let target = Target::Machine(parse_machine(&req.machine)?);
-        (self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER).then(|| {
-            format!(
-                "the gate's machine {} was unreachable for {} minutes",
-                self.ctx.target_name(target),
-                gate::MACHINE_GONE_AFTER.as_secs() / 60
-            )
-        })
+        self.ctx
+            .machine_gone(Target::Machine(parse_machine(&req.machine)?))
     }
 
     fn session_machine_gone(&self, req: &Req, log: &Log) -> Result<GateStep, RunError> {
@@ -1824,6 +1818,53 @@ impl RunContext<'_> {
             return Err(store_unread(waits));
         }
         Ok(hidden)
+    }
+
+    pub(in crate::factory::runs) fn machine_gone(&self, target: Target) -> Option<String> {
+        (self.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER).then(|| {
+            format!(
+                "the gate's machine {} was unreachable for {} minutes",
+                self.target_name(target),
+                gate::MACHINE_GONE_AFTER.as_secs() / 60
+            )
+        })
+    }
+
+    pub(in crate::factory::runs) fn council_poster(
+        &self,
+    ) -> Result<Result<Arc<dyn CouncilPoster>, String>, RunError> {
+        match self.tracker()?.council_poster() {
+            Ok(poster) => Ok(Ok(poster)),
+            Err(NoPoster::Later(error)) => Err(RunError::Tracker(error)),
+            Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
+                Ok(Err(format!("no login can post the review: {why}")))
+            }
+        }
+    }
+
+    pub(in crate::factory::runs) fn council_start(
+        &self,
+        shared: &SharedSettings,
+        of: CouncilOf,
+        record: &council::Record,
+    ) -> Result<CouncilReviewStart, RunError> {
+        let tracker = self.tracker()?;
+        let (title, pull_request_body) = tracker.pull_request_text(self.repo(), of.pr)?;
+        Ok(CouncilReviewStart {
+            project: self.project.id,
+            repo: self.repo().to_owned(),
+            pull_request: of.pr,
+            run: of.run,
+            review: of.review,
+            base: of.base,
+            head: of.head,
+            issue_body: tracker.issue(self.repo(), of.issue)?.body,
+            title,
+            pull_request_body,
+            findings: council_findings(record),
+            next_free: of.next_free,
+            seats: self.council_seats(shared),
+        })
     }
 
     pub(in crate::factory::runs) fn council_record(
