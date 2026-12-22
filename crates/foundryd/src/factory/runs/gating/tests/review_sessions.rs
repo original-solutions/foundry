@@ -8641,6 +8641,141 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             }
                         }
 
+                        fn untold_with_the_build_session_unread(flow: &Flow) {
+                            let BuildStep::Ruling(ruled) =
+                                building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
+                            else {
+                                panic!("the build pass did not hand the run to the arbiter");
+                            };
+                            flow.rig.worker.fail_next_turn(WorkerError::Unreachable(
+                                "the build session's machine is down".into(),
+                            ));
+                            let error = ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &shared(),
+                                &mut open_slots(),
+                                &Alone,
+                                &ruled,
+                            )
+                            .unwrap_err();
+                            assert!(
+                                matches!(error, RunError::Worker(WorkerError::Unreachable(_))),
+                                "{error:?}"
+                            );
+                            assert_eq!(kinds(flow), [DirectorEventKind::RulingAsked]);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                            assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        }
+
+                        type Stopped = fn(&mut Flow);
+
+                        fn stop_unanswered(flow: &mut Flow) {
+                            speaking(flow, Some(gate::MACHINE_GONE_AFTER));
+                            stops_with(flow, Err(WorkerError::Unreachable("down".into())));
+                        }
+
+                        fn unseen_on_a_machine_gone(flow: &mut Flow) {
+                            no_workspace(flow, Some(gate::MACHINE_GONE_AFTER));
+                        }
+
+                        fn unseen_on_a_machine_that_answers(flow: &mut Flow) {
+                            no_workspace(flow, None);
+                            let seen = step_count(&flow.rig, &flow.run, "ruling-unseen 1");
+                            for _ in seen + 1..UNSEEN_PASSES as usize {
+                                assert_eq!(pass(flow), GateStep::Running);
+                            }
+                        }
+
+                        const STOPPED: [(&str, Stopped); 3] = [
+                            ("its stop went unanswered", stop_unanswered),
+                            ("unseen on a machine gone", unseen_on_a_machine_gone),
+                            (
+                                "unseen on a machine that answers",
+                                unseen_on_a_machine_that_answers,
+                            ),
+                        ];
+
+                        fn paused_and(stopped: Stopped) -> Flow {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            stopped(&mut flow);
+                            flow
+                        }
+
+                        #[test]
+                        fn a_stopped_ruling_nobody_answers_for_ends_once_the_build_session_is_read()
+                        {
+                            for (which, stopped) in STOPPED {
+                                println!("{which}");
+                                let mut flow = paused_and(stopped);
+                                untold_with_the_build_session_unread(&flow);
+                                stopped(&mut flow);
+                                let step = pass(&flow);
+                                ended_unposted(&flow, &step, PAUSED);
+                                ended_with_no_answer(&flow);
+                                assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+                            }
+                        }
+
+                        #[test]
+                        fn a_machine_back_after_an_unread_build_session_ends_the_ruling_with_its_answer()
+                         {
+                            for (which, stopped) in STOPPED {
+                                println!("{which}");
+                                let mut flow = paused_and(stopped);
+                                untold_with_the_build_session_unread(&flow);
+                                speaking(&mut flow, None);
+                                stops_with(&flow, Ok(RulingStop::Finished));
+                                saves(&flow, None);
+                                assert_eq!(
+                                    kinds(&flow),
+                                    [
+                                        DirectorEventKind::RulingAsked,
+                                        ended(Some(RulingEnd::Finished)),
+                                        DirectorEventKind::RulingSaved,
+                                    ]
+                                );
+                            }
+                        }
+
+                        #[test]
+                        fn a_stopped_ruling_nobody_answers_for_on_a_moved_head_ends_once_the_build_session_is_read()
+                         {
+                            for (which, stopped) in STOPPED {
+                                println!("{which}");
+                                let mut flow = paused_and(stopped);
+                                pushed(&flow.hub, 7);
+                                untold_with_the_build_session_unread(&flow);
+                                stopped(&mut flow);
+                                let step = pass(&flow);
+                                stuck_as(&flow, &step, "arbiter-could-not-rule");
+                                ended_with_no_answer(&flow);
+                                assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+                            }
+                        }
+
+                        #[test]
+                        fn a_stopped_ruling_nobody_answers_for_whose_comment_is_found_is_only_saved()
+                         {
+                            for (which, stopped) in STOPPED {
+                                println!("{which}");
+                                let flow = paused_and(stopped);
+                                let comment = commented(&flow);
+                                pass(&flow);
+                                saved_as(&flow, &format!("{URL12}#issuecomment-{comment}"));
+                                assert_eq!(
+                                    kinds(&flow),
+                                    [
+                                        DirectorEventKind::RulingAsked,
+                                        DirectorEventKind::RulingSaved
+                                    ]
+                                );
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                            }
+                        }
+
                         mod could_not_rule {
                             use super::*;
                             use crate::factory::arbiter::{Failure, Posted, could_not_rule_text};
@@ -8931,33 +9066,6 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                     println!("{which}");
                                     closes_not_sent_again(&not_sent_again(shown));
                                 }
-                            }
-
-                            fn untold_with_the_build_session_unread(flow: &Flow) {
-                                let BuildStep::Ruling(ruled) =
-                                    building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
-                                else {
-                                    panic!("the build pass did not hand the run to the arbiter");
-                                };
-                                flow.rig.worker.fail_next_turn(WorkerError::Unreachable(
-                                    "the build session's machine is down".into(),
-                                ));
-                                let error = ruling::advance(
-                                    &flow.ruled().ctx(),
-                                    &flow.run,
-                                    &shared(),
-                                    &mut open_slots(),
-                                    &Alone,
-                                    &ruled,
-                                )
-                                .unwrap_err();
-                                assert!(
-                                    matches!(error, RunError::Worker(WorkerError::Unreachable(_))),
-                                    "{error:?}"
-                                );
-                                assert_eq!(kinds(flow), [DirectorEventKind::RulingAsked]);
-                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
-                                assert!(!has_step(&flow.rig, &flow.run, "stuck"));
                             }
 
                             #[test]

@@ -1508,7 +1508,7 @@ impl Arbiter<'_, '_> {
         };
         self.tell_ended(log, ask.k, answer, why, None)?;
         if stop == RulingStop::BeforePost {
-            return self.unposted(log, ask, why);
+            return self.unposted(log, ask, why, true);
         }
         self.read(log, ask, target, workspace, Some(why))
     }
@@ -1532,8 +1532,7 @@ impl Arbiter<'_, '_> {
         if absent < UNSEEN_PASSES {
             return Ok(GateStep::Running);
         }
-        self.tell_ended(log, ask.k, None, why, None)?;
-        self.unposted(log, ask, why)
+        self.unposted(log, ask, why, false)
     }
 
     fn is_gone(&self, target: Target) -> bool {
@@ -1542,8 +1541,7 @@ impl Arbiter<'_, '_> {
 
     fn gone(&self, log: &Log, ask: &Ask, target: Target, why: &str) -> Result<GateStep, RunError> {
         if self.is_gone(target) {
-            self.tell_ended(log, ask.k, None, why, None)?;
-            return self.unposted(log, ask, why);
+            return self.unposted(log, ask, why, false);
         }
         Ok(GateStep::Running)
     }
@@ -1583,16 +1581,20 @@ impl Arbiter<'_, '_> {
         }
     }
 
-    fn unposted(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
+    fn unposted(&self, log: &Log, ask: &Ask, why: &str, told: bool) -> Result<GateStep, RunError> {
         let moved = self
             .ctx
             .tracker()?
             .pull_request(self.ctx.repo(), self.pr)?
             .is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&ask.head));
         if moved {
-            return self.could_not_rule(&Failure::HeadMoved, None);
+            let stop = self.stop_saying(arbiter::could_not_rule_text(&Failure::HeadMoved, None))?;
+            if !told {
+                self.tell_ended(log, ask.k, None, why, None)?;
+            }
+            return self.stuck(arbiter::Stuck::CouldNotRule.into(), stop);
         }
-        self.searched_or_stuck(log, ask, why, true)
+        self.searched_or_stuck(log, ask, why, told)
     }
 
     fn read(
@@ -1607,7 +1609,7 @@ impl Arbiter<'_, '_> {
             Ok(read) => read,
             Err(WorkerError::Unreachable(_)) => {
                 return match stopping {
-                    Some(why) if self.is_gone(target) => self.unposted(log, ask, why),
+                    Some(why) if self.is_gone(target) => self.unposted(log, ask, why, true),
                     Some(_) => Ok(GateStep::Running),
                     None => self.unanswered(log, ask.k, target),
                 };
@@ -1653,7 +1655,7 @@ impl Arbiter<'_, '_> {
                 stopping,
                 work,
             ),
-            (RulingState::Lost, Some(why)) => self.unposted(log, ask, why),
+            (RulingState::Lost, Some(why)) => self.unposted(log, ask, why, true),
             (RulingState::Lost, None) => self.lost(log, ask, work),
         }
     }
@@ -1681,7 +1683,9 @@ impl Arbiter<'_, '_> {
             if let Some(code) = line.strip_prefix("failed ") {
                 let failure = failure(code.trim());
                 return match stopping {
-                    Some(why) if failure == Failure::CommentRefused => self.unposted(log, ask, why),
+                    Some(why) if failure == Failure::CommentRefused => {
+                        self.unposted(log, ask, why, true)
+                    }
                     _ => self.asked_could_not_rule(log, ask.k, stopping, &failure, None, work),
                 };
             }
@@ -1700,7 +1704,7 @@ impl Arbiter<'_, '_> {
             .any(|ruling| ruling.verdict == Verdict::Unsure);
         if rulings.is_empty() || (comment.is_none() && !unsure) {
             return match stopping {
-                Some(why) => self.unposted(log, ask, why),
+                Some(why) => self.unposted(log, ask, why, true),
                 None => {
                     self.asked_could_not_rule(log, ask.k, None, &Failure::WorkerLost, None, work)
                 }
