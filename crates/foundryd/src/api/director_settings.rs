@@ -592,6 +592,8 @@ mod tests {
             "answers_per_issue": 1,
             "paused": false,
             "disputed_finding": "off",
+            "compact_at": 150000,
+            "days_kept": 7,
         });
         body[field] = value;
         body
@@ -612,6 +614,8 @@ mod tests {
                 "answers_per_issue": 4,
                 "paused": true,
                 "disputed_finding": "rule",
+                "compact_at": 150000,
+                "days_kept": 7,
             });
             let (status, answer) = served.post(&body).await;
 
@@ -767,6 +771,8 @@ mod tests {
                 "answers_per_issue": 9,
                 "paused": false,
                 "disputed_finding": "off",
+                "compact_at": 150000,
+                "days_kept": 7,
                 "budget": 4,
             });
             let mut pause = page.clone();
@@ -901,6 +907,8 @@ mod tests {
                 "answers_per_issue": 9,
                 "paused": false,
                 "disputed_finding": "off",
+                "compact_at": 150000,
+                "days_kept": 7,
                 "budget": 4,
             });
             served.hold(serde_json::from_value(later.clone()).unwrap());
@@ -919,6 +927,8 @@ mod tests {
                 "answers_per_issue": 2,
                 "paused": true,
                 "disputed_finding": "off",
+                "compact_at": 150000,
+                "days_kept": 7,
             });
             let (status, answer) = served.post(&form).await;
             assert_eq!(status, 200, "{answer}");
@@ -957,6 +967,8 @@ mod tests {
                 "answers_per_issue": 4.0,
                 "paused": false,
                 "disputed_finding": "off",
+                "compact_at": 150000,
+                "days_kept": 7,
             });
             served.hold(serde_json::from_value(odd.clone()).unwrap());
             let mut pause = odd.clone();
@@ -975,6 +987,8 @@ mod tests {
                     "answers_per_issue": 3,
                     "paused": true,
                     "disputed_finding": "off",
+                    "compact_at": 150000,
+                    "days_kept": 7,
                 }))
                 .await;
             assert_eq!(status, 200, "{answer}");
@@ -1021,6 +1035,8 @@ mod tests {
                 "answers_per_issue",
                 "paused",
                 "disputed_finding",
+                "compact_at",
+                "days_kept",
             ] {
                 let mut body = whole("paused", Value::Bool(true));
                 body.as_object_mut().unwrap().remove(left_out);
@@ -1578,6 +1594,122 @@ mod tests {
         }
     }
 
+    mod director_thread {
+        use super::*;
+
+        #[tokio::test]
+        async fn compact_at_outside_50000_to_500000_is_422_naming_it() {
+            let served = Served::new().await;
+            for value in [
+                Value::from(49_999),
+                Value::from(500_001),
+                Value::from(0),
+                Value::from(-1),
+                Value::from(60_000.5),
+                Value::from(150_000.0),
+                Value::from("150000"),
+                Value::Null,
+            ] {
+                let (error, named) = served.refused(whole("compact_at", value.clone())).await;
+                assert_eq!(named, "compact_at", "{value}: {error}");
+                assert_eq!(
+                    error,
+                    format!(
+                        "compact_at takes a whole number of tokens from 50000 to 500000, not {value}"
+                    )
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn days_kept_outside_1_to_14_is_422_naming_it() {
+            let served = Served::new().await;
+            for value in [
+                Value::from(0),
+                Value::from(15),
+                Value::from(-1),
+                Value::from(2.5),
+                Value::from(7.0),
+                Value::from("7"),
+                Value::Null,
+            ] {
+                let (error, named) = served.refused(whole("days_kept", value.clone())).await;
+                assert_eq!(named, "days_kept", "{value}: {error}");
+                assert_eq!(
+                    error,
+                    format!("days_kept takes a whole number of days from 1 to 14, not {value}")
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn each_is_saved_alone_and_leaves_the_other_values_as_they_were() {
+            for (field, value) in [
+                ("compact_at", 50_000),
+                ("compact_at", 500_000),
+                ("compact_at", 90_001),
+                ("days_kept", 1),
+                ("days_kept", 14),
+            ] {
+                let served = Served::new().await;
+                let mut wanted = serde_json::to_value(served.settings().director).unwrap();
+                let (status, answer) = served.post(&whole(field, value.into())).await;
+                assert_eq!(status, 200, "{field} {value}: {answer}");
+                wanted[field] = value.into();
+                assert_eq!(answer["settings"], wanted, "{field} {value}");
+                assert_eq!(
+                    serde_json::to_value(served.settings().director).unwrap(),
+                    wanted,
+                    "{field} {value}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_from_a_page_that_loaded_another_number_changes_only_the_one_it_names() {
+            let served = Served::new().await;
+            let (status, answer) = served.post(&whole("days_kept", 3.into())).await;
+            assert_eq!(status, 200, "{answer}");
+            let mut body = whole("compact_at", 200_000.into());
+            body["loaded"] = whole("paused", Value::Bool(false));
+            let (status, answer) = served.send(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["settings"]["compact_at"], 200_000, "{answer}");
+            assert_eq!(answer["settings"]["days_kept"], 3, "{answer}");
+        }
+
+        #[tokio::test]
+        async fn a_save_without_one_of_them_is_refused_as_missing() {
+            let served = Served::new().await;
+            for (field, takes) in [
+                (
+                    "compact_at",
+                    "a whole number of tokens from 50000 to 500000",
+                ),
+                ("days_kept", "a whole number of days from 1 to 14"),
+            ] {
+                let mut body = whole("paused", Value::Bool(true));
+                body.as_object_mut().unwrap().remove(field);
+                let (error, named) = served.refused(body).await;
+                assert_eq!(named, field, "{error}");
+                assert_eq!(error, format!("{field} is missing; it takes {takes}"));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_name_that_is_no_director_setting_is_answered_with_every_name_that_is() {
+            let served = Served::new().await;
+            let mut body = whole("paused", Value::Bool(true));
+            body["compact"] = Value::from(1);
+            let (error, _) = served.refused(body).await;
+            assert_eq!(
+                error,
+                "compact is not a Director setting; send needs_info, stuck_retry, \
+                 answers_per_issue, paused, disputed_finding, compact_at and days_kept"
+            );
+        }
+    }
+
     mod director_retry_draft {
         use super::*;
 
@@ -1980,6 +2112,11 @@ mod tests {
                     "disputed_finding",
                     vec![Value::from("rule"), Value::from("off")],
                 ),
+                (
+                    "compact_at",
+                    vec![Value::from(50_000), Value::from(500_000)],
+                ),
+                ("days_kept", (1..=14).rev().map(Value::from).collect()),
             ];
             for (name, values) in taken {
                 for value in values {

@@ -6440,6 +6440,8 @@ pub(crate) mod tests {
                     "answers_per_issue": 3,
                     "paused": true,
                     "disputed_finding": "off",
+                    "compact_at": 150000,
+                    "days_kept": 7,
                 }),
                 "{json}"
             );
@@ -6456,6 +6458,8 @@ pub(crate) mod tests {
                     "answers_per_issue": 5,
                     "paused": false,
                     "disputed_finding": "rule",
+                    "compact_at": 150000,
+                    "days_kept": 7,
                 })
             );
             let mac = settings.machines[0].id;
@@ -6654,6 +6658,8 @@ pub(crate) mod tests {
                 "answers_per_issue": 4,
                 "paused": true,
                 "disputed_finding": "rule",
+                "compact_at": 150000,
+                "days_kept": 7,
             });
             let read: DirectorSettings = serde_json::from_value(all.clone()).unwrap();
             assert!(!read.has_unread());
@@ -6670,6 +6676,8 @@ pub(crate) mod tests {
                     "answers_per_issue": 1,
                     "paused": true,
                     "disputed_finding": "off",
+                    "compact_at": 150000,
+                    "days_kept": 7,
                 })
             );
             assert!(!DirectorSettings::default().has_unread());
@@ -6827,6 +6835,8 @@ pub(crate) mod tests {
                         "answers_per_issue": 3,
                         "paused": true,
                         "disputed_finding": "off",
+                        "compact_at": 150000,
+                        "days_kept": 7,
                     },
                 })
             );
@@ -6865,6 +6875,157 @@ pub(crate) mod tests {
                 );
             }
         }
+        mod director_thread {
+            use super::*;
+
+            fn as_a_build_without_them_reads(sent: &DirectorWords) -> DirectorSettings {
+                let mut known = sent.clone();
+                known.remove("compact_at");
+                known.remove("days_kept");
+                assert_eq!(known.len() + 2, sent.len());
+                DirectorSettings {
+                    unread: Some(std::sync::Arc::new(sent.clone())),
+                    ..DirectorSettings::from(known)
+                }
+            }
+
+            fn chosen() -> DirectorWords {
+                let serde_json::Value::Object(words) = serde_json::json!({
+                    "needs_info": "draft",
+                    "stuck_retry": "off",
+                    "answers_per_issue": 2,
+                    "paused": false,
+                    "disputed_finding": "rule",
+                    "compact_at": 90001,
+                    "days_kept": 11,
+                }) else {
+                    panic!("not an object");
+                };
+                words
+            }
+
+            #[test]
+            fn a_director_that_never_named_them_reads_150000_tokens_and_7_days() {
+                assert_eq!(CompactAt::default().get(), 150_000);
+                assert_eq!(DaysKept::default().get(), 7);
+                assert_eq!(DirectorSettings::default().compact_at.get(), 150_000);
+                assert_eq!(DirectorSettings::default().days_kept.get(), 7);
+                let read: DirectorSettings = serde_json::from_value(serde_json::json!({
+                    "needs_info": "draft",
+                    "stuck_retry": "send",
+                    "answers_per_issue": 2,
+                    "paused": false,
+                    "disputed_finding": "rule",
+                }))
+                .unwrap();
+                assert_eq!(read.compact_at.get(), 150_000);
+                assert_eq!(read.days_kept.get(), 7);
+                assert!(!read.has_unread());
+            }
+
+            #[test]
+            fn compact_at_takes_50000_to_500000_tokens() {
+                assert_eq!(CompactAt::new(50_000).unwrap().get(), 50_000);
+                assert_eq!(CompactAt::new(500_000).unwrap().get(), 500_000);
+                assert_eq!(CompactAt::new(49_999), None);
+                assert_eq!(CompactAt::new(500_001), None);
+            }
+
+            #[test]
+            fn days_kept_takes_1_to_14_days() {
+                assert_eq!(DaysKept::new(1).unwrap().get(), 1);
+                assert_eq!(DaysKept::new(14).unwrap().get(), 14);
+                assert_eq!(DaysKept::new(0), None);
+                assert_eq!(DaysKept::new(15), None);
+            }
+
+            #[test]
+            fn a_stored_number_outside_the_bounds_is_brought_within_them_and_any_other_value_is_the_default()
+             {
+                for (sent, tokens, days) in [
+                    ("-1", 50_000u32, 1u8),
+                    ("0", 50_000, 1),
+                    ("9", 50_000, 9),
+                    ("49999", 50_000, 14),
+                    ("50000", 50_000, 14),
+                    ("90001", 90_001, 14),
+                    ("500000", 500_000, 14),
+                    ("500001", 500_000, 14),
+                    ("4294967297", 500_000, 14),
+                    ("18446744073709551615", 500_000, 14),
+                    ("2.5", 150_000, 7),
+                    (r#""90000""#, 150_000, 7),
+                    ("null", 150_000, 7),
+                ] {
+                    let json = format!(r#"{{"compact_at":{sent},"days_kept":{sent}}}"#);
+                    let read: DirectorSettings = serde_json::from_str(&json).unwrap();
+                    assert_eq!(read.compact_at.get(), tokens, "{sent}");
+                    assert_eq!(read.days_kept.get(), days, "{sent}");
+                }
+            }
+
+            #[test]
+            fn a_build_without_them_writes_both_back_as_it_read_them() {
+                let sent = chosen();
+                let older = as_a_build_without_them_reads(&sent);
+                assert_eq!(older.compact_at.get(), 150_000);
+                assert_eq!(older.days_kept.get(), 7);
+                let written = serde_json::to_value(&older).unwrap();
+                assert_eq!(written["compact_at"], 90001);
+                assert_eq!(written["days_kept"], 11);
+                assert_eq!(written, serde_json::Value::Object(sent));
+                let back: DirectorSettings = serde_json::from_value(written).unwrap();
+                assert_eq!(back.compact_at.get(), 90_001);
+                assert_eq!(back.days_kept.get(), 11);
+                assert!(!back.has_unread());
+            }
+
+            #[test]
+            fn an_edit_from_a_build_without_them_keeps_both() {
+                let held: DirectorSettings =
+                    serde_json::from_value(serde_json::Value::Object(chosen())).unwrap();
+                let older = serde_json::json!({
+                    "kind": "set_director",
+                    "settings": {
+                        "needs_info": "draft",
+                        "stuck_retry": "off",
+                        "answers_per_issue": 2,
+                        "paused": true,
+                        "disputed_finding": "rule",
+                    },
+                    "fields": ["paused"],
+                });
+                let Edit::SetDirector { settings, fields } =
+                    serde_json::from_value::<Edit>(older).unwrap()
+                else {
+                    panic!("not a director edit");
+                };
+                let landed = settings.onto(&held, &fields);
+                assert!(landed.paused);
+                assert_eq!(landed.compact_at.get(), 90_001);
+                assert_eq!(landed.days_kept.get(), 11);
+            }
+
+            #[test]
+            fn an_edit_that_names_one_of_them_changes_that_one_alone() {
+                let held: DirectorSettings =
+                    serde_json::from_value(serde_json::Value::Object(chosen())).unwrap();
+                let sent = DirectorSettings {
+                    compact_at: CompactAt::new(200_000).unwrap(),
+                    days_kept: DaysKept::new(3).unwrap(),
+                    ..DirectorSettings::default()
+                };
+                for (field, tokens, days) in [("compact_at", 200_000, 11), ("days_kept", 90_001, 3)]
+                {
+                    let landed = sent.onto(&held, &[field.to_owned()]);
+                    assert_eq!(landed.compact_at.get(), tokens, "{field}");
+                    assert_eq!(landed.days_kept.get(), days, "{field}");
+                    assert_eq!(landed.needs_info, NeedsInfoMode::Draft);
+                    assert_eq!(landed.disputed_finding, DisputedFindingMode::Rule);
+                }
+            }
+        }
+
         mod disputed_finding {
             use super::*;
 
