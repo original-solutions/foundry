@@ -7908,8 +7908,7 @@ mod disk_measuring {
         let mut record = setup.record(mine).unwrap();
         record.version += 100;
         let mut theirs = record.clone();
-        let other = MachineId::random();
-        theirs.owner = other;
+        theirs.owner = MachineId::random();
         theirs.body.id = WorkspaceId::random();
         theirs.version = 1;
         let first = theirs.body.id;
@@ -14302,6 +14301,40 @@ mod why_a_workspace_is_here {
     }
 
     #[tokio::test]
+    async fn an_open_pull_request_found_only_by_name_is_said_from_the_first_quiet_hour() {
+        let t = Widening::new();
+        let (fresh, _, later) = moved_on_elsewhere(&t, "fresh").await;
+        let (worked, worktree, _) = moved_on_elsewhere(&t, "worked").await;
+        let terminal = t.exited(worked, &worktree).await;
+        t.session(worked, terminal, SessionState::Finished);
+        let mut tidy = t.tidy(&pr("OPEN", &later));
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &tidy, fresh).await, OPEN);
+        assert_eq!(why(&t, &tidy, worked).await, OPEN);
+
+        t.clock.advance(UNSHIPPED_QUIET_FOR);
+        tidy.pass().await;
+        assert_eq!(why(&t, &tidy, worked).await, OPEN);
+        assert!(t.sampled().is_empty());
+    }
+
+    #[tokio::test]
+    async fn github_not_answering_by_name_stays_out_of_the_sample_while_a_session_has_been_there() {
+        let t = Widening::new();
+        let (id, worktree, _) = moved_on_elsewhere(&t, "worked").await;
+        let terminal = t.exited(id, &worktree).await;
+        t.session(id, terminal, SessionState::Finished);
+        let mut tidy = t.tidy("not json");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert_eq!(why(&t, &tidy, id).await, UNREAD);
+        assert!(t.sampled().is_empty());
+        assert!(t.live(id));
+    }
+
+    #[tokio::test]
     async fn a_merged_pull_request_with_work_never_pushed_says_so() {
         let t = Widening::new();
         let (id, worktree, head) = t.pushed("moved on").await;
@@ -14432,6 +14465,57 @@ mod why_a_workspace_is_here {
             why(&t, &tidy, id).await,
             "Kept: archive refused: uncommitted files ***"
         );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_naming_many_files_is_cut_as_the_sample_cuts_it() {
+        let t = Widening::new();
+        let (merged, ignoring, head) = t.pushed("ignoring").await;
+        let (unshipped, dirty) = t.unshipped("dirty").await;
+        for n in 0..100 {
+            let folder = ignoring.join(format!("é{n}"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join(".env"), "mine").unwrap();
+            std::fs::write(dirty.join(format!("é{n}.txt")), "mine").unwrap();
+        }
+        let mut tidy = t.tidy(&pr("MERGED", &head));
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        for (id, starts) in [
+            (merged, "Kept: it holds files git ignores"),
+            (unshipped, "Kept: archive refused: uncommitted files"),
+        ] {
+            let reason = why(&t, &tidy, id).await;
+            assert!(reason.starts_with(starts), "{reason}");
+            assert!(reason.ends_with('…'), "{reason}");
+            assert!(reason.len() <= "Kept: ".len() + 240, "{}", reason.len());
+        }
+        let sampled = t.sampled();
+        assert_eq!(sampled.len(), 1);
+        assert_eq!(
+            why(&t, &tidy, unshipped).await,
+            format!("Kept: {}", sampled[0].reason)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_cannot_read_the_store_leaves_the_last_reasons() {
+        let t = Widening::new();
+        let (id, _, head) = t.pushed("in review").await;
+        let mut tidy = t.tidy(&pr("OPEN", &head));
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &tidy, id).await, OPEN);
+
+        let db = rusqlite::Connection::open(t.setup.data.path().join("foundry.db")).unwrap();
+        db.execute_batch("ALTER TABLE records RENAME TO hidden")
+            .unwrap();
+        assert!(tidy.workspaces.why_here(t.factory.clone()).await.is_err());
+        tidy.pass().await;
+        db.execute_batch("ALTER TABLE hidden RENAME TO records")
+            .unwrap();
+
+        assert_eq!(why(&t, &tidy, id).await, OPEN);
     }
 
     #[tokio::test]

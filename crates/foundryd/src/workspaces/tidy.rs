@@ -242,8 +242,7 @@ impl Tidy {
         last_change: u64,
         unattended: bool,
     ) -> Settled {
-        let (mut shipping, open_by_name) = match self.workspaces.read_shipping(id, unattended).await
-        {
+        let (mut shipping, open_by_name) = match self.workspaces.read_shipping(id, true).await {
             Ok(read) => read,
             Err(error) if unattended => return self.unread(id, &error),
             Err(error) => {
@@ -384,7 +383,7 @@ fn shown(error: &WorkspaceError) -> String {
         }
         error => error.to_string(),
     };
-    redact(&reason)
+    crate::machine::cut(redact(&reason))
 }
 
 fn in_use(

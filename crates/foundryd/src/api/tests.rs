@@ -9166,6 +9166,56 @@ mod machine_storage {
     }
 
     #[tokio::test]
+    async fn a_factory_workspace_in_use_is_large_though_its_reason_is_the_factorys() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let id = daemon
+            .workspaces
+            .create_with(
+                project,
+                "built",
+                crate::workspaces::Checkout::NewBranch {
+                    base: "main".into(),
+                    branch: None,
+                },
+                crate::workspaces::Setup::None,
+                Some(crate::workspaces::FactoryTag {
+                    project,
+                    run: "o__r__1__1".into(),
+                }),
+            )
+            .await
+            .unwrap();
+        daemon
+            .store
+            .lock()
+            .unwrap()
+            .keep_measurement(&measured(vec![WorkspaceSize {
+                id,
+                worktree: 30 * GB,
+                build_files: 20 * GB,
+            }]))
+            .unwrap();
+        let said = async || {
+            let answer = answered(&daemon, "storage", None).await;
+            let row = &answer["workspaces"][0];
+            assert_eq!(
+                row["reason"], "Factory workspace: the factory archives it",
+                "{answer}"
+            );
+            row["large"].clone()
+        };
+        assert_eq!(said().await, false);
+
+        let shell = daemon
+            .call("POST", &format!("/api/workspaces/{id}/shells"), None)
+            .await;
+        assert_eq!(shell.status, 201, "{}", shell.body);
+
+        assert_eq!(said().await, true);
+    }
+
+    #[tokio::test]
     async fn an_archived_workspace_is_not_answered() {
         let daemon = Daemon::new(TURN).await;
         let project = daemon.project();

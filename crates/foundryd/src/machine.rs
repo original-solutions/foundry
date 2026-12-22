@@ -240,7 +240,7 @@ fn write_sample_with(
 
 const REASON_AT_MOST: usize = 240;
 
-fn cut(reason: String) -> String {
+pub(crate) fn cut(reason: String) -> String {
     if reason.len() <= REASON_AT_MOST {
         return reason;
     }
