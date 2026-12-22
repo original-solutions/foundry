@@ -32,7 +32,8 @@ use axum::routing::post;
 use bytes::Bytes;
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
+use foundry_proto::record::{AnyRecord, Origin, Record, Session, Terminal, Workspace};
+use foundry_proto::settings::OnLimit;
 use foundry_proto::state::{SessionState, TerminalState};
 use futures::StreamExt as _;
 use tokio::sync::watch;
@@ -150,6 +151,15 @@ pub enum SessionError {
     GitSetup(#[from] factory::GitRefused),
     #[error("sessions: a step run apart from its caller did not finish: {0}")]
     Interrupted(#[from] tokio::task::JoinError),
+    #[error("a scheduled session never starts with factory options")]
+    ScheduledFactory,
+}
+
+pub(crate) fn refuse_scheduled_factory(
+    _origin: Option<Origin>,
+    _factory: Option<&FactoryLaunch>,
+) -> Result<(), SessionError> {
+    Ok(())
 }
 
 /// A first prompt's text: trimmed, and none when blank.
@@ -1781,12 +1791,18 @@ pub struct StartChoice {
     pub account: Option<IdentityKey>,
     pub try_again: bool,
     pub effort: Option<String>,
+    pub origin: Option<Origin>,
+    pub limit_minutes: Option<u32>,
+    pub on_limit: Option<OnLimit>,
 }
 
 static PLAIN: StartChoice = StartChoice {
     account: None,
     try_again: false,
     effort: None,
+    origin: None,
+    limit_minutes: None,
+    on_limit: None,
 };
 
 #[derive(Clone, Copy)]

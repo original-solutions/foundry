@@ -7,11 +7,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::record::Origin;
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::factory::vims::relay::ending;
-use crate::placement::{Created, Refusal, Started, Want};
+use crate::placement::{Created, Refusal, Scheduling, Started, Want};
 use crate::secrets::redact;
 use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
@@ -429,6 +430,9 @@ async fn choose(api: &Api, create: Create) -> Result<Response, ApiError> {
                 model,
                 prompt: create.prompt,
                 effort: create.effort,
+                origin: None,
+                limit_minutes: None,
+                on_limit: None,
             };
             let request = api.placements.wait(want, reasons.clone());
             Ok((
@@ -504,6 +508,7 @@ pub(crate) async fn start_on(
     model: &str,
     prompt: Option<&str>,
     effort: Option<&str>,
+    scheduling: Scheduling,
 ) -> Result<Started, CallError> {
     if machine == api.peers.me() {
         let started = start_here(
@@ -511,18 +516,26 @@ pub(crate) async fn start_on(
             workspace,
             model.to_owned(),
             prompt.map(str::to_owned),
-            StartChoice {
-                effort: effort.map(str::to_owned),
-                ..StartChoice::default()
-            },
+            chosen_here(effort, scheduling),
         );
         return Ok(started.await.map(|_| ()).map_err(|e| e.refusal()));
     }
     let path = format!("/api/workspaces/{workspace}/sessions");
     let speaks = api.peers.protocols().get(&machine).copied();
-    let body = carry::start_body(model, prompt, effort, speaks);
+    let body = scheduled_body(carry::start_body(model, prompt, effort, speaks), scheduling);
     let (status, answer) = call_on(api, machine, &path, &body).await?;
     Ok(read_started(status, &answer))
+}
+
+fn chosen_here(effort: Option<&str>, _scheduling: Scheduling) -> StartChoice {
+    StartChoice {
+        effort: effort.map(str::to_owned),
+        ..StartChoice::default()
+    }
+}
+
+fn scheduled_body(body: serde_json::Value, _scheduling: Scheduling) -> serde_json::Value {
+    body
 }
 
 fn read_created(status: StatusCode, body: &serde_json::Value) -> Created {
@@ -697,6 +710,15 @@ pub(crate) struct Start {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     effort: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    origin: Option<Origin>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    limit_minutes: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    on_limit: Option<String>,
 }
 
 pub(super) fn check_effort(effort: Option<&str>) -> Result<(), ApiError> {
@@ -718,6 +740,9 @@ impl Start {
             account: self.account.clone(),
             try_again: self.try_again,
             effort: self.effort.clone(),
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         })
     }
 }
@@ -1403,5 +1428,179 @@ mod vims_effort {
         )
         .await;
         assert!(waiting.get("warning").is_none(), "{waiting}");
+    }
+}
+
+#[cfg(test)]
+mod scheduled {
+    use foundry_proto::ids::ScheduleId;
+    use foundry_proto::settings::OnLimit;
+    use foundry_proto::units::EpochMs;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const TOGETHER: &str = "a scheduled start carries its origin, limit_minutes and on_limit together";
+    const LIMIT: &str = "a schedule's limit is 1 to 1440 minutes";
+
+    fn origin() -> Origin {
+        Origin::Scheduled {
+            schedule: ScheduleId::random(),
+            slot: EpochMs(1_766_000_000_000),
+        }
+    }
+
+    fn ask(extra: Value) -> Start {
+        let mut body = json!({"model": "claude-opus-5-5"});
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        serde_json::from_value(body).unwrap()
+    }
+
+    fn refusal(start: &Start) -> (StatusCode, String, Option<String>) {
+        match start.choice() {
+            Err(ApiError::Refused {
+                status,
+                message,
+                field,
+                ..
+            }) => (status, message, field),
+            Err(_) => panic!("not a refusal with a field"),
+            Ok(choice) => panic!("taken: {choice:?}"),
+        }
+    }
+
+    #[test]
+    fn a_start_with_an_origin_a_limit_and_an_action_chooses_all_three() {
+        let origin = origin();
+        let choice = ask(json!({"origin": origin, "limit_minutes": 45, "on_limit": "notify"}))
+            .choice()
+            .ok()
+            .expect("chosen");
+        assert_eq!(choice.origin, Some(origin));
+        assert_eq!(choice.limit_minutes, Some(45));
+        assert_eq!(choice.on_limit, Some(OnLimit::Notify));
+    }
+
+    #[test]
+    fn a_start_with_none_of_them_chooses_none() {
+        let choice = ask(json!({})).choice().ok().expect("chosen");
+        assert_eq!(choice.origin, None);
+        assert_eq!(choice.limit_minutes, None);
+        assert_eq!(choice.on_limit, None);
+    }
+
+    #[test]
+    fn an_origin_without_both_limit_fields_is_422_naming_the_missing_one() {
+        let origin = origin();
+        for (extra, field) in [
+            (json!({"origin": origin}), "limit_minutes"),
+            (json!({"origin": origin, "on_limit": "stop"}), "limit_minutes"),
+            (json!({"origin": origin, "limit_minutes": 30}), "on_limit"),
+        ] {
+            let (status, message, named) = refusal(&ask(extra.clone()));
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{extra}");
+            assert_eq!(message, TOGETHER, "{extra}");
+            assert_eq!(named.as_deref(), Some(field), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_limit_field_without_an_origin_is_422_naming_the_extra_one() {
+        for (extra, field) in [
+            (json!({"limit_minutes": 30}), "limit_minutes"),
+            (json!({"on_limit": "stop"}), "on_limit"),
+        ] {
+            let (status, message, named) = refusal(&ask(extra.clone()));
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{extra}");
+            assert_eq!(message, TOGETHER, "{extra}");
+            assert_eq!(named.as_deref(), Some(field), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_limit_outside_1_to_1440_is_422_naming_limit_minutes() {
+        for limit in [0, 1441] {
+            let start =
+                ask(json!({"origin": origin(), "limit_minutes": limit, "on_limit": "stop"}));
+            let (status, message, named) = refusal(&start);
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{limit}");
+            assert_eq!(message, LIMIT, "{limit}");
+            assert_eq!(named.as_deref(), Some("limit_minutes"), "{limit}");
+        }
+        for limit in [1, 1440] {
+            let start =
+                ask(json!({"origin": origin(), "limit_minutes": limit, "on_limit": "stop"}));
+            assert_eq!(start.choice().ok().expect("chosen").limit_minutes, Some(limit));
+        }
+    }
+
+    #[test]
+    fn an_action_other_than_stop_or_notify_is_422_naming_on_limit() {
+        for action in ["bogus", "Stop", ""] {
+            let start =
+                ask(json!({"origin": origin(), "limit_minutes": 30, "on_limit": action}));
+            let (status, _, named) = refusal(&start);
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{action}");
+            assert_eq!(named.as_deref(), Some("on_limit"), "{action}");
+        }
+        let start = ask(json!({"origin": origin(), "limit_minutes": 30, "on_limit": "stop"}));
+        assert_eq!(start.choice().ok().expect("chosen").on_limit, Some(OnLimit::Stop));
+    }
+
+    #[test]
+    fn a_start_placed_here_passes_its_origin_limit_and_action_in_its_choice() {
+        let origin = origin();
+        let choice = chosen_here(
+            Some("high"),
+            Scheduling {
+                origin: Some(origin),
+                limit_minutes: Some(45),
+                on_limit: Some(OnLimit::Notify),
+            },
+        );
+        assert_eq!(choice.effort.as_deref(), Some("high"));
+        assert_eq!(choice.origin, Some(origin));
+        assert_eq!(choice.limit_minutes, Some(45));
+        assert_eq!(choice.on_limit, Some(OnLimit::Notify));
+        let plain = chosen_here(None, Scheduling::default());
+        assert_eq!(plain.origin, None);
+        assert_eq!(plain.limit_minutes, None);
+        assert_eq!(plain.on_limit, None);
+    }
+
+    #[test]
+    fn a_peer_start_body_holds_the_three_fields_only_when_set() {
+        let plain = scheduled_body(json!({"model": "m"}), Scheduling::default());
+        assert_eq!(plain, json!({"model": "m"}));
+
+        let origin = origin();
+        let body = scheduled_body(
+            json!({"model": "m"}),
+            Scheduling {
+                origin: Some(origin),
+                limit_minutes: Some(45),
+                on_limit: Some(OnLimit::Notify),
+            },
+        );
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["origin"], serde_json::to_value(origin).unwrap());
+        assert_eq!(body["limit_minutes"], 45);
+        assert_eq!(body["on_limit"], "notify");
+        let read: Start = serde_json::from_value(body).unwrap();
+        let choice = read.choice().ok().expect("chosen");
+        assert_eq!(choice.origin, Some(origin));
+        assert_eq!(choice.on_limit, Some(OnLimit::Notify));
+
+        let stop = scheduled_body(
+            json!({"model": "m"}),
+            Scheduling {
+                origin: Some(origin),
+                limit_minutes: Some(120),
+                on_limit: Some(OnLimit::Stop),
+            },
+        );
+        assert_eq!(stop["on_limit"], "stop");
     }
 }

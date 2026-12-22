@@ -2066,6 +2066,7 @@ mod tests {
                             "sonnet",
                             Some("go"),
                             Some("high"),
+                            crate::placement::Scheduling::default(),
                         ),
                     )
                     .await

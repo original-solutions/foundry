@@ -14,11 +14,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use foundry_proto::away::ScheduleEvent;
 use foundry_proto::factory::{
     AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
     HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId, SessionTurn,
 };
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
+use foundry_proto::units::EpochMs;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::de::Error as _;
@@ -57,6 +59,13 @@ pub struct StoredResumeAsk {
     pub owner: MachineId,
     pub version: u64,
     pub record: ResumeAsk,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredScheduleEvent {
+    pub owner: MachineId,
+    pub version: u64,
+    pub body: ScheduleEvent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1039,6 +1048,70 @@ impl Store {
             }
         }
         held.sort_by_key(|held| (held.record.generation, held.version));
+        Ok(held)
+    }
+
+    pub fn schedule_events(
+        &self,
+        schedule: ScheduleId,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let (from, to) = range(&schedule.to_string());
+        let mut held = self.schedule_events_in(&from, &to)?;
+        held.sort_by_key(|e| (std::cmp::Reverse(e.body.slot), e.owner, e.version));
+        Ok(held)
+    }
+
+    pub fn slot_events(
+        &self,
+        schedule: ScheduleId,
+        slot: EpochMs,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let (from, to) = range(&format!("{schedule}/{}", slot.0));
+        let mut held = self.schedule_events_in(&from, &to)?;
+        held.sort_by_key(|e| (e.owner, e.version));
+        Ok(held)
+    }
+
+    pub fn schedule_events_since(
+        &self,
+        from: EpochMs,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let mut held = self.schedule_events_in("", &char::MAX.to_string())?;
+        held.retain(|e| e.body.at > from);
+        held.sort_by_key(|e| (e.body.schedule, e.body.slot, e.owner, e.version));
+        Ok(held)
+    }
+
+    fn schedule_events_in(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT id, owner, version, record FROM factory_records
+             WHERE kind = 'schedule_event' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                parse_machine(1, &row.get::<_, String>(1)?)?,
+                from_sql(row.get::<_, i64>(2)?),
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut held = Vec::new();
+        for row in rows {
+            let (id, owner, version, json) = row?;
+            let body = match decode_row("schedule_event", &id, &json)? {
+                FactoryBody::ScheduleEvent(body) => body,
+                other => return Err(wrong_kind_of("schedule_event", &id, &other)),
+            };
+            held.push(StoredScheduleEvent {
+                owner,
+                version,
+                body,
+            });
+        }
         Ok(held)
     }
 

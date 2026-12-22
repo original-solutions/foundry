@@ -7293,3 +7293,342 @@ mod skills_hub {
         }
     }
 }
+
+mod scheduled {
+    use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
+    use foundry_proto::ids::{ProjectId, ScheduleId};
+    use foundry_proto::record::Origin;
+    use foundry_proto::settings::OnLimit;
+    use foundry_proto::units::EpochMs;
+
+    use super::super::factory::{FactoryArgs, FactoryLaunch};
+    use super::*;
+
+    const SCHEDULE: ScheduleId = ScheduleId(uuid::Uuid::from_u128(0x5c4e_d01e));
+    const SLOT: EpochMs = EpochMs(1_766_400_000_000);
+
+    fn origin() -> Origin {
+        Origin::Scheduled {
+            schedule: SCHEDULE,
+            slot: SLOT,
+        }
+    }
+
+    fn scheduled() -> StartChoice {
+        StartChoice {
+            origin: Some(origin()),
+            limit_minutes: Some(45),
+            on_limit: Some(OnLimit::Notify),
+            ..StartChoice::default()
+        }
+    }
+
+    async fn start_scheduled(f: &Fixture) -> SessionId {
+        f.sessions
+            .start_chosen(
+                WorkspaceId::random(),
+                f.worktree.path(),
+                MODEL,
+                None,
+                &scheduled(),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn trail(f: &Fixture) -> Vec<TrailEvent> {
+        f.store
+            .lock()
+            .unwrap()
+            .slot_events(SCHEDULE, SLOT)
+            .unwrap()
+            .into_iter()
+            .map(|held| {
+                assert_eq!(held.owner, f.me);
+                assert_eq!(held.body.schedule, SCHEDULE);
+                assert_eq!(held.body.slot, SLOT);
+                assert!(held.body.at.0 > 0);
+                held.body.event
+            })
+            .collect()
+    }
+
+    fn every_event(store: &Mutex<Store>) -> Vec<ScheduleEvent> {
+        store
+            .lock()
+            .unwrap()
+            .schedule_events_since(EpochMs(0))
+            .unwrap()
+            .into_iter()
+            .map(|held| held.body)
+            .collect()
+    }
+
+    async fn until_trail(f: &Fixture, what: &str, done: impl Fn(&[TrailEvent]) -> bool) {
+        until(what, || done(&trail(f))).await;
+    }
+
+    fn launch() -> FactoryLaunch {
+        FactoryLaunch {
+            project: ProjectId::random(),
+            effort: "high".into(),
+            env: Vec::new(),
+            generation: 0,
+            first_body: None,
+            args: FactoryArgs::Local,
+            hub: None,
+            run: None,
+        }
+    }
+
+    fn prompt(conversation: &str, text: &str) -> &'static str {
+        let body = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": conversation,
+            "transcript_path": format!("/t/{conversation}.jsonl"),
+            "prompt": text,
+        });
+        Box::leak(body.to_string().into_boxed_str())
+    }
+
+    fn tool(command: &str) -> &'static str {
+        let body = serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        });
+        Box::leak(body.to_string().into_boxed_str())
+    }
+
+    fn question(message: &str) -> &'static str {
+        let body = serde_json::json!({
+            "hook_event_name": "Notification",
+            "message": message,
+        });
+        Box::leak(body.to_string().into_boxed_str())
+    }
+
+    #[test]
+    fn a_scheduled_origin_with_factory_options_is_refused_and_every_other_pair_is_not() {
+        let factory = launch();
+        assert!(refuse_scheduled_factory(None, None).is_ok());
+        assert!(refuse_scheduled_factory(Some(origin()), None).is_ok());
+        assert!(refuse_scheduled_factory(None, Some(&factory)).is_ok());
+        let refused = refuse_scheduled_factory(Some(origin()), Some(&factory)).unwrap_err();
+        assert!(matches!(refused, SessionError::ScheduledFactory), "{refused}");
+        assert_eq!(
+            refused.to_string(),
+            "a scheduled session never starts with factory options"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_start_runs_as_a_plain_session_with_no_factory_flags() {
+        let f = Fixture::new("- print_args\n- print: ARGS-DONE\n- wait_input\n").await;
+        let plain = f.start().await;
+        let id = start_scheduled(&f).await;
+
+        let shown = Shown::until(&f, id, |s| s.text.contains("ARGS-DONE")).await;
+        let args = shown.args();
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--effort"), "{args:?}");
+        assert!(args.iter().any(|a| a == "--settings"), "{args:?}");
+
+        let settings_of = |id: SessionId| {
+            let text = std::fs::read_to_string(f.settings_file(id)).unwrap();
+            text.replace(&f.curl_file(id).display().to_string(), "CURL")
+        };
+        assert_eq!(settings_of(id), settings_of(plain));
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_session_record_holds_its_origin_and_a_plain_one_holds_none() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        let plain = f.start().await;
+        let prompted = start_on(&f, "hello").await;
+
+        assert_eq!(f.record(id).unwrap().body.origin, Some(origin()));
+        assert_eq!(f.record(plain).unwrap().body.origin, None);
+        assert_eq!(f.record(prompted).unwrap().body.origin, None);
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_start_writes_started_once_with_its_limit() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+        settle().await;
+        assert_eq!(
+            trail(&f),
+            [TrailEvent::Started {
+                session: id,
+                limit_minutes: 45,
+                on_limit: OnLimit::Notify,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_prompt_is_first_prompt_with_its_transcript_and_a_later_one_is_prompted() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+
+        fail_next_writes(&f, 1);
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "first")).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "second")).await,
+            StatusCode::NO_CONTENT
+        );
+
+        let firsts: Vec<TrailEvent> = trail(&f)
+            .into_iter()
+            .filter(|e| matches!(e, TrailEvent::FirstPrompt { .. } | TrailEvent::Prompted))
+            .collect();
+        assert_eq!(
+            firsts,
+            [
+                TrailEvent::FirstPrompt {
+                    transcript: Some("/t/conv-1.jsonl".into())
+                },
+                TrailEvent::Prompted,
+            ]
+        );
+        assert!(trail(&f).contains(&TrailEvent::State {
+            to: TrailState::Working,
+            waiting_for: None,
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_question_after_a_tool_is_waiting_for_you_naming_that_tool() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+
+        for body in [prompt("conv-1", "go"), tool("ls"), question("May I?")] {
+            assert_eq!(loopback_hook(&f, id, body).await, StatusCode::NO_CONTENT);
+        }
+
+        let states: Vec<TrailEvent> = trail(&f)
+            .into_iter()
+            .filter(|e| matches!(e, TrailEvent::State { .. }))
+            .collect();
+        assert_eq!(
+            states.last(),
+            Some(&TrailEvent::State {
+                to: TrailState::WaitingForYou,
+                waiting_for: Some("Bash".into()),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_session_that_exits_writes_ended_with_its_code() {
+        let f = Fixture::new("- wait_input\n- exit: 3\n").await;
+        let id = start_scheduled(&f).await;
+        f.enter(id).await;
+
+        until_trail(&f, "ended", |t| {
+            t.iter().any(|e| matches!(e, TrailEvent::Ended { .. }))
+        })
+        .await;
+        let trail = trail(&f);
+        assert!(
+            trail.contains(&TrailEvent::Ended { code: Some(3) }),
+            "{trail:?}"
+        );
+        assert!(trail.contains(&TrailEvent::State {
+            to: TrailState::Failed,
+            waiting_for: None,
+        }));
+    }
+
+    #[tokio::test]
+    async fn an_unscheduled_session_writes_no_trail() {
+        let f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = f.start().await;
+        for body in [prompt("conv-1", "go"), tool("ls"), question("May I?")] {
+            assert_eq!(loopback_hook(&f, id, body).await, StatusCode::NO_CONTENT);
+        }
+        f.enter(id).await;
+        until("the session to end", || {
+            f.state(id).is_some_and(SessionState::is_ended)
+        })
+        .await;
+        settle().await;
+
+        assert_eq!(every_event(&f.store), []);
+    }
+
+    #[tokio::test]
+    async fn no_trail_record_holds_a_prompt_a_question_or_a_tool_input() {
+        let f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        let markers = [
+            "MARKER-FIRST-PROMPT-71",
+            "MARKER-LATER-PROMPT-72",
+            "MARKER-QUESTION-73",
+            "MARKER-TOOL-INPUT-74",
+        ];
+        for body in [
+            prompt("conv-1", markers[0]),
+            prompt("conv-1", markers[1]),
+            tool(markers[3]),
+            question(markers[2]),
+        ] {
+            assert_eq!(loopback_hook(&f, id, body).await, StatusCode::NO_CONTENT);
+        }
+        f.enter(id).await;
+        until_trail(&f, "ended", |t| {
+            t.iter().any(|e| matches!(e, TrailEvent::Ended { .. }))
+        })
+        .await;
+
+        let events = every_event(&f.store);
+        assert!(events.len() >= 5, "{events:?}");
+        let written = serde_json::to_string(&events).unwrap();
+        for marker in markers {
+            assert!(!written.contains(marker), "{marker} in {written}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_holds_a_scheduled_session_by_sync_writes_no_trail_of_its_own() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "go")).await,
+            StatusCode::NO_CONTENT
+        );
+        until_trail(&f, "prompted", |t| {
+            t.iter().any(|e| matches!(e, TrailEvent::FirstPrompt { .. }))
+        })
+        .await;
+
+        let other_dir = TempDir::new().unwrap();
+        let other = Arc::new(Mutex::new(
+            Store::open(other_dir.path().join("foundry.db")).unwrap(),
+        ));
+        let held = f.store.lock().unwrap().since(f.me, 0).unwrap();
+        for record in &held {
+            other.lock().unwrap().apply(record, f.me).unwrap();
+        }
+        settle().await;
+
+        let theirs: Vec<MachineId> = other
+            .lock()
+            .unwrap()
+            .schedule_events_since(EpochMs(0))
+            .unwrap()
+            .into_iter()
+            .map(|held| held.owner)
+            .collect();
+        assert!(!theirs.is_empty());
+        assert!(theirs.iter().all(|owner| *owner == f.me), "{theirs:?}");
+        assert_eq!(theirs.len(), every_event(&f.store).len());
+    }
+}

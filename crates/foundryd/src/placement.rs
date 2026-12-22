@@ -34,10 +34,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::away::TrailEvent;
 use foundry_proto::factory::MachineHeld;
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, MachineSample, Record};
-use foundry_proto::settings::{Limits, SharedSettings};
+use foundry_proto::messages::AWAY_SINCE;
+use foundry_proto::record::{AnyRecord, MachineSample, Origin, Record};
+use foundry_proto::settings::{Limits, OnLimit, SharedSettings};
 use futures::future::BoxFuture;
 use serde::Serialize;
 use tokio::task::JoinSet;
@@ -90,7 +92,16 @@ pub(crate) trait Makes: Send + Sync {
         model: &'a str,
         prompt: Option<&'a str>,
         effort: Option<&'a str>,
+        scheduling: Scheduling,
     ) -> BoxFuture<'a, Result<Started, CallError>>;
+    fn protocols(&self) -> BTreeMap<MachineId, u16>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Scheduling {
+    pub origin: Option<Origin>,
+    pub limit_minutes: Option<u32>,
+    pub on_limit: Option<OnLimit>,
 }
 
 /// Why one machine was not picked.
@@ -330,6 +341,19 @@ pub struct Want {
     /// That session's first prompt.
     pub prompt: Option<String>,
     pub effort: Option<String>,
+    pub origin: Option<Origin>,
+    pub limit_minutes: Option<u32>,
+    pub on_limit: Option<OnLimit>,
+}
+
+impl Want {
+    pub(crate) fn scheduling(&self) -> Scheduling {
+        Scheduling {
+            origin: self.origin,
+            limit_minutes: self.limit_minutes,
+            on_limit: self.on_limit,
+        }
+    }
 }
 
 /// How a placement went.
@@ -490,6 +514,7 @@ struct View {
     settings: SharedSettings,
     online: BTreeSet<MachineId>,
     helds: BTreeMap<MachineId, MachineHeld>,
+    protocols: BTreeMap<MachineId, u16>,
 }
 
 impl View {
@@ -508,6 +533,7 @@ pub(crate) struct Picked {
     /// The session the create brings, counted against the machine from the pick on.
     pending: Reservation,
     prompt: Option<String>,
+    scheduled: bool,
 }
 
 /// A create sent to the machine picked for it, and what that machine answered.
@@ -560,7 +586,7 @@ impl Queue {
         prompt: Option<&str>,
         call: impl Fn(MachineId) -> BoxFuture<'a, Result<A, CallError>> + Send,
     ) -> Result<Result<Sent<A>, Vec<String>>, StoreError> {
-        match self.choose(api, &BTreeSet::new(), prompt).await? {
+        match self.choose(api, &BTreeSet::new(), prompt, false).await? {
             Ok(picked) => self.send(api, picked, call).await,
             Err(reasons) => Ok(Err(reasons)),
         }
@@ -573,9 +599,10 @@ impl Queue {
         api: &dyn Makes,
         tried: &BTreeSet<MachineId>,
         prompt: Option<&str>,
+        scheduled: bool,
     ) -> Result<Result<Picked, Vec<String>>, StoreError> {
         let view = self.view(api).await?;
-        Ok(self.picked(&view, tried, prompt))
+        Ok(self.picked(&view, tried, prompt, scheduled))
     }
 
     /// The roomiest machine in `view` not in `tried`, as [`choose`](Self::choose) gives it.
@@ -584,14 +611,16 @@ impl Queue {
         view: &View,
         tried: &BTreeSet<MachineId>,
         prompt: Option<&str>,
+        scheduled: bool,
     ) -> Result<Picked, Vec<String>> {
-        self.pick(view, tried, prompt)
+        self.pick(view, tried, prompt, scheduled)
             .map(|(machine, pending)| Picked {
                 machine,
                 name: view.settings.machine_name(machine),
                 version: view.newest(machine).map_or(0, |s| s.version),
                 pending,
                 prompt: prompt.map(str::to_owned),
+                scheduled,
             })
     }
 
@@ -610,6 +639,7 @@ impl Queue {
                 version,
                 pending,
                 prompt,
+                scheduled,
             } = picked;
             tried.insert(machine);
             let answer = call(machine).await;
@@ -623,7 +653,7 @@ impl Queue {
             };
             drop(pending);
             lock(&self.benched).insert(machine, Bench { version, why });
-            picked = match self.choose(api, &tried, prompt.as_deref()).await? {
+            picked = match self.choose(api, &tried, prompt.as_deref(), scheduled).await? {
                 Ok(picked) => picked,
                 Err(reasons) => return Ok(Err(reasons)),
             };
@@ -639,6 +669,7 @@ impl Queue {
         view: &View,
         tried: &BTreeSet<MachineId>,
         prompt: Option<&str>,
+        scheduled: bool,
     ) -> Result<(MachineId, Reservation), Vec<String>> {
         let mut benched = lock(&self.benched);
         benched.retain(|machine, bench| {
@@ -790,6 +821,7 @@ impl Queue {
             settings,
             online,
             helds,
+            protocols: api.protocols(),
         })
     }
 
@@ -907,11 +939,13 @@ impl Queue {
             .collect()
     }
 
-    fn prompt(&self, id: Uuid) -> Option<String> {
+    fn prompt(&self, id: Uuid) -> (Option<String>, bool) {
         lock(&self.requests)
             .iter()
             .find(|r| r.id == id)
-            .and_then(|r| r.want.prompt.clone())
+            .map_or((None, false), |r| {
+                (r.want.prompt.clone(), r.want.origin.is_some())
+            })
     }
 
     /// Marks waiting request `id` as being placed and gives what it makes, or `None` when it is
@@ -965,8 +999,8 @@ impl Queue {
         // place it ahead.
         let view = self.view(&**api).await?;
         for id in self.waiting() {
-            let prompt = self.prompt(id);
-            let picked = match self.picked(&view, &BTreeSet::new(), prompt.as_deref()) {
+            let (prompt, scheduled) = self.prompt(id);
+            let picked = match self.picked(&view, &BTreeSet::new(), prompt.as_deref(), scheduled) {
                 Ok(picked) => picked,
                 Err(reasons) => {
                     self.finish(id, Outcome::Wait(Some(reasons)));
@@ -1006,13 +1040,15 @@ impl Queue {
                     answer,
                     pending,
                 } = sent;
-                let outcome = start(api, &want, machine, &name, answer).await;
-                let placed = matches!(outcome, Outcome::Placed);
-                self.settle(api, machine, pending, placed).await;
-                if placed {
-                    tracing::info!("placement: {} is placed", want.name);
+                let started = start(api, &want, machine, &name, answer).await;
+                self.settle(api, machine, pending, started.is_ok()).await;
+                match started {
+                    Ok(_) => {
+                        tracing::info!("placement: {} is placed", want.name);
+                        Outcome::Placed
+                    }
+                    Err(error) => Outcome::Failed(error),
                 }
-                outcome
             }
         };
         self.finish(id, outcome);
@@ -1048,24 +1084,24 @@ async fn start(
     machine: MachineId,
     name: &str,
     answer: Result<Created, CallError>,
-) -> Outcome {
+) -> Result<WorkspaceId, String> {
     let workspace = match answer {
         Ok(Created::Made(workspace)) => workspace,
         Ok(Created::Unread) => {
-            return Outcome::Failed(format!(
+            return Err(format!(
                 "{} was made on {name}, but its id could not be read",
                 want.name
             ));
         }
         Ok(Created::Refused(refused)) => {
-            return Outcome::Failed(format!(
+            return Err(format!(
                 "{} could not be made on {name}: {}",
                 want.name,
                 said(&refused)
             ));
         }
         Err(lost) => {
-            return Outcome::Failed(format!(
+            return Err(format!(
                 "{} may have been made on {name}, but no answer came: {lost}",
                 want.name
             ));
@@ -1078,14 +1114,15 @@ async fn start(
             &want.model,
             want.prompt.as_deref(),
             want.effort.as_deref(),
+            want.scheduling(),
         )
         .await
     {
-        Ok(Ok(())) => return Outcome::Placed,
+        Ok(Ok(())) => return Ok(workspace),
         Ok(Err(refused)) => said(&refused),
         Err(refused) => refused.to_string(),
     };
-    Outcome::Failed(format!(
+    Err(format!(
         "{} was made on {name}, but its session did not start: {why}",
         want.name
     ))
@@ -1327,6 +1364,7 @@ mod tests {
             ]),
             online: all(&[pick, roomy, full, quiet]),
             helds: BTreeMap::new(),
+            protocols: BTreeMap::new(),
         };
         let shown = preview(pick, &view);
         assert_eq!(shown.pick, Some(pick));
@@ -1369,6 +1407,7 @@ mod tests {
             settings: listed(&[(a, "a")]),
             online: all(&[a]),
             helds: BTreeMap::new(),
+            protocols: BTreeMap::new(),
         };
         let shown = preview(a, &view);
         assert_eq!(shown.pick, None);
@@ -1512,6 +1551,9 @@ mod tests {
             model: "opus".into(),
             prompt: None,
             effort: None,
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         }
     }
 
@@ -1644,6 +1686,7 @@ mod tests {
             settings,
             online: all(&owners),
             helds: BTreeMap::new(),
+            protocols: BTreeMap::new(),
         }
     }
 
@@ -1659,15 +1702,15 @@ mod tests {
         let m = MachineId::random();
         let queue = Queue::new(m);
         let view = one_session_each(vec![sampled(m, 3)]);
-        let (picked, reservation) = queue.pick(&view, &BTreeSet::new(), None).unwrap();
+        let (picked, reservation) = queue.pick(&view, &BTreeSet::new(), None, false).unwrap();
         assert_eq!(picked, m);
         assert!(
-            queue.pick(&view, &BTreeSet::new(), None).is_err(),
+            queue.pick(&view, &BTreeSet::new(), None, false).is_err(),
             "its last session taken twice"
         );
         // The request went away mid-create: nothing settles it.
         drop(reservation);
-        assert!(queue.pick(&view, &BTreeSet::new(), None).is_ok());
+        assert!(queue.pick(&view, &BTreeSet::new(), None, false).is_ok());
     }
 
     #[test]
@@ -1679,6 +1722,7 @@ mod tests {
                 &one_session_each(vec![sampled(m, 3)]),
                 &BTreeSet::new(),
                 None,
+                false,
             )
             .unwrap();
         reservation.keep_until(5);
@@ -1686,12 +1730,12 @@ mod tests {
             // Not newer, then newer but maybe written before the session started.
             let view = one_session_each(vec![sampled(m, version)]);
             assert!(
-                queue.pick(&view, &BTreeSet::new(), None).is_err(),
+                queue.pick(&view, &BTreeSet::new(), None, false).is_err(),
                 "at {version}"
             );
         }
         let view = one_session_each(vec![sampled(m, 7)]);
-        assert!(queue.pick(&view, &BTreeSet::new(), None).is_ok());
+        assert!(queue.pick(&view, &BTreeSet::new(), None, false).is_ok());
     }
 
     struct NoDial;
@@ -1854,6 +1898,9 @@ mod vims_waits {
             model: "opus".into(),
             prompt: None,
             effort: None,
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         }
     }
 
@@ -1954,6 +2001,7 @@ mod typed_answers {
             _: &'a str,
             _: Option<&'a str>,
             _: Option<&'a str>,
+            _: Scheduling,
         ) -> BoxFuture<'a, Result<Started, CallError>> {
             let refusal = Refusal {
                 error: Some(self.text.to_owned()),
@@ -1961,6 +2009,10 @@ mod typed_answers {
                 field: None,
             };
             Box::pin(async move { Ok(Err(refusal)) })
+        }
+
+        fn protocols(&self) -> BTreeMap<MachineId, u16> {
+            BTreeMap::new()
         }
     }
 
@@ -1980,10 +2032,13 @@ mod typed_answers {
             model: "opus".into(),
             prompt: None,
             effort: None,
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         };
         let made = Ok(Created::Made(WorkspaceId::random()));
         let outcome = start(&api, &want, MachineId::random(), "vps", made).await;
-        let Outcome::Failed(said) = outcome else {
+        let Err(said) = outcome else {
             panic!("a refused start was not a failure: {outcome:?}");
         };
         assert_eq!(
@@ -2008,9 +2063,12 @@ mod typed_answers {
             model: "opus".into(),
             prompt: None,
             effort: None,
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         };
         let outcome = start(&api, &want, MachineId::random(), "vps", Ok(Created::Unread)).await;
-        let Outcome::Failed(said) = outcome else {
+        let Err(said) = outcome else {
             panic!("an unread create was not a failure: {outcome:?}");
         };
         assert_eq!(said, "fix was made on vps, but its id could not be read");
@@ -2038,6 +2096,9 @@ mod title_and_detail {
             model: "opus".into(),
             prompt: None,
             effort: None,
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         }
     }
 
@@ -2193,6 +2254,7 @@ mod machine_pause {
             settings: settings(&[(a, "studio"), (b, "laptop")], &[a]),
             online: BTreeSet::from([a, b]),
             helds: BTreeMap::new(),
+            protocols: BTreeMap::new(),
         };
         let shown = preview(a, &view);
         assert_eq!(shown.pick, Some(b));
@@ -2213,16 +2275,18 @@ mod machine_pause {
             settings: settings(&[(a, "studio"), (b, "laptop")], &[a]),
             online: BTreeSet::from([a, b]),
             helds: BTreeMap::new(),
+            protocols: BTreeMap::new(),
         };
-        let (picked, _kept) = queue.pick(&paused_a, &BTreeSet::new(), None).unwrap();
+        let (picked, _kept) = queue.pick(&paused_a, &BTreeSet::new(), None, false).unwrap();
         assert_eq!(picked, b);
         let both = View {
             samples: vec![sample(a, 0, 0.0), sample(b, 0, 0.0)],
             settings: settings(&[(a, "studio"), (b, "laptop")], &[a, b]),
             online: BTreeSet::from([a, b]),
             helds: BTreeMap::new(),
+            protocols: BTreeMap::new(),
         };
-        let Err(reasons) = queue.pick(&both, &BTreeSet::new(), None) else {
+        let Err(reasons) = queue.pick(&both, &BTreeSet::new(), None, false) else {
             panic!("placed on a paused machine");
         };
         assert_eq!(reasons, ["studio: paused", "laptop: paused"]);
@@ -2264,9 +2328,14 @@ mod schedule_effort {
             _: &'a str,
             _: Option<&'a str>,
             effort: Option<&'a str>,
+            _: Scheduling,
         ) -> BoxFuture<'a, Result<Started, CallError>> {
             self.efforts.lock().unwrap().push(effort.map(str::to_owned));
             Box::pin(async { Ok(Ok(())) })
+        }
+
+        fn protocols(&self) -> BTreeMap<MachineId, u16> {
+            BTreeMap::new()
         }
     }
 
@@ -2278,6 +2347,9 @@ mod schedule_effort {
             model: "opus".into(),
             prompt: Some("Fix the login page.".into()),
             effort: effort.map(str::to_owned),
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         }
     }
 
@@ -2292,7 +2364,7 @@ mod schedule_effort {
         for effort in [Some("high"), None] {
             let made = Ok(Created::Made(WorkspaceId::random()));
             let outcome = start(&api, &want(effort), MachineId::random(), "vps", made).await;
-            assert!(matches!(outcome, Outcome::Placed), "{outcome:?}");
+            assert!(outcome.is_ok(), "{outcome:?}");
         }
         assert_eq!(
             *api.efforts.lock().unwrap(),
@@ -2489,6 +2561,7 @@ mod skill_placement {
             settings: settings(&machines.iter().map(|m| (m.0, m.1)).collect::<Vec<_>>()),
             online: machines.iter().map(|m| m.0).collect(),
             helds: machines.iter().map(|m| (m.0, m.3.clone())).collect(),
+            protocols: BTreeMap::new(),
         }
     }
 
@@ -2501,7 +2574,7 @@ mod skill_placement {
             (w3, "foundry-w3", sample(w3, 0, 0.1), MachineHeld::default()),
         ]);
         let (picked, _kept) = queue
-            .pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop --rounds 25"))
+            .pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop --rounds 25"), false)
             .unwrap();
         assert_eq!(picked, mac);
         for prompt in [
@@ -2510,7 +2583,7 @@ mod skill_placement {
             Some("Fix the login page."),
             Some("/Users/x"),
         ] {
-            let (picked, _kept) = queue.pick(&shown, &BTreeSet::new(), prompt).unwrap();
+            let (picked, _kept) = queue.pick(&shown, &BTreeSet::new(), prompt, false).unwrap();
             assert_eq!(picked, w3, "{prompt:?}");
         }
     }
@@ -2523,7 +2596,7 @@ mod skill_placement {
             (mac, "mac", sample(mac, 4, 0.2), held(&[SKILL])),
             (w3, "foundry-w3", sample(w3, 0, 0.1), held(&["other"])),
         ]);
-        let Err(reasons) = queue.pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop")) else {
+        let Err(reasons) = queue.pick(&shown, &BTreeSet::new(), Some("/bold-ux-loop"), false) else {
             panic!("placed on a machine without the skill");
         };
         assert_eq!(
@@ -2568,8 +2641,13 @@ mod skill_placement {
             _: &'a str,
             _: Option<&'a str>,
             _: Option<&'a str>,
+            _: Scheduling,
         ) -> BoxFuture<'a, Result<Started, CallError>> {
             Box::pin(async { Ok(Ok(())) })
+        }
+
+        fn protocols(&self) -> BTreeMap<MachineId, u16> {
+            BTreeMap::new()
         }
     }
 
@@ -2612,6 +2690,9 @@ mod skill_placement {
             model: "opus".into(),
             prompt: Some(prompt.to_owned()),
             effort: None,
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         }
     }
 
@@ -2713,5 +2794,368 @@ mod skill_placement {
             reasons,
             ["foundry-w3: no bold-ux-loop skill", "mac: its link is down"]
         );
+    }
+}
+
+#[cfg(test)]
+mod scheduled {
+    use foundry_proto::away::ScheduleEvent;
+    use foundry_proto::hex::Hex;
+    use foundry_proto::ids::ScheduleId;
+    use foundry_proto::units::{Bytes, EpochMs};
+
+    use super::*;
+
+    const OLDER: &str = "runs an older Foundry, which cannot take a scheduled session";
+
+    fn sample(owner: MachineId, load_per_core: f64) -> Record<MachineSample> {
+        Record {
+            owner,
+            version: 1,
+            deleted: false,
+            body: MachineSample {
+                load_per_core,
+                free_memory: Bytes(8_000_000_000),
+                free_data_volume: Bytes(100_000_000_000),
+                sessions: 0,
+                ..MachineSample::fixture()
+            },
+        }
+    }
+
+    fn settings(machines: &[(MachineId, &str)]) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings.machines = machines
+            .iter()
+            .map(|(id, name)| foundry_proto::settings::Machine {
+                id: *id,
+                name: (*name).to_owned(),
+                address: String::new(),
+                key: Hex::default(),
+            })
+            .collect();
+        settings.limits = machines
+            .iter()
+            .map(|(id, _)| {
+                (
+                    *id,
+                    Limits {
+                        max_sessions: 4,
+                        max_load_per_core: 1.0,
+                        min_free_disk: Bytes(10_000_000_000),
+                    },
+                )
+            })
+            .collect();
+        settings.seq = 1;
+        settings
+    }
+
+    enum Answer {
+        Starts,
+        Refuses(&'static str),
+        Down,
+    }
+
+    struct Fleet {
+        store: Arc<Mutex<Store>>,
+        online: BTreeSet<MachineId>,
+        protocols: BTreeMap<MachineId, u16>,
+        answer: Answer,
+        created: Mutex<Vec<(String, MachineId, WorkspaceId)>>,
+        started: Mutex<Vec<Scheduling>>,
+    }
+
+    impl Makes for Fleet {
+        fn store(&self) -> &Arc<Mutex<Store>> {
+            &self.store
+        }
+
+        fn online(&self) -> BTreeSet<MachineId> {
+            self.online.clone()
+        }
+
+        fn create_on<'a>(
+            &'a self,
+            machine: MachineId,
+            _: ProjectId,
+            _: &'a str,
+            name: &'a str,
+        ) -> BoxFuture<'a, Result<Created, CallError>> {
+            if matches!(self.answer, Answer::Down) {
+                return Box::pin(async { Err(CallError::Down("link down".into())) });
+            }
+            let workspace = WorkspaceId::random();
+            lock(&self.created).push((name.to_owned(), machine, workspace));
+            Box::pin(async move { Ok(Created::Made(workspace)) })
+        }
+
+        fn start_on<'a>(
+            &'a self,
+            _: MachineId,
+            _: WorkspaceId,
+            _: &'a str,
+            _: Option<&'a str>,
+            _: Option<&'a str>,
+            scheduling: Scheduling,
+        ) -> BoxFuture<'a, Result<Started, CallError>> {
+            lock(&self.started).push(scheduling);
+            let answer = match self.answer {
+                Answer::Refuses(error) => Err(Refusal {
+                    error: Some(error.to_owned()),
+                    ..Refusal::default()
+                }),
+                _ => Ok(()),
+            };
+            Box::pin(async move { Ok(answer) })
+        }
+
+        fn protocols(&self) -> BTreeMap<MachineId, u16> {
+            self.protocols.clone()
+        }
+    }
+
+    fn fleet(
+        data: &std::path::Path,
+        machines: &[(MachineId, &str, f64, Option<u16>)],
+        answer: Answer,
+    ) -> Fleet {
+        let mut store = Store::open(data.join("foundry.db")).unwrap();
+        let named: Vec<(MachineId, &str)> = machines.iter().map(|m| (m.0, m.1)).collect();
+        assert!(store.apply_settings(settings(&named)).unwrap());
+        for (owner, _, load, _) in machines {
+            let record = AnyRecord::MachineSample(sample(*owner, *load));
+            assert_eq!(
+                store.apply(&record, *owner).unwrap(),
+                crate::store::Applied::Stored
+            );
+        }
+        Fleet {
+            store: Arc::new(Mutex::new(store)),
+            online: machines.iter().map(|m| m.0).collect(),
+            protocols: machines
+                .iter()
+                .filter_map(|m| m.3.map(|protocol| (m.0, protocol)))
+                .collect(),
+            answer,
+            created: Mutex::new(Vec::new()),
+            started: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn origin() -> Origin {
+        Origin::Scheduled {
+            schedule: ScheduleId(uuid::Uuid::from_u128(7)),
+            slot: EpochMs(1_766_400_000_000),
+        }
+    }
+
+    fn want(name: &str, origin: Option<Origin>) -> Want {
+        Want {
+            project: ProjectId::random(),
+            base: "main".into(),
+            name: name.into(),
+            model: "opus".into(),
+            prompt: Some("Tidy the backlog.".into()),
+            effort: None,
+            origin,
+            limit_minutes: origin.map(|_| 45),
+            on_limit: origin.map(|_| OnLimit::Notify),
+        }
+    }
+
+    fn events(api: &Fleet) -> Vec<(MachineId, ScheduleEvent)> {
+        let Origin::Scheduled { schedule, .. } = origin() else {
+            unreachable!()
+        };
+        lock(&api.store)
+            .schedule_events(schedule)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.owner, e.body))
+            .collect()
+    }
+
+    async fn round(queue: &Arc<Queue>, api: &Arc<Fleet>) {
+        let makes: Arc<dyn Makes> = api.clone();
+        let mut placing = JoinSet::new();
+        queue.retry(&makes, &mut placing).await.unwrap();
+        while let Some(ended) = placing.join_next().await {
+            ended.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_request_waits_with_the_older_foundry_reason_while_only_old_machines_have_room()
+     {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac, w3] = [
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        ];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[
+                (mac, "mac", 0.1, Some(AWAY_SINCE - 1)),
+                (w3, "foundry-w3", 0.2, None),
+            ],
+            Answer::Starts,
+        ));
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("nightly", Some(origin())), Vec::new());
+        round(&queue, &api).await;
+        assert!(lock(&api.created).is_empty());
+        let listed = queue.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, Phase::Waiting);
+        assert_eq!(
+            listed[0].reasons,
+            [format!("mac: {OLDER}"), format!("foundry-w3: {OLDER}")]
+        );
+        assert!(events(&api).is_empty(), "a wait writes no trail event");
+    }
+
+    #[tokio::test]
+    async fn an_unscheduled_request_still_goes_to_an_old_machine() {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac] = [MachineId::random(), MachineId::random()];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[(mac, "mac", 0.1, Some(AWAY_SINCE - 1))],
+            Answer::Starts,
+        ));
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("fix", None), Vec::new());
+        round(&queue, &api).await;
+        let created: Vec<(String, MachineId)> = lock(&api.created)
+            .iter()
+            .map(|c| (c.0.clone(), c.1))
+            .collect();
+        assert_eq!(created, [("fix".to_owned(), mac)]);
+        assert!(queue.list().is_empty());
+        assert_eq!(*lock(&api.started), [Scheduling::default()]);
+        assert!(events(&api).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_placed_scheduled_request_goes_to_a_machine_that_speaks_away_since_and_writes_placed()
+     {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac, w3] = [
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        ];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[
+                (mac, "mac", 0.8, Some(AWAY_SINCE)),
+                (w3, "foundry-w3", 0.1, Some(AWAY_SINCE - 1)),
+            ],
+            Answer::Starts,
+        ));
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("nightly", Some(origin())), Vec::new());
+        round(&queue, &api).await;
+        let created = lock(&api.created).clone();
+        assert_eq!(created.len(), 1);
+        let (_, machine, workspace) = created[0].clone();
+        assert_eq!(machine, mac);
+        assert!(queue.list().is_empty());
+        assert_eq!(
+            *lock(&api.started),
+            [Scheduling {
+                origin: Some(origin()),
+                limit_minutes: Some(45),
+                on_limit: Some(OnLimit::Notify),
+            }]
+        );
+        let Origin::Scheduled { schedule, slot } = origin() else {
+            unreachable!()
+        };
+        let written = events(&api);
+        assert_eq!(written.len(), 1, "{written:?}");
+        let (owner, event) = &written[0];
+        assert_eq!(*owner, hub, "only the machine whose queue held it writes");
+        assert_eq!((event.schedule, event.slot), (schedule, slot));
+        assert!(event.at.0 > 0);
+        assert_eq!(
+            event.event,
+            TrailEvent::Placed {
+                machine: mac,
+                workspace
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_scheduled_placement_writes_place_failed_with_its_sentence() {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac] = [MachineId::random(), MachineId::random()];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            Answer::Refuses("the gateway is down"),
+        ));
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("nightly", Some(origin())), Vec::new());
+        round(&queue, &api).await;
+        let sentence = "nightly was made on mac, but its session did not start: the gateway is down";
+        let listed = queue.list();
+        assert_eq!(listed[0].state, Phase::Failed);
+        assert_eq!(listed[0].error.as_deref(), Some(sentence));
+        let written = events(&api);
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0].0, hub);
+        assert_eq!(
+            written[0].1.event,
+            TrailEvent::PlaceFailed {
+                reason: sentence.to_owned()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_request_that_waits_again_writes_neither_event() {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac] = [MachineId::random(), MachineId::random()];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            Answer::Down,
+        ));
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("nightly", Some(origin())), Vec::new());
+        round(&queue, &api).await;
+        let listed = queue.list();
+        assert_eq!(listed[0].state, Phase::Waiting);
+        assert_eq!(listed[0].reasons, ["mac: its link is down"]);
+        assert!(events(&api).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unscheduled_placement_writes_no_event_and_a_machine_holding_no_request_writes_none() {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, other, mac] = [
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        ];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            Answer::Refuses("the gateway is down"),
+        ));
+        let idle = Arc::new(Queue::new(other));
+        round(&idle, &api).await;
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("fix", None), Vec::new());
+        round(&queue, &api).await;
+        assert_eq!(queue.list()[0].state, Phase::Failed);
+        let everything = lock(&api.store)
+            .schedule_events_since(EpochMs(0))
+            .unwrap();
+        assert!(everything.is_empty(), "{everything:?}");
     }
 }
