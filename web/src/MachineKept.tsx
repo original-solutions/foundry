@@ -216,13 +216,22 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
   );
 }
 
+function sessionKeysText(keys: MachineHeld["session_keys"]) {
+  if (!keys) return "unknown";
+  if (keys.mode === "static") return "static key";
+  if (keys.refused) return `refused: ${keys.refused}`;
+  return `${keys.mode === "issued" ? "issued by the gateway" : "issued or static"}, epoch ${keys.epoch ?? "unknown"}`;
+}
+
 function Keys({ machine, held, editable }: { machine: MachineView; held?: MachineHeld; editable: boolean }) {
   const gateway = held?.gateway ?? null;
+  const unused = held?.session_keys?.mode === "issued";
   return (
     <Sub title="Keys">
+      <p className="mt-1 text-xs text-neutral-200">Session keys: {sessionKeysText(held?.session_keys)}</p>
       <div className="mt-1 flex flex-col gap-2">
-        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} clearable />
-        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} clearable />
+        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} clearable unused={unused} />
+        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} clearable unused={unused} />
       </div>
     </Sub>
   );
@@ -307,7 +316,7 @@ async function clearKey(machine: MachineView, name: string) {
 const clearWarning = (lower: string, machine: string, name: string) =>
   `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "Unless the gateway issues keys to that machine, new sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
 
-function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable, stored = "Stored." }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean; stored?: string }) {
+function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable, unused, stored = "Stored." }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean; unused?: boolean; stored?: string }) {
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
   const send = useSend(machine.name);
@@ -349,7 +358,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable,
         );
       }}
     >
-      <span>{title}</span> <span className="text-neutral-400">{state}</span>
+      <span>{title}</span> <span className="text-neutral-400">{unused ? `${state}, not used` : state}</span>
       {editable && (
         <div className="mt-1 flex gap-2">
           <input

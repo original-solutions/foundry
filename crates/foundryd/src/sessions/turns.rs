@@ -353,8 +353,8 @@ impl Inner {
         at: EpochMs,
     ) -> Result<SessionState, SessionError> {
         let mut body = live.body.lock().await;
-        let project = lock(&self.factory).marks.get(&live.id).copied();
-        let Some(project) = project.filter(|_| self.is_live(live)) else {
+        let mark = lock(&self.factory).marks.get(&live.id).copied();
+        let Some(mark) = mark.filter(|_| self.is_live(live)) else {
             return self
                 .event_locked(live, &mut body, Event::Hook(hook), at)
                 .await;
@@ -378,7 +378,9 @@ impl Inner {
                 return Err(error);
             }
         };
-        self.flush(&body, project).await?;
+        if let Some(project) = mark.project() {
+            self.flush(&body, project).await?;
+        }
         Ok(state)
     }
 

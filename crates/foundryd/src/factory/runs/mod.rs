@@ -60,7 +60,7 @@ use foundry_proto::settings::{DirectorSettings, Machine};
 use super::config::ProjectConfig;
 use super::github::read::factory_state;
 use super::github::{
-    Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
+    self, Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
     SnapshotIssue, TrackerError, as_posted_body,
 };
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
@@ -70,6 +70,7 @@ use super::messages::{self, Message, WorkLeft};
 use super::text;
 use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
+use crate::factory::director_thread::Happened;
 use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -326,6 +327,10 @@ impl RunReads {
             };
         }
         now.saturating_sub(kept.since)
+    }
+
+    pub(super) fn forget_unanswered(&mut self, run: &RunId) {
+        self.unanswered.remove(run);
     }
 
     pub(crate) fn retain_unanswered(&mut self, starting: &[StoredResumeAsk]) {
@@ -643,6 +648,21 @@ impl<'a> RunContext<'a> {
         )
     }
 
+    pub fn write_step_telling(
+        &self,
+        run: &RunId,
+        step: &Step,
+        cause: &Cause,
+        happened: Happened,
+    ) -> Result<(), RunError> {
+        let event = Event::StepChanged {
+            step: step.to_string(),
+        };
+        self.ledger
+            .write_telling(run, &event, cause, Some(happened))?;
+        Ok(())
+    }
+
     /// The events of `run`, read as a [`Seen`].
     pub fn seen(&self, run: &RunId) -> Result<Seen, RunError> {
         Ok(progress::read_progress(&self.ledger.read(run)?))
@@ -868,6 +888,9 @@ pub fn apply_actions(
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newest comment of ours that opens as a
                     // stuck comment does is taken as it.
+                    if !at.seen.resume_by_comment {
+                        ctx.write_step(&at.run, &Step::ResumeByComment, cause)?;
+                    }
                     match at.seen.stuck_commenting {
                         None => {
                             let above = newest_own_id(ctx, issue)?;
@@ -1337,6 +1360,15 @@ pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
         "{}\n\n{MARKER}",
         text::for_comment(&ctx.hide(said))
     ))
+}
+
+pub(crate) fn own_comments(ctx: &RunContext<'_>, issue: u64) -> Result<Vec<OwnComment>, RunError> {
+    Ok(github::own_comments(
+        ctx.tracker()?,
+        ctx.repo(),
+        issue,
+        &ctx.project.identity(),
+    )?)
 }
 
 /// The id of the newest comment of the factory with the marker, 0 when there is none.

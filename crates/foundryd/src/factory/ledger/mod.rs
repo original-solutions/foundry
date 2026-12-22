@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(test)]
 use foundry_proto::factory::FactoryRecord;
-use foundry_proto::factory::{CouncilSettleRecord, RunEvent, RunId};
+use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
@@ -199,6 +199,16 @@ impl Ledger {
             self.generation,
             self.hide.clone(),
         )
+        .with_wall(self.wall.clone())
+    }
+
+    pub fn director_thread(&self) -> crate::factory::director_thread::DirectorThread {
+        crate::factory::director_thread::DirectorThread::new(
+            self.store.clone(),
+            self.me,
+            self.hide.clone(),
+            self.wall.clone(),
+        )
     }
 
     pub fn resume_asks(&self) -> crate::factory::resume_asks::ResumeAsks {
@@ -255,7 +265,33 @@ impl Ledger {
         event: &Event,
         cause: &Cause,
     ) -> Result<RunEvent, LedgerError> {
-        let mut written = self.write_all(run, &[(event.clone(), cause.clone())])?;
+        self.write_telling(run, event, cause, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail(&self, op: crate::store::Op, times: usize) {
+        self.store.lock().unwrap().fail(op, times);
+    }
+
+    pub fn write_telling(
+        &self,
+        run: &RunId,
+        event: &Event,
+        cause: &Cause,
+        tell: Option<crate::factory::director_thread::Happened>,
+    ) -> Result<RunEvent, LedgerError> {
+        let entry = tell.map(|happened| self.director_thread().entry(happened));
+        let mut written = self.write_events(
+            run,
+            &[(event.clone(), cause.clone())],
+            |store, mut events| {
+                let event = FactoryBody::RunEvent(events.remove(0));
+                Ok(vec![match entry {
+                    Some(entry) => store.write_own_factory_telling(self.me, event, entry)?,
+                    None => store.write_own_factory(self.me, event)?,
+                }])
+            },
+        )?;
         Ok(written.remove(0))
     }
 
@@ -263,6 +299,17 @@ impl Ledger {
         &self,
         run: &RunId,
         events: &[(Event, Cause)],
+    ) -> Result<Vec<RunEvent>, LedgerError> {
+        self.write_events(run, events, |store, events| {
+            store.write_own_run_events(self.me, events)
+        })
+    }
+
+    fn write_events(
+        &self,
+        run: &RunId,
+        events: &[(Event, Cause)],
+        store_them: impl FnOnce(&mut Store, Vec<RunEvent>) -> Result<Vec<(u64, Applied)>, StoreError>,
     ) -> Result<Vec<RunEvent>, LedgerError> {
         if events.is_empty() {
             return Ok(Vec::new());
@@ -318,7 +365,7 @@ impl Ledger {
                 }
             })
             .collect();
-        let applied = store.write_own_run_events(self.me, written.clone())?;
+        let applied = store_them(&mut store, written.clone())?;
         let mut stored = false;
         for ((version, applied), event) in applied.iter().zip(&written) {
             if *applied == Applied::Stored {

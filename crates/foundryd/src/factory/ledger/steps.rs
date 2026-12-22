@@ -524,6 +524,9 @@ pub enum Step {
     RulingRefused {
         k: u32,
     },
+    RulingEnded {
+        k: u32,
+    },
     RulingLogin {
         k: u32,
         login: String,
@@ -699,6 +702,7 @@ pub enum Step {
     DirectorAccepted {
         run: RunId,
     },
+    ResumeByComment,
     StuckCommenting {
         above: Option<u64>,
     },
@@ -833,6 +837,7 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("sandbox-waiting", None) => Some(Step::SandboxWaiting),
         ("approval-withdrawn", None) => Some(Step::ApprovalWithdrawn),
         ("approval-rechecked", None) => Some(Step::ApprovalRechecked),
+        ("resume-by-comment", None) => Some(Step::ResumeByComment),
         ("stuck-commenting", None) => Some(Step::StuckCommenting { above: None }),
         ("questions-commenting", None) => Some(Step::QuestionsCommenting { above: None }),
         ("result-line-reminded", None) => Some(Step::ResultLineReminded),
@@ -1345,6 +1350,9 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-refused", Some(rest)) => Some(Step::RulingRefused {
             k: canonical(rest)?,
         }),
+        ("ruling-ended", Some(rest)) => Some(Step::RulingEnded {
+            k: canonical(rest)?,
+        }),
         ("ruling-secret-waiting", Some(rest)) => Some(Step::RulingSecretWaiting {
             k: canonical(rest)?,
         }),
@@ -1852,6 +1860,7 @@ impl fmt::Display for Step {
             Step::RulingUnseen { k } => write!(f, "ruling-unseen {k}"),
             Step::RulingStarted { k } => write!(f, "ruling-started {k}"),
             Step::RulingRefused { k } => write!(f, "ruling-refused {k}"),
+            Step::RulingEnded { k } => write!(f, "ruling-ended {k}"),
             Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
             Step::RulingBase { k, base } => write!(f, "ruling-base {k} {base}"),
             Step::RulingSecretWaiting { k } => write!(f, "ruling-secret-waiting {k}"),
@@ -1977,6 +1986,7 @@ impl fmt::Display for Step {
             Step::ApprovalWithdrawn => f.write_str("approval-withdrawn"),
             Step::ApprovalRechecked => f.write_str("approval-rechecked"),
             Step::DirectorAccepted { run } => write!(f, "director-accepted {run}"),
+            Step::ResumeByComment => f.write_str("resume-by-comment"),
             Step::StuckCommenting { above } => {
                 f.write_str("stuck-commenting")?;
                 match above {
@@ -2241,6 +2251,7 @@ mod tests {
                 Step::RulingUnseen { .. } => "RulingUnseen",
                 Step::RulingStarted { .. } => "RulingStarted",
                 Step::RulingRefused { .. } => "RulingRefused",
+                Step::RulingEnded { .. } => "RulingEnded",
                 Step::RulingLogin { .. } => "RulingLogin",
                 Step::RulingBase { .. } => "RulingBase",
                 Step::RulingSecretWaiting { .. } => "RulingSecretWaiting",
@@ -2295,6 +2306,7 @@ mod tests {
                 Step::DirectorAccepted { .. } => "DirectorAccepted",
                 Step::ApprovalWithdrawn => "ApprovalWithdrawn",
                 Step::ApprovalRechecked => "ApprovalRechecked",
+                Step::ResumeByComment => "ResumeByComment",
                 Step::StuckCommenting { .. } => "StuckCommenting",
                 Step::StuckStop { .. } => "StuckStop",
                 Step::StuckDetail { .. } => "StuckDetail",
@@ -2341,7 +2353,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 123);
+            assert_eq!(distinct.len(), 124);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2569,6 +2581,7 @@ mod tests {
                 },
                 Step::ApprovalWithdrawn,
                 Step::ApprovalRechecked,
+                Step::ResumeByComment,
                 Step::StuckCommenting { above: None },
                 Step::StuckCommenting {
                     above: Some(7_340_045_757),
@@ -2972,7 +2985,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 123);
+            assert_eq!(named.len(), 124);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -3104,6 +3117,7 @@ mod tests {
                 ("ruling-unseen 1".to_owned(), Step::RulingUnseen { k: 1 }),
                 ("ruling-started 2".to_owned(), Step::RulingStarted { k: 2 }),
                 ("ruling-refused 3".to_owned(), Step::RulingRefused { k: 3 }),
+                ("ruling-ended 3".to_owned(), Step::RulingEnded { k: 3 }),
                 (
                     "ruling-login 2 foundry-arbiter".to_owned(),
                     Step::RulingLogin {
@@ -3213,6 +3227,10 @@ mod tests {
                 "ruling-refused 01".to_owned(),
                 "ruling-refused x".to_owned(),
                 "ruling-refused 1 2".to_owned(),
+                "ruling-ended".to_owned(),
+                "ruling-ended 01".to_owned(),
+                "ruling-ended x".to_owned(),
+                "ruling-ended 1 2".to_owned(),
                 "ruling-login".to_owned(),
                 "ruling-login 1".to_owned(),
                 "ruling-login 1 ".to_owned(),
@@ -3390,6 +3408,7 @@ mod tests {
                     | Step::RulingUnseen { k: _ }
                     | Step::RulingStarted { k: _ }
                     | Step::RulingRefused { k: _ }
+                    | Step::RulingEnded { k: _ }
                     | Step::RulingLogin { k: _, login: _ }
                     | Step::RulingBase { k: _, base: _ }
                     | Step::RulingSecretWaiting { k: _ }
@@ -3441,6 +3460,7 @@ mod tests {
                             | Step::RulingUnseen { .. }
                             | Step::RulingStarted { .. }
                             | Step::RulingRefused { .. }
+                            | Step::RulingEnded { .. }
                             | Step::RulingLogin { .. }
                             | Step::RulingBase { .. }
                             | Step::RulingSecretWaiting { .. }
@@ -5245,6 +5265,7 @@ pub(crate) mod launch_forms {
         "Approved",
         "ApprovalWithdrawn",
         "ApprovalRechecked",
+        "ResumeByComment",
         "StuckCommenting",
         "StuckStop",
         "StuckDetail",
@@ -5302,6 +5323,7 @@ pub(crate) mod launch_forms {
         ("Approved", "approved a b"),
         ("ApprovalWithdrawn", "approval-withdrawn"),
         ("ApprovalRechecked", "approval-rechecked"),
+        ("ResumeByComment", "resume-by-comment"),
         ("StuckCommenting", "stuck-commenting"),
         ("StuckCommenting", "stuck-commenting 0"),
         ("StuckCommenting", "stuck-commenting 7340045757"),
@@ -5382,6 +5404,7 @@ pub(crate) mod launch_forms {
         ("ApprovalRechecked", "approval-rechecked "),
         ("ApprovalRechecked", "approval-rechecked x"),
         ("ApprovalRechecked", "approval-recheckedx"),
+        ("ResumeByComment", "resume-by-comment 1"),
         ("StuckCommenting", "stuck-commenting "),
         ("StuckCommenting", "stuck-commenting x"),
         ("StuckCommenting", "stuck-commenting -1"),
@@ -5399,8 +5422,8 @@ pub(crate) mod launch_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 20);
+    fn every_form_is_tagged_with_one_of_the_twenty_one_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 21);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

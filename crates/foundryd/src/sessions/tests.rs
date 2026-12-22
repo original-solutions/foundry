@@ -7308,7 +7308,7 @@ mod scheduled {
     use foundry_proto::settings::OnLimit;
     use foundry_proto::units::EpochMs;
 
-    use super::super::factory::{FactoryArgs, FactoryLaunch};
+    use super::super::factory::{FactoryArgs, FactoryLaunch, Mark, MarkKind, MarkOwner};
     use super::*;
 
     const SCHEDULE: ScheduleId = ScheduleId(uuid::Uuid::from_u128(0x5c4e_d01e));
@@ -7376,13 +7376,19 @@ mod scheduled {
     }
 
     fn launch() -> FactoryLaunch {
+        let project = ProjectId::random();
         FactoryLaunch {
             id: SessionId::random(),
-            project: ProjectId::random(),
+            project,
+            mark: Mark {
+                owner: MarkOwner::Project(project),
+                kind: Some(MarkKind::Build),
+            },
             effort: "high".into(),
             env: Vec::new(),
             generation: 0,
             first_body: None,
+            comment: None,
             args: FactoryArgs::Local,
             hub: None,
             run: None,
@@ -9515,6 +9521,106 @@ pub(super) mod issued_keys {
             f.sessions.adopt().await;
 
             assert!(!keyed.keys.static_key_in_use());
+        }
+    }
+
+    mod issued_or_static {
+        use std::collections::BTreeSet;
+
+        use foundry_proto::settings::SharedSettings;
+
+        use super::*;
+        use crate::gateway::{Reader, SessionKeyItems};
+        use crate::raise::{Fleet, Source};
+
+        const IN_USE: &str = "Sessions use the static gateway key";
+        const REFUSES: &str = "Gateway refuses session keys";
+
+        fn raised(f: &Fixture, keyed: &Keyed) -> Vec<String> {
+            let reader = Arc::new(Reader::new(Some(GATEWAY_AT.to_owned()), f.secrets.clone()));
+            SessionKeyItems::new(keyed.keys.clone(), reader)
+                .items(&Fleet {
+                    me: f.me,
+                    records: Vec::new(),
+                    settings: SharedSettings::default(),
+                    online: BTreeSet::from([f.me]),
+                })
+                .into_iter()
+                .filter_map(|item| item.title)
+                .collect()
+        }
+
+        async fn revoked_with_no_static_key(f: &Fixture, keyed: &Keyed, when: &str) {
+            assert_eq!(refused(f).await, REVOKED, "{when}");
+            assert_eq!(session_records(&f.store, f.me), 0, "{when}");
+            assert_eq!(raised(f, keyed), [REFUSES], "{when}");
+        }
+
+        async fn token_given(f: &Fixture, id: SessionId) -> String {
+            let started = seen(f, id, |seen| seen.contains("STARTED")).await;
+            line_of(&started, "ANTHROPIC_AUTH_TOKEN")
+        }
+
+        #[tokio::test]
+        async fn a_503_starts_the_session_on_the_static_key_and_the_item_clears_when_it_ends() {
+            let mut f = Fixture::new(HELPED).await;
+            let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
+            assert_eq!(raised(&f, &keyed), Vec::<String>::new());
+            keyed.issuer.queue(503, r#"{"error":"unavailable"}"#);
+
+            let id = f.start().await;
+
+            assert_eq!(
+                token_given(&f, id).await,
+                format!("ANTHROPIC_AUTH_TOKEN={}", f.key)
+            );
+            assert_eq!(raised(&f, &keyed), [REFUSES, IN_USE]);
+
+            to_the_end(&f, id).await;
+            until("the static key's item to clear", || {
+                !raised(&f, &keyed).contains(&IN_USE.to_owned())
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_revoke_refuses_every_start_with_no_static_key_until_a_key_is_issued() {
+            let mut f = Fixture::new(HELPED).await;
+            assert_eq!(f.secrets.get(GATEWAY).unwrap(), Some(f.key.clone()));
+            let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
+            let past_the_back_off = crate::session_keys::BACK_OFF + Duration::from_secs(1);
+
+            keyed.issuer.queue(403, r#"{"error":"revoked"}"#);
+            revoked_with_no_static_key(&f, &keyed, "the revoke").await;
+
+            keyed.clock.advance(past_the_back_off);
+            keyed.issuer.queue(403, r#"{"error":"revoked"}"#);
+            revoked_with_no_static_key(&f, &keyed, "after the back-off").await;
+
+            keyed.clock.advance(past_the_back_off);
+            keyed.issuer.queue(503, r#"{"error":"unavailable"}"#);
+            revoked_with_no_static_key(&f, &keyed, "after a later 503").await;
+            assert_eq!(keyed.issuer.issues(), 3);
+
+            let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
+            assert_eq!(raised(&f, &keyed), [REFUSES]);
+            keyed.issuer.queue(503, r#"{"error":"unavailable"}"#);
+            revoked_with_no_static_key(&f, &keyed, "after a restart").await;
+            assert_eq!(keyed.issuer.issues(), 1);
+
+            keyed.clock.advance(past_the_back_off);
+            let id = f.start().await;
+            assert_eq!(token_given(&f, id).await, "ANTHROPIC_AUTH_TOKEN=");
+            assert_eq!(keyed.issuer.minted().len(), 1);
+            assert_eq!(raised(&f, &keyed), Vec::<String>::new());
+
+            keyed.issuer.queue(503, r#"{"error":"unavailable"}"#);
+            let id = f.start().await;
+            assert_eq!(
+                token_given(&f, id).await,
+                format!("ANTHROPIC_AUTH_TOKEN={}", f.key)
+            );
+            assert_eq!(raised(&f, &keyed), [REFUSES, IN_USE]);
         }
     }
 

@@ -246,6 +246,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingBase { .. }
         | Step::RulingStarted { .. }
         | Step::RulingRefused { .. }
+        | Step::RulingEnded { .. }
         | Step::RulingUnseen { .. }
         | Step::RulingSecretHeld { .. } => Some(RunActivity::Ruling),
         Step::RulingSecretWaiting { .. }
@@ -284,6 +285,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ConflictsAsked
         | Step::ClaimMovedGivenUp { .. }
         | Step::ApprovalWithdrawn
+        | Step::ResumeByComment
         | Step::StuckCommenting { .. }
         | Step::StuckStop { .. }
         | Step::StuckDetail { .. }
@@ -844,6 +846,7 @@ mod arbiter_ruling {
             },
             Step::RulingStarted { k: 1 },
             Step::RulingRefused { k: 1 },
+            Step::RulingEnded { k: 1 },
             Step::RulingUnseen { k: 1 },
         ] {
             assert_eq!(activity_of(&step), Some(RunActivity::Ruling), "{step:?}");

@@ -33,7 +33,7 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
-use super::directing;
+use super::directing::{self, stop_label};
 use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
 };
@@ -50,6 +50,7 @@ use super::{
 };
 use crate::factory::director::Sent;
 use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
+use crate::factory::director_thread::Happened;
 use crate::factory::github::read::{
     is_app_bot, is_branch_path, is_instructor, is_plain_ref_name, is_safe_branch_name,
     is_utc_second,
@@ -72,6 +73,7 @@ use crate::factory::text;
 use crate::factory::worker::Target;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::Checkout;
+use foundry_proto::director_thread::DirectorEventKind;
 use foundry_proto::factory::{
     DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
     DirectorStop, RunEvent, RunId, TurnMode,
@@ -171,9 +173,13 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         &ctx.config.instructors,
         ctx.project.bot.as_slice(),
     )?;
+    if let Some(record) = refused_before(ctx, issue, label_time(&approval))? {
+        let why = record.reason.as_deref().unwrap_or_default();
+        return put_back(ctx, issue, &record, why);
+    }
     let (labeled_at, labeled_by, readied_by, directed) =
         match director_label(ctx, issue, &approval)? {
-            Some(label) => match director_approval(ctx, &detail, label)? {
+            Some(label) => match director_approval(ctx, &detail, label, label_time(&approval))? {
                 Err(outcome) => return Ok(outcome),
                 Ok(DirectorLabel {
                     by,
@@ -365,32 +371,80 @@ fn director_approval(
     ctx: &RunContext<'_>,
     detail: &IssueDetail,
     label: DirectorLabel,
+    labeled_at: Option<&str>,
 ) -> Result<Result<DirectorLabel, ClaimOutcome>, RunError> {
     let issue = detail.number;
     let Some(why) = director_check(ctx, detail, &label.record, &label.bots)? else {
         return Ok(Ok(label));
     };
     ctx.held()?;
-    ctx.set_state(
-        issue,
-        match label.record.stop {
-            DirectorStop::NeedsInfo { .. } => State::NeedsInfo,
-            DirectorStop::StuckRetry { .. } => State::Stuck,
-        },
-    )?;
+    let refused = Happened {
+        project: Some(ctx.project.id),
+        issue: Some(issue),
+        run: Some(label.stopped.clone()),
+        event: DirectorEventKind::DraftRefused,
+        text: why.clone(),
+        work: None,
+    };
     ctx.director
-        .move_to(
+        .move_telling(
             &label.stopped,
             DirectorStateName::Readied,
             DirectorMove {
                 reason: Some(why.clone()),
+                refused_label: labeled_at.map(str::to_owned),
                 ..DirectorMove::to(DirectorState::Refused)
             },
+            |_| Some(refused.clone()),
         )
         .map_err(director_error)?;
-    Ok(Err(ClaimOutcome::Refused {
+    put_back(ctx, issue, &label.record, &why).map(Err)
+}
+
+fn refused_before(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    labeled_at: Option<&str>,
+) -> Result<Option<DirectorRecord>, RunError> {
+    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
+    let Some(stopped) = stopped_run(ctx, issue, next)? else {
+        return Ok(None);
+    };
+    Ok(ctx
+        .director
+        .read(&stopped)?
+        .map(|stored| stored.record)
+        .filter(|record| {
+            record.state == DirectorState::Refused
+                && record.refused_label.is_some()
+                && record.refused_label.as_deref() == labeled_at
+        }))
+}
+
+fn label_time(approval: &Approval) -> Option<&str> {
+    match approval {
+        Approval::Approved { labeled_at, .. }
+        | Approval::Refused(
+            Refusal::LabeledByNonInstructor { labeled_at, .. }
+            | Refusal::EditedAfterLabel { labeled_at }
+            | Refusal::EditHistoryIncomplete { labeled_at }
+            | Refusal::TimelineShortOfLabel { labeled_at },
+        ) => Some(labeled_at),
+        Approval::Refused(Refusal::LabelNotFound | Refusal::LabelHistoryIncomplete) => None,
+    }
+}
+
+fn put_back(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    record: &DirectorRecord,
+    why: &str,
+) -> Result<ClaimOutcome, RunError> {
+    ctx.held()?;
+    ctx.set_state(issue, stop_label(&record.stop))?;
+    Ok(ClaimOutcome::Refused {
         reason: format!("issue #{issue} was not approved: {why}"),
-    }))
+    })
 }
 
 fn stopped_run(ctx: &RunContext<'_>, issue: u64, next: u32) -> Result<Option<RunId>, RunError> {
@@ -2153,7 +2207,7 @@ pub(super) fn launched(
         return Ok(StartStep::Started { session });
     }
     let message = match super::resumed::from(run, events) {
-        Some(from) => super::resumed::first_message(ctx, &from)?,
+        Some(from) => super::resumed::first_message(ctx, &from, events)?,
         None => {
             let (base, resumed) = recorded_decision(ctx, run, seen)?;
             launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen))?

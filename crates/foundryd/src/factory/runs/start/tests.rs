@@ -5476,6 +5476,222 @@ mod the_launch {
                 assert_eq!(record(&rig).state, DirectorState::Readied { attempt: 2 });
             }
         }
+
+        mod director_thread {
+            use super::*;
+            use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
+            use foundry_proto::factory::FactoryBody;
+            use foundry_proto::settings::DirectorSettings;
+            use std::sync::Arc;
+
+            use crate::factory::github::{
+                DirectorPoster, DirectorPosting, Hiding, IssueComment, TrackerError,
+            };
+            use crate::factory::runs::directing::{Desk, Sending};
+
+            fn events(rig: &Rig) -> Vec<DirectorEvent> {
+                rig.ledger
+                    .director_thread()
+                    .read()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|body| match body {
+                        FactoryBody::DirectorEvent(event) => Some(event),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            #[test]
+            fn a_refused_answer_writes_one_refused_event_with_its_reason() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                rig.sim.set_body("Do another thing.");
+                moved_back(&rig, "factory:needs-info");
+
+                let events = events(&rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftRefused);
+                assert_eq!(Some(events[0].text.clone()), record(&rig).reason);
+                assert_eq!(events[0].project, Some(rig.ctx().project.id));
+                assert_eq!(
+                    (events[0].issue, events[0].run.clone()),
+                    (Some(ISSUE), Some(stopped()))
+                );
+                assert_eq!(events[0].work, None);
+            }
+
+            #[derive(Debug)]
+            struct Director;
+
+            impl DirectorPoster for Director {
+                fn login(&self) -> &str {
+                    "foundry-director"
+                }
+
+                fn post_comment(&self, _: &str, _: u64, _: &str) -> Result<String, TrackerError> {
+                    panic!("a readied answer posts no comment")
+                }
+
+                fn issue_comments(
+                    &self,
+                    _: &str,
+                    _: u64,
+                ) -> Result<Vec<IssueComment>, TrackerError> {
+                    panic!("a readied answer reads no comment as the director")
+                }
+
+                fn move_label(
+                    &self,
+                    _: &str,
+                    _: u64,
+                    _: State,
+                    _: State,
+                ) -> Result<(), TrackerError> {
+                    panic!("an answer whose label landed moves no label")
+                }
+            }
+
+            fn carried_on(rig: &Rig) {
+                let tracker = Hiding::new(rig.sim.clone(), Arc::new(|text: &str| text.into()))
+                    .with_director_poster(DirectorPosting::new(
+                        || Ok(()),
+                        || Ok(Arc::new(Director) as Arc<dyn DirectorPoster>),
+                    ));
+                let mut settings = DirectorSettings::default();
+                settings.needs_info = NeedsInfoMode::Draft;
+                let records = rig.ledger.director_records();
+                Desk {
+                    project: rig.ctx().project.id,
+                    repo: REPO,
+                    me: rig.machine,
+                    sending: &Sending::default(),
+                    guard: rig.guard.as_ref(),
+                    tracker: &tracker,
+                    records: &records,
+                    settings: &settings,
+                    instructors: &["tom".into()],
+                    authors: rig.project.identity(),
+                }
+                .carry_on(&stopped(), &rig.ledger.read(&stopped()).unwrap())
+                .expect("the lease is held");
+            }
+
+            fn one_refusal(rig: &Rig) {
+                let events = events(rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftRefused);
+                assert_eq!(Some(events[0].text.clone()), record(rig).reason);
+            }
+
+            #[test]
+            fn a_refusal_whose_event_was_not_stored_is_not_stored_and_the_next_claim_writes_both() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                let readied = record(&rig);
+                rig.sim.set_body("Do another thing.");
+                rig.ledger.fail(crate::store::Op::ThreadEntry, 1);
+                assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
+                assert!(events(&rig).is_empty());
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
+
+                carried_on(&rig);
+                assert_eq!(record(&rig), readied);
+
+                moved_back(&rig, "factory:needs-info");
+                one_refusal(&rig);
+            }
+
+            fn a_label_that_did_not_move_is_moved_by_the_next_claim(rig: &Rig, label: &str) {
+                rig.sim.set_body("Do another thing.");
+                rig.sim.fail("--add-label", 1);
+                assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
+                assert_eq!(record(rig).state, DirectorState::Refused);
+                one_refusal(rig);
+
+                moved_back(rig, label);
+                one_refusal(rig);
+            }
+
+            #[test]
+            fn a_refused_answer_whose_label_did_not_move_is_moved_by_the_next_claim_with_no_second_event()
+             {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                a_label_that_did_not_move_is_moved_by_the_next_claim(&rig, "factory:needs-info");
+            }
+
+            #[test]
+            fn a_refused_retry_whose_label_did_not_move_is_moved_by_the_next_claim_with_no_second_event()
+             {
+                let rig = rig_stopped(Outcome::Stuck, State::Stuck);
+                recorded(&rig, stuck_retry(), "Make it faster");
+                drafted(&rig, retry());
+                readied(&rig, 2, DirectorDecision::Director);
+                a_label_that_did_not_move_is_moved_by_the_next_claim(&rig, "factory:stuck");
+            }
+
+            const LATER: &str = "2026-10-05T14:00:00Z";
+
+            fn refused_with_its_label_left(rig: &Rig) {
+                rig.sim.set_body("Do another thing.");
+                rig.sim.fail("--add-label", 1);
+                assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
+                let refused = record(rig);
+                assert_eq!(refused.state, DirectorState::Refused);
+                assert_eq!(refused.refused_label.as_deref(), Some(READIED_AT));
+                one_refusal(rig);
+            }
+
+            fn trusted_labellers() -> [(Rig, &'static str); 2] {
+                let mut by_the_bot = needs_info_rig();
+                by_the_bot.project.bot = Some(APP_BOT.into());
+                by_the_bot.sim.set_approval(with_the_bot(&approval_answer(
+                    READIED_AT,
+                    APP_SLUG,
+                    &[],
+                )));
+                answered(&by_the_bot, 2, sent(&by_the_bot));
+
+                let mut by_the_login = needs_info_rig();
+                by_the_login.config.instructors = vec![LOGIN.into()];
+                recorded_by(&by_the_login, needs_info(), "Make it faster", LOGIN);
+                drafted(&by_the_login, answer());
+                readied(&by_the_login, 2, sent(&by_the_login));
+                [(by_the_bot, APP_SLUG), (by_the_login, LOGIN)]
+            }
+
+            #[test]
+            fn a_trusted_label_left_by_a_refusal_is_moved_back_and_not_taken_as_an_approval() {
+                for (rig, _) in trusted_labellers() {
+                    refused_with_its_label_left(&rig);
+                    moved_back(&rig, "factory:needs-info");
+                    one_refusal(&rig);
+                }
+            }
+
+            #[test]
+            fn a_trusted_label_put_on_after_a_refusal_is_an_ordinary_approval() {
+                for (rig, by) in trusted_labellers() {
+                    refused_with_its_label_left(&rig);
+                    rig.sim
+                        .set_approval(with_the_bot(&approval_answer(LATER, by, &[])));
+                    let run = accepted(&rig);
+                    assert_eq!(rig.steps(&run)[0], format!("approved {LATER}"));
+                    one_refusal(&rig);
+                }
+            }
+
+            #[test]
+            fn an_accepted_answer_writes_no_refused_event() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                accepted(&rig);
+                assert!(events(&rig).is_empty());
+            }
+        }
     }
 
     mod an_issue_that_names_its_base {
@@ -8793,6 +9009,8 @@ mod guarding_a_resumed_run {
                 },
                 message: None,
                 state,
+                used: Vec::new(),
+                public_reason: false,
             },
         );
     }

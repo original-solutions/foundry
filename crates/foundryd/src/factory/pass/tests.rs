@@ -195,13 +195,23 @@ impl Worker for Watched {
         self.note("send");
         self.inner.send(s, m, o)
     }
+    fn already_resumed(
+        &self,
+        s: SessionId,
+        r: &RunId,
+    ) -> Result<Option<crate::factory::worker::Resumed>, crate::factory::worker::ResumeRefused>
+    {
+        self.inner.already_resumed(s, r)
+    }
+
     fn resume_session(
         &self,
         s: SessionId,
         st: FactoryStart,
         f: crate::factory::messages::Message,
+        c: Option<u64>,
     ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
-        self.inner.resume_session(s, st, f)
+        self.inner.resume_session(s, st, f, c)
     }
     fn turn(&self, s: SessionId, n: u64) -> Result<TurnText, WorkerError> {
         self.inner.turn(s, n)
@@ -6683,6 +6693,8 @@ mod guarding_a_resumed_run {
                 asked_by: ResumeAsker::Card { machine: me() },
                 message: None,
                 state,
+                used: Vec::new(),
+                public_reason: false,
             },
         );
     }
@@ -10273,6 +10285,19 @@ mod director {
             .map(|held| held.record)
     }
 
+    pub(super) fn thread_events(rig: &Rig) -> Vec<foundry_proto::director_thread::DirectorEvent> {
+        rig.ledger
+            .director_thread()
+            .read()
+            .unwrap()
+            .into_iter()
+            .filter_map(|body| match body {
+                FactoryBody::DirectorEvent(event) => Some(event),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn state_of(rig: &Rig, run: &RunId) -> Option<(&'static str, Option<String>)> {
         record(rig, run).map(|record| (record.state.name(), record.reason))
     }
@@ -10313,6 +10338,7 @@ mod director {
             decided: None,
             posted_by: None,
             apps: Vec::new(),
+            refused_label: None,
         }
     }
 
@@ -10553,6 +10579,7 @@ mod director {
                 text: "Use the shared login.".into(),
                 citations: vec![Cited::Issue, Cited::Read("src/lib.rs".into())],
                 learnings: Vec::new(),
+                transcript: None,
             }
         }
 
@@ -11902,6 +11929,7 @@ mod director {
                     text: "Use the shared login.".into(),
                     citations: vec![Cited::Read(format!("docs/{SECRET}.md"))],
                     learnings: Vec::new(),
+                    transcript: None,
                 }),
             );
             directed(&mut rig, DIRECTOR);
@@ -11976,6 +12004,7 @@ mod director {
                             number: 3,
                             text: "Widgets turn left.".into(),
                         }],
+                        transcript: None,
                     }),
                 );
                 directed(&mut rig, DIRECTOR);
@@ -12014,6 +12043,7 @@ mod director {
                             number: 3,
                             text: format!("Log in with {SECRET} first."),
                         }],
+                        transcript: None,
                     }),
                 );
                 directed(&mut rig, DIRECTOR);
@@ -12035,6 +12065,8 @@ mod director {
                 );
             }
         }
+
+        mod director_thread;
     }
 
     #[test]
@@ -13283,6 +13315,7 @@ mod director {
             let records = rig.ledger.director_records();
             let instructors = vec!["tom".to_string()];
             let desk = Desk {
+                project: project_id(),
                 repo: REPO,
                 me: me(),
                 sending: &rig.sending,
@@ -13342,6 +13375,7 @@ mod director {
             fn at<T>(&self, act: impl FnOnce(&Desk<'_>, &[RunEvent]) -> T) -> T {
                 let instructors = vec!["tom".to_string()];
                 let desk = Desk {
+                    project: project_id(),
                     repo: REPO,
                     me: self.me,
                     sending: &self.sending,
@@ -14260,6 +14294,8 @@ mod director {
             assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
         }
 
+        mod director_thread;
+
         mod director_sends {
             use super::super::retry::{stuck_on_a_server_error, stuck_on_a_server_error_at};
             use super::*;
@@ -14420,6 +14456,8 @@ mod director {
                             asked_by: ResumeAsker::Card { machine: me() },
                             message: None,
                             state,
+                            used: Vec::new(),
+                            public_reason: false,
                         },
                     );
                 }
@@ -14455,6 +14493,8 @@ mod director {
                             asked_by: ResumeAsker::Card { machine: me() },
                             message: None,
                             state,
+                            used: Vec::new(),
+                            public_reason: false,
                         },
                     );
                 }
@@ -14480,6 +14520,7 @@ mod director {
                         .on_resume_session(Ok(crate::factory::worker::Resumed {
                             session: SessionId::random(),
                             terminal: TerminalId(uuid::Uuid::from_u128(0xd1)),
+                            comment: None,
                         }));
                     ask_for(&rig, &sends.run, ResumeState::Starting);
 
@@ -14991,6 +15032,8 @@ mod director {
                 assert!(director_comments(&rig).is_empty());
                 assert_eq!(rig.hub.labels(5), vec!["factory:needs-info".to_string()]);
             }
+
+            mod director_thread;
         }
 
         mod project_connection {
@@ -21079,8 +21122,9 @@ mod which_step_acts {
         );
     }
 
-    const STUCK_PATH: [&str; 5] = [
+    const STUCK_PATH: [&str; 6] = [
         "step_changed stuck-stop",
+        "step_changed resume-by-comment",
         "step_changed stuck-commenting",
         "stuck",
         "state_changed",
@@ -27488,6 +27532,8 @@ mod a_starting_ask {
     use crate::factory::resume_asks::New;
     use foundry_proto::factory::{ResumeAsker, ResumeFailure, ResumeState};
 
+    mod stuck_comments;
+
     fn taken_over(rig: &mut Rig) {
         rig.me = MachineId(uuid::Uuid::from_u128(0xe1));
         rig.ledger = Ledger::new(
@@ -27598,9 +27644,16 @@ mod a_starting_ask {
     }
 
     fn resumed() -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
+        resumed_for(None)
+    }
+
+    fn resumed_for(
+        comment: Option<u64>,
+    ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
         Ok(crate::factory::worker::Resumed {
             session: replacement(),
             terminal: TerminalId(uuid::Uuid::from_u128(0xd1)),
+            comment,
         })
     }
 

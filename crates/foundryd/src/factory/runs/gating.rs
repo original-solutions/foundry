@@ -1669,6 +1669,7 @@ impl Log {
             | Step::ApprovalWithdrawn
             | Step::ApprovalRechecked
             | Step::DirectorAccepted { .. }
+            | Step::ResumeByComment
             | Step::StuckCommenting { .. }
             | Step::StuckStop { .. }
             | Step::StuckDetail { .. }
@@ -1881,6 +1882,7 @@ impl Log {
             Step::RulingUnseen { .. }
             | Step::RulingStarted { .. }
             | Step::RulingRefused { .. }
+            | Step::RulingEnded { .. }
             | Step::RulingLogin { .. }
             | Step::RulingBase { .. }
             | Step::RulingSecretWaiting { .. }
