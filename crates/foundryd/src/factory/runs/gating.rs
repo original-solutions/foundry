@@ -354,8 +354,8 @@ use super::stuck::StuckCode;
 use super::{
     ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, Stop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after, issue_detail, post_once,
-    progress_from, recorded_decision, recorded_reason, ruling, session_id, without_session,
-    workspace_id,
+    progress_from, recorded_code, recorded_decision, recorded_reason, ruling, session_id,
+    without_session, workspace_id,
 };
 use crate::factory::config;
 use crate::factory::gate::{self, CommandResult, GateResult};
@@ -2213,29 +2213,60 @@ fn owed(events: &[RunEvent]) -> Option<(usize, u32, Owed)> {
         .iter()
         .rposition(|event| event.event == names::SESSION_LAUNCHED)
         .map_or(0, |at| at + 1);
-    let sent: BTreeSet<u32> = events[from..interrupted]
+    owed_between(events, from, interrupted).map(|(attempt, owed)| (interrupted, attempt, owed))
+}
+
+fn owed_between(events: &[RunEvent], from: usize, until: usize) -> Option<(u32, Owed)> {
+    let sent: BTreeSet<u32> = events[from..until]
         .iter()
         .filter_map(sent_back_of)
         .collect();
-    (from..interrupted).rev().find_map(|at| {
+    (from..until).rev().find_map(|at| {
         let event = &events[at];
         if let Some((attempt, kind)) = failing_of(event) {
-            return (!sent.contains(&attempt)).then_some((
-                interrupted,
-                attempt,
-                Owed::Failure(kind),
-            ));
+            return (!sent.contains(&attempt)).then_some((attempt, Owed::Failure(kind)));
         }
         let (k, true) = ruling::saved_of(events, at)? else {
             return None;
         };
         let attempt = events[..at].iter().rev().find_map(sending_of)?;
-        let sent = events[at..interrupted]
+        let sent = events[at..until]
             .iter()
             .filter_map(sent_back_of)
             .any(|sent| sent == attempt);
-        (!sent).then_some((interrupted, attempt, Owed::Ruling(k)))
+        (!sent).then_some((attempt, Owed::Ruling(k)))
     })
+}
+
+fn unsent(events: &[RunEvent]) -> Option<(u32, Owed)> {
+    if recorded_code(&read_progress(events)) != Some(StuckCode::GateFailureUnsent) {
+        return None;
+    }
+    let from = events
+        .iter()
+        .rposition(|event| event.event == names::SESSION_LAUNCHED)
+        .map_or(0, |at| at + 1);
+    owed_between(events, from, events.len())
+}
+
+pub(super) fn went_unsent(events: &[RunEvent]) -> bool {
+    unsent(events).is_some()
+}
+
+pub(super) fn unsent_failure(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<Message>, RunError> {
+    let Some((attempt, owed)) = unsent(events) else {
+        return Ok(None);
+    };
+    if let Some(last) = read_progress(events).last_pr
+        && ctx.tracker()?.pull_request(ctx.repo(), last.pr)?.is_none()
+    {
+        return Ok(None);
+    }
+    owed_message(ctx, run, events, attempt, owed, None)
 }
 
 pub(super) fn owed_failure(
@@ -2247,6 +2278,17 @@ pub(super) fn owed_failure(
     let Some((_, attempt, owed)) = owed(events) else {
         return Ok(None);
     };
+    owed_message(ctx, run, events, attempt, owed, Some(room))
+}
+
+fn owed_message(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    attempt: u32,
+    owed: Owed,
+    room: Option<usize>,
+) -> Result<Option<Message>, RunError> {
     let kind = match owed {
         Owed::Failure(kind) => kind,
         Owed::Ruling(k) => return ruling::ruled_message(ctx, run, events, k),
@@ -2261,7 +2303,7 @@ pub(super) fn owed_failure(
         .tracker()?
         .pull_request(ctx.repo(), gate.pr)?
         .ok_or_else(gone)?;
-    gate.failure_message(&seen, &log, attempt, kind, &pull, Some(room))
+    gate.failure_message(&seen, &log, attempt, kind, &pull, room)
         .map(Some)
 }
 

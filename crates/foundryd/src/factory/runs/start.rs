@@ -33,7 +33,9 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
-use super::progress::{Seen, build_name, read_progress, step_text};
+use super::progress::{
+    Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
+};
 use super::round::{
     FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
     start_first, stuck_step, untouched,
@@ -458,16 +460,23 @@ pub fn record_approval(
     labeled_by: Option<&str>,
     step: CauseStep,
 ) -> Result<(), RunError> {
+    let (event, cause) = approval(labeled_at, labeled_by, step);
+    ctx.record(run, event, &cause)
+}
+
+pub fn approval(labeled_at: &str, labeled_by: Option<&str>, step: CauseStep) -> (Event, Cause) {
     let mut cause = Cause::new(step, "approved");
     if let Some(by) = labeled_by {
         cause = cause.actor(by);
     }
-    ctx.write_step(
-        run,
-        &Step::Approved {
-            at: labeled_at.to_owned(),
+    let step = Step::Approved {
+        at: labeled_at.to_owned(),
+    };
+    (
+        Event::StepChanged {
+            step: step.to_string(),
         },
-        &cause,
+        cause,
     )
 }
 
@@ -830,6 +839,11 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             }
         };
     }
+    if detail.state != Some(State::Building) && resumed_in_place(run, &seen).is_some() {
+        return skipped(format!(
+            "run {run} was resumed and issue #{issue} is not building yet"
+        ));
+    }
     if detail.state == Some(State::Ready) {
         let begun = seen.stuck.is_some()
             || seen.withdrawn
@@ -946,6 +960,14 @@ fn claim_refusal(
             ),
         }));
     }
+    let newest = ctx.ledger.next_attempt(repo, issue)?.saturating_sub(1);
+    if let Ok(newest) = RunId::new(repo, issue, newest)
+        && ctx.ledger.resume_starting(&newest)?
+    {
+        return Ok(Some(ClaimOutcome::Skipped {
+            reason: format!("run {newest} is being resumed"),
+        }));
+    }
     // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
     // that added a blocker since is not claimed past. No extra call is made for the body.
     let blockers = ctx.tracker()?.text_blockers(repo, issue, &detail.body)?;
@@ -1033,12 +1055,7 @@ fn finish_begun_path(
                 .machine
                 .as_deref()
                 .and_then(|machine| machine.parse::<Target>().ok())
-            && let Some(record) = find_workspace(
-                ctx,
-                &build_name(run),
-                target,
-                seen.workspace.as_deref().map(workspace_id).transpose()?,
-            )
+            && let Some(record) = find_build(ctx, run, seen, target)?
             && let Some(terminal) = record.body.setup
             && let Ok(tail) = ctx.tail(terminal)
         {
@@ -1635,6 +1652,19 @@ fn find_workspace(
     .cloned()
 }
 
+fn find_build(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    seen: &Seen,
+    target: Target,
+) -> Result<Option<Record<Workspace>>, RunError> {
+    if let Some(kept) = kept_workspace(run, seen) {
+        return Ok(ctx.view.workspace(kept).cloned());
+    }
+    let wanted = seen.workspace.as_deref().map(workspace_id).transpose()?;
+    Ok(find_workspace(ctx, &build_name(run), target, wanted))
+}
+
 /// Where the run's build stands until its session starts: asks for the workspace, waits for its
 /// record and its setup, checks the text since the approval the run recorded, and starts the
 /// session.
@@ -1655,8 +1685,7 @@ fn build(
             RunError::Invalid(format!("run {run} has no machine its build is asked of"))
         })?;
     let name = build_name(run);
-    let wanted = seen.workspace.as_deref().map(workspace_id).transpose()?;
-    let found = find_workspace(ctx, &name, target, wanted);
+    let found = find_build(ctx, run, seen, target)?;
     let cause = Cause::new(CauseStep::Start, "launch-decided");
     // What the launch is decided on, once, and recorded before the workspace is asked for.
     let (base, resumed) = if seen.workspace_requested.is_some() {
@@ -2078,8 +2107,13 @@ pub(super) fn launched(
     if !untouched(ctx, session) || launch_typed(events) {
         return Ok(StartStep::Started { session });
     }
-    let (base, resumed) = recorded_decision(ctx, run, seen)?;
-    let message = launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen))?;
+    let message = match super::resumed::from(run, events) {
+        Some(from) => super::resumed::first_message(ctx, &from)?,
+        None => {
+            let (base, resumed) = recorded_decision(ctx, run, seen)?;
+            launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen))?
+        }
+    };
     // One line for asks in a row that typed nothing: when the ledger's newest step is this one,
     // the ask before it was refused as busy or its send failed, and nothing has happened since,
     // so a view that stays behind the worker's does not grow the ledger by a line a pass.

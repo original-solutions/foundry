@@ -86,7 +86,9 @@ pub const MACHINE_PAUSE_SINCE: u16 = 37;
 pub const SCHEDULE_EFFORT_SINCE: u16 = 38;
 pub const COUNCIL_SETTINGS_SINCE: u16 = 39;
 pub const FACTORY_RUN_SINCE: u16 = 40;
-pub const DIRECTOR_THREAD_SINCE: u16 = 41;
+pub const FACTORY_RESUME_SINCE: u16 = 41;
+
+pub const DIRECTOR_THREAD_SINCE: u16 = 42;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -831,10 +833,20 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn the_director_thread_needs_the_protocol_after_a_start_naming_its_run_and_this_build_speaks_it()
-         {
-            assert_eq!(DIRECTOR_THREAD_SINCE, FACTORY_RUN_SINCE + 1);
+        fn the_director_thread_needs_the_protocol_after_a_resumed_run_and_this_build_speaks_it() {
+            assert_eq!(DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE + 1);
             assert_eq!(PROTOCOL, DIRECTOR_THREAD_SINCE);
+        }
+    }
+
+    mod factory_resume {
+        use super::super::*;
+
+        #[test]
+        fn a_resume_of_a_stuck_run_needs_the_protocol_after_factory_run_and_this_build_carries_it()
+        {
+            assert_eq!(FACTORY_RESUME_SINCE, FACTORY_RUN_SINCE + 1);
+            const { assert!(PROTOCOL >= FACTORY_RESUME_SINCE) };
         }
     }
 

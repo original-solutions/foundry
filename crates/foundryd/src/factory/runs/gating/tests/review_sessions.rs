@@ -189,6 +189,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             self.inner.send(session, message, only_if_prompts)
         }
 
+        fn resume_session(
+            &self,
+            session: SessionId,
+            start: FactoryStart,
+            first: messages::Message,
+        ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused>
+        {
+            self.inner.resume_session(session, start, first)
+        }
+
         fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
             self.inner.turn(session, n)
         }
