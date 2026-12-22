@@ -1,6 +1,6 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { type ComponentType, type ReactNode, useRef, useState } from "react";
+import { type ComponentType, useRef, useState } from "react";
 import type { LiveRun, Project } from "../api";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
@@ -9,7 +9,6 @@ import { ended } from "../ends";
 import { stepStage, useProjectFactory } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
-import { linksIn } from "../links";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
@@ -42,6 +41,7 @@ import {
 } from "./icons";
 import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
+import { Linked, RunMessage } from "./RunMessage";
 import type { MachineView } from "../fleet";
 
 const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
@@ -290,22 +290,6 @@ function Glance({ card, projects, changes }: { card: Placed; projects: Project[]
   );
 }
 
-function Linked({ text }: { text: string }) {
-  const parts: ReactNode[] = [];
-  let at = 0;
-  for (const { start, end, target } of linksIn(text, [])) {
-    parts.push(text.slice(at, start));
-    parts.push(
-      <a key={start} href={target} target="_blank" rel="noopener noreferrer" className="underline">
-        {text.slice(start, end)}
-      </a>,
-    );
-    at = end;
-  }
-  parts.push(text.slice(at));
-  return <>{parts}</>;
-}
-
 interface Editing {
   text: string;
   change: (text: string) => void;
@@ -313,11 +297,22 @@ interface Editing {
   sent: () => void;
 }
 
+function runAsked(draft: HeldDraft | undefined): boolean {
+  const kind = draftKind(draft);
+  return Boolean(draft && kind && draftHead(draft) && kind.asks && draft.questions);
+}
+
 function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
   const need = needOf(card);
+  const draft = useShownDraft(card);
+  const held = card.run?.held;
+  const asked = held !== undefined && runAsked(draft);
+  const own = card.run?.held ? card.run.item.reason : undefined;
+  const repeated = need?.reason === own || need?.reason.trim() === draft?.questions?.trim();
   return (
     <div data-need className="flex flex-col gap-1.5">
-      {need && (
+      {need && held && !asked && <RunMessage kind={held} text={need.reason} />}
+      {need && (!held || (asked && !repeated)) && (
         <p data-reason className={`text-xs leading-[17px] break-words whitespace-pre-line ${TONE[need.tone]}`}>
           <Linked text={need.reason} />
         </p>
@@ -467,7 +462,7 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
         <span className="font-flow-mono text-[11px] text-(--flow-muted)">{draft.state.replaceAll("_", " ")}</span>
       </p>
       {draft.reason && <p className={`text-xs leading-[17px] break-words whitespace-pre-line ${drafted ? TONE.err : "text-(--flow-muted)"}`}>{draft.reason}</p>}
-      {kind.asks && draft.questions && (
+      {runAsked(draft) && (
         <section className="flex flex-col gap-1">
           <h3 className={PEEK_HEAD}>THE RUN ASKED</h3>
           <p className="rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2 font-flow-mono text-[11px] leading-[16px] break-words whitespace-pre-wrap text-(--flow-text)">{draft.questions}</p>
