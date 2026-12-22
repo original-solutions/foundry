@@ -4547,4 +4547,117 @@ mod arbiter_ruled {
             "{body}"
         );
     }
+
+    mod needs_person_section {
+        use super::*;
+        use crate::factory::receipt::NeedsPerson;
+
+        const SHA: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+
+        fn item(criterion: &str, what: &str) -> NeedsPerson {
+            NeedsPerson {
+                criterion: criterion.to_string(),
+                what: what.to_string(),
+            }
+        }
+
+        #[test]
+        fn an_empty_list_adds_nothing() {
+            assert_eq!(super::super::needs_person_section(SHA, &[]), "");
+        }
+
+        #[test]
+        fn the_heading_the_commit_line_and_one_box_for_each_criterion() {
+            assert_eq!(
+                super::super::needs_person_section(
+                    SHA,
+                    &[
+                        item("It works.", "a person opens the page"),
+                        item("It is fast.", "a person times it"),
+                    ]
+                ),
+                "\n\n**Needs a person before merge**\n\nThe factory did not check these on `4f1c2d3`:\n\n- [ ] It works.: a person opens the page\n- [ ] It is fast.: a person times it"
+            );
+        }
+
+        #[test]
+        fn a_criterion_with_no_words_after_the_prefix_is_listed_alone() {
+            assert!(
+                super::super::needs_person_section(SHA, &[item("It works.", "")])
+                    .ends_with(":\n\n- [ ] It works.")
+            );
+        }
+
+        #[test]
+        fn a_reason_with_a_newline_a_mention_a_link_and_an_html_comment_stays_inert_on_its_line() {
+            let text = super::super::needs_person_section(
+                SHA,
+                &[item(
+                    "It works.",
+                    "first\nsecond @name [click](https://evil.example) <!-- hidden",
+                )],
+            );
+            let last = text.lines().last().unwrap();
+            assert!(last.starts_with("- [ ] It works.: first second "), "{text}");
+            assert_eq!(
+                text.lines()
+                    .filter(|line| line.starts_with("- [ ]"))
+                    .count(),
+                1
+            );
+            assert!(!text.contains("@name"), "{text}");
+            assert!(!text.contains("[click]"), "{text}");
+            assert!(!text.contains("https://"), "{text}");
+            assert!(!text.contains("<!--"), "{text}");
+            assert!(!text.contains('<'), "{text}");
+        }
+
+        #[test]
+        fn a_criterion_is_cleaned_the_same_way() {
+            let text = super::super::needs_person_section(
+                SHA,
+                &[item("a\u{202e}b @team [x](y) <!-- z", "w")],
+            );
+            assert!(!text.contains('\u{202e}'), "{text}");
+            assert!(!text.contains("@team"), "{text}");
+            assert!(!text.contains("[x]"), "{text}");
+            assert!(!text.contains("<!--"), "{text}");
+        }
+
+        #[test]
+        fn criterion_and_reason_are_each_cut_at_200_characters() {
+            let text = super::super::needs_person_section(
+                SHA,
+                &[item(&"c".repeat(300), &"w".repeat(300))],
+            );
+            assert!(
+                text.ends_with(&format!(
+                    "- [ ] {}\u{2026}: {}\u{2026}",
+                    "c".repeat(200),
+                    "w".repeat(200)
+                )),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn at_most_ten_are_listed_then_the_rest_are_counted() {
+            let items: Vec<NeedsPerson> = (1..=12)
+                .map(|n| item(&format!("Criterion {n}."), "a person checks it"))
+                .collect();
+            let text = super::super::needs_person_section(SHA, &items);
+            assert_eq!(
+                text.lines()
+                    .filter(|line| line.starts_with("- [ ]"))
+                    .count(),
+                10
+            );
+            assert!(
+                text.contains("- [ ] Criterion 10.: a person checks it"),
+                "{text}"
+            );
+            assert!(!text.contains("Criterion 11."), "{text}");
+            assert!(text.ends_with("\n\nand 2 more"), "{text}");
+        }
+    }
 }

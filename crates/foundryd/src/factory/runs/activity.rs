@@ -373,6 +373,10 @@ mod tests {
                 &format!("gate-session-started 1 {SESSION}"),
                 Some(RunActivity::GateSession),
             ),
+            (
+                r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"b"}]"#,
+                Some(RunActivity::Checks),
+            ),
             ("gate-receipt-passed 1", Some(RunActivity::Checks)),
             (
                 &format!("ci-waiting 1 {HEAD} 6 3827778 main"),
