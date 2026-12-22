@@ -20,6 +20,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::record::SessionAccount;
 use foundry_proto::settings::{Machine, SharedSettings};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::accounts::{GITHUB_SIGN_INS, live_here, removed_claude};
@@ -715,6 +716,32 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
     })
 }
 
+pub(super) const REACH: &str = "reach.json";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Reach {
+    pub worktree: PathBuf,
+    pub sandboxed: bool,
+    pub write: Vec<PathBuf>,
+    pub closed: Vec<PathBuf>,
+    pub lessons: Option<PathBuf>,
+    pub read: Vec<PathBuf>,
+    pub denied: Vec<PathBuf>,
+    pub hosts: Vec<String>,
+}
+
+pub(super) fn reach(_bounds: &Bounds<'_>, _sandbox: Option<&Sandbox>) -> Reach {
+    Reach::default()
+}
+
+pub(super) fn write_reach(_folder: &Path, _reach: &Reach) -> Result<(), SessionError> {
+    Ok(())
+}
+
+pub(super) fn read_reach(_folder: &Path) -> io::Result<Option<Reach>> {
+    Ok(None)
+}
+
 enum Missing {
     Folder,
     File,
@@ -951,19 +978,21 @@ pub fn council_factory_args(effort: &str) -> Vec<String> {
     arbiter_factory_args(effort)
 }
 
+pub const UNANSWERED: &str = "";
+
 pub const SEAT_UNCHECKED: &str = "Foundry could not check this read, so it was refused. A \
      council seat reads only its workspace and its own message files.";
 
-pub(super) fn seat_allow() -> Value {
+pub(super) fn tool_allow(hook: Hook) -> Value {
     json!({"hookSpecificOutput": {
-        "hookEventName": event_name(Hook::PreToolUse),
+        "hookEventName": event_name(hook),
         "permissionDecision": "allow",
     }})
 }
 
-pub(super) fn seat_deny(reason: &str) -> Value {
+pub(super) fn tool_deny(hook: Hook, reason: &str) -> Value {
     json!({"hookSpecificOutput": {
-        "hookEventName": event_name(Hook::PreToolUse),
+        "hookEventName": event_name(hook),
         "permissionDecision": "deny",
         "permissionDecisionReason": reason,
     }})
@@ -972,8 +1001,8 @@ pub(super) fn seat_deny(reason: &str) -> Value {
 pub(super) const SEAT_CHECK_SECONDS: u64 = 5;
 
 fn seat_check_command(curl_config: &Path, refusals: &Path) -> String {
-    let allow = seat_allow().to_string();
-    let empty_deny = seat_deny("").to_string();
+    let allow = tool_allow(Hook::PreToolUse).to_string();
+    let empty_deny = tool_deny(Hook::PreToolUse, "").to_string();
     let deny_prefix = empty_deny.strip_suffix("\"}}").unwrap_or(&empty_deny);
     format!(
         "p=$(cat); n=0; while a=$(printf '%s' \"$p\" | curl -q -sS -m {SEAT_CHECK_SECONDS} -K {config} -X POST \
@@ -988,7 +1017,7 @@ fn seat_check_command(curl_config: &Path, refusals: &Path) -> String {
         allow = shell_quote(&allow),
         deny_prefix = shell_quote(deny_prefix),
         deny_end = shell_quote("\"}}200"),
-        unchecked = shell_quote(&seat_deny(SEAT_UNCHECKED).to_string()),
+        unchecked = shell_quote(&tool_deny(Hook::PreToolUse, SEAT_UNCHECKED).to_string()),
     )
 }
 
@@ -2320,6 +2349,237 @@ mod tests {
         }
     }
 
+    mod tool_check {
+        use std::io::Read as _;
+
+        use super::*;
+
+        const EVENTS: [Hook; 2] = [Hook::PreToolUse, Hook::PreSkillShellCommand];
+
+        #[test]
+        fn a_factory_session_asks_before_every_tool_and_skill_command_and_a_failed_hook_blocks() {
+            let settings = factory_settings_json(Path::new(CURL), None);
+            for event in EVENTS {
+                let entries = settings["hooks"][event_name(event)].as_array().unwrap();
+                assert_eq!(entries.len(), 1, "{settings}");
+                assert_eq!(entries[0]["matcher"], "*");
+                let hooks = entries[0]["hooks"].as_array().unwrap();
+                assert_eq!(hooks.len(), 1, "{settings}");
+                assert_eq!(hooks[0]["type"], "command");
+                assert_eq!(hooks[0]["onFailure"], "block", "{event:?}");
+            }
+        }
+
+        #[test]
+        fn a_council_seats_check_blocks_when_it_fails_too() {
+            let settings = council_settings_json(Path::new(CURL), Path::new("/d/s/refused"));
+            for event in EVENTS {
+                let hook = &settings["hooks"][event_name(event)][0]["hooks"][0];
+                assert_eq!(hook["onFailure"], "block", "{event:?}");
+            }
+        }
+
+        #[test]
+        fn a_plain_session_and_a_relay_session_get_no_tool_check() {
+            let relayed = factory_settings_around("relay it", None);
+            for settings in [settings_json(Path::new(CURL)), relayed] {
+                assert!(settings["hooks"]["PreSkillShellCommand"].is_null());
+                assert!(settings["sandbox"].is_null());
+                let hook = &settings["hooks"]["PreToolUse"][0]["hooks"][0];
+                assert!(hook["onFailure"].is_null(), "{settings}");
+                let command = hook["command"].as_str().unwrap();
+                assert!(!command.contains("permissionDecision"), "{command}");
+            }
+        }
+
+        fn unanswered(event: Hook) -> Value {
+            tool_deny(event, UNANSWERED)
+        }
+
+        fn checked(event: Hook, curl: &Path, path: Option<&str>) -> Value {
+            let mut run = std::process::Command::new("sh");
+            run.arg("-c")
+                .arg(command(
+                    &factory_settings_json(curl, None),
+                    event_name(event),
+                ))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if let Some(path) = path {
+                run.env("PATH", path);
+            }
+            let mut child = run.spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(br#"{"tool_name":"Read"}"#).unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "the check fails");
+            assert!(output.stderr.is_empty(), "the check complains");
+            let text = String::from_utf8(output.stdout).unwrap();
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text:?}"))
+        }
+
+        fn answered(event: Hook, status: &str, body: &str) -> Value {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let curl = dir.path().join("s.curl");
+            let url = format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
+            write_curl_config(&curl, &url, TOKEN).unwrap();
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut seen = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !String::from_utf8_lossy(&seen).contains(r#""Read"}"#) {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert!(n > 0, "the request ended early");
+                    seen.extend_from_slice(&chunk[..n]);
+                }
+                stream.write_all(answer.as_bytes()).unwrap();
+            });
+            let printed = checked(event, &curl, None);
+            server.join().unwrap();
+            printed
+        }
+
+        #[test]
+        fn it_prints_the_daemons_allow_and_its_deny() {
+            for event in EVENTS {
+                let allow = tool_allow(event);
+                assert_eq!(answered(event, "200 OK", &allow.to_string()), allow);
+                let deny = tool_deny(event, "It's \"outside\" $HOME `x` \\ %s\n200, so no.");
+                assert_eq!(answered(event, "200 OK", &deny.to_string()), deny);
+            }
+        }
+
+        #[test]
+        fn anything_but_a_well_formed_allow_or_deny_is_printed_as_unanswered() {
+            for event in EVENTS {
+                let other = EVENTS.into_iter().find(|other| *other != event).unwrap();
+                let allow = tool_allow(event).to_string();
+                let deny = tool_deny(event, "no").to_string();
+                for (status, body) in [
+                    ("200 OK", ""),
+                    ("204 No Content", ""),
+                    ("200 OK", "{}"),
+                    ("200 OK", "allow"),
+                    ("200 OK", &allow[..allow.len() - 1]),
+                    ("200 OK", &format!("{allow}{allow}")),
+                    ("200 OK", &format!(" {allow}")),
+                    ("200 OK", &tool_allow(other).to_string()),
+                    ("200 OK", &deny[..deny.len() - 1]),
+                    ("500 Internal Server Error", &allow),
+                    ("500 Internal Server Error", &deny),
+                    ("403 Forbidden", ""),
+                    ("302 Found", &allow),
+                ] {
+                    let printed = answered(event, status, body);
+                    assert_eq!(printed, unanswered(event), "{status} {body}");
+                }
+            }
+        }
+
+        fn standing_in(dir: &Path, program: &str, script: &str) -> String {
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let stand_in = bin.join(program);
+            std::fs::write(&stand_in, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+        }
+
+        #[test]
+        fn nothing_listening_is_tried_again_and_then_printed_as_unanswered() {
+            for event in EVENTS {
+                let dir = tempfile::tempdir().unwrap();
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = listener.local_addr().unwrap().port();
+                drop(listener);
+                let curl = dir.path().join("s.curl");
+                write_curl_config(&curl, &format!("http://127.0.0.1:{port}/"), TOKEN).unwrap();
+                let slept = dir.path().join("slept");
+                let path = standing_in(
+                    dir.path(),
+                    "sleep",
+                    &format!("echo \"$1\" >> '{}'", slept.display()),
+                );
+                assert_eq!(checked(event, &curl, Some(&path)), unanswered(event));
+                let waits = std::fs::read_to_string(&slept).unwrap();
+                assert_eq!(waits, "1\n".repeat(HOOK_RETRIES as usize));
+            }
+        }
+
+        #[test]
+        fn a_post_that_times_out_is_printed_as_unanswered_without_another_try() {
+            let dir = tempfile::tempdir().unwrap();
+            let posts = dir.path().join("posts");
+            let script = format!(
+                "echo \"$*\" >> '{}'; printf '%s000' '{}'; exit 28",
+                posts.display(),
+                tool_allow(Hook::PreToolUse)
+            );
+            let path = standing_in(dir.path(), "curl", &script);
+            let printed = checked(Hook::PreToolUse, Path::new(CURL), Some(&path));
+            assert_eq!(printed, unanswered(Hook::PreToolUse));
+            let posts = std::fs::read_to_string(&posts).unwrap();
+            assert_eq!(posts.lines().count(), 1, "{posts}");
+            assert!(
+                posts.contains(&format!("-m {SEAT_CHECK_SECONDS} ")),
+                "{posts}"
+            );
+        }
+
+        #[test]
+        fn the_unanswered_reason_says_so_and_to_try_again_not_to_stop() {
+            for words in [
+                "daemon did not answer",
+                "not a refusal of the path",
+                "make the same call again",
+            ] {
+                assert!(UNANSWERED.contains(words), "{words}");
+            }
+            assert!(!UNANSWERED.contains("FACTORY-STOP"), "{UNANSWERED}");
+        }
+
+        #[test]
+        fn a_reach_is_kept_for_the_next_daemon_in_a_private_file_and_none_is_told_from_unreadable()
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("s");
+            assert!(read_reach(&folder).unwrap().is_none());
+            let reach = Reach {
+                worktree: "/w".into(),
+                sandboxed: true,
+                write: vec!["/w".into()],
+                closed: vec!["/w/.git".into()],
+                lessons: Some("/s/skills/lessons".into()),
+                read: vec!["/w".into(), "/s".into()],
+                denied: vec!["/d".into()],
+                hosts: vec!["beta".into()],
+            };
+            write_reach(&folder, &reach).unwrap();
+            assert_eq!(read_reach(&folder).unwrap(), Some(reach));
+            let mode = std::fs::metadata(folder.join(REACH)).unwrap().permissions();
+            assert_eq!(mode.mode() & 0o777, 0o600);
+            std::fs::write(folder.join(REACH), "{\"worktree\":").unwrap();
+            assert!(read_reach(&folder).is_err());
+        }
+
+        #[test]
+        fn no_session_writes_a_reach_with_its_file_tools() {
+            let mut settings = json!({});
+            deny_foundry(&mut settings, Path::new("/d"));
+            let denied = settings["permissions"]["deny"].as_array().unwrap();
+            let rule = format!("Edit(//d/sessions/*/{REACH})");
+            assert!(denied.contains(&json!(rule)), "{denied:?}");
+        }
+    }
+
     mod council_seat {
         use std::io::Read as _;
 
@@ -2381,14 +2641,14 @@ mod tests {
         #[test]
         fn the_allow_and_the_deny_are_pre_tool_use_decisions() {
             assert_eq!(
-                seat_allow(),
+                tool_allow(Hook::PreToolUse),
                 json!({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "allow",
                 }})
             );
             assert_eq!(
-                seat_deny("/etc/passwd is outside"),
+                tool_deny(Hook::PreToolUse, "/etc/passwd is outside"),
                 json!({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
@@ -2398,7 +2658,7 @@ mod tests {
         }
 
         fn unchecked() -> Value {
-            seat_deny(SEAT_UNCHECKED)
+            tool_deny(Hook::PreToolUse, SEAT_UNCHECKED)
         }
 
         fn printed(text: &str) -> Value {
@@ -2497,8 +2757,16 @@ mod tests {
             checked_noting("500 Internal Server Error", "", &refusals);
             checked_noting("200 OK", "allow", &refusals);
             assert_eq!(lines_in(&refusals), 2);
-            checked_noting("200 OK", &seat_allow().to_string(), &refusals);
-            checked_noting("200 OK", &seat_deny("outside").to_string(), &refusals);
+            checked_noting(
+                "200 OK",
+                &tool_allow(Hook::PreToolUse).to_string(),
+                &refusals,
+            );
+            checked_noting(
+                "200 OK",
+                &tool_deny(Hook::PreToolUse, "outside").to_string(),
+                &refusals,
+            );
             assert_eq!(lines_in(&refusals), 2);
         }
 
@@ -2534,14 +2802,18 @@ mod tests {
 
         #[test]
         fn the_check_prints_the_daemons_allow_when_it_answers_the_allow() {
-            let (posts, decision) = checked_against("200 OK", &seat_allow().to_string());
+            let (posts, decision) =
+                checked_against("200 OK", &tool_allow(Hook::PreToolUse).to_string());
             assert_eq!(posts, 1);
-            assert_eq!(decision, seat_allow());
+            assert_eq!(decision, tool_allow(Hook::PreToolUse));
         }
 
         #[test]
         fn the_check_prints_the_daemons_deny_with_its_reason() {
-            let deny = seat_deny("/etc/passwd is outside the seat's workspace");
+            let deny = tool_deny(
+                Hook::PreToolUse,
+                "/etc/passwd is outside the seat's workspace",
+            );
             let (posts, decision) = checked_against("200 OK", &deny.to_string());
             assert_eq!(posts, 1);
             assert_eq!(decision, deny);
@@ -2549,7 +2821,7 @@ mod tests {
 
         #[test]
         fn the_check_denies_on_a_server_error_whatever_its_body() {
-            for body in [String::new(), seat_allow().to_string()] {
+            for body in [String::new(), tool_allow(Hook::PreToolUse).to_string()] {
                 let (posts, decision) = checked_against("500 Internal Server Error", &body);
                 assert_eq!(posts, 1, "{body}");
                 assert_eq!(decision, unchecked(), "{body}");
@@ -2562,8 +2834,8 @@ mod tests {
                 ("204 No Content", String::new()),
                 ("200 OK", String::new()),
                 ("200 OK", "allow".to_owned()),
-                ("200 OK", format!("{} ", seat_allow())),
-                ("200 OK", format!("x{}", seat_allow())),
+                ("200 OK", format!("{} ", tool_allow(Hook::PreToolUse))),
+                ("200 OK", format!("x{}", tool_allow(Hook::PreToolUse))),
                 (
                     "200 OK",
                     json!({"hookSpecificOutput": {
@@ -2572,8 +2844,8 @@ mod tests {
                     }})
                     .to_string(),
                 ),
-                ("403 Forbidden", seat_allow().to_string()),
-                ("201 Created", seat_allow().to_string()),
+                ("403 Forbidden", tool_allow(Hook::PreToolUse).to_string()),
+                ("201 Created", tool_allow(Hook::PreToolUse).to_string()),
             ] {
                 let (posts, decision) = checked_against(status, &body);
                 assert_eq!(posts, 1, "{status} {body}");
@@ -3668,7 +3940,7 @@ mod tests {
              --data-binary @- >/dev/null 2>&1; [ $? -eq 7 ] && [ $n -lt 10 ]; \
              do n=$((n+1)); sleep 1; done; true"
         );
-        for event in ["SessionStart", "PreToolUse", "SessionEnd"] {
+        for event in ["SessionStart", "PostToolUse", "SessionEnd"] {
             assert_eq!(command(&settings, event), want);
         }
     }

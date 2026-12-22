@@ -2989,6 +2989,83 @@ mod tests {
         }
     }
 
+    mod sandbox_since {
+        use super::*;
+        use foundry_proto::messages::{PROTOCOL, SANDBOX_SINCE};
+
+        const NEEDS: [Need; 6] = [
+            Need::Run,
+            Need::Gate,
+            Need::GateSession,
+            Need::Council,
+            Need::Arbiter,
+            Need::Director,
+        ];
+
+        fn able() -> MachineHeld {
+            MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            }
+        }
+
+        #[test]
+        fn a_machine_below_it_is_refused_every_need_but_a_gate_terminal() {
+            for need in NEEDS {
+                let refused = not_held(Some(&able()), Some(SANDBOX_SINCE - 1), LOGIN, need);
+                if need == Need::Gate {
+                    assert_eq!(refused, None);
+                    continue;
+                }
+                let why = refused.unwrap_or_else(|| panic!("{need:?} was let through"));
+                assert!(why.contains("SANDBOX_SINCE"), "{need:?}: {why}");
+                assert_eq!(
+                    not_held(Some(&able()), Some(SANDBOX_SINCE), LOGIN, need),
+                    None,
+                    "{need:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_machine_whose_protocol_is_not_known_is_refused_a_build_too() {
+            let why = not_held(Some(&able()), None, LOGIN, Need::Run).unwrap();
+            assert!(why.contains("SANDBOX_SINCE"), "{why}");
+            assert_eq!(not_held(Some(&able()), None, LOGIN, Need::Gate), None);
+        }
+
+        #[test]
+        fn the_login_reason_comes_first() {
+            let why = not_held(Some(&able()), Some(SANDBOX_SINCE - 1), "other", Need::Run).unwrap();
+            assert!(why.starts_with("no token for other, "), "{why}");
+            assert!(why.contains("SANDBOX_SINCE"), "{why}");
+        }
+
+        #[test]
+        fn a_build_is_placed_on_the_machine_that_speaks_it() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 3, 0.9))
+                .held(mac, able())
+                .held(vps, able())
+                .online(mac)
+                .online(vps)
+                .speaks(mac, SANDBOX_SINCE - 1)
+                .speaks(vps, PROTOCOL)
+                .build();
+            let placed = place_check(
+                &view,
+                &settings,
+                LOGIN,
+                Need::Run,
+                &|_| 0,
+                &ForGates::default(),
+            );
+            assert_eq!(placed, Ok(vps));
+        }
+    }
+
     mod director {
         use super::*;
         use crate::factory::worker::{HostSource, HostedView};

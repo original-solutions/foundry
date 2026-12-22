@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = COUNCIL_REVIEW_SINCE;
+pub const PROTOCOL: u16 = SANDBOX_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -89,6 +89,7 @@ pub const FACTORY_RUN_SINCE: u16 = 40;
 pub const FACTORY_RESUME_SINCE: u16 = 41;
 pub const AWAY_SINCE: u16 = 42;
 pub const COUNCIL_REVIEW_SINCE: u16 = 43;
+pub const SANDBOX_SINCE: u16 = 44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -855,7 +856,17 @@ mod tests {
         #[test]
         fn a_council_review_needs_the_protocol_after_the_away_settings_and_this_build_speaks_it() {
             assert_eq!(COUNCIL_REVIEW_SINCE, AWAY_SINCE + 1);
-            assert_eq!(PROTOCOL, COUNCIL_REVIEW_SINCE);
+            const { assert!(PROTOCOL >= COUNCIL_REVIEW_SINCE) };
+        }
+    }
+
+    mod session_sandbox {
+        use super::super::*;
+
+        #[test]
+        fn a_factory_session_needs_the_protocol_after_a_council_review_and_this_build_speaks_it() {
+            assert_eq!(SANDBOX_SINCE, COUNCIL_REVIEW_SINCE + 1);
+            assert_eq!(PROTOCOL, SANDBOX_SINCE);
         }
     }
 

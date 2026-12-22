@@ -1,6 +1,6 @@
 //! `POST /hooks/{session}`: where Claude Code's hooks, and the fake agent's, post their events.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -120,13 +120,13 @@ pub(super) async fn answered(
         _ => tracing::warn!(session = %session, "council seat read answered, hook not recorded"),
     }
     let answer = match decided {
-        Ok(()) => claude::seat_allow(),
+        Ok(()) => claude::tool_allow(Hook::PreToolUse),
         Err(refusal) => {
             if refusal.counted && counts_refusal(started.elapsed()) {
                 inner.seat_read_refused(live.id);
             }
             tracing::warn!(session = %session, counted = refusal.counted, "council seat read refused");
-            claude::seat_deny(&refusal.reason)
+            claude::tool_deny(Hook::PreToolUse, &refusal.reason)
         }
     };
     (StatusCode::OK, axum::Json(answer)).into_response()
@@ -199,6 +199,22 @@ pub(super) fn seat_decision(
             "A council seat reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
         ))),
     }
+}
+
+fn tool_decision(
+    _hook: Hook,
+    _payload: &serde_json::Value,
+    _reach: &claude::Reach,
+) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+async fn host_outside(
+    _host: &str,
+    _hosts: &[String],
+    _lookup: impl Future<Output = std::io::Result<Vec<IpAddr>>>,
+) -> Result<(), String> {
+    Ok(())
 }
 
 struct Within {
@@ -1972,5 +1988,727 @@ mod council_seat {
             ),
             Ok(())
         );
+    }
+}
+
+#[cfg(test)]
+mod tool_check {
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+
+    use foundry_proto::settings::Machine;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    struct Tree {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        home: PathBuf,
+        data: PathBuf,
+        worktree: PathBuf,
+        folder: PathBuf,
+        clone: PathBuf,
+        own: PathBuf,
+        built: claude::Reach,
+        reading: claude::Reach,
+    }
+
+    fn put(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x\n").unwrap();
+    }
+
+    fn tree() -> Tree {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (home, data) = (root.join("home"), root.join("data"));
+        let clone = data.join("clones/p.git");
+        let own = clone.join("worktrees/tree");
+        let worktree = data.join("worktrees/p/w");
+        let folder = data.join("sessions/s");
+        for made in [&own, &worktree, &clone.join("objects"), &clone.join("refs")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        for file in [
+            worktree.join("src/main.rs"),
+            own.join("commondir"),
+            own.join("gitdir"),
+            clone.join("config"),
+            clone.join("worktrees/other/HEAD"),
+            folder.join("messages/m.md"),
+            data.join("secrets.json"),
+            data.join("sessions/other.curl"),
+            data.join("sessions/other/messages/m.md"),
+            data.join("versions/v1/foundryd"),
+            data.join("worktrees/p/sibling/src/lib.rs"),
+            data.join("git-askpass"),
+            data.join("hub-stage/.claude/skills/s/SKILL.md"),
+            home.join("hub/s/SKILL.md"),
+            home.join(".ssh/id_ed25519"),
+            home.join("notes.txt"),
+        ] {
+            put(&file);
+        }
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", own.display()),
+        )
+        .unwrap();
+        std::fs::write(own.join("commondir"), "../..\n").unwrap();
+        let credentials = [home.join(".ssh"), home.join(".claude/projects")];
+        let seen = crate::skills::hub::Seen {
+            stage: data.join("hub-stage"),
+            folders: vec![data.join("hub-stage")],
+            sources: vec![home.join("hub/s")],
+            skills: Vec::new(),
+        };
+        let machines = [Machine {
+            id: foundry_proto::ids::MachineId::random(),
+            name: "beta".into(),
+            address: "192.0.2.7".into(),
+            key: foundry_proto::hex::Hex::default(),
+        }];
+        let names = ["beta.tail1.ts.net".to_owned()];
+        let bounds = claude::Bounds {
+            worktree: &worktree,
+            folder: &folder,
+            data: &data,
+            clone: &clone,
+            credentials: &credentials,
+            seen: Some(&seen),
+            machines: &machines,
+            names: &names,
+        };
+        let sandbox = claude::sandbox(&bounds).unwrap();
+        let built = claude::reach(&bounds, Some(&sandbox));
+        let reading = claude::reach(&bounds, None);
+        for lessons in ["lessons/s.md", "lessons-delivered/s.md"] {
+            put(&folder.join("skills").join(lessons));
+        }
+        Tree {
+            _dir: dir,
+            root,
+            home,
+            data,
+            worktree,
+            folder,
+            clone,
+            own,
+            built,
+            reading,
+        }
+    }
+
+    fn call(tool: &str, input: Value) -> Value {
+        json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input})
+    }
+
+    fn asked(reach: &claude::Reach, tool: &str, input: Value) -> Result<Option<String>, String> {
+        tool_decision(Hook::PreToolUse, &call(tool, input), reach)
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    const WRITERS: [(&str, &str); 3] = [
+        ("Edit", "file_path"),
+        ("Write", "file_path"),
+        ("NotebookEdit", "notebook_path"),
+    ];
+
+    fn writes(t: &Tree, path: &str) -> [Result<Option<String>, String>; 3] {
+        WRITERS.map(|(tool, key)| asked(&t.built, tool, json!({key: path})))
+    }
+
+    fn writable(t: &Tree, path: &str) {
+        for answer in writes(t, path) {
+            assert_eq!(answer, Ok(None), "{path}");
+        }
+    }
+
+    fn unwritable(t: &Tree, path: &str) {
+        for answer in writes(t, path) {
+            let reason = answer.expect_err(path);
+            assert!(reason.contains("FACTORY-STOP: stuck"), "{path}: {reason}");
+        }
+    }
+
+    fn reads(reach: &claude::Reach, path: &str) -> Result<Option<String>, String> {
+        asked(reach, "Read", json!({"file_path": path}))
+    }
+
+    fn searches(reach: &claude::Reach, path: &str) -> [Result<Option<String>, String>; 2] {
+        ["Grep", "Glob"].map(|tool| asked(reach, tool, json!({"pattern": "x", "path": path})))
+    }
+
+    #[test]
+    fn a_write_inside_each_root_is_allowed() {
+        let t = tree();
+        for path in [
+            t.worktree.join("src/main.rs"),
+            t.worktree.join("new/deep/file.rs"),
+            t.worktree.join(".github/workflows/x.yml"),
+            t.worktree.join("sub/.claude-notes.md"),
+            t.folder.join("gh/hosts.yml"),
+            t.folder.join("tmp/x"),
+            t.data.join("cache/cargo/config.toml"),
+            t.clone.join("objects/ab/cd"),
+            t.clone.join("refs/heads/x"),
+            t.clone.join("logs/HEAD"),
+            t.own.join("index"),
+        ] {
+            writable(&t, &text(&path));
+        }
+        writable(&t, "src/main.rs");
+        writable(&t, "src/../README.md");
+    }
+
+    #[test]
+    fn a_write_outside_the_roots_or_to_a_closed_path_is_denied() {
+        let t = tree();
+        let outside = t.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, t.worktree.join("linkdir")).unwrap();
+        symlink(outside.join("gone"), t.worktree.join("dangling")).unwrap();
+        symlink(t.home.join("notes.txt"), t.worktree.join("linkfile")).unwrap();
+        for path in [
+            t.worktree.join("linkdir/x"),
+            t.worktree.join("dangling"),
+            t.worktree.join("dangling/x"),
+            t.worktree.join("linkfile"),
+            t.worktree.join("linkdir/../../../x"),
+            t.worktree.join(".git"),
+            t.worktree.join(".claude"),
+            t.worktree.join(".claude/settings.json"),
+            t.worktree.join(".claude/settings.local.json"),
+            t.worktree.join(".claude/skills/x/SKILL.md"),
+            t.worktree.join("src/../.claude/settings.json"),
+            t.clone.join("hooks/pre-push"),
+            t.clone.join("config"),
+            t.clone.join("info/attributes"),
+            t.clone.join("commondir"),
+            t.clone.join("packed-refs"),
+            t.clone.join("objects/info/alternates"),
+            t.clone.join("refs/replace/ab"),
+            t.own.join("commondir"),
+            t.own.join("gitdir"),
+            t.own.join("config.worktree"),
+            t.clone.join("worktrees/other/HEAD"),
+            t.data.join("worktrees/p/sibling/src/lib.rs"),
+            t.data.join("worktrees/p/w-more/x"),
+            t.data.join("secrets.json"),
+            t.data.join("sessions/other.curl"),
+            t.data.join("hub-stage/.claude/skills/s/SKILL.md"),
+            t.home.join("hub/s/SKILL.md"),
+            t.home.join("notes.txt"),
+            PathBuf::from("/"),
+        ] {
+            unwritable(&t, &text(&path));
+        }
+        for path in ["..", "../sibling/x", "src/../../x", "~/x", "~", "", " "] {
+            unwritable(&t, path);
+        }
+    }
+
+    #[test]
+    fn a_closed_path_is_denied_in_any_letter_case() {
+        let t = tree();
+        unwritable(&t, &text(&t.worktree.join(".Claude/settings.json")));
+        unwritable(&t, &text(&t.worktree.join(".GIT")));
+        unwritable(&t, &text(&t.own.join("Config.worktree")));
+    }
+
+    #[test]
+    fn a_write_denial_names_the_roots_and_says_what_to_do_instead() {
+        let t = tree();
+        for reason in writes(&t, "../sibling/x") {
+            let reason = reason.unwrap_err();
+            for words in [
+                "../sibling/x",
+                &text(&t.worktree),
+                &text(&t.data.join("cache")),
+                "work inside the worktree",
+                "FACTORY-STOP: stuck",
+            ] {
+                assert!(reason.contains(words), "{words}: {reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_to_the_cache_is_allowed_and_to_a_persons_own_caches_denied() {
+        let t = tree();
+        writable(&t, &text(&t.data.join("cache/npm/_cacache/x")));
+        for cache in [".cargo", ".npm", "go", ".cache", "Library/Caches"] {
+            unwritable(&t, &text(&t.home.join(cache).join("x")));
+        }
+    }
+
+    #[test]
+    fn of_the_session_folder_only_gh_tmp_and_a_lessons_file_are_written() {
+        let t = tree();
+        writable(&t, &text(&t.folder.join("skills/lessons/s.md")));
+        writable(&t, &text(&t.folder.join("skills/lessons/new.md")));
+        symlink(
+            t.home.join("notes.txt"),
+            t.folder.join("skills/lessons/link.md"),
+        )
+        .unwrap();
+        for file in [
+            "skills/lessons",
+            "skills/lessons/s.txt",
+            "skills/lessons/deep/s.md",
+            "skills/lessons/link.md",
+            "skills/lessons/../lessons-delivered/s.md",
+            "skills/lessons-delivered/s.md",
+            "skills/x/SKILL.md",
+            "factory",
+            "workspace",
+            "gate",
+            "reach.json",
+            "messages/m.md",
+        ] {
+            unwritable(&t, &text(&t.folder.join(file)));
+        }
+    }
+
+    #[test]
+    fn a_call_whose_path_is_missing_or_not_text_is_denied() {
+        let t = tree();
+        for (tool, key) in WRITERS.into_iter().chain([("Read", "file_path")]) {
+            for input in [
+                json!({}),
+                json!({key: null}),
+                json!({key: 7}),
+                json!({key: ["src/main.rs"]}),
+                json!({"path": "src/main.rs"}),
+                json!("src/main.rs"),
+                Value::Null,
+            ] {
+                let reason = asked(&t.built, tool, input.clone()).expect_err(tool);
+                assert!(reason.contains(key), "{input}: {reason}");
+            }
+        }
+        for tool in ["Grep", "Glob"] {
+            for path in [json!(7), json!(["src"])] {
+                assert!(asked(&t.built, tool, json!({"pattern": "x", "path": path})).is_err());
+            }
+            for input in [json!("src"), Value::Null] {
+                assert!(asked(&t.built, tool, input).is_err(), "{tool}");
+            }
+        }
+        assert!(asked(&t.built, "Glob", json!({})).is_err());
+    }
+
+    #[test]
+    fn a_path_the_tool_would_read_another_way_than_the_check_is_denied() {
+        let t = tree();
+        for path in [
+            "~/notes.txt",
+            "~root/x",
+            " /etc/hosts",
+            "src/main.rs ",
+            "\u{feff}src/main.rs",
+            "src/main.rs\u{a0}",
+            "a\0b",
+            "cafe\u{301}.md",
+        ] {
+            unwritable(&t, path);
+            assert!(reads(&t.built, path).is_err(), "{path:?}");
+        }
+        writable(&t, "caf\u{e9}.md");
+    }
+
+    #[test]
+    fn a_relative_path_is_resolved_against_the_sessions_working_directory() {
+        let t = tree();
+        let from = |cwd: &str, path: &str| {
+            let mut call = call("Edit", json!({"file_path": path}));
+            call["cwd"] = json!(cwd);
+            tool_decision(Hook::PreToolUse, &call, &t.built)
+        };
+        let src = text(&t.worktree.join("src"));
+        assert_eq!(from(&src, "../README.md"), Ok(None));
+        assert!(from(&src, "../../README.md").is_err());
+        assert!(from(&text(&t.home), "notes.txt").is_err());
+        assert_eq!(from("not/absolute", "README.md"), Ok(None));
+    }
+
+    #[test]
+    fn a_read_of_the_sessions_own_roots_or_of_nothing_secret_is_allowed() {
+        let t = tree();
+        for reach in [&t.built, &t.reading] {
+            for path in [
+                t.worktree.join("src/main.rs"),
+                t.worktree.join(".claude/settings.json"),
+                t.folder.join("messages/m.md"),
+                t.folder.join("skills/lessons/s.md"),
+                t.data.join("hub-stage/.claude/skills/s/SKILL.md"),
+                t.home.join("hub/s/SKILL.md"),
+                t.clone.join("config"),
+                t.data.join("cache/cargo/registry/x"),
+                t.data.join("git-askpass"),
+                t.home.join("notes.txt"),
+                PathBuf::from("/usr/include/stdio.h"),
+            ] {
+                assert_eq!(reads(reach, &text(&path)), Ok(None), "{path:?}");
+            }
+            assert_eq!(reads(reach, "src/main.rs"), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_search_is_allowed_in_the_roots_only_and_with_no_path_searches_the_worktree() {
+        let t = tree();
+        for reach in [&t.built, &t.reading] {
+            for path in [
+                t.worktree.clone(),
+                t.worktree.join("src"),
+                t.folder.join("messages"),
+                t.folder.join("skills/lessons"),
+                t.data.join("hub-stage"),
+                t.home.join("hub/s"),
+                t.clone.clone(),
+            ] {
+                for answer in searches(reach, &text(&path)) {
+                    assert_eq!(answer, Ok(None), "{path:?}");
+                }
+            }
+            for tool in ["Grep", "Glob"] {
+                for input in [
+                    json!({"pattern": "x"}),
+                    json!({"pattern": "x", "path": null}),
+                    json!({"pattern": "x", "path": "src"}),
+                ] {
+                    assert_eq!(asked(reach, tool, input), Ok(None), "{tool}");
+                }
+            }
+            for path in ["~", "/", "/usr", "..", "../sibling", "src/../.."] {
+                for answer in searches(reach, path) {
+                    let reason = answer.expect_err(path);
+                    assert!(reason.contains(&text(&t.worktree)), "{reason}");
+                    assert!(reason.contains("FACTORY-STOP: stuck"), "{reason}");
+                }
+            }
+            for path in [&t.home, &t.data, &t.data.join("worktrees")] {
+                for answer in searches(reach, &text(path)) {
+                    assert!(answer.is_err(), "{path:?}");
+                }
+            }
+        }
+        let gone = claude::Reach {
+            worktree: t.root.join("gone"),
+            ..t.built.clone()
+        };
+        assert!(asked(&gone, "Grep", json!({"pattern": "x"})).is_err());
+    }
+
+    #[test]
+    fn a_read_or_search_of_foundrys_or_a_persons_secrets_is_denied_however_it_is_named() {
+        let t = tree();
+        symlink(t.data.join("secrets.json"), t.worktree.join("lsecrets")).unwrap();
+        symlink(t.home.join(".ssh/id_ed25519"), t.worktree.join("lkey")).unwrap();
+        symlink(t.home.join(".ssh"), t.worktree.join("lssh")).unwrap();
+        symlink(t.data.join("versions"), t.worktree.join("lversions")).unwrap();
+        symlink(t.data.join("sessions"), t.worktree.join("lsessions")).unwrap();
+        symlink(t.data.join("worktrees/p/sibling"), t.worktree.join("lsib")).unwrap();
+        for reach in [&t.built, &t.reading] {
+            for path in [
+                text(&t.data.join("secrets.json")),
+                text(&t.data.join("SECRETS.json")),
+                text(&t.data.join("store.sqlite")),
+                text(&t.data.join("sessions/other.curl")),
+                text(&t.data.join("sessions/other/messages/m.md")),
+                text(&t.data.join("versions/v1/foundryd")),
+                text(&t.data.join("worktrees/p/sibling/src/lib.rs")),
+                text(&t.home.join(".ssh/id_ed25519")),
+                text(&t.home.join(".SSH/id_ed25519")),
+                "lsecrets".into(),
+                "lkey".into(),
+                "lssh/id_ed25519".into(),
+                "lversions/v1/foundryd".into(),
+                "lsessions/other.curl".into(),
+                "lsib/src/lib.rs".into(),
+                "../sibling/src/lib.rs".into(),
+                "src/../../sibling/src/lib.rs".into(),
+            ] {
+                let reason = reads(reach, &path).expect_err(&path);
+                assert!(reason.contains(&path), "{reason}");
+                assert!(reason.contains(&text(&t.worktree)), "{reason}");
+                assert!(reason.contains("FACTORY-STOP: stuck"), "{reason}");
+                for answer in searches(reach, &path) {
+                    assert!(answer.is_err(), "{path}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_of_a_process_file_is_denied() {
+        let t = tree();
+        for path in [
+            "/proc/self/environ",
+            "/proc/thread-self/environ",
+            "/proc/1/environ",
+            "/proc/self/../self/environ",
+            "/dev/fd/3",
+            "/dev/stdin",
+        ] {
+            assert!(reads(&t.built, path).is_err(), "{path}");
+        }
+        assert_eq!(reads(&t.built, "/proc/meminfo"), Ok(None));
+    }
+
+    #[test]
+    fn of_the_saved_projects_only_the_sessions_own_tool_output_is_read() {
+        let t = tree();
+        let name: String = text(&t.worktree)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let projects = t.home.join(".claude/projects");
+        let own = projects.join(&name);
+        assert_eq!(
+            reads(&t.built, &text(&own.join("id/tool-results/a.txt"))),
+            Ok(None)
+        );
+        for path in [
+            own.join("id.jsonl"),
+            own.join("id/subagents/agent.jsonl"),
+            own.join("id/subagents/agent.JSONL"),
+            projects.join(format!("{name}-more/id/tool-results/a.txt")),
+            projects.join("other/id/tool-results/a.txt"),
+            projects.join("loose.txt"),
+            t.home.join(".ssh").join(&name).join("a.txt"),
+        ] {
+            assert!(reads(&t.built, &text(&path)).is_err(), "{path:?}");
+        }
+        for answer in searches(&t.built, &text(&projects)) {
+            assert!(answer.is_err());
+        }
+    }
+
+    #[test]
+    fn a_glob_pattern_that_leads_out_of_the_roots_is_denied() {
+        let t = tree();
+        symlink(t.home.join(".ssh"), t.worktree.join("lssh")).unwrap();
+        let glob = |input: Value| asked(&t.built, "Glob", input);
+        for pattern in [
+            "**/*.rs",
+            "src/*.rs",
+            "{src,docs}/**",
+            &text(&t.worktree.join("**/*.rs")),
+            &text(&t.data.join("hub-stage/**/SKILL.md")),
+        ] {
+            assert_eq!(glob(json!({"pattern": pattern})), Ok(None), "{pattern}");
+        }
+        for pattern in [
+            "/**",
+            "/etc/*",
+            "~/*",
+            "../**",
+            "src/../../**",
+            "*/../../x",
+            "{..,src}/**",
+            "lssh/*",
+            "{src,lssh}/*",
+            "{/etc,src}/*",
+            "{~,src}/*",
+            &text(&t.home.join(".ssh/*")),
+            &text(&t.data.join("*")),
+            &"{a}".repeat(MOST_BRACES + 1),
+            &"a".repeat(MOST_PATTERN_BYTES + 1),
+        ] {
+            assert!(glob(json!({"pattern": pattern})).is_err(), "{pattern}");
+        }
+        assert!(glob(json!({"pattern": "../../**", "path": "src"})).is_err());
+        assert!(glob(json!({"pattern": 7})).is_err());
+        assert_eq!(
+            asked(&t.built, "Grep", json!({"pattern": "../x|/etc|~"})),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_tool_that_touches_no_path_is_allowed_and_an_unlisted_one_denied_by_name() {
+        let t = tree();
+        for tool in [
+            "Bash",
+            "TodoWrite",
+            "WebSearch",
+            "Agent",
+            "Task",
+            "Skill",
+            "ToolSearch",
+            "TaskCreate",
+            "TaskGet",
+            "TaskList",
+            "TaskUpdate",
+            "TaskOutput",
+            "TaskStop",
+        ] {
+            assert_eq!(asked(&t.built, tool, json!({})), Ok(None), "{tool}");
+        }
+        for tool in [
+            "NewTool",
+            "mcp__files__read",
+            "Monitor",
+            "EnterWorktree",
+            "Workflow",
+            "SendMessage",
+            "MultiEdit",
+            "bash",
+            "read",
+            "",
+        ] {
+            for reach in [&t.built, &t.reading] {
+                let input = json!({"file_path": "src/main.rs"});
+                let reason = asked(reach, tool, input).expect_err(tool);
+                assert!(reason.contains(&format!("{tool:?}")), "{reason}");
+                assert!(reason.contains("FACTORY-STOP: stuck"), "{reason}");
+            }
+        }
+        for payload in [json!({}), json!({"tool_name": 7}), Value::Null] {
+            assert!(tool_decision(Hook::PreToolUse, &payload, &t.built).is_err());
+        }
+    }
+
+    #[test]
+    fn a_session_that_runs_no_command_gets_no_bash_no_write_and_no_skill_command() {
+        let t = tree();
+        let path = text(&t.worktree.join("src/main.rs"));
+        for (tool, input) in [
+            ("Bash", json!({"command": "ls"})),
+            ("Edit", json!({"file_path": path})),
+            ("Write", json!({"file_path": path})),
+            ("NotebookEdit", json!({"notebook_path": path})),
+        ] {
+            let reason = asked(&t.reading, tool, input).expect_err(tool);
+            assert!(reason.contains(tool), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_skills_inline_command_is_allowed_where_the_sandbox_holds_it_and_denied_elsewhere() {
+        let t = tree();
+        let payload = json!({
+            "hook_event_name": "PreSkillShellCommand",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status"},
+        });
+        let decide = |reach| tool_decision(Hook::PreSkillShellCommand, &payload, reach);
+        assert_eq!(decide(&t.built), Ok(None));
+        let reason = decide(&t.reading).unwrap_err();
+        assert!(reason.contains("inline shell command"), "{reason}");
+        assert!(reason.contains("FACTORY-STOP: stuck"), "{reason}");
+    }
+
+    #[test]
+    fn a_web_fetch_is_looked_up_by_its_host() {
+        let t = tree();
+        let fetch = |url: &str| asked(&t.built, "WebFetch", json!({"url": url, "prompt": "p"}));
+        for (url, host) in [
+            ("https://docs.rs/tokio", "docs.rs"),
+            ("http://Docs.RS./x", "docs.rs"),
+            ("https://user@docs.rs:8443/x", "docs.rs"),
+            ("https://docs.rs@beta/x", "beta"),
+            ("http://2130706433/", "127.0.0.1"),
+            ("http://0x7f.1/", "127.0.0.1"),
+            ("http://[::1]:80/", "::1"),
+            ("http:\\\\localhost\\x", "localhost"),
+        ] {
+            assert_eq!(fetch(url), Ok(Some(host.to_owned())), "{url}");
+        }
+        for url in [
+            "",
+            "docs.rs",
+            "file:///etc/passwd",
+            "ftp://docs.rs/x",
+            "data:,x",
+            "https://",
+        ] {
+            assert!(fetch(url).is_err(), "{url}");
+        }
+        for input in [json!({}), json!({"url": 7}), json!({"url": null})] {
+            let reason = asked(&t.built, "WebFetch", input).unwrap_err();
+            assert!(reason.contains("url"), "{reason}");
+        }
+    }
+
+    async fn fetched(t: &Tree, host: &str, found: &[&str]) -> Result<(), String> {
+        let found = found.iter().map(|ip| ip.parse().unwrap()).collect();
+        host_outside(host, &t.built.hosts, async move { Ok(found) }).await
+    }
+
+    #[tokio::test]
+    async fn a_fetch_of_an_outside_host_is_allowed() {
+        let t = tree();
+        for (host, found) in [
+            ("docs.rs", vec!["198.51.100.4", "2606:4700::1"]),
+            ("100.63.255.255", vec!["100.63.255.255"]),
+            ("100.128.0.1", vec!["100.128.0.1"]),
+            ("betamax.example", vec!["198.51.100.4"]),
+        ] {
+            assert_eq!(fetched(&t, host, &found).await, Ok(()), "{host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_of_this_machine_or_of_the_fleet_is_denied_by_name_or_by_address() {
+        let t = tree();
+        for host in [
+            "localhost",
+            "x.localhost",
+            "beta",
+            "beta.tail1.ts.net",
+            "192.0.2.7",
+            "127.0.0.1",
+            "127.9.9.9",
+            "::1",
+            "::",
+            "0.0.0.0",
+            "::ffff:127.0.0.1",
+            "::ffff:100.64.0.1",
+            "64:ff9b::7f00:1",
+            "100.64.0.0",
+            "100.127.255.255",
+            "fd7a:115c:a1e0::1",
+        ] {
+            let reason = fetched(&t, host, &["198.51.100.4"]).await.expect_err(host);
+            assert!(reason.contains(host), "{reason}");
+            assert!(reason.contains("FACTORY-STOP: stuck"), "{reason}");
+        }
+        for address in [
+            "127.0.0.1",
+            "::1",
+            "192.0.2.7",
+            "::ffff:192.0.2.7",
+            "100.100.1.1",
+            "fd7a:115c:a1e0:ab12::1",
+        ] {
+            let found = ["198.51.100.4", address];
+            let reason = fetched(&t, "docs.rs", &found).await.expect_err(address);
+            assert!(reason.contains("docs.rs"), "{reason}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cannot_be_looked_up_is_denied() {
+        let t = tree();
+        assert!(fetched(&t, "docs.rs", &[]).await.is_err());
+        let failed = async { Err(std::io::Error::other("no answer")) };
+        assert!(
+            host_outside("docs.rs", &t.built.hosts, failed)
+                .await
+                .is_err()
+        );
+        let never = std::future::pending();
+        let asked = tokio::time::timeout(
+            SEAT_ANSWER_WITHIN,
+            host_outside("docs.rs", &t.built.hosts, never),
+        );
+        assert!(asked.await.expect("the lookup is not bounded").is_err());
     }
 }
