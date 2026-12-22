@@ -13598,27 +13598,48 @@ mod cleanups {
         assert_eq!(rows(&setup)[0].state, CleanupState::Done);
     }
 
-    #[tokio::test]
-    async fn a_row_whose_folder_is_still_there_is_left_as_it_is() {
-        let setup = Setup::new();
+    fn a_waiting_and_a_failed_row(setup: &Setup) -> Vec<Cleanup> {
         let (waiting, failed) = (WorkspaceId::random(), WorkspaceId::random());
         for folder in [waiting, failed] {
-            put_aside(&setup, folder);
-            let row = started(&setup, folder);
+            put_aside(setup, folder);
+            let row = started(setup, folder);
             let mut store = setup.store.lock().unwrap();
             store.measure_cleanup(row, 4_096).unwrap();
             if folder == failed {
                 store.fail_cleanup(row, "Permission denied").unwrap();
             }
         }
-        let before = rows(&setup);
+        let rows = rows(setup);
         assert_eq!(
-            before.iter().map(|row| row.state).collect::<Vec<_>>(),
+            rows.iter().map(|row| row.state).collect::<Vec<_>>(),
             [CleanupState::Waiting, CleanupState::Failed]
         );
+        rows
+    }
+
+    #[tokio::test]
+    async fn a_row_whose_folder_is_still_there_is_left_as_it_is() {
+        let setup = Setup::new();
+        let before = a_waiting_and_a_failed_row(&setup);
 
         setup.workspaces.settle_cleanups().await;
 
+        assert_eq!(rows(&setup), before);
+    }
+
+    #[tokio::test]
+    async fn a_row_whose_folder_cannot_be_looked_at_is_left_as_it_is() {
+        let setup = Setup::new();
+        let before = a_waiting_and_a_failed_row(&setup);
+        let folder = aside(&setup, before[0].folder.unwrap());
+        let removing = folder.parent().unwrap();
+
+        chmod(removing, 0o000);
+        let looked = std::fs::symlink_metadata(&folder).map_err(|error| error.kind());
+        setup.workspaces.settle_cleanups().await;
+        chmod(removing, 0o755);
+
+        assert_eq!(looked.err(), Some(std::io::ErrorKind::PermissionDenied));
         assert_eq!(rows(&setup), before);
     }
 
