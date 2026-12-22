@@ -302,4 +302,78 @@ mod the_resume_asks {
             .unwrap();
         assert!(count_starting(&ledger, "acme/app").is_err());
     }
+
+    mod used_comments {
+        use super::*;
+
+        fn by(run: RunId, id: u64) -> New {
+            New {
+                asked_by: ResumeAsker::Comment {
+                    id,
+                    login: "tom".into(),
+                },
+                ..new(run, Some("again"))
+            }
+        }
+
+        fn used(asks: &ResumeAsks) -> Vec<u64> {
+            asks.read_any(&run(7, 1)).unwrap().unwrap().record.used
+        }
+
+        fn failed() -> ResumeState {
+            ResumeState::Failed {
+                cause: ResumeFailure::Gone,
+                reason: None,
+            }
+        }
+
+        #[test]
+        fn an_ask_records_its_comment_as_used_in_the_same_write() {
+            let (_dir, _store, asks) = asks(1);
+            let wrote = asks.write(by(run(7, 1), 991)).unwrap();
+            assert_eq!(wrote.used, [991]);
+            assert_eq!(used(&asks), [991]);
+        }
+
+        #[test]
+        fn a_later_ask_keeps_every_comment_used_before_it() {
+            let (_dir, _store, asks) = asks(1);
+            let first = asks.write(by(run(7, 1), 991)).unwrap();
+            asks.finish(&first, failed()).unwrap();
+            assert_eq!(used(&asks), [991]);
+            let card = asks.write(new(run(7, 1), None)).unwrap();
+            assert_eq!(card.used, [991]);
+            asks.finish(&card, ResumeState::Deleted).unwrap();
+            let last = asks.write(by(run(7, 1), 992)).unwrap();
+            assert_eq!(last.used, [991, 992]);
+        }
+
+        #[test]
+        fn a_refused_ask_is_failed_with_its_reason_hidden_and_its_comment_used() {
+            let (_dir, _store, asks) = asks(1);
+            let first = asks.write(by(run(7, 1), 991)).unwrap();
+            asks.finish(&first, failed()).unwrap();
+            let refused = asks.refuse(by(run(7, 1), 992), "no SECRET").unwrap();
+            assert_eq!(refused.used, [991, 992]);
+            assert_eq!(
+                refused.state,
+                ResumeState::Failed {
+                    cause: ResumeFailure::Refused,
+                    reason: Some("no [hidden]".into()),
+                }
+            );
+            assert_eq!(asks.read(&run(7, 1)).unwrap().unwrap().record, refused);
+        }
+
+        #[test]
+        fn a_refusal_never_replaces_a_starting_ask() {
+            let (_dir, _store, asks) = asks(1);
+            asks.write(new(run(7, 1), None)).unwrap();
+            assert!(matches!(
+                asks.refuse(by(run(7, 1), 991), "no"),
+                Err(ResumeAskError::Starting { .. })
+            ));
+            assert!(asks.read(&run(7, 1)).unwrap().unwrap().record.starting());
+        }
+    }
 }

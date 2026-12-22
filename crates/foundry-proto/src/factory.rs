@@ -6820,6 +6820,18 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn the_comments_an_ask_used_are_kept_and_an_ask_without_them_still_parses() {
+            let mut json = serde_json::to_value(ask()).unwrap();
+            assert!(json.get("used").is_none(), "{json}");
+            let old: ResumeAsk = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(old.used, Vec::<u64>::new());
+            json["used"] = serde_json::json!([991, 992]);
+            let ask: ResumeAsk = serde_json::from_value(json).unwrap();
+            assert_eq!(ask.used, [991, 992]);
+            assert_round_trip(&ask);
+        }
+
+        #[test]
         fn every_failure_cause_is_written_by_its_word_and_reads_back() {
             let causes = [
                 (ResumeFailure::Gone, "gone"),
