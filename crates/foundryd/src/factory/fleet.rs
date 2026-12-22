@@ -18,6 +18,7 @@
 //! the resume step reads as an interruption. Any other refusal of a turn read is failed. No answer
 //! holds a token, and every reason is passed through [`redact`](crate::secrets::redact) first.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
@@ -25,13 +26,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
+use super::director_thread::sessions::{
+    NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart,
+    ThreadState,
+};
 use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
+use super::pass::Book;
 use super::worker::{
     CouncilReviewRead, CouncilReviewStart, CreateWorkspace, DirectorCitation, DirectorRead,
     DirectorResult, DirectorStart, DirectorState, FactoryFile, FileRead, ResumeRefused, Resumed,
-    ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop, RulingStopRead, Target, Worker,
-    WorkerError, fleet_machine,
+    ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop, RulingStopRead, StoreView,
+    Target, Worker, WorkerError, fleet_machine,
 };
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
@@ -666,6 +672,132 @@ fn archive_request(workspace: WorkspaceId) -> Request {
     Request {
         path: format!("/api/workspaces/{workspace}/archive"),
         body: Some(serde_json::json!({ "force": true })),
+    }
+}
+
+pub struct FleetThreads {
+    worker: FleetWorker,
+    book: Arc<Book>,
+}
+
+impl FleetThreads {
+    pub fn new(reach: Reach, runtime: tokio::runtime::Handle, book: Arc<Book>) -> Self {
+        Self {
+            worker: FleetWorker::new(reach, runtime),
+            book,
+        }
+    }
+
+    fn ask(&self, machine: MachineId, call: &str, body: Value) -> Result<Answer, WorkerError> {
+        let answer = self.worker.answered(Request {
+            path: format!("/api/machines/{machine}/director-thread/{call}"),
+            body: Some(body),
+        })?;
+        if success(&answer) {
+            return Ok(answer);
+        }
+        let said = reason(&answer);
+        Err(match answer.status {
+            _ if refused_for(&answer, SANDBOX_REFUSED) => WorkerError::Held(said),
+            404 | 410 => WorkerError::Gone(said),
+            _ => WorkerError::Failed(said),
+        })
+    }
+
+    fn started(&self, machine: MachineId, body: Value) -> Result<ThreadSession, WorkerError> {
+        thread_answer(&self.ask(machine, "start", body)?)
+    }
+}
+
+fn thread_answer<T: serde::de::DeserializeOwned>(answer: &Answer) -> Result<T, WorkerError> {
+    serde_json::from_slice(&answer.body).map_err(|_| {
+        WorkerError::Failed("the machine's answer is not the one this call has".into())
+    })
+}
+
+impl ThreadSessions for FleetThreads {
+    fn place(&self, kind: ThreadKind) -> Result<MachineId, NotPlaced> {
+        let Reach { store, peers, .. } = &self.worker.reach;
+        let me = peers.me();
+        let online = peers.online();
+        let read = {
+            let store = store.lock().unwrap();
+            StoreView::read(&store, me, online, BTreeMap::new())
+                .and_then(|view| Ok((view, store.settings()?)))
+        };
+        let (view, settings) = read.map_err(|error| NotPlaced {
+            reason: redact(&format!("the store could not be read: {error}")),
+            paused: false,
+        })?;
+        self.book
+            .place_thread(&view, &settings, me, kind == ThreadKind::HandOff)
+            .map_err(|refused| NotPlaced {
+                reason: refused.reasons.join("; "),
+                paused: refused.paused,
+            })
+    }
+
+    fn start(&self, machine: MachineId, start: ThreadStart) -> Result<ThreadSession, WorkerError> {
+        if start.kind == ThreadKind::Conversation {
+            return self.started(machine, serde_json::json!({ "start": start }));
+        }
+        if !self.book.starting_thread(machine) {
+            return Err(WorkerError::Failed(format!(
+                "no gate slot was taken for a hand-off on machine {machine}"
+            )));
+        }
+        let workspace = WorkspaceId::random();
+        let body = serde_json::json!({ "workspace": workspace, "start": start });
+        let started = self.started(machine, body);
+        match &started {
+            Ok(session) => self
+                .book
+                .thread_started(machine, session.workspace, session.session),
+            Err(_) => {
+                let body = serde_json::json!({ "kind": start.kind, "workspace": workspace });
+                if let Err(error) = self.ask(machine, "end", body) {
+                    tracing::debug!(%machine, %workspace, %error, "a hand-off that did not start was not ended");
+                }
+                self.book.thread_not_started(machine);
+            }
+        }
+        started
+    }
+
+    fn send(
+        &self,
+        session: &ThreadSession,
+        files: Vec<ThreadFile>,
+        line: String,
+    ) -> Result<(), WorkerError> {
+        let body = serde_json::json!({ "session": session, "files": files, "line": line });
+        self.ask(session.machine, "send", body).map(drop)
+    }
+
+    fn read(&self, session: &ThreadSession) -> Result<ThreadRead, WorkerError> {
+        let body = serde_json::json!({ "session": session });
+        let read = self
+            .ask(session.machine, "read", body)
+            .and_then(|answer| thread_answer::<ThreadRead>(&answer));
+        let over = match &read {
+            Ok(read) => matches!(read.state, ThreadState::Ended { .. }),
+            Err(error) => matches!(error, WorkerError::Gone(_)),
+        };
+        if over {
+            self.book.thread_ended(session.session);
+        }
+        read
+    }
+
+    fn end(&self, session: &ThreadSession) -> Result<(), WorkerError> {
+        let body = serde_json::json!({
+            "kind": session.kind,
+            "workspace": session.workspace,
+            "session": session.session,
+        });
+        let ended = self.ask(session.machine, "end", body).map(drop);
+        self.book.thread_ended(session.session);
+        ended
     }
 }
 
@@ -2757,6 +2889,13 @@ mod tests {
                 (
                     Ok(says(500, &json!({"error": "no holder"}))),
                     WorkerError::Failed("no holder".to_owned()),
+                ),
+                (
+                    Ok(says(
+                        503,
+                        &json!({"error": "no bwrap", "reason": SANDBOX_REFUSED}),
+                    )),
+                    WorkerError::Held("no bwrap".to_owned()),
                 ),
                 (
                     Err(CallError::Lost("mac".into())),

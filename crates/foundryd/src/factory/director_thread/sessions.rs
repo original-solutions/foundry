@@ -1,3 +1,6 @@
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard};
+
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +86,140 @@ pub trait ThreadSessions: Send + Sync {
     fn read(&self, session: &ThreadSession) -> Result<ThreadRead, WorkerError>;
 
     fn end(&self, session: &ThreadSession) -> Result<(), WorkerError>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadCall {
+    Place(ThreadKind),
+    Start(MachineId, ThreadStart),
+    Send(ThreadSession, Vec<ThreadFile>, String),
+    Read(ThreadSession),
+    End(ThreadSession),
+}
+
+#[derive(Debug)]
+pub struct FakeThreads {
+    machine: MachineId,
+    conversation: WorkspaceId,
+    state: Mutex<FakeState>,
+}
+
+#[derive(Debug, Default)]
+struct FakeState {
+    calls: Vec<ThreadCall>,
+    place: VecDeque<Result<MachineId, NotPlaced>>,
+    start: VecDeque<Result<ThreadSession, WorkerError>>,
+    send: VecDeque<Result<(), WorkerError>>,
+    read: VecDeque<Result<ThreadRead, WorkerError>>,
+    end: VecDeque<Result<(), WorkerError>>,
+}
+
+impl Default for FakeThreads {
+    fn default() -> Self {
+        Self {
+            machine: MachineId::random(),
+            conversation: WorkspaceId::random(),
+            state: Mutex::default(),
+        }
+    }
+}
+
+impl FakeThreads {
+    fn lock(&self) -> MutexGuard<'_, FakeState> {
+        self.state.lock().unwrap()
+    }
+
+    fn called(&self, call: ThreadCall) -> MutexGuard<'_, FakeState> {
+        let mut state = self.lock();
+        state.calls.push(call);
+        state
+    }
+
+    pub fn calls(&self) -> Vec<ThreadCall> {
+        self.lock().calls.clone()
+    }
+
+    pub fn on_place(&self, answer: Result<MachineId, NotPlaced>) -> &Self {
+        self.lock().place.push_back(answer);
+        self
+    }
+
+    pub fn on_start(&self, answer: Result<ThreadSession, WorkerError>) -> &Self {
+        self.lock().start.push_back(answer);
+        self
+    }
+
+    pub fn on_send(&self, answer: Result<(), WorkerError>) -> &Self {
+        self.lock().send.push_back(answer);
+        self
+    }
+
+    pub fn on_read(&self, answer: Result<ThreadRead, WorkerError>) -> &Self {
+        self.lock().read.push_back(answer);
+        self
+    }
+
+    pub fn on_end(&self, answer: Result<(), WorkerError>) -> &Self {
+        self.lock().end.push_back(answer);
+        self
+    }
+}
+
+impl ThreadSessions for FakeThreads {
+    fn place(&self, kind: ThreadKind) -> Result<MachineId, NotPlaced> {
+        let scripted = self.called(ThreadCall::Place(kind)).place.pop_front();
+        scripted.unwrap_or(Ok(self.machine))
+    }
+
+    fn start(&self, machine: MachineId, start: ThreadStart) -> Result<ThreadSession, WorkerError> {
+        let kind = start.kind;
+        let scripted = self
+            .called(ThreadCall::Start(machine, start))
+            .start
+            .pop_front();
+        scripted.unwrap_or_else(|| {
+            Ok(ThreadSession {
+                kind,
+                machine,
+                workspace: match kind {
+                    ThreadKind::Conversation => self.conversation,
+                    ThreadKind::HandOff => WorkspaceId::random(),
+                },
+                session: SessionId::random(),
+            })
+        })
+    }
+
+    fn send(
+        &self,
+        session: &ThreadSession,
+        files: Vec<ThreadFile>,
+        line: String,
+    ) -> Result<(), WorkerError> {
+        let call = ThreadCall::Send(session.clone(), files, line);
+        let scripted = self.called(call).send.pop_front();
+        scripted.unwrap_or(Ok(()))
+    }
+
+    fn read(&self, session: &ThreadSession) -> Result<ThreadRead, WorkerError> {
+        let scripted = self
+            .called(ThreadCall::Read(session.clone()))
+            .read
+            .pop_front();
+        scripted.unwrap_or(Ok(ThreadRead {
+            state: ThreadState::Working,
+            path: None,
+            transcript: None,
+        }))
+    }
+
+    fn end(&self, session: &ThreadSession) -> Result<(), WorkerError> {
+        let scripted = self
+            .called(ThreadCall::End(session.clone()))
+            .end
+            .pop_front();
+        scripted.unwrap_or(Ok(()))
+    }
 }
 
 #[cfg(test)]
