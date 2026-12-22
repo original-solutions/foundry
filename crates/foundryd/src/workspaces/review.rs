@@ -887,19 +887,23 @@ impl Round<'_> {
             Step::Before,
         )?;
         if code != Some(0) {
-            let said = stderr_tail(
-                &self
-                    .tools
-                    .hide(foundryd::secrets::redact(&String::from_utf8_lossy(&stderr))),
-            );
-            if said.is_empty() {
-                eprintln!("foundryd review-round: {name} exited {code:?}");
-            } else {
-                eprintln!("foundryd review-round: {name} exited {code:?}: {said}");
-            }
+            self.failed(&format!("{name} exited {code:?}"), &stderr);
             return Err(u8::from(ReviewExit::DiffFailed));
         }
         Ok(stdout)
+    }
+
+    fn failed(&self, what: &str, stderr: &[u8]) {
+        let said = stderr_tail(
+            &self
+                .tools
+                .hide(foundryd::secrets::redact(&String::from_utf8_lossy(stderr))),
+        );
+        if said.is_empty() {
+            eprintln!("foundryd review-round: {what}");
+        } else {
+            eprintln!("foundryd review-round: {what}: {said}");
+        }
     }
 
     fn review_file_changed(&self) -> Result<bool, u8> {
@@ -921,7 +925,11 @@ impl Round<'_> {
         let range = format!("{}...{}", self.base_ref(), self.request.head);
         let mut git = self.git();
         git.args(["diff", "--name-only", "--no-renames", &range, "--"]);
-        let Exited { code, stdout, .. } = self.execute(
+        let Exited {
+            code,
+            stdout,
+            stderr,
+        } = self.execute(
             git,
             self.work(),
             "git diff",
@@ -929,7 +937,7 @@ impl Round<'_> {
             Step::Before,
         )?;
         if code != Some(0) {
-            eprintln!("foundryd review-round: git diff exited {code:?}");
+            self.failed(&format!("git diff exited {code:?}"), &stderr);
             return Err(u8::from(ReviewExit::DiffFailed));
         }
         Ok(String::from_utf8_lossy(&stdout)
@@ -978,7 +986,7 @@ impl Round<'_> {
     fn make_branch(&self, branch: &str) -> Result<(), u8> {
         let mut git = self.git();
         git.args(["branch", "--force", branch, &self.request.head]);
-        let Exited { code, .. } = self.execute(
+        let Exited { code, stderr, .. } = self.execute(
             git,
             self.work(),
             "git branch",
@@ -986,7 +994,7 @@ impl Round<'_> {
             Step::Before,
         )?;
         if code != Some(0) {
-            eprintln!("foundryd review-round: git branch exited {code:?}");
+            self.failed(&format!("git branch exited {code:?}"), &stderr);
             return Err(u8::from(ReviewExit::BranchFailed));
         }
         if self.resolve(branch, u8::from(ReviewExit::BranchFailed))? != self.request.head {
@@ -1004,10 +1012,13 @@ impl Round<'_> {
             "--quiet",
             &format!("{name}^{{commit}}"),
         ]);
-        let Exited { code, stdout, .. } =
-            self.execute(git, self.work(), "git rev-parse", failed, Step::Before)?;
+        let Exited {
+            code,
+            stdout,
+            stderr,
+        } = self.execute(git, self.work(), "git rev-parse", failed, Step::Before)?;
         if code != Some(0) {
-            eprintln!("foundryd review-round: {name} names no commit");
+            self.failed(&format!("{name} names no commit"), &stderr);
             return Err(failed);
         }
         Ok(String::from_utf8_lossy(&stdout).trim().to_string())
