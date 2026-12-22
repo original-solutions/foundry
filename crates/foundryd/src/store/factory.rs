@@ -227,6 +227,18 @@ fn decode_row(kind: &str, key: &str, json: &str) -> Result<FactoryBody, StoreErr
         })
 }
 
+fn newer_or_unreadable(json: &str, from: EpochMs) -> bool {
+    #[derive(Deserialize)]
+    struct Timed {
+        body: At,
+    }
+    #[derive(Deserialize)]
+    struct At {
+        ms: u64,
+    }
+    serde_json::from_str::<Timed>(json).map_or(true, |timed| timed.body.ms > from.0)
+}
+
 /// [`wrong_kind`], naming the row's `key` as well.
 fn wrong_kind_of(kind: &str, key: &str, body: &FactoryBody) -> StoreError {
     StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
@@ -345,17 +357,13 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
-const HAS_NEWER_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records \
+const NAMED_EVENTS: &str = "SELECT record FROM factory_records \
      INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
-     AND id >= ?1 AND id < ?2 \
-     AND CASE WHEN json_valid(record) \
-     THEN COALESCE(json_extract(record, '$.body.ms') > ?4, 1) ELSE 1 END)";
+     AND id >= ?1 AND id < ?2";
 
 const EVENTS_OF_RUN: &str = "SELECT id, record FROM factory_records \
-     WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 \
-     ORDER BY CASE WHEN json_valid(record) THEN json_extract(record, '$.body.generation') END, \
-     version, owner";
+     WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 ORDER BY version, owner";
 
 const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
      THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \
@@ -750,12 +758,15 @@ impl Store {
         named: &[&str],
         from: EpochMs,
     ) -> Result<Option<Vec<RunEvent>>, StoreError> {
-        let since = i64::try_from(from.0).unwrap_or(i64::MAX);
+        let since = from;
         let (from, to) = range(&run.to_string());
-        let mut newer = self.db.read(HAS_NEWER_EVENT)?;
+        let mut of_name = self.db.read(NAMED_EVENTS)?;
         let mut found = false;
         for name in named.iter().copied().map(Some).chain([None]) {
-            found = found || newer.query_row(params![from, to, name, since], |row| row.get(0))?;
+            let mut rows = of_name.query(params![from, to, name])?;
+            while !found && let Some(row) = rows.next()? {
+                found = newer_or_unreadable(&row.get::<_, String>(0)?, since);
+            }
         }
         if !found {
             return Ok(None);
@@ -776,6 +787,7 @@ impl Store {
                 }
             }
         }
+        events.sort_by_key(|event| event.generation);
         Ok(Some(events))
     }
 
