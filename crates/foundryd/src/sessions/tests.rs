@@ -7716,6 +7716,11 @@ mod scheduled {
     }
 
     async fn restart(f: &mut Fixture) {
+        stopped(f).await;
+        adopted(f).await;
+    }
+
+    async fn stopped(f: &mut Fixture) {
         f.server.abort();
         let _ = (&mut f.server).await;
         let new = Sessions::new(
@@ -7728,6 +7733,9 @@ mod scheduled {
         .with_secrets(f.secrets.clone())
         .with_folders(crate::workspaces::folder_in);
         drop(std::mem::replace(&mut f.sessions, new));
+    }
+
+    async fn adopted(f: &mut Fixture) {
         f.sessions.adopt().await;
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
             .await
@@ -8167,6 +8175,43 @@ mod scheduled {
         assert_eq!(f.store.lock().unwrap().failing(Op::Since), 0);
         let since = f.record(id).unwrap().body.since.unwrap();
         assert!(since < exited + RETRIED_FOR_MS, "{since} {exited}");
+        assert_eq!(
+            times_of(&f, |e| matches!(e, TrailEvent::Ended { .. })),
+            [EpochMs(since)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_working_session_whose_exit_is_found_at_a_restart_ends_when_it_is_found() {
+        let mut f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "go")).await,
+            StatusCode::NO_CONTENT
+        );
+        f.until_state(id, SessionState::Working).await;
+        let working = f.record(id).unwrap().body.since.unwrap();
+        let terminal = f.record(id).unwrap().body.terminal;
+
+        stopped(&mut f).await;
+        f.enter(id).await;
+        until("the terminal to end", || {
+            f.store
+                .lock()
+                .unwrap()
+                .terminal(terminal)
+                .unwrap()
+                .is_some_and(|t| has_ended(&t))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let found = crate::wall::system_ms();
+        adopted(&mut f).await;
+        until("its files to go", || f.files_gone(id)).await;
+        settle().await;
+
+        let since = f.record(id).unwrap().body.since.unwrap();
+        assert!(since >= found, "{since} {found} {working}");
         assert_eq!(
             times_of(&f, |e| matches!(e, TrailEvent::Ended { .. })),
             [EpochMs(since)]
