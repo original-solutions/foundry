@@ -13,7 +13,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 - **Taken name**: a typed workspace name the project already has is refused.
 - **Session did not start**: when the workspace is made but its session does not start, the dialog stays open on `The workspace was made, but its session did not start: <reason>. To archive it or open a shell in it, type <workspace> in Jump to anything.` The workspace has no card on the board; the palette's `Archive <workspace>…` row archives it.
 - **Machines page task**: button `New task here on <machine>` opens the dialog.
-- **Skill suggestions**: a task box holding only `/` and a name lists the fleet's skills; `Tab` or `Enter` fills in `/foundry:<name> `.
+- **Skill suggestions**: a task box holding only `/` and a name lists the skills in the hub of the machine the on menu names, this machine's for Vims, and every fleet machine's with let Foundry choose or Repeat on; `Tab` or `Enter` fills in `/<name> `.
 - **Split**: a task written as a list starts one workspace per item.
 - **Attach files**: files go with the task, and their paths are added to the first prompt.
 - **New session**: another Claude session in an existing workspace.
