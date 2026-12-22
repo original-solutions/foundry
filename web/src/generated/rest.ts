@@ -58,7 +58,7 @@ export type DirectorMessageEntry = { stamp: Stamp, at: string, id: DirectorMessa
 
 export type DirectorProposedLearning = { project: ProjectId, project_name: string, text: string, events: Array<string>, saved: boolean, };
 
-export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
 export type DirectorSaved = { settings: DirectorSettings, };
 

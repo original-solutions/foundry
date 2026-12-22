@@ -94,6 +94,9 @@ pub struct DirectorReply {
     pub at: String,
     #[serde(flatten)]
     pub answer: DirectorAnswer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub work: Option<DirectorWork>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

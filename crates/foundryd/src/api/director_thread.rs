@@ -95,6 +95,9 @@ struct DirectorReplyEntry {
     asked: String,
     #[serde(flatten)]
     answer: DirectorAnswer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    work: Option<MachineId>,
 }
 
 #[derive(Serialize)]
@@ -169,6 +172,7 @@ fn entries(
                     message: reply.message,
                     asked,
                     answer: reply.answer,
+                    work: reply.work.map(|work| work.machine),
                 }))
             }
             FactoryBody::DirectorSummary(summary) => {
@@ -295,6 +299,10 @@ async fn work(
 fn work_of(entry: FactoryBody) -> Option<DirectorWork> {
     match entry {
         FactoryBody::DirectorEvent(event) => event.work,
+        FactoryBody::DirectorReply(reply) => reply.work.map(|work| DirectorWork {
+            turn: Some(reply.message),
+            ..work
+        }),
         _ => None,
     }
 }

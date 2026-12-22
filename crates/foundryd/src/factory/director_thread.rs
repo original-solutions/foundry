@@ -77,10 +77,7 @@ impl DirectorThread {
             other => other,
         };
         let text = self.hidden(&text);
-        let work = work.map(|work| DirectorWork {
-            transcript: self.hidden(&work.transcript),
-            ..work
-        });
+        let work = self.hidden_work(work);
         let at = format_ts((self.wall)());
         move |place| DirectorEvent {
             place,
@@ -120,6 +117,7 @@ impl DirectorThread {
         &self,
         message: DirectorMessageId,
         answer: DirectorAnswer,
+        work: Option<DirectorWork>,
     ) -> Result<DirectorReply, DirectorThreadError> {
         let answer = match answer {
             DirectorAnswer::Answered { text } => DirectorAnswer::Answered {
@@ -130,6 +128,7 @@ impl DirectorThread {
             },
             DirectorAnswer::Unknown => DirectorAnswer::Unknown,
         };
+        let work = self.hidden_work(work);
         let at = format_ts((self.wall)());
         self.write(
             |place| DirectorReply {
@@ -137,6 +136,7 @@ impl DirectorThread {
                 place,
                 at,
                 answer,
+                work,
             },
             FactoryBody::DirectorReply,
         )
@@ -192,6 +192,13 @@ impl DirectorThread {
             (Applied::Stored, Some(entry)) => Ok(entry),
             (applied, _) => Err(DirectorThreadError::NotStored { applied }),
         }
+    }
+
+    fn hidden_work(&self, work: Option<DirectorWork>) -> Option<DirectorWork> {
+        work.map(|work| DirectorWork {
+            transcript: self.hidden(&work.transcript),
+            ..work
+        })
     }
 
     fn hidden(&self, text: &str) -> String {

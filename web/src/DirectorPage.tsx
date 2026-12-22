@@ -14,7 +14,6 @@ const prose = "text-sm whitespace-pre-line break-words text-neutral-200";
 const dated = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 type Entry = DirectorThreadEntry;
-type EventEntry = Extract<Entry, { kind: "event" }>;
 
 interface Props {
   machines: { id: string; name: string }[];
@@ -69,7 +68,7 @@ function ThreadEntry({ entry, machines, open, onToggle }: { entry: Entry; machin
         </time>
       </header>
       {entry.kind === "reply" ? <Reply entry={entry} /> : entry.text && <p className={prose}>{entry.text}</p>}
-      {entry.kind === "event" && entry.work !== undefined && <Work entry={entry} machine={entry.work} machines={machines} open={open} onToggle={onToggle} />}
+      {(entry.kind === "event" || entry.kind === "reply") && entry.work !== undefined && <Work entry={entry} machine={entry.work} machines={machines} open={open} onToggle={onToggle} />}
     </article>
   );
 }
@@ -95,7 +94,7 @@ function Reply({ entry }: { entry: DirectorReplyEntry }) {
   );
 }
 
-function Work({ entry, machine, machines, open, onToggle }: { entry: EventEntry; machine: string; machines: Props["machines"]; open: boolean; onToggle: () => void }) {
+function Work({ entry, machine, machines, open, onToggle }: { entry: Entry; machine: string; machines: Props["machines"]; open: boolean; onToggle: () => void }) {
   return (
     <>
       <button type="button" aria-expanded={open} className={`${button} self-start text-neutral-300`} onClick={onToggle}>
@@ -110,7 +109,7 @@ function Work({ entry, machine, machines, open, onToggle }: { entry: EventEntry;
   );
 }
 
-function WorkShown({ entry: { stamp }, machine, name }: { entry: EventEntry; machine: string; name?: string }) {
+function WorkShown({ entry: { stamp }, machine, name }: { entry: Entry; machine: string; name?: string }) {
   const work = useQuery({ queryKey: ["director-work", machine, stamp.by, stamp.seq], queryFn: ({ signal }) => directorWork(machine, stamp, signal), retry: false });
   const plain = "text-xs text-neutral-400";
   if (work.isPending) return <p className={plain}>Reading the work…</p>;
