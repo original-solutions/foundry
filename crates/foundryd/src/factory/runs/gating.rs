@@ -1772,12 +1772,14 @@ impl Log {
                     req.review_started = true;
                 }
             }
-            Step::CouncilStarted { k, base } => {
+            Step::CouncilBase { k, base } => {
+                if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
+                    council.base = base;
+                }
+            }
+            Step::CouncilStarted { k } => {
                 if let Some(req) = self.req(Some(k)) {
                     req.review_started = true;
-                    if let Some(council) = &mut req.council {
-                        council.base = base;
-                    }
                 }
             }
             Step::CouncilSaved {

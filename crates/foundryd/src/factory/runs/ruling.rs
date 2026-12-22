@@ -1137,7 +1137,7 @@ impl Arbiter<'_, '_> {
             message: self.message()?,
             base,
             head: head.to_owned(),
-            run: format!("{}-{}-a{k}", self.run.issue(), self.run.attempt()),
+            run: gate::worker_run(self.run, k),
         };
         match self.ctx.worker()?.start_arbiter(workspace, start) {
             Ok(()) => {

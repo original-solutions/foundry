@@ -3,6 +3,7 @@ use super::{
     Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
     session_shown, stop_council_in,
 };
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
@@ -529,26 +530,17 @@ impl Gate<'_, '_> {
 
     fn council_paused(&self, machine: &str) -> Option<GateStep> {
         let machine = parse_machine(machine)?;
-        let paused: std::collections::BTreeSet<MachineId> = self
-            .shared
-            .paused
-            .iter()
-            .copied()
-            .chain(
-                self.shared
-                    .limits
-                    .iter()
-                    .filter(|(_, limits)| limits.max_sessions == 0)
-                    .map(|(machine, _)| *machine),
-            )
-            .collect();
-        let could = placing::could_take(
+        if !placing::paused(self.shared).contains(&machine) {
+            return None;
+        }
+        let could_but_for_the_pause = placing::could_take(
             self.ctx.view,
-            &paused,
+            &BTreeSet::new(),
             &self.ctx.project.fleet_login,
             placing::Need::Council,
-        );
-        (paused.contains(&machine) && !could.contains(&machine)).then(|| GateStep::Waiting {
+        )
+        .contains(&machine);
+        could_but_for_the_pause.then(|| GateStep::Waiting {
             reason: format!(
                 "{}{}: paused",
                 placing::MACHINES_PAUSED,
@@ -671,18 +663,65 @@ impl Gate<'_, '_> {
             Err(RunError::Tracker(error)) => return self.request_waits(req, &error),
             Err(error) => return Err(error),
         };
-        let base = start.base.clone();
+        if req
+            .council
+            .as_ref()
+            .is_some_and(|council| council.base.is_empty())
+        {
+            self.write(
+                &Step::CouncilBase {
+                    k: req.k,
+                    base: start.base.clone(),
+                },
+                "council-base",
+                Some(req.attempt),
+            )?;
+        }
         match ctx.worker()?.start_council(workspace, start) {
             Ok(()) => {
                 self.write(
-                    &Step::CouncilStarted { k: req.k, base },
+                    &Step::CouncilStarted { k: req.k },
                     "council-started",
                     Some(req.attempt),
                 )?;
                 Ok(GateStep::Running)
             }
             Err(WorkerError::Unreachable(_)) => self.session_machine_gone(req, log),
-            Err(_) => could_not("the council could not be started"),
+            Err(error) => could_not(&self.council_refused(error)),
+        }
+    }
+
+    fn council_refused(&self, error: WorkerError) -> String {
+        format!(
+            "the council could not be started: {}",
+            self.ctx.hide(&error.into_reason())
+        )
+    }
+
+    fn restart_council(
+        &self,
+        req: &Req,
+        workspace: WorkspaceId,
+        reason: String,
+        log: &Log,
+    ) -> Result<GateStep, RunError> {
+        let could_not =
+            |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
+        if let Some(reason) = self.gate_machine_gone(req) {
+            return could_not(&reason);
+        }
+        if let Some(step) = self.council_paused(&req.machine) {
+            return Ok(step);
+        }
+        let start = match self.council_start(req) {
+            Ok(Ok(start)) => start,
+            Ok(Err(why)) => return could_not(&why),
+            Err(RunError::Tracker(_)) => return Ok(GateStep::Waiting { reason }),
+            Err(error) => return Err(error),
+        };
+        match self.ctx.worker()?.start_council(workspace, start) {
+            Ok(()) | Err(WorkerError::Unreachable(_)) => Ok(GateStep::Waiting { reason }),
+            Err(error) => could_not(&self.council_refused(error)),
         }
     }
 
@@ -700,8 +739,13 @@ impl Gate<'_, '_> {
         let record = self.council_record()?;
         let (title, pull_request_body) = tracker.pull_request_text(repo, self.pr)?;
         let issue = tracker.issue(repo, self.issue)?;
-        let (seen, _) = self.fresh()?;
-        let base = tracker.branch_tip(repo, self.base(&seen))?.to_lowercase();
+        let sent = req.council.as_ref().map_or("", |council| &council.base);
+        let base = if sent.is_empty() {
+            let (seen, _) = self.fresh()?;
+            tracker.branch_tip(repo, self.base(&seen))?.to_lowercase()
+        } else {
+            sent.to_owned()
+        };
         let next_free = record.next_free();
         let findings = (1..next_free)
             .filter_map(|n| record.get(&format!("c{n}")))
@@ -734,7 +778,7 @@ impl Gate<'_, '_> {
             project: ctx.project.id,
             repo: repo.to_owned(),
             pull_request: self.pr,
-            run: gate::review_name(self.run, req.k),
+            run: gate::worker_run(self.run, req.k),
             review: req
                 .council
                 .as_ref()
@@ -759,12 +803,14 @@ impl Gate<'_, '_> {
     ) -> Result<GateStep, RunError> {
         let could_not =
             |why: &str| self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, why, None);
-        let name = gate::review_name(self.run, req.k);
+        let name = gate::worker_run(self.run, req.k);
         match self.ctx.worker()?.council_state(workspace, &name, &req.sha) {
             Ok(CouncilReviewRead::Running) | Err(WorkerError::Unreachable(_)) => {
                 self.session_machine_gone(req, log)
             }
-            Ok(CouncilReviewRead::Waits { reason }) => Ok(GateStep::Waiting { reason }),
+            Ok(CouncilReviewRead::Waits { reason }) => {
+                self.restart_council(req, workspace, reason, log)
+            }
             Ok(CouncilReviewRead::Lost) => {
                 could_not("the council review ended with no result for this commit")
             }

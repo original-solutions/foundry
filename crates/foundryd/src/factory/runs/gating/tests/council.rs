@@ -557,7 +557,7 @@ mod start {
         let start = &starts[0];
         assert_eq!(start.repo, REPO);
         assert_eq!(start.pull_request, 12);
-        assert_eq!(start.run, "fac/8-1-v2");
+        assert_eq!(start.run, "8-1-a2");
         assert_eq!(start.review, 1);
         assert_eq!(start.base, BASE_TIP);
         assert_eq!(start.head, HEAD);
@@ -571,8 +571,57 @@ mod start {
         for seat in &start.seats {
             assert!(!seat.model.is_empty() && !seat.effort.is_empty());
         }
-        assert!(flow.at("council-requested 1 2 ") < flow.at("council-started 2"));
-        assert!(flow.has(&format!("council-started 2 {BASE_TIP}")));
+        let base = flow.at(&format!("council-base 2 {BASE_TIP}"));
+        assert!(flow.at("council-requested 1 2 ") < base);
+        assert!(base < flow.at("council-started 2"));
+        assert!(flow.steps().contains(&"council-started 2".to_owned()));
+    }
+
+    #[test]
+    fn the_worker_takes_the_name_the_gate_starts_and_reads_a_council_by() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.go();
+        let name = flow.starts()[0].run.clone();
+        assert_eq!(
+            crate::api::review_run_name(REPO, &name),
+            Some((flow.run.clone(), 2)),
+            "{name}"
+        );
+        let read = calls(&flow.rig)
+            .into_iter()
+            .find_map(|call| match call {
+                Call::CouncilState { run, .. } => Some(run),
+                _ => None,
+            })
+            .expect("the council's state is read");
+        assert_eq!(read, name);
+    }
+
+    #[test]
+    fn a_start_sent_again_after_main_moved_keeps_the_base_first_sent() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        flow.rig
+            .worker
+            .on_start_council(Err(WorkerError::Unreachable("no answer".into())));
+        assert_eq!(flow.go(), GateStep::Running);
+        assert!(!flow.has("council-started "));
+        flow.rig.fake.set_tip(REPO, "main", MOVED);
+        flow.rig
+            .fake
+            .put_file(REPO, ".dw/config.yml", MOVED, DEFAULT_CONFIG);
+        flow.until("council-started ", 0);
+        let bases: Vec<String> = flow.starts().into_iter().map(|start| start.base).collect();
+        assert_eq!(bases, [BASE_TIP, BASE_TIP]);
+        assert_eq!(flow.count("council-base "), 1);
+        flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+        flow.go();
+        let Step::CouncilSaved { base, .. } = &flow.saved()[0] else {
+            panic!("{:?}", flow.saved());
+        };
+        assert_eq!(base, BASE_TIP);
     }
 
     #[test]
@@ -602,9 +651,12 @@ mod start {
         flow.gate_is(SessionState::Finished);
         flow.rig
             .worker
-            .on_start_council(Err(WorkerError::Failed("no".into())));
+            .on_start_council(Err(WorkerError::Failed("run is not a review run".into())));
         flow.go();
-        assert_eq!(flow.could_not(), ["the council could not be started"]);
+        assert_eq!(
+            flow.could_not(),
+            ["the council could not be started: run is not a review run"]
+        );
         assert!(!flow.has("council-started "));
         flow.unspent();
     }
@@ -674,6 +726,87 @@ mod state {
         }
         assert_eq!(flow.steps(), before);
         flow.unspent();
+    }
+
+    fn waits(flow: &Flow) -> GateStep {
+        flow.rig
+            .worker
+            .on_council_state(Ok(CouncilReviewRead::Waits {
+                reason: "the account is at its limit".into(),
+            }));
+        flow.go()
+    }
+
+    fn at_its_limit() -> GateStep {
+        GateStep::Waiting {
+            reason: "the account is at its limit".into(),
+        }
+    }
+
+    #[test]
+    fn a_council_that_waits_is_started_again_and_goes_on_once_its_account_is_free() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        assert_eq!(waits(&flow), at_its_limit());
+        flow.rig.fake.set_tip(REPO, "main", MOVED);
+        flow.rig
+            .fake
+            .put_file(REPO, ".dw/config.yml", MOVED, DEFAULT_CONFIG);
+        assert_eq!(waits(&flow), at_its_limit());
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 3);
+        for again in &starts[1..] {
+            assert_eq!(again, &starts[0]);
+        }
+        flow.rig.worker.on_council_state(Ok(passed()));
+        assert_eq!(flow.go(), GateStep::Passed { pr: 12 });
+        assert_eq!(flow.starts().len(), 3);
+        assert_eq!(flow.count("council-requested "), 1);
+        assert_eq!(flow.count("council-started "), 1);
+        assert!(flow.could_not().is_empty());
+    }
+
+    #[test]
+    fn a_council_that_waits_through_a_start_with_no_answer_keeps_waiting() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        let before = flow.steps();
+        flow.rig
+            .worker
+            .on_start_council(Err(WorkerError::Unreachable("no route".into())));
+        assert_eq!(waits(&flow), at_its_limit());
+        flow.rig.fake.fail(Op::TypedComments, 1);
+        assert_eq!(waits(&flow), at_its_limit());
+        assert_eq!(flow.steps(), before);
+        assert_eq!(flow.starts().len(), 2);
+    }
+
+    #[test]
+    fn a_council_that_waits_and_is_then_refused_could_not_run() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.rig
+            .worker
+            .on_start_council(Err(WorkerError::Failed("no such workspace".into())));
+        waits(&flow);
+        assert_eq!(
+            flow.could_not(),
+            ["the council could not be started: no such workspace"]
+        );
+        flow.unspent();
+    }
+
+    #[test]
+    fn a_council_that_waits_on_a_paused_machine_is_not_started_again() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.settings.paused.insert(machine());
+        let step = waits(&flow);
+        let GateStep::Waiting { reason } = &step else {
+            panic!("{step:?}");
+        };
+        assert!(reason.starts_with(PAUSED), "{reason}");
+        assert_eq!(flow.starts().len(), 1);
     }
 
     #[test]
@@ -757,7 +890,7 @@ mod state {
         assert_eq!(first, second);
         assert!(flow.has("review-waiting 1"));
         assert_eq!(creates(&flow.rig), 1);
-        assert_eq!(flow.starts()[1].run, "fac/8-1-v3");
+        assert_eq!(flow.starts()[1].run, "8-1-a3");
     }
 }
 
@@ -924,7 +1057,7 @@ mod record {
         let starts = flow.starts();
         let start = starts.last().unwrap();
         assert_eq!(starts.len(), 2);
-        assert_eq!(start.run, "fac/8-2-v2");
+        assert_eq!(start.run, "8-2-a2");
         assert_eq!(start.review, 2);
         assert_eq!(start.next_free, 3);
         let ids: Vec<&str> = start.findings.iter().map(|held| held.id.as_str()).collect();

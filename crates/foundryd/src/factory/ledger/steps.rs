@@ -444,9 +444,12 @@ pub enum Step {
         workspace: String,
         review: u32,
     },
-    CouncilStarted {
+    CouncilBase {
         k: u32,
         base: String,
+    },
+    CouncilStarted {
+        k: u32,
     },
     CouncilEnded {
         k: u32,
@@ -1402,17 +1405,17 @@ fn parse_gate(text: &str) -> Option<Step> {
                 review: canonical::<u32>(review).filter(|review| *review > 0)?,
             })
         }
-        ("council-started", Some(rest)) => {
-            let (k, base) = match rest.split_once(' ') {
-                Some((k, base)) if is_commit_id(base) => (k, base),
-                Some(_) => return None,
-                None => (rest, ""),
-            };
-            Some(Step::CouncilStarted {
+        ("council-base", Some(rest)) => {
+            let (k, base) = rest.split_once(' ')?;
+            if !is_commit_id(base) {
+                return None;
+            }
+            Some(Step::CouncilBase {
                 k: canonical(k)?,
                 base: base.to_owned(),
             })
         }
+        ("council-started", Some(k)) => Some(Step::CouncilStarted { k: canonical(k)? }),
         ("council-ended", Some(rest)) => {
             let (k, json) = rest.split_once(' ')?;
             Some(Step::CouncilEnded {
@@ -1946,10 +1949,8 @@ impl fmt::Display for Step {
                 f,
                 "council-requested {attempt} {k} {head} {target} {workspace} {review}"
             ),
-            Step::CouncilStarted { k, base } if base.is_empty() => {
-                write!(f, "council-started {k}")
-            }
-            Step::CouncilStarted { k, base } => write!(f, "council-started {k} {base}"),
+            Step::CouncilBase { k, base } => write!(f, "council-base {k} {base}"),
+            Step::CouncilStarted { k } => write!(f, "council-started {k}"),
             Step::CouncilEnded { k, end } => {
                 let json = serde_json::to_string(end).map_err(|_| fmt::Error)?;
                 write!(f, "council-ended {k} {json}")
@@ -2180,6 +2181,7 @@ mod tests {
                 Step::CouncilFinding { .. } => "CouncilFinding",
                 Step::CouncilSaved { .. } => "CouncilSaved",
                 Step::CouncilRequested { .. } => "CouncilRequested",
+                Step::CouncilBase { .. } => "CouncilBase",
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
                 Step::CouncilPosted { .. } => "CouncilPosted",
@@ -2287,14 +2289,11 @@ mod tests {
                     workspace: "workspace".into(),
                     review: 4,
                 },
-                Step::CouncilStarted {
-                    k: 3,
-                    base: String::new(),
-                },
-                Step::CouncilStarted {
+                Step::CouncilBase {
                     k: 3,
                     base: "b".repeat(40),
                 },
+                Step::CouncilStarted { k: 3 },
                 Step::CouncilEnded {
                     k: 3,
                     end: CouncilEnd {
@@ -3544,6 +3543,7 @@ mod tests {
                         Step::CouncilFinding { .. }
                             | Step::CouncilSaved { .. }
                             | Step::CouncilRequested { .. }
+                            | Step::CouncilBase { .. }
                             | Step::CouncilStarted { .. }
                             | Step::CouncilEnded { .. }
                             | Step::CouncilPosted { .. }
@@ -5163,6 +5163,7 @@ pub(crate) mod council_forms {
         "CouncilFinding",
         "CouncilSaved",
         "CouncilRequested",
+        "CouncilBase",
         "CouncilStarted",
         "CouncilEnded",
         "CouncilPosted",
@@ -5189,11 +5190,11 @@ pub(crate) mod council_forms {
             "CouncilRequested",
             r#"council-requested 1 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace 1"#,
         ),
-        ("CouncilStarted", r#"council-started 2"#),
         (
-            "CouncilStarted",
-            r#"council-started 2 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
+            "CouncilBase",
+            r#"council-base 2 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
         ),
+        ("CouncilStarted", r#"council-started 2"#),
         (
             "CouncilEnded",
             r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":"3a00"}"#,
@@ -5255,6 +5256,16 @@ pub(crate) mod council_forms {
         ),
         ("CouncilStarted", r#"council-started"#),
         ("CouncilStarted", r#"council-started 2 3"#),
+        (
+            "CouncilStarted",
+            r#"council-started 2 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
+        ),
+        ("CouncilBase", r#"council-base 2"#),
+        ("CouncilBase", r#"council-base 2 main"#),
+        (
+            "CouncilBase",
+            r#"council-base 02 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
+        ),
         ("CouncilEnded", r#"council-ended 2"#),
         (
             "CouncilEnded",

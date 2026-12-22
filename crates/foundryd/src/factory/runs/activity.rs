@@ -225,6 +225,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReviewSessionRequested { .. }
         | Step::ReviewSessionStarted { .. }
         | Step::CouncilRequested { .. }
+        | Step::CouncilBase { .. }
         | Step::CouncilStarted { .. }
         | Step::CouncilEnded { .. }
         | Step::CouncilPosted { .. } => Some(RunActivity::Reviewing),
