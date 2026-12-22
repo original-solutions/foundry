@@ -755,7 +755,7 @@ impl Queue {
     async fn view(&self, api: &dyn Makes) -> Result<View, StoreError> {
         let online = api.online();
         let samples = Arc::clone(&self.samples);
-        let (mut newest, settings, helds) = on_store(api.store(), move |store| {
+        let (mut newest, settings, mut helds) = on_store(api.store(), move |store| {
             let mut samples = lock(&samples);
             samples.load(store)?;
             Ok::<_, StoreError>((samples.newest.clone(), store.settings()?, store.helds()?))
@@ -766,6 +766,7 @@ impl Queue {
             order.push(self.me);
         }
         let samples = order.iter().filter_map(|id| newest.remove(id)).collect();
+        helds.retain(|id, _| order.contains(id));
         Ok(View {
             samples,
             settings,
@@ -2640,7 +2641,11 @@ mod skill_placement {
     #[tokio::test]
     async fn a_skill_only_a_retired_machine_held_is_not_a_skill_and_the_task_is_placed() {
         let data = tempfile::tempdir().unwrap();
-        let [mac, w3, retired] = [MachineId::random(), MachineId::random(), MachineId::random()];
+        let [mac, w3, retired] = [
+            MachineId::random(),
+            MachineId::random(),
+            MachineId::random(),
+        ];
         let api = fleet(data.path(), mac, w3);
         let left = FactoryRecord {
             owner: retired,

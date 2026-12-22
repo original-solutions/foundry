@@ -116,7 +116,9 @@ export function Composer({
   const vims = !onPr && project !== undefined && vimsOffered(project, settings, held);
   const machine = onPr && drafted === "choose" ? undefined : machineOf(drafted, vims);
   const listed = useQuery({ queryKey: ["machines"], queryFn: listMachines, retry: false });
-  const heldHubs = view?.state.held ?? {};
+  const everyHeld = view?.state.held ?? {};
+  const fleet = listed.data;
+  const heldHubs = fleet ? Object.fromEntries(Object.entries(everyHeld).filter(([id]) => id === fleet.me || fleet.machines.some((m) => m.id === id))) : everyHeld;
   const allSkills = hubSkills(heldHubs);
   const machineSkills = repeating ? undefined : hubOf(heldHubs, machine, listed.data?.me);
   const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: machineSkills ?? allSkills, box });

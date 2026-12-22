@@ -130,16 +130,19 @@ export interface PlanInput {
   skills?: { all: HubSkill[]; there: { name: string; hub: HubSkill[] } | undefined };
 }
 
-function lacking(prompt: string | undefined, repeating: boolean, skills: PlanInput["skills"]): string | undefined {
+function lacking(prompts: (string | undefined)[], repeating: boolean, skills: PlanInput["skills"]): string | undefined {
   const there = repeating ? undefined : skills?.there;
-  const skill = there && prompt ? namedSkill(prompt, skills?.all ?? []) : undefined;
-  return there && skill && !there.hub.some((s) => s.name === skill) ? noSkill(there.name, skill) : undefined;
+  if (!there) return undefined;
+  for (const prompt of prompts) {
+    const skill = prompt ? namedSkill(prompt, skills?.all ?? []) : undefined;
+    if (skill && !there.hub.some((s) => s.name === skill)) return noSkill(there.name, skill);
+  }
+  return undefined;
 }
 
 export function composerPlan({ draft, machine, repeating, split, attaching, busy, made, scheduled, tooBig, sending, sent, project, workspaces, launch, skills }: PlanInput) {
   const { task, name, model } = draft;
   const prompt = promptOf(task);
-  const missing = lacking(prompt, repeating, skills);
   const suggestions = repeating ? [scheduleStem(taskName(task))].filter(Boolean) : freeNames(taskName(task), project, workspaces);
   const suggested = suggestions[0] ?? "";
   const chosen = name.trim() || suggested;
@@ -149,6 +152,7 @@ export function composerPlan({ draft, machine, repeating, split, attaching, busy
   const branch = repeating ? `${safeBranch(shown)}-YYMMDD-HHMM` : safeBranch(shown);
   const items = listOf(task);
   const plan: Planned[] | undefined = sent ? sent.map((input) => ({ name: input.name, then: input.then, prompt: input.prompt ?? "" })) : split && items && !attaching ? planOf(items, project, workspaces) : undefined;
+  const missing = lacking(plan ? plan.map((p) => p.prompt) : [prompt], repeating, skills);
   const ready = repeating
     ? sending !== undefined && !busy && !scheduled
     : plan

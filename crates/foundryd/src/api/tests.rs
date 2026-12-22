@@ -8724,9 +8724,7 @@ mod skill_placement {
         let mut asked = choose(project, "looped");
         asked["prompt"] = serde_json::json!("/bold-ux-loop --rounds 25");
 
-        let reply = daemon
-            .call("POST", "/api/workspaces", Some(asked))
-            .await;
+        let reply = daemon.call("POST", "/api/workspaces", Some(asked)).await;
 
         assert_eq!(reply.status, 202, "{}", reply.body);
         assert_eq!(
