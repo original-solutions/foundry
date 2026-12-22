@@ -1428,7 +1428,7 @@ impl Attention {
                         };
                         let since = crate::wall::system_ms()
                             .saturating_sub(LIMIT_TRAIL_DAYS * 24 * 60 * 60 * 1000);
-                        let trail = store.schedule_events_since(EpochMs(since))?;
+                        let trail = store.over_limit_trails_since(EpochMs(since))?;
                         Ok::<_, StoreError>((
                             held.as_seen(&online),
                             settings,
@@ -1522,6 +1522,9 @@ fn over_limit_item(
         _ => None,
     });
     let session = started.or(record.map(|r| r.body.id))?;
+    if record.is_some_and(|r| r.deleted) {
+        return None;
+    }
     let resumed = fleet.records.iter().any(
         |record| matches!(record, AnyRecord::Session(r) if r.body.resumed_from == Some(session)),
     );
@@ -1546,6 +1549,9 @@ fn over_limit_item(
     let owner = record.map_or(over.owner, |r| r.owner);
     let ended = holds(|e| matches!(e, TrailEvent::Ended { .. }))
         || record.is_some_and(|r| r.body.state.is_ended());
+    if !ended && !fleet.online.contains(&owner) {
+        return None;
+    }
     let name = events
         .iter()
         .find_map(|e| match &e.body.event {
@@ -1578,6 +1584,7 @@ fn over_limit_item(
     };
     let todo = match (action, ended) {
         (OnLimit::Stop, true) => "Resume it from its card, or archive its workspace",
+        (OnLimit::Notify, true) => "Open its card to see what it did, or archive its workspace",
         _ => "Open its terminal and see what it is doing",
     };
     let terminal = record.map(|r| r.body.terminal).filter(|id| {
@@ -1595,7 +1602,7 @@ fn over_limit_item(
             Kind::ScheduledOverLimit,
             session,
             owner,
-            "Scheduled session over its limit".to_owned(),
+            crate::raise::title(Kind::ScheduledOverLimit).to_owned(),
             format!("{name} on {machine_name}: {outcome}"),
             todo.to_owned(),
         )

@@ -241,11 +241,20 @@ impl Inner {
                 if age < u64::from(limit_minutes) * MINUTE_MS {
                     return;
                 }
+                let body = live.body.lock().await;
+                let Some(trail) = self.trail_now(one).await else {
+                    return;
+                };
+                if prompted(&trail) || over_limit(&trail).is_some() || !checked(body.state) {
+                    return;
+                }
                 let over = TrailEvent::OverLimit {
                     action,
                     limit_minutes,
                 };
-                if !self.note(one.schedule, one.slot, over).await {
+                let noted = self.note(one.schedule, one.slot, over).await;
+                drop(body);
+                if !noted {
                     return;
                 }
                 match action {
@@ -284,9 +293,15 @@ impl Inner {
         if lock(&self.limit.given_up).contains(&id) {
             return;
         }
+        let Some(trail) = self.trail_now(one).await else {
+            return;
+        };
+        if prompted(&trail) || limit_done(&trail) || live.body.lock().await.state.is_ended() {
+            return;
+        }
         let tries = lock(&self.limit.tries).get(&id).copied().unwrap_or(0);
         if tries >= STOP_TRIES {
-            let failed = holds(&one.trail, |e| matches!(e, TrailEvent::StopFailed))
+            let failed = holds(&trail, |e| matches!(e, TrailEvent::StopFailed))
                 || self
                     .note(one.schedule, one.slot, TrailEvent::StopFailed)
                     .await;
@@ -297,6 +312,20 @@ impl Inner {
         }
         lock(&self.limit.tries).insert(id, tries + 1);
         self.limit_stop(live, one.body.terminal).await;
+    }
+
+    async fn trail_now(&self, one: &Owned) -> Option<Vec<ScheduleEvent>> {
+        let (schedule, slot) = (one.schedule, one.slot);
+        match self
+            .on_store(move |store| store.slot_events(schedule, slot))
+            .await
+        {
+            Ok(trail) => Some(trail.into_iter().map(|stored| stored.body).collect()),
+            Err(error) => {
+                tracing::warn!(session = %one.body.id, %error, "the time limit pass could not read the trail again");
+                None
+            }
+        }
     }
 
     async fn limit_stop(&self, live: &Live, terminal: TerminalId) {

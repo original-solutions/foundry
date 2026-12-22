@@ -7881,7 +7881,7 @@ mod limit {
             f.store
                 .lock()
                 .unwrap()
-                .schedule_events_since(EpochMs(0))
+                .over_limit_trails_since(EpochMs(0))
                 .unwrap()
                 .is_empty()
         );

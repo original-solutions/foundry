@@ -1072,21 +1072,47 @@ impl Store {
         Ok(held)
     }
 
-    pub fn schedule_events_since(
-        &self,
-        from: EpochMs,
-    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
-        let mut held = self.schedule_events_in("", &char::MAX.to_string())?;
-        held.retain(|e| e.body.at > from);
-        held.sort_by_key(|e| (e.body.schedule, e.body.slot, e.owner, e.version));
-        Ok(held)
-    }
-
     pub fn over_limit_trails_since(
         &self,
         from: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
-        self.schedule_events_since(from)
+        let mut query = self.db.read(
+            "SELECT DISTINCT json_extract(record, '$.body.schedule'), \
+             json_extract(record, '$.body.slot') FROM factory_records \
+             WHERE kind = 'schedule_event' AND json_valid(record) \
+             AND json_extract(record, '$.body.event.event') = 'over_limit' \
+             AND json_extract(record, '$.body.at') > ?1",
+        )?;
+        let rows = query.query_map(params![to_sql("from", from.0)?], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+            ))
+        })?;
+        let mut slots = BTreeSet::new();
+        for row in rows {
+            let read = match row? {
+                (Some(schedule), Some(slot)) => uuid::Uuid::parse_str(&schedule)
+                    .ok()
+                    .zip(u64::try_from(slot).ok()),
+                _ => None,
+            };
+            match read {
+                Some((schedule, slot)) => {
+                    slots.insert((ScheduleId(schedule), EpochMs(slot)));
+                }
+                None => {
+                    tracing::warn!(
+                        "an over_limit schedule event this build cannot place is left out"
+                    );
+                }
+            }
+        }
+        let mut held = Vec::new();
+        for (schedule, slot) in slots {
+            held.extend(self.slot_events(schedule, slot)?);
+        }
+        Ok(held)
     }
 
     fn schedule_events_in(
@@ -1101,7 +1127,7 @@ impl Store {
         let rows = query.query_map(params![from, to], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                parse_machine(1, &row.get::<_, String>(1)?)?,
+                row.get::<_, String>(1)?,
                 from_sql(row.get::<_, i64>(2)?),
                 row.get::<_, String>(3)?,
             ))
@@ -1109,9 +1135,27 @@ impl Store {
         let mut held = Vec::new();
         for row in rows {
             let (id, owner, version, json) = row?;
-            let body = match decode_row("schedule_event", &id, &json)? {
-                FactoryBody::ScheduleEvent(body) => body,
-                other => return Err(wrong_kind_of("schedule_event", &id, &other)),
+            let owner = match parse_machine(1, &owner) {
+                Ok(owner) => owner,
+                Err(_) => {
+                    tracing::warn!(
+                        version,
+                        "a schedule event whose owner this build cannot read is left out"
+                    );
+                    continue;
+                }
+            };
+            let body = match decode_row("schedule_event", &id, &json) {
+                Ok(FactoryBody::ScheduleEvent(body)) => body,
+                Ok(other) => {
+                    let error = wrong_kind_of("schedule_event", &id, &other);
+                    tracing::warn!(%owner, version, %error, "a schedule event row that holds another kind of record is left out");
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(%owner, version, %error, "a schedule event this build cannot read is left out");
+                    continue;
+                }
             };
             held.push(StoredScheduleEvent {
                 owner,
@@ -3913,7 +3957,7 @@ mod schedule_trail {
         put(&mut store, owner, 1, (schedule, 1_000), 2_000, fired());
         put(&mut store, owner, 2, (schedule, 1_000), 3_000, over());
         let later = format!(
-            r#"{{"owner":"{owner}","version":1,"kind":"schedule_event","body":{{"schedule":"{schedule}","slot":1000,"at":4000,"event":{{"event":"over_limit","action":"later","limit_minutes":120}}}}}}"#
+            r#"{{"owner":"{owner}","version":1,"kind":"schedule_event","body":{{"schedule":"{schedule}","slot":1000,"at":"later","event":{{"event":"over_limit","action":"stop","limit_minutes":120}}}}}}"#
         );
         spoil(&store, schedule, 1_000, MachineId::random(), &later);
         spoil(&store, schedule, 1_000, MachineId::random(), "not a record");
