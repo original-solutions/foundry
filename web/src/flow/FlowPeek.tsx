@@ -331,6 +331,7 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const { state, machines, here } = useFleetView();
   const [picked, setPicked] = useState<string[]>([]);
   const [reason, setReason] = useState("");
+  const [listed, setListed] = useState(false);
   const queryKey = ["run-findings", run];
   const read = useQuery({ queryKey, queryFn: () => runFindings(run), retry: false });
   const settling = useMutation({
@@ -351,7 +352,9 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
     );
   }
   const open = read.data.findings.filter((f) => f.state === "open");
-  if (open.length === 0 && !(retry && read.data.council_stop)) return null;
+  if (open.length > 0 && !listed) setListed(true);
+  const settled = read.data.findings.every((f) => f.state === "settled");
+  if (open.length === 0 && !(settled && (listed || (retry && read.data.council_stop)))) return null;
   const ids = open.filter((f) => picked.includes(f.id)).map((f) => f.id);
   const acting = actingCoordinator(machines, here);
   const older = acting && !acting.here && state.capabilities[acting.machine]?.council_settle !== true ? machines.find((m) => m.id === acting.machine) : undefined;
