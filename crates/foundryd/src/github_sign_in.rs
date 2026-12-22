@@ -22,7 +22,7 @@ use crate::store::Store;
 use crate::sync::on_store;
 use crate::terminals::{TerminalError, Terminals};
 
-const FOLDER: &str = "github-sign-ins";
+pub(crate) const FOLDER: &str = "github-sign-ins";
 
 const HOST: &str = "github.com";
 
