@@ -66,6 +66,14 @@ A workspace you started with no session showing on it, and no open pull request 
 
 With no workspace, no run and no issue ready anywhere, the board shows the first-run page in place of the columns. See [Getting started](getting-started.md).
 
+### On a phone
+
+The columns sit side by side, one to a screen: Need you, Ready for merge, Up next, Building, Gate. Flick left or right to move between them, or tap a column's count above them. The count of the column you are on has a line under it, and a column with nothing in it is left out.
+
+The board opens on **Ready for merge**. With nothing there it opens on **Need you**, and with nothing there either, on **Building**. After that it stays on the column you chose, and each column keeps its own place, when you open a card, a terminal or another page and come back. Reloading the page starts again. When the last card leaves the column you are on, the board moves to the one beside it.
+
+Issues that wait on other issues are behind the row **{n} blocked** at the end of **Up next**. Held sideways, a small phone shows the counts and one column; pull down for the slots strip and the filter. A larger one shows the board as a computer does.
+
 ## Reading a card
 
 From the top, a card shows:

@@ -1,4 +1,3 @@
-import { useIsFetching } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Project, SharedSettings } from "../api";
@@ -11,6 +10,7 @@ import { projectChip, titleOf } from "./FlowCard";
 import { boardKey, factoryIn } from "./FlowPage";
 import { LucideChevronDown } from "./icons";
 import { ageText, COLUMNS, type FlowBoard } from "./place";
+import { useFirstPrReads } from "./useFlowBoard";
 
 const SETTLE = 2000;
 const CLOCK = 30_000;
@@ -85,7 +85,7 @@ const KEY = "font-flow-mono text-[10px] font-normal opacity-70 max-md:hidden";
 
 export function ChangesDock({ board, settle = SETTLE }: { board: FlowBoard; settle?: number }) {
   const { state, stale } = useFleetView();
-  const reading = useIsFetching({ queryKey: ["pr"], predicate: (query) => query.state.data === undefined && query.state.errorUpdateCount === 0 });
+  const reading = useFirstPrReads();
   const attention = useFlowAttention().items;
   useWatch(board, state.settings, state.factory, state.synced && !stale && attention !== undefined && reading === 0, settle);
   const { since, changes: all } = useChanges();

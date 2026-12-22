@@ -580,16 +580,64 @@ test.describe("on a phone", () => {
     await expect(page.getByRole("region", { name: "Gate", exact: true })).toBeInViewport();
   });
 
-  test("stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page, guard }) => {
+  test("puts the columns side by side as Need you, Ready for merge, Up next, Building, Gate, and opens on Ready for merge with an edge of each neighbour", async ({ page, guard }) => {
     await phoneBoard(page, guard);
+    const lefts: number[] = [];
     const tops: number[] = [];
     for (const name of PHONE_ORDER) {
       const region = page.getByRole("region", { name, exact: true });
       await expect(region).toBeVisible();
-      tops.push((await box(region)).y);
+      const { x, y } = await box(region);
+      lefts.push(x);
+      tops.push(y);
     }
-    expect(tops).toEqual([...tops].sort((a, b) => a - b));
-    expect(new Set(tops).size).toBe(5);
+    expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+    expect(new Set(lefts).size).toBe(5);
+    expect(new Set(tops).size).toBe(1);
+    await expect(page.getByRole("navigation", { name: "Stages" }).locator("[aria-current=true]")).toHaveAccessibleName(/^Merge, /);
+    const merge = await box(page.getByRole("region", { name: "Ready for merge", exact: true }));
+    const need = await box(page.getByRole("region", { name: "Need you", exact: true }));
+    const next = await box(page.getByRole("region", { name: "Up next", exact: true }));
+    expect(merge.x).toBeGreaterThan(0);
+    expect(merge.x + merge.width).toBeLessThan(390);
+    expect(need.x + need.width).toBeGreaterThan(6);
+    expect(next.x).toBeLessThan(384);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
+
+  test.describe("with a finger", () => {
+    test.use({ hasTouch: true });
+
+    test("a flick goes one column across and keeps each column's own vertical place", async ({ page, guard }) => {
+      await phoneBoard(page, guard);
+      const cdp = await page.context().newCDPSession(page);
+      const drag = async (from: [number, number], to: [number, number]) => {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from[0], y: from[1] }] });
+        for (let i = 1; i <= 10; i++) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from[0] + ((to[0] - from[0]) * i) / 10, y: from[1] + ((to[1] - from[1]) * i) / 10 }] });
+          await page.waitForTimeout(12);
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      const current = page.getByRole("navigation", { name: "Stages" }).locator("[aria-current=true]");
+      const left = async (name: string) => (await box(page.getByRole("region", { name, exact: true }))).x;
+      const top = (id: string) => page.locator(`[data-column=${id}]`).evaluate((el) => el.scrollTop);
+      await drag([80, 500], [330, 505]);
+      await expect(current).toHaveAccessibleName(/^Need you, /);
+      await expect.poll(() => left("Need you")).toBe(22);
+      await drag([200, 700], [200, 500]);
+      await expect.poll(() => top("need")).toBeGreaterThan(50);
+      await expect.poll(async () => (await top("need")) === (await page.waitForTimeout(150).then(() => top("need")))).toBe(true);
+      const kept = await top("need");
+      expect(await left("Need you")).toBe(22);
+      await drag([330, 500], [80, 495]);
+      await expect(current).toHaveAccessibleName(/^Merge, /);
+      await expect.poll(() => left("Ready for merge")).toBe(22);
+      expect(await top("merge")).toBe(0);
+      await drag([80, 500], [330, 505]);
+      await expect.poll(() => left("Need you")).toBe(22);
+      expect(await top("need")).toBe(kept);
+    });
   });
 
   test("Up next lists five unblocked cards and a More row of the rest that are ready", async ({ page, guard }) => {
@@ -601,15 +649,16 @@ test.describe("on a phone", () => {
     await expect(next.getByRole("button", { name: "7 more ready", exact: true })).toBeVisible();
   });
 
-  test("a dashed blocked row follows the last column, and opens the Blocked view grouped by blocker", async ({ page, guard }) => {
+  test("a dashed blocked row ends Up next, and opens the Blocked view grouped by blocker", async ({ page, guard }) => {
     await phoneBoard(page, guard);
     const row = page.getByRole("button", { name: `${blockedTitles.length} blocked, waiting on other issues`, exact: true });
     await expect(row).toBeVisible();
     await expect(row).toContainText(`${blockedTitles.length} blocked`);
     await expect(row).toContainText("waiting on other issues");
     expect(await row.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("dashed");
-    const gate = await box(page.getByRole("region", { name: "Gate", exact: true }));
-    expect((await box(row)).y).toBeGreaterThanOrEqual(gate.y + gate.height);
+    const next = await box(page.getByRole("region", { name: "Up next", exact: true }));
+    expect((await box(row)).y).toBeGreaterThanOrEqual(next.y + next.height);
+    expect(Math.abs((await box(row)).x - next.x)).toBeLessThanOrEqual(1);
     await row.click();
     await expect(page.getByRole("region", { name: "Slots" })).toBeHidden();
     await expect(page.getByRole("navigation", { name: "Stages" })).toBeHidden();

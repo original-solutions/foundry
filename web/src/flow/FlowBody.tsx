@@ -1,10 +1,10 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import type { Project } from "../api";
 import { BlockedRow, BlockedView } from "./BlockedView";
+import { PHONE_ORDER } from "./columnInView";
+import { PhoneColumns } from "./PhoneColumns";
 import { type Column, type FlowBoard, type FlowCard, upNextGroups } from "./place";
 import { StageStrip } from "./StageStrip";
-
-const PHONE_ORDER: Column[] = ["need", "merge", "next", "building", "gate"];
 
 export function FlowBody({
   board,
@@ -19,6 +19,7 @@ export function FlowBody({
   column,
   drawn,
   notices,
+  opens,
   counts,
   names,
   projects,
@@ -36,6 +37,7 @@ export function FlowBody({
   column: (id: Column, cards: FlowCard[]) => ReactNode;
   drawn: (id: Column) => FlowCard[];
   notices: Partial<Record<Column, boolean>>;
+  opens: { whole: boolean; remembering: boolean; full: boolean; room: boolean };
   counts: Record<Column, number>;
   names: Record<Column, string>;
   projects: Project[];
@@ -46,7 +48,7 @@ export function FlowBody({
   useEffect(() => {
     if (backs > 0) row.current?.focus();
   }, [backs]);
-  const shows = (id: Column) => drawn(id).length > 0 || notices[id] === true;
+  const shown = PHONE_ORDER.filter((id) => drawn(id).length > 0 || notices[id] === true || (id === "next" && blocked.length > 0));
   return (
     <>
       {blockedOpen ? (
@@ -54,16 +56,22 @@ export function FlowBody({
       ) : (
         <>
           {slots}
-          {phone && launchpad === undefined && <StageStrip counts={counts} names={names} notices={notices} />}
+          {phone && launchpad === undefined && <StageStrip counts={counts} shown={shown} notices={notices} />}
         </>
       )}
       {filter}
       {launchpad ??
         (blockedOpen ? null : phone ? (
-          <div className="grid grid-cols-1 gap-[22px] px-4 pt-4 pb-7">
-            {PHONE_ORDER.filter(shows).map((id) => column(id, drawn(id)))}
-            {blocked.length > 0 && <BlockedRow ref={row} count={blocked.length} onOpen={() => onBlocked(true)} />}
-          </div>
+          <PhoneColumns
+            {...opens}
+            shown={shown}
+            page={(id) => (
+              <div className="grid grid-cols-1 gap-2">
+                {column(id, drawn(id))}
+                {id === "next" && blocked.length > 0 && <BlockedRow ref={row} count={blocked.length} onOpen={() => onBlocked(true)} />}
+              </div>
+            )}
+          />
         ) : (
           desktop
         ))}

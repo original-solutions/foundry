@@ -1,4 +1,4 @@
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueries, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
 import { namesRun } from "../factory";
@@ -12,6 +12,8 @@ import { labelled, settleLabels, useLabels } from "./labels";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
 
 const PR_RETRY = 60_000;
+
+export const useFirstPrReads = (): number => useIsFetching({ queryKey: ["pr"], predicate: (query) => query.state.data === undefined && query.state.errorUpdateCount === 0 });
 
 function recordVersions(records: AnyRecord[]): { ids: Map<string, number>; byWorkspace: Map<string, number> } {
   const ids = new Map<string, number>();

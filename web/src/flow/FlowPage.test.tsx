@@ -1,7 +1,7 @@
 import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Launch } from "../Composer";
 import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type HostSession, type LiveRun, type Shipping, type UiMessage } from "../api";
@@ -14,6 +14,7 @@ import type { AttentionItem } from "../attention/attention";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withBoard, withFleet } from "../test-utils";
+import { forgetColumn } from "./columnInView";
 import { setFlowFilter, toggleMachine } from "./filter";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
@@ -104,6 +105,7 @@ const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[
 
 beforeEach(() => {
   localStorage.clear();
+  forgetColumn();
   launchpads.seen = [];
   FakeSocket.install();
   vi.stubGlobal(
@@ -1703,6 +1705,8 @@ describe("flow board on a phone", () => {
   const many = (from: number, count: number, blocked: number[] = []) => Array.from({ length: count }, (_, i) => ready(from + i, blocked));
   const filled = { p1: status("p1", { runs: [holding(1, ME, { title: "one" }), holding(6, ME, { title: "six", step: "pr-open" })], held_up: [heldUp({ run: "o__r__5__1", title: "five" })], ready: [ready(10)] }) };
   const after = (first: Element, second: Element) => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const pageOf = (name: string) => column(name).closest("[data-column]");
+  const viewed = () => within(stages()).getAllByRole("button").filter((b) => b.getAttribute("aria-current") === "true").map((b) => b.getAttribute("aria-label")?.split(",")[0]);
 
   afterEach(() => {
     delete (Element.prototype as Partial<Element>).scrollIntoView;
@@ -1745,9 +1749,10 @@ describe("flow board on a phone", () => {
       expect(button.disabled).toBe(false);
       expect(button.children[0].textContent).toBe("!");
       expect(button.children[0].className).toContain("text-(--flow-err)");
-      expect(button.children[1].className).toContain("text-(--flow-muted)");
+      expect(button.children[1].className).not.toContain("text-(--flow-dim)");
       fireEvent.click(button);
-      expect(scrolled.mock.contexts).toEqual([column("Up next")]);
+      expect(scrolled.mock.contexts).toEqual([pageOf("Up next")]);
+      expect(viewed()).toEqual(["Up next"]);
     });
 
     it("marks Need you with ! and scrolls to its notice when what needs you could not be read", async () => {
@@ -1760,9 +1765,10 @@ describe("flow board on a phone", () => {
       expect(button.disabled).toBe(false);
       expect(button.children[0].textContent).toBe("!");
       expect(button.children[0].className).toContain("text-(--flow-err)");
-      expect(button.children[1].className).toContain("text-(--flow-muted)");
+      expect(button.children[1].className).not.toContain("text-(--flow-dim)");
       fireEvent.click(button);
-      expect(scrolled.mock.contexts).toEqual([column("Need you")]);
+      expect(scrolled.mock.contexts).toEqual([pageOf("Need you")]);
+      expect(viewed()).toEqual(["Need you"]);
     });
   });
 
@@ -1812,7 +1818,7 @@ describe("flow board on a phone", () => {
       .filter((b) => !(b as HTMLButtonElement).disabled);
     expect(enabled.map((b) => b.getAttribute("aria-label")?.split(",")[0])).toEqual(["Need you", "Merge", "Up next", "Building"]);
     for (const b of enabled) fireEvent.click(b);
-    expect(scrolled.mock.contexts).toEqual(["Need you", "Ready for merge", "Up next", "Building"].map(column));
+    expect(scrolled.mock.contexts).toEqual(["Need you", "Ready for merge", "Up next", "Building"].map(pageOf));
   });
 
   it("renders no Stages strip and no blocked row at md and wider", async () => {
@@ -1831,21 +1837,157 @@ describe("flow board on a phone", () => {
     expect(cards("Up next").map((c) => c.getAttribute("aria-label"))).toEqual(many(10, 8).map((r) => r.title));
   });
 
-  it("counts an all-blocked Up next as empty", async () => {
+  it("keeps Up next, with no card and the blocked row, when every entry is blocked", async () => {
     phone();
     await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: many(30, 2, [2]) }) } }));
-    expect(columns()).toEqual(["Building"]);
-    expect((within(stages()).getByRole("button", { name: "Up next, 0" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(columns()).toEqual(["Up next", "Building"]);
+    expect(cards("Up next")).toHaveLength(0);
+    expect(pageOf("Up next")?.contains(screen.getByRole("button", { name: "2 blocked, waiting on other issues" }))).toBe(true);
+    expect((within(stages()).getByRole("button", { name: "Up next, 0" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("follows the last column with a dashed blocked row when an Up next card is blocked", async () => {
+  it("ends Up next with a dashed blocked row when an Up next card is blocked", async () => {
     phone();
     await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10), ...many(30, 3, [2])] }) } }));
     const row = screen.getByRole("button", { name: "3 blocked, waiting on other issues" });
     expect(within(row).getByText("3 blocked")).toBeDefined();
     expect(within(row).getByText("waiting on other issues")).toBeDefined();
     expect(row.className).toContain("outline-dashed");
-    expect(after(column("Building"), row)).toBe(true);
+    expect(pageOf("Up next")?.contains(row)).toBe(true);
+    expect(after(column("Up next"), row)).toBe(true);
+  });
+
+  describe("the column in view", () => {
+    const withGate = { p1: { ...filled.p1, runs: [...filled.p1.runs, holding(3, ME, { title: "three", gating: true, holds_gate: true })] } };
+    const without = (...issues: number[]) => ({ p1: { ...withGate.p1, runs: withGate.p1.runs.filter((run) => !issues.some((issue) => run.run === `o__r__${issue}__1`)), held_up: issues.includes(5) ? [] : withGate.p1.held_up } });
+    let turn: (over: Partial<FleetViewValue>) => void = () => {};
+    function Turning({ first }: { first: Partial<FleetViewValue> }) {
+      const [over, setOver] = useState(first);
+      useEffect(() => {
+        turn = setOver;
+      }, []);
+      return withFleet(
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
+        over,
+      );
+    }
+    async function live(factory: FleetState["factory"], routes: Parameters<typeof fakeDaemon>[0] = {}, path = "/") {
+      phone();
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()), ...routes });
+      const shown = await renderApp(<Turning first={fleet({ factory })} />, path);
+      return shown;
+    }
+    const read = () => act(() => new Promise((done) => setTimeout(done, 20)));
+
+    it("opens on Ready for merge, then Need you, then Building, then the first column", async () => {
+      await live(withGate);
+      expect(viewed()).toEqual(["Merge"]);
+      act(() => turn(fleet({ factory: without(6) })));
+      act(() => forgetColumn());
+      await waitFor(() => expect(viewed()).toEqual(["Need you"]));
+      act(() => turn(fleet({ factory: without(6, 5) })));
+      act(() => forgetColumn());
+      await waitFor(() => expect(viewed()).toEqual(["Building"]));
+      act(() => turn(fleet({ factory: without(6, 5, 1) })));
+      act(() => forgetColumn());
+      await waitFor(() => expect(viewed()).toEqual(["Up next"]));
+    });
+
+    it("waits for what needs you before it settles, and stays there when a better column fills later", async () => {
+      let answer: (response: Response) => void = () => {};
+      const held = new Promise<Response>((done) => (answer = done));
+      await live(without(6, 5), { "/api/attention": () => held });
+      expect(viewed()).toEqual(["Building"]);
+      act(() => turn(fleet({ factory: without(6) })));
+      expect(viewed()).toEqual(["Need you"]);
+      await act(async () => answer(json(200, { items: [] })));
+      await read();
+      act(() => turn(fleet({ factory: withGate })));
+      expect(viewed()).toEqual(["Need you"]);
+    });
+
+    it("lands on the nearest neighbour when the column in view goes, and stays there when it comes back", async () => {
+      await live(withGate);
+      await read();
+      fireEvent.click(within(stages()).getByRole("button", { name: "Gate, 1" }));
+      act(() => turn(fleet({ factory: without(3) })));
+      await waitFor(() => expect(viewed()).toEqual(["Building"]));
+      act(() => turn(fleet({ factory: withGate })));
+      expect(viewed()).toEqual(["Building"]);
+    });
+
+    it("goes back to the column once a lost connection is over", async () => {
+      await live(withGate);
+      await read();
+      act(() => turn(fleet({ factory: undefined }, { stale: true })));
+      act(() => turn(fleet({ factory: withGate })));
+      expect(viewed()).toEqual(["Merge"]);
+    });
+
+    it("keeps the column after the board is left and opened again", async () => {
+      const first = await live(withGate);
+      await read();
+      fireEvent.click(within(stages()).getByRole("button", { name: "Building, 1" }));
+      first.unmount();
+      await live(withGate);
+      expect(viewed()).toEqual(["Building"]);
+    });
+
+    it("goes to the column of the card named by card=, over the one it was on", async () => {
+      const { router } = await live(withGate);
+      await read();
+      const card = screen.getByRole("article", { name: "three" }).dataset.card;
+      const scrolled = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      await act(() => router.navigate({ to: "/", search: { card } }));
+      await waitFor(() => expect(viewed()).toEqual(["Gate"]));
+      expect(scrolled.mock.contexts).toEqual([screen.getByRole("article", { name: "three" })]);
+      expect(scrolled).toHaveBeenCalledWith({ behavior: "auto", block: "nearest", inline: "center" });
+    });
+
+    it("follows J to the column of the card it selects", async () => {
+      await live(withGate);
+      await read();
+      fireEvent.keyDown(document.body, { key: "j" });
+      expect(viewed()).toEqual(["Need you"]);
+      fireEvent.keyDown(document.body, { key: "j" });
+      expect(viewed()).toEqual(["Up next"]);
+    });
+
+    it("gives lost focus to a card of the column in view, not to the first card of the board", async () => {
+      await live(withGate);
+      await read();
+      fireEvent.click(within(stages()).getByRole("button", { name: "Building, 1" }));
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      act(() => turn(fleet({ factory: without(3) })));
+      expect(document.activeElement).toBe(screen.getByRole("article", { name: "one" }));
+      expect(viewed()).toEqual(["Building"]);
+    });
+
+    it("jumps instead of sliding under reduced motion", async () => {
+      const scrolled = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      await live(withGate);
+      await read();
+      fireEvent.click(within(stages()).getByRole("button", { name: "Building, 1" }));
+      expect(scrolled).toHaveBeenLastCalledWith({ behavior: "smooth", block: "nearest", inline: "center" });
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", addEventListener() {}, removeEventListener() {} }));
+      fireEvent.click(within(stages()).getByRole("button", { name: "Gate, 1" }));
+      expect(scrolled).toHaveBeenLastCalledWith({ behavior: "auto", block: "nearest", inline: "center" });
+    });
+
+    it("comes back from the Blocked view to Up next", async () => {
+      await live({ p1: { ...withGate.p1, ready: [ready(10), ready(30, [2])] } });
+      await read();
+      expect(viewed()).toEqual(["Merge"]);
+      fireEvent.click(screen.getByRole("button", { name: "1 blocked, waiting on other issues" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+      await waitFor(() => expect(viewed()).toEqual(["Up next"]));
+    });
   });
 
   it("renders no Stages strip above the launchpad", async () => {

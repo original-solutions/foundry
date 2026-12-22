@@ -1,12 +1,13 @@
 import "./flow.css";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
-import { type MouseEvent, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
+import { lookAtColumn } from "./columnInView";
 import { MD, useMediaQuery } from "../media";
 import { lostFocus, useFocusBack } from "../Modal";
 import { holdBoardFocus, releaseBoardFocus } from "../panes";
@@ -18,6 +19,7 @@ import { LucideChevronDown } from "./icons";
 import { idOf, lookAt, useChanges } from "./changes";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
+import { bringCard, pageInView } from "./PhoneColumns";
 import { type Column, COLUMN_NAMES, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
@@ -87,12 +89,11 @@ function FilterSelect({ label, all, value, options, onPick }: { label: string; a
   );
 }
 
-function FilterRow({ filter, projects, machines }: { filter: FlowFilter; projects: SharedSettings["projects"]; machines: MachineView[] }) {
+function FilterRow({ filter, projects, machines, onLost }: { filter: FlowFilter; projects: SharedSettings["projects"]; machines: MachineView[]; onLost: () => void }) {
   const row = useRef<HTMLElement>(null);
   const focusBack = useFocusBack();
   const clear = () => {
-    const board = row.current?.closest("[data-flow]") ?? null;
-    if (!focusBack(row.current)) focusCard(board);
+    if (!focusBack(row.current)) onLost();
     clearFlowFilter();
   };
   return (
@@ -162,7 +163,8 @@ export function FlowPage({
   useEffect(() => {
     if (lift) clearFlowFilter();
   }, [lift]);
-  const attentionError = useFlowAttention().error;
+  const { items: attention, error: attentionError } = useFlowAttention();
+  const { stale } = useFleetView();
   const now = useNow(30_000);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const navigate = useNavigate();
@@ -189,6 +191,7 @@ export function FlowPage({
   const asked = useSearch({ from: "__root__", select: (s) => s.card });
   const blockedParam = useSearch({ from: "__root__", select: (s) => s.blocked });
   const [took, setTook] = useState<string>();
+  const [found, setFound] = useState<{ key: string; column: Column }>();
   const [tookBlocked, setTookBlocked] = useState<boolean>();
   const [wasOpen, setWasOpen] = useState(() => blockedParam !== undefined && phone && anyBlocked);
   const [reveal, setReveal] = useState<{ group: QueueGroup }>();
@@ -208,6 +211,7 @@ export function FlowPage({
       setTookBlocked(false);
       setWasOpen(false);
       setChosen(card.key);
+      setFound({ key: card.key, column: card.column });
       setPeekOpen(hasPeek(card));
       setOpened((was) => new Set(was).add(card.column));
       if (router.history.location.state.focusCard === true) setStepped({ key: card.key });
@@ -309,22 +313,37 @@ export function FlowPage({
     return () => window.removeEventListener("keydown", listen);
   }, []);
   const page = useRef<HTMLDivElement>(null);
+  const bring = useRef<{ key: string; column: Column }>(undefined);
+  useLayoutEffect(() => {
+    bring.current = found;
+  }, [found]);
+  useLayoutEffect(() => {
+    if (phone && bring.current && bringCard(page.current, bring.current.column, bring.current.key, false)) bring.current = undefined;
+  }, [phone, found, shownGroups.postponed]);
   useEffect(() => {
-    if (stepped !== undefined) focusCard(page.current, stepped.key);
+    if (phone && blockedOpen) lookAtColumn("next");
+  }, [phone, blockedOpen]);
+  const step = useEffectEvent((key: string) => {
+    const at = selected?.key === key ? selected.column : undefined;
+    if (phone && at !== undefined) bringCard(page.current, at, key, true);
+    focusCard(page.current, key, phone);
+  });
+  useEffect(() => {
+    if (stepped !== undefined) step(stepped.key);
   }, [stepped]);
+  const focusFirst = useCallback(() => void focusCard(pageInView(page.current) ?? page.current, undefined, pageInView(page.current) !== undefined), []);
   const cardKeys = COLUMNS.flatMap((id) => board.columns[id].map((card) => card.key)).join("\n");
   const shownKeys = useRef(cardKeys);
   useEffect(() => {
     const was = shownKeys.current.split("\n");
     shownKeys.current = cardKeys;
     const now = new Set(cardKeys.split("\n"));
-    if (was.some((key) => key !== "" && !now.has(key)) && lostFocus()) focusCard(page.current);
-  }, [cardKeys]);
+    if (was.some((key) => key !== "" && !now.has(key)) && lostFocus()) focusFirst();
+  }, [cardKeys, focusFirst]);
   useEffect(() => {
-    const focus = () => void focusCard(page.current);
-    holdBoardFocus(focus);
-    return () => releaseBoardFocus(focus);
-  }, []);
+    holdBoardFocus(focusFirst);
+    return () => releaseBoardFocus(focusFirst);
+  }, [focusFirst]);
   const closePeek = useCallback(
     (held: boolean) => {
       if (held) focusCard(page.current, chosen);
@@ -382,10 +401,10 @@ export function FlowPage({
       </FlowColumn>
     );
   };
-  const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} />;
+  const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} onLost={focusFirst} />;
   return (
     <div ref={page} data-flow className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
-      <div className="absolute inset-0 overflow-y-auto">
+      <div data-board-scroll className="absolute inset-0 overflow-y-auto max-md:[container-type:size]">
         <div className="flex min-h-full flex-col">
           <FlowBody
             board={board}
@@ -435,6 +454,7 @@ export function FlowPage({
             desktop={<div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">{COLUMNS.map((id) => column(id))}</div>}
             column={column}
             drawn={drawn}
+            opens={{ whole: !stale && statusesIn && (attention !== undefined || attentionError !== null), remembering, full: slotsOpen, room: changes.length > 0 }}
             notices={{ need: attentionError !== null, next: overview.isError }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
             names={COLUMN_NAMES}
@@ -443,7 +463,7 @@ export function FlowPage({
               if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
             }}
           />
-          {changes.length > 0 && <div aria-hidden className="h-14 shrink-0" />}
+          {changes.length > 0 && (!phone || blockedOpen || launchpad) && <div aria-hidden className="h-14 shrink-0" />}
         </div>
       </div>
       {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}

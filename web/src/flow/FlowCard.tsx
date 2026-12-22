@@ -396,10 +396,10 @@ const WHOLE_REASON_AFTER = 160;
 
 export const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
 
-export function focusCard(root: ParentNode | null | undefined, key?: string): boolean {
+export function focusCard(root: ParentNode | null | undefined, key?: string, still = false): boolean {
   const cards = [...(root?.querySelectorAll<HTMLElement>("article[data-card]") ?? [])];
   const card = key === undefined ? cards[0] : cards.find((a) => a.dataset.card === key);
-  card?.focus();
+  card?.focus({ preventScroll: still });
   return card !== undefined;
 }
 
