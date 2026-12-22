@@ -2945,7 +2945,6 @@ mod tests {
             ledger: &ledger,
             tracker: &tracker,
             settings: &settings,
-            refusal: None,
             snapshot: None,
             endings: Vec::new(),
             rounds: Rounds {
@@ -3423,7 +3422,6 @@ mod tests {
             settings: DirectorSettings,
             project: RunProject,
             required: Vec<String>,
-            refusal: Option<String>,
             endings: Vec<(u64, Option<Ending>)>,
             stuck_rounds: u64,
         }
@@ -3468,7 +3466,6 @@ mod tests {
                         overflow: None,
                     },
                     required: names(&["test"]),
-                    refusal: None,
                     endings: Vec::new(),
                     stuck_rounds: 0,
                 }
@@ -3481,7 +3478,6 @@ mod tests {
                     ledger: &self.ledger,
                     tracker: &self.hub,
                     settings: &self.settings,
-                    refusal: self.refusal.clone(),
                     snapshot: None,
                     endings: self.endings.clone(),
                     rounds: Rounds {
@@ -3707,18 +3703,7 @@ mod tests {
         }
 
         #[test]
-        fn a_refused_login_or_a_poster_that_never_answers_keeps_the_retry_waiting() {
-            let mut rig = Rig::new();
-            rig.refusal = Some("The director login is an instructor.".into());
-            rig.retry(&stopped(StuckCode::SessionStuck, None));
-            let held = rig.record().unwrap().record;
-            assert_eq!(held.state, DirectorState::Waiting);
-            assert_eq!(
-                held.reason.as_deref(),
-                Some("The director login is an instructor.")
-            );
-            assert_eq!(held.draft, Some(the_test_retry()));
-
+        fn a_poster_that_never_answers_keeps_the_retry_waiting() {
             let rig = Rig::new();
             rig.hub.set_director(None);
             rig.retry(&stopped(StuckCode::SessionStuck, None));
@@ -3735,14 +3720,12 @@ mod tests {
             let seen = stopped(StuckCode::SessionStuck, None);
             rig.retry(&seen);
             rig.settings.paused = false;
-            rig.refusal = Some("The director login is an instructor.".into());
+            rig.hub.set_director(None);
             rig.retry(&seen);
             let held = rig.record().unwrap().record;
             assert_eq!(held.state, DirectorState::Waiting);
-            assert_eq!(
-                held.reason.as_deref(),
-                Some("The director login is an instructor.")
-            );
+            let reason = held.reason.expect("a reason to wait");
+            assert_ne!(reason, PAUSED);
             assert_eq!(held.draft, Some(the_test_retry()));
         }
 
@@ -4003,13 +3986,13 @@ mod tests {
             }
 
             #[test]
-            fn a_draft_first_written_waiting_on_a_refused_login_is_a_persons_once_it_clears() {
-                let mut rig = sending();
-                rig.refusal = Some("The director login is an instructor.".into());
+            fn a_draft_first_written_waiting_on_a_poster_is_a_persons_once_it_can_post() {
+                let rig = sending();
+                rig.hub.set_director(None);
                 let seen = stopped(StuckCode::SessionStuck, None);
                 rig.retry(&seen);
                 assert_eq!(rig.record().unwrap().record.state, DirectorState::Waiting);
-                rig.refusal = None;
+                rig.hub.set_director(Some("ada"));
                 rig.retry(&seen);
                 assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
             }
@@ -4056,9 +4039,8 @@ mod tests {
                     tracker: &rig.hub,
                     records: &records,
                     settings: &rig.settings,
-                    refusal: None,
                     instructors: &[],
-                    bot: None,
+                    authors: rig.project.identity(),
                 };
                 desk.send_held(&run(), &[], false).unwrap();
 

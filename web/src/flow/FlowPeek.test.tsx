@@ -1555,10 +1555,10 @@ describe("flow peek director", () => {
     return placed({ key: up.run, kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Demo seed", run: { item: up, held: up.kind }, items: [notice], terminals: [], lead: undefined });
   };
 
-  async function peekAs(placedCard: Placed, director: string | null = "foundry-director") {
+  async function peekAs(placedCard: Placed) {
     await renderApp(
       withFleet(
-        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", ...(director && { director }) } }}>
+        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
           <Shell.Provider value={noShell}>
             <FlowPeek card={placedCard} projects={projects} here={ME} onClose={vi.fn()} />
           </Shell.Provider>
@@ -1575,11 +1575,11 @@ describe("flow peek director", () => {
   const posted = (daemon: ReturnType<typeof fakeDaemon>, url: string) => daemon.reads.some((c) => c.method === "POST" && c.url === url);
   const footOf = (drawer: HTMLElement) => drawer.querySelector("[data-peek-foot]") as HTMLElement;
 
-  it("shows the Director line, the run's questions whole, the draft and its citations, then Sends as and Then, in that order", async () => {
+  it("shows the Director line, the run's questions whole, the draft and its citations, then Then, in that order", async () => {
     const drawer = await peekAs(card(drafted()));
     const part = partOf(drawer)!;
     const text = part.textContent!;
-    const order = ["Director", "drafted", "THE RUN ASKED", QUESTIONS, "unverified text from the build session", "DRAFT ANSWER", ANSWER, "Learning 7", "Seed data follows the last quarter's seed", "read database/seeders/Q3FundingSeeder.php:41", "read issue", "Sends as", "foundry-director", "Then", "comments on #42, sets factory:ready"];
+    const order = ["Director", "drafted", "THE RUN ASKED", QUESTIONS, "unverified text from the build session", "DRAFT ANSWER", ANSWER, "Learning 7", "Seed data follows the last quarter's seed", "read database/seeders/Q3FundingSeeder.php:41", "read issue", "Then", "comments on #42, sets factory:ready"];
     let at = -1;
     for (const piece of order) {
       const next = text.indexOf(piece, at + 1);
@@ -1682,8 +1682,8 @@ describe("flow peek director", () => {
     expect(part.textContent).toContain(ANSWER);
   });
 
-  it("leaves out Sends as when the project names no director login", async () => {
-    const drawer = await peekAs(card(drafted()), null);
+  it("names no login an answer posts as, whatever the project's Director field holds", async () => {
+    const drawer = await peekAs(card(drafted()));
     expect(partOf(drawer)!.textContent).not.toContain("Sends as");
     expect(partOf(drawer)!.textContent).toContain("comments on #42, sets factory:ready");
   });
@@ -2137,13 +2137,13 @@ describe("flow peek director", () => {
     };
     const rowsOf = (part: HTMLElement) => [...part.querySelectorAll("dl > div")].map((r) => [r.querySelector("dt")!.textContent, r.querySelector("dd")!.textContent]);
 
-    it("shows the Director line, RETRY DRAFT with the reason, then each failing check with the default branch commit, Sends as and Then, in that order", async () => {
+    it("shows the Director line, RETRY DRAFT with the reason, then each failing check with the default branch commit, and Then, in that order", async () => {
       fakeDaemon({});
       const drawer = await peekAs(stuckCard(retryDraft()));
       const part = partOf(drawer)!;
       expect(part.getAttribute("data-director-peek")).toBe("drafted");
       const text = part.textContent!;
-      const order = ["Director", "drafted", "RETRY DRAFT", REASON, "test (6)", "lint", "Sends as", "foundry-director", "Then", "comments on #42, sets factory:ready"];
+      const order = ["Director", "drafted", "RETRY DRAFT", REASON, "test (6)", "lint", "Then", "comments on #42, sets factory:ready"];
       let at = -1;
       for (const piece of order) {
         const next = text.indexOf(piece, at + 1);
@@ -2153,7 +2153,6 @@ describe("flow peek director", () => {
       expect(rowsOf(part)).toEqual([
         ["test (6)", "failing on the default branch at 1ab261f"],
         ["lint", "failing on the default branch at 1ab261f"],
-        ["Sends as", "foundry-director"],
         ["Then", "comments on #42, sets factory:ready"],
       ]);
       expect(text).not.toContain("DRAFT ANSWER");
@@ -2189,7 +2188,6 @@ describe("flow peek director", () => {
         ),
       );
       expect(rowsOf(partOf(drawer)!)).toEqual([
-        ["Sends as", "foundry-director"],
         ["Then", "comments on #42, sets factory:ready"],
       ]);
     });
@@ -2267,13 +2265,13 @@ describe("flow peek director", () => {
       const WAITS = "Waits for `test (6)` and `lint` to pass on `main`.";
       const held = () => retryDraft({ state: "held", reason: WAITS });
 
-      it("shows the Director line, what it waits for in the plain tone, the retry with its checks, Sends as and Then", async () => {
+      it("shows the Director line, what it waits for in the plain tone, the retry with its checks, and Then", async () => {
         fakeDaemon({});
         const drawer = await peekAs(stuckCard(held()));
         const part = partOf(drawer)!;
         expect(part.getAttribute("data-director-peek")).toBe("held");
         const text = part.textContent!;
-        const order = ["Director", "held", WAITS, "RETRY DRAFT", REASON, "test (6)", "lint", "Sends as"];
+        const order = ["Director", "held", WAITS, "RETRY DRAFT", REASON, "test (6)", "lint", "Then"];
         let at = -1;
         for (const piece of order) {
           const next = text.indexOf(piece, at + 1);
@@ -2284,7 +2282,6 @@ describe("flow peek director", () => {
         expect(rowsOf(part)).toEqual([
           ["test (6)", "failing on the default branch at 1ab261f"],
           ["lint", "failing on the default branch at 1ab261f"],
-          ["Sends as", "foundry-director"],
           ["Then", "comments on #42, sets factory:ready"],
         ]);
       });

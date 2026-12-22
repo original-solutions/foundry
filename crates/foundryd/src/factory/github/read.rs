@@ -9427,6 +9427,26 @@ mod tests {
         assert_eq!(got, vec![]);
     }
 
+    mod project_connection {
+        use super::*;
+        use crate::factory::director::{Sent, comment, retry_comment};
+
+        #[test]
+        fn a_sent_answer_and_a_sent_retry_by_an_instructor_s_login_are_never_feedback() {
+            let sent = Sent::EditedByPerson { machine: "desk" };
+            for text in [
+                comment(6, 1, "Use the second option.", &[], &sent),
+                retry_comment(6, 1, "The check failed on main too.", &sent),
+            ] {
+                let got = read_feedback(&feedback_reply(
+                    &[],
+                    &[pr_comment_node(21, &text, "2026-10-04T11:00:00Z", "rawphp")],
+                ));
+                assert_eq!(got, vec![], "{text}");
+            }
+        }
+    }
+
     mod council {
         use super::*;
 
