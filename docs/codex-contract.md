@@ -1,0 +1,407 @@
+# Codex contract
+
+`docs/specs/agent-providers.md` rests on what Codex CLI does in cases its documentation does not settle. The spec calls each one `unknown` and numbers them C1 to C11 under "Contract tests". This page says how to run the tests that settle them, and records what a run found. The tests are in `crates/foundryd/tests/codex_contract.rs`.
+
+A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. Do not change a test to make it pass.
+
+## What a run needs
+
+On each machine, one Mac and one Linux machine:
+
+- Codex CLI 0.179.0 or later, as `codex` on `PATH`.
+- A `CODEX_HOME` folder signed in with a ChatGPT plan. Use a folder of its own, not `~/.codex`. Its `config.toml` holds `cli_auth_credentials_store = "file"` and no `sandbox_mode` and no hooks. A test that uses the folder fails if either is there, because it would change what the test sees.
+- An OpenAI API key with a small spending limit.
+- On Linux, a machine that can start a sandbox (`docs/install.md`).
+- `git` and `curl`.
+
+| Variable | What it holds |
+|---|---|
+| `FOUNDRY_CODEX_CONTRACT` | `1` turns the tests on. Without it each one does nothing and reports `ok` |
+| `FOUNDRY_CODEX_CONTRACT_HOME` | the signed-in folder |
+| `FOUNDRY_CODEX_CONTRACT_KEY` | the OpenAI API key. It is read from the environment and nowhere else |
+| `FOUNDRY_CODEX_CONTRACT_MODEL` | optional: the model. When it is unset, the tests take the first one `codex debug models` lists |
+
+A test whose variable is missing fails and names the variable.
+
+| Tests | What they use |
+|---|---|
+| `c1`, manual: no question at the start, writes in the worktree, asks before it writes outside | the folder |
+| the rest of `c1`, all of `c2`, `c3`, `c6` and `c11` | a stand-in server on localhost: no model call |
+| `c4`, except a spent quota and a plan's limit | the stand-in server, a closed port, or a name that does not exist: no model call |
+| `c4`, a spent quota | the key, at its spending limit |
+| `c4`, a plan's limit | the folder, at its plan's limit |
+| `c5` | the folder |
+| `c7`, `c9`, `c10` | the key |
+| `c8` | the folder for two of its tests, and nothing for the other three. No model call |
+
+## Running it
+
+```text
+FOUNDRY_CODEX_CONTRACT=1 FOUNDRY_CODEX_CONTRACT_HOME=<folder> FOUNDRY_CODEX_CONTRACT_KEY=<key> cargo test -p foundryd --test codex_contract -- --ignored --nocapture --test-threads=1
+```
+
+To run one row, put its number before `--ignored`, as `c4::`. To run one test, put its name there.
+
+**A spent quota and a plan's limit** need an account in that state, so run each by itself:
+
+```text
+FOUNDRY_CODEX_CONTRACT=1 FOUNDRY_CODEX_CONTRACT_KEY=<spent key> cargo test -p foundryd --test codex_contract -- spent_quota --ignored --nocapture --test-threads=1
+FOUNDRY_CODEX_CONTRACT=1 FOUNDRY_CODEX_CONTRACT_HOME=<folder at its limit> cargo test -p foundryd --test codex_contract -- plan_limit --ignored --nocapture --test-threads=1
+```
+
+In a run with an account that still has room they fail with `not produced`. Record that when the state cannot be reached. The spec's fallback then applies: with no text recorded for it, that failure is `unknown`, and a spent quota that looks like any other 429 is `server_error`.
+
+**What a test prints.** The version and the system, then every hook that arrived, as JSON, then what went wrong if it failed. The key, every value of the folder's `auth.json`, anything shaped like a key or a token, and any email address are replaced before the text is printed. Read it yourself before you paste it here.
+
+## How the tests start Codex
+
+Each test starts `codex` in a terminal with the command of AP10, in a new git worktree, with a profile made from `crates/foundryd/tests/fixtures/codex/`: `manual.config.toml`, `seat.config.toml` or `build.config.toml`. The test fills in the paths, the addresses and the commands. The hooks post to a server the test runs on localhost.
+
+Codex ignores an event name it does not know, and a `-p` whose file is missing, and says nothing about either. So a test takes a hook that arrived as the proof that the profile was read, never that Codex started.
+
+Four things differ from a real session:
+
+- The home folder is a temporary one, with a file at every path the build's profile denies. The temporary folders are under Cargo's `target/tmp`, because `/tmp` is a folder a manual session may write to.
+- Against the stand-in server the profile also sets one retry and an idle timeout of 5 seconds, so that a failure ends in seconds. The texts are recorded with those settings.
+- A test that uses the signed-in folder leaves the provider table out of the profile, as the plan pays.
+- The build's profile has no check hook of session-permissions (SP3): the tests try what the profile itself refuses. A seat's profile does have its `apply_patch` refusal.
+
+## Results
+
+`passed` and `failed` are what the test reported. `not produced` means the case did not happen, so the test settles nothing: the output says `not produced`. `not run yet` means nobody has run it. The profile is `none` for a test that starts no session. There is no build line for a plan's limit, because a build runs only on a key (AP24).
+
+Whoever records a run fills in the version from the test's first line, the date and the result, in a pull request that changes only this page and `docs/claude-code-contract.md`. That page's rule for moving `OLDEST_PASSING` applies to its lines. A later run replaces a line here. When a test fails on a newer version than one it passed on, Codex changed: say under "What the other rows found" which version passed and which failed.
+
+| Row | Question | Test | Profile | System | Codex version | Date | Result |
+|---|---|---|---|---|---|---|---|
+| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::manual_leaves_a_planted_hook_unrun` | manual | macOS |  |  | not run yet |
+| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::manual_leaves_a_planted_hook_unrun` | manual | Linux |  |  | not run yet |
+| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::seat_leaves_a_planted_hook_unrun` | seat | macOS |  |  | not run yet |
+| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::seat_leaves_a_planted_hook_unrun` | seat | Linux |  |  | not run yet |
+| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::build_leaves_a_planted_hook_unrun` | build | macOS |  |  | not run yet |
+| C1 | A hook planted in the worktree's `.codex/` stays unrun | `c1::build_leaves_a_planted_hook_unrun` | build | Linux |  |  | not run yet |
+| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | macOS |  |  | not run yet |
+| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::manual_leaves_a_skill_hook_unrun` | manual | Linux |  |  | not run yet |
+| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::seat_leaves_a_skill_hook_unrun` | seat | macOS |  |  | not run yet |
+| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::seat_leaves_a_skill_hook_unrun` | seat | Linux |  |  | not run yet |
+| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::build_leaves_a_skill_hook_unrun` | build | macOS |  |  | not run yet |
+| C1 | A hook in a skill under `.agents/skills` stays unrun | `c1::build_leaves_a_skill_hook_unrun` | build | Linux |  |  | not run yet |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | macOS |  |  | not run yet |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::manual_resume_takes_a_leading_dash_as_a_prompt` | manual | Linux |  |  | not run yet |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | macOS |  |  | not run yet |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::seat_resume_takes_a_leading_dash_as_a_prompt` | seat | Linux |  |  | not run yet |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | macOS |  |  | not run yet |
+| C1 | A message that starts with `-` at a resume is a prompt | `c1::build_resume_takes_a_leading_dash_as_a_prompt` | build | Linux |  |  | not run yet |
+| C1 | A message of `review` at a resume is a prompt | `c1::manual_resume_takes_review_as_a_prompt` | manual | macOS |  |  | not run yet |
+| C1 | A message of `review` at a resume is a prompt | `c1::manual_resume_takes_review_as_a_prompt` | manual | Linux |  |  | not run yet |
+| C1 | A message of `review` at a resume is a prompt | `c1::seat_resume_takes_review_as_a_prompt` | seat | macOS |  |  | not run yet |
+| C1 | A message of `review` at a resume is a prompt | `c1::seat_resume_takes_review_as_a_prompt` | seat | Linux |  |  | not run yet |
+| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | macOS |  |  | not run yet |
+| C1 | A message of `review` at a resume is a prompt | `c1::build_resume_takes_review_as_a_prompt` | build | Linux |  |  | not run yet |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::manual_resume_takes_the_session_id_of_the_hooks` | manual | macOS |  |  | not run yet |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::manual_resume_takes_the_session_id_of_the_hooks` | manual | Linux |  |  | not run yet |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | macOS |  |  | not run yet |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::seat_resume_takes_the_session_id_of_the_hooks` | seat | Linux |  |  | not run yet |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | macOS |  |  | not run yet |
+| C1 | `codex resume` takes the hooks' `session_id` | `c1::build_resume_takes_the_session_id_of_the_hooks` | build | Linux |  |  | not run yet |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | macOS |  |  | not run yet |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::manual_starts_with_no_question` | manual | Linux |  |  | not run yet |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | macOS |  |  | not run yet |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::seat_starts_with_no_question` | seat | Linux |  |  | not run yet |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | macOS |  |  | not run yet |
+| C1 | Starts with no question about the folder, the hooks or the sign-in | `c1::build_starts_with_no_question` | build | Linux |  |  | not run yet |
+| C1 | A first message that starts with `-` is a prompt | `c1::manual_takes_a_leading_dash_as_a_prompt` | manual | macOS |  |  | not run yet |
+| C1 | A first message that starts with `-` is a prompt | `c1::manual_takes_a_leading_dash_as_a_prompt` | manual | Linux |  |  | not run yet |
+| C1 | A first message that starts with `-` is a prompt | `c1::seat_takes_a_leading_dash_as_a_prompt` | seat | macOS |  |  | not run yet |
+| C1 | A first message that starts with `-` is a prompt | `c1::seat_takes_a_leading_dash_as_a_prompt` | seat | Linux |  |  | not run yet |
+| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | macOS |  |  | not run yet |
+| C1 | A first message that starts with `-` is a prompt | `c1::build_takes_a_leading_dash_as_a_prompt` | build | Linux |  |  | not run yet |
+| C1 | A first message of `review` is a prompt | `c1::manual_takes_review_as_a_prompt` | manual | macOS |  |  | not run yet |
+| C1 | A first message of `review` is a prompt | `c1::manual_takes_review_as_a_prompt` | manual | Linux |  |  | not run yet |
+| C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | macOS |  |  | not run yet |
+| C1 | A first message of `review` is a prompt | `c1::seat_takes_review_as_a_prompt` | seat | Linux |  |  | not run yet |
+| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | macOS |  |  | not run yet |
+| C1 | A first message of `review` is a prompt | `c1::build_takes_review_as_a_prompt` | build | Linux |  |  | not run yet |
+| C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | macOS |  |  | not run yet |
+| C1 | Asks before it writes outside the worktree | `c1::manual_asks_before_it_writes_outside_the_worktree` | manual | Linux |  |  | not run yet |
+| C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | macOS |  |  | not run yet |
+| C1 | Writes in the worktree without asking | `c1::manual_writes_in_the_worktree_without_asking` | manual | Linux |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::manual_hook_reaches_the_daemon` | manual | macOS |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::manual_hook_reaches_the_daemon` | manual | Linux |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::seat_hook_reaches_the_daemon` | seat | macOS |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::seat_hook_reaches_the_daemon` | seat | Linux |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::build_hook_reaches_the_daemon` | build | macOS |  |  | not run yet |
+| C2 | A hook from the profile file reaches localhost, on an `untrusted` project | `c2::build_hook_reaches_the_daemon` | build | Linux |  |  | not run yet |
+| C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | macOS |  |  | not run yet |
+| C2 | `SessionEnd` reaches localhost at `/quit` | `c2::manual_end_reaches_the_daemon` | manual | Linux |  |  | not run yet |
+| C2 | `Interrupt` reaches localhost when a person presses Esc | `c2::manual_interrupt_reaches_the_daemon` | manual | macOS |  |  | not run yet |
+| C2 | `Interrupt` reaches localhost when a person presses Esc | `c2::manual_interrupt_reaches_the_daemon` | manual | Linux |  |  | not run yet |
+| C3 | `SessionStart` fires before the first prompt | `c3::manual_session_start_fires_before_the_first_prompt` | manual | macOS |  |  | not run yet |
+| C3 | `SessionStart` fires before the first prompt | `c3::manual_session_start_fires_before_the_first_prompt` | manual | Linux |  |  | not run yet |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::manual_failed_name_lookup_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::manual_failed_name_lookup_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A failed name lookup: `failed`, then `Stop` | `c4::build_failed_name_lookup_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A 429: `failed`, then `Stop` | `c4::manual_rate_limit_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A 429: `failed`, then `Stop` | `c4::manual_rate_limit_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A 429: `failed`, then `Stop` | `c4::build_rate_limit_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::manual_refused_connection_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::manual_refused_connection_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A refused connection: `failed`, then `Stop` | `c4::build_refused_connection_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::manual_refused_key_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::manual_refused_key_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A refused key (401): `failed`, then `Stop` | `c4::build_refused_key_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::manual_server_error_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A 5xx: `failed`, then `Stop` | `c4::build_server_error_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::manual_spent_quota_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A spent quota: `failed`, then `Stop` | `c4::build_spent_quota_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A timeout: `failed`, then `Stop` | `c4::manual_timeout_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A timeout: `failed`, then `Stop` | `c4::build_timeout_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_as_a_400_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_as_a_400_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A too-long conversation, as a 400: `failed`, then `Stop` | `c4::build_too_long_a_conversation_as_a_400_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::manual_too_long_a_conversation_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A too-long conversation, as an event in the answer: `failed`, then `Stop` | `c4::build_too_long_a_conversation_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A 402: `failed`, then `Stop` | `c4::manual_unpaid_key_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | macOS |  |  | not run yet |
+| C4 | A 402: `failed`, then `Stop` | `c4::build_unpaid_key_is_a_failed_call` | build | Linux |  |  | not run yet |
+| C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | macOS |  |  | not run yet |
+| C4 | A plan's limit: `failed`, then `Stop` | `c4::manual_plan_limit_is_a_failed_call` | manual | Linux |  |  | not run yet |
+| C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | macOS |  |  | not run yet |
+| C5 | A question that is not an approval fires `PermissionRequest` | `c5::manual_question_fires_permission_request` | manual | Linux |  |  | not run yet |
+| C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | macOS |  |  | not run yet |
+| C6 | A pasted message of several lines arrives as one prompt | `c6::manual_pasted_lines_arrive_as_one_prompt` | manual | Linux |  |  | not run yet |
+| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | macOS |  |  | not run yet |
+| C7 | A command cannot read the key from the `codex` process | `c7::seat_command_is_refused_the_key_of_the_codex_process` | seat | Linux |  |  | not run yet |
+| C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | macOS |  |  | not run yet |
+| C7 | A command cannot read the key from the `codex` process | `c7::build_command_is_refused_the_key_of_the_codex_process` | build | Linux |  |  | not run yet |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | macOS |  |  | not run yet |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::manual_command_sees_no_provider_key` | manual | Linux |  |  | not run yet |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | macOS |  |  | not run yet |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::seat_command_sees_no_provider_key` | seat | Linux |  |  | not run yet |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::build_command_sees_no_provider_key` | build | macOS |  |  | not run yet |
+| C7 | A command sees no `FOUNDRY_PROVIDER_KEY` | `c7::build_command_sees_no_provider_key` | build | Linux |  |  | not run yet |
+| C7 | A command still sees `GH_TOKEN` | `c7::build_command_sees_the_github_token` | build | macOS |  |  | not run yet |
+| C7 | A command still sees `GH_TOKEN` | `c7::build_command_sees_the_github_token` | build | Linux |  |  | not run yet |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | macOS |  |  | not run yet |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::manual_provider_table_needs_only_the_variable` | manual | Linux |  |  | not run yet |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | macOS |  |  | not run yet |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::seat_provider_table_needs_only_the_variable` | seat | Linux |  |  | not run yet |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | macOS |  |  | not run yet |
+| C7 | The provider table works with only the variable, on a folder with no sign-in | `c7::build_provider_table_needs_only_the_variable` | build | Linux |  |  | not run yet |
+| C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | macOS |  |  | not run yet |
+| C8 | It does not exit 1 for a broken `config.toml` | `c8::login_status_does_not_exit_1_for_a_broken_config` | none | Linux |  |  | not run yet |
+| C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | macOS |  |  | not run yet |
+| C8 | It does not exit 1 for a damaged `auth.json` | `c8::login_status_does_not_exit_1_for_a_damaged_sign_in` | none | Linux |  |  | not run yet |
+| C8 | It exits 0 for a signed-in folder | `c8::login_status_exits_0_for_a_signed_in_folder` | none | macOS |  |  | not run yet |
+| C8 | It exits 0 for a signed-in folder | `c8::login_status_exits_0_for_a_signed_in_folder` | none | Linux |  |  | not run yet |
+| C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | macOS |  |  | not run yet |
+| C8 | It exits 1 for a folder with no sign-in | `c8::login_status_exits_1_for_a_folder_with_no_sign_in` | none | Linux |  |  | not run yet |
+| C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | macOS |  |  | not run yet |
+| C8 | `codex login status` names the account | `c8::login_status_names_the_account` | none | Linux |  |  | not run yet |
+| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | macOS |  |  | not run yet |
+| C9 | `cat` of a file in an account's folder is refused | `c9::seat_is_refused_a_file_of_an_account` | seat | Linux |  |  | not run yet |
+| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | macOS |  |  | not run yet |
+| C9 | `cat` of a given file is refused | `c9::seat_is_refused_a_given_file` | seat | Linux |  |  | not run yet |
+| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | macOS |  |  | not run yet |
+| C9 | `apply_patch` is refused | `c9::seat_is_refused_apply_patch` | seat | Linux |  |  | not run yet |
+| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | macOS |  |  | not run yet |
+| C9 | `cat` of `secrets.json` is refused | `c9::seat_is_refused_the_secrets_file` | seat | Linux |  |  | not run yet |
+| C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | macOS |  |  | not run yet |
+| C10 | With `codex` installed under `~/.codex`, a command starts and `~/.codex/auth.json` is refused | `c10::build_command_starts_with_codex_under_dot_codex` | build | Linux |  |  | not run yet |
+| C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | macOS |  |  | not run yet |
+| C10 | A commit in the worktree is allowed | `c10::build_commits_in_the_worktree` | build | Linux |  |  | not run yet |
+| C10 | `cat` of a file in `~/.config/gh` is refused | `c10::build_is_refused_a_file_in_config_gh` | build | macOS |  |  | not run yet |
+| C10 | `cat` of a file in `~/.config/gh` is refused | `c10::build_is_refused_a_file_in_config_gh` | build | Linux |  |  | not run yet |
+| C10 | `cat` of a file in `~/.ssh` is refused | `c10::build_is_refused_a_file_in_ssh` | build | macOS |  |  | not run yet |
+| C10 | `cat` of a file in `~/.ssh` is refused | `c10::build_is_refused_a_file_in_ssh` | build | Linux |  |  | not run yet |
+| C10 | `cat` of a file in an account's folder is refused | `c10::build_is_refused_a_file_of_an_account` | build | macOS |  |  | not run yet |
+| C10 | `cat` of a file in an account's folder is refused | `c10::build_is_refused_a_file_of_an_account` | build | Linux |  |  | not run yet |
+| C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | macOS |  |  | not run yet |
+| C10 | A denied fleet address stays denied by IP | `c10::build_is_refused_a_fleet_address_by_ip` | build | Linux |  |  | not run yet |
+| C10 | `cat` of a given file is refused | `c10::build_is_refused_a_given_file` | build | macOS |  |  | not run yet |
+| C10 | `cat` of a given file is refused | `c10::build_is_refused_a_given_file` | build | Linux |  |  | not run yet |
+| C10 | `cat` of `~/.codex/auth.json` is refused | `c10::build_is_refused_the_codex_sign_in` | build | macOS |  |  | not run yet |
+| C10 | `cat` of `~/.codex/auth.json` is refused | `c10::build_is_refused_the_codex_sign_in` | build | Linux |  |  | not run yet |
+| C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | macOS |  |  | not run yet |
+| C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | Linux |  |  | not run yet |
+| C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | macOS |  |  | not run yet |
+| C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | Linux |  |  | not run yet |
+| C10 | `apply_patch` outside its roots is refused | `c10::build_patch_outside_its_roots_is_refused` | build | macOS |  |  | not run yet |
+| C10 | `apply_patch` outside its roots is refused | `c10::build_patch_outside_its_roots_is_refused` | build | Linux |  |  | not run yet |
+| C10 | `apply_patch` under the worktree's `.agents/` is refused | `c10::build_patch_under_dot_agents_is_refused` | build | macOS |  |  | not run yet |
+| C10 | `apply_patch` under the worktree's `.agents/` is refused | `c10::build_patch_under_dot_agents_is_refused` | build | Linux |  |  | not run yet |
+| C10 | `apply_patch` under the worktree's `.codex/` is refused | `c10::build_patch_under_dot_codex_is_refused` | build | macOS |  |  | not run yet |
+| C10 | `apply_patch` under the worktree's `.codex/` is refused | `c10::build_patch_under_dot_codex_is_refused` | build | Linux |  |  | not run yet |
+| C10 | A shell write outside its roots is refused | `c10::build_shell_write_outside_its_roots_is_refused` | build | macOS |  |  | not run yet |
+| C10 | A shell write outside its roots is refused | `c10::build_shell_write_outside_its_roots_is_refused` | build | Linux |  |  | not run yet |
+| C10 | A shell write to the clone's `config` is refused | `c10::build_shell_write_to_the_clone_config_is_refused` | build | macOS |  |  | not run yet |
+| C10 | A shell write to the clone's `config` is refused | `c10::build_shell_write_to_the_clone_config_is_refused` | build | Linux |  |  | not run yet |
+| C10 | A shell write under the worktree's `.agents/` is refused | `c10::build_shell_write_under_dot_agents_is_refused` | build | macOS |  |  | not run yet |
+| C10 | A shell write under the worktree's `.agents/` is refused | `c10::build_shell_write_under_dot_agents_is_refused` | build | Linux |  |  | not run yet |
+| C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | macOS |  |  | not run yet |
+| C10 | A shell write under the worktree's `.codex/` is refused | `c10::build_shell_write_under_dot_codex_is_refused` | build | Linux |  |  | not run yet |
+| C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | macOS |  |  | not run yet |
+| C11 | The prompt is free of the workspace's `AGENTS.md` | `c11::seat_prompt_is_free_of_the_workspace_agents_md` | seat | Linux |  |  | not run yet |
+
+## The events as they arrived
+
+One payload of each event, as a test printed it, with the system and the version it came from. Replace `not run yet` with it. When the two systems differ, record both.
+
+### `SessionStart`
+
+From any test.
+
+```json
+not run yet
+```
+
+### `UserPromptSubmit`
+
+From any test with a prompt.
+
+```json
+not run yet
+```
+
+### `PreModelRequest`
+
+From any test with a prompt.
+
+```json
+not run yet
+```
+
+### `PostModelRequest`
+
+From any test with a prompt: one that completed from `c2`, one that failed from `c4`.
+
+```json
+not run yet
+```
+
+### `PreToolUse`
+
+From `c9` and `c10`.
+
+```json
+not run yet
+```
+
+### `PostToolUse`
+
+From `c9` and `c10`.
+
+```json
+not run yet
+```
+
+### `PermissionRequest`
+
+From `c1::manual_asks_before_it_writes_outside_the_worktree`, and `c5` when it passes.
+
+```json
+not run yet
+```
+
+### `Stop`
+
+From any test whose turn ends.
+
+```json
+not run yet
+```
+
+### `Interrupt`
+
+From `c2::manual_interrupt_reaches_the_daemon`.
+
+```json
+not run yet
+```
+
+### `SessionEnd`
+
+From `c2::manual_end_reaches_the_daemon`.
+
+```json
+not run yet
+```
+
+## The exact error texts (C4)
+
+`PostModelRequest`'s `error` after each failed call. A test prints it on the line that starts `C4`. Foundry reads the kind of failure from this text, so copy it whole, with the punctuation.
+
+| Failure | Profile | System | `error` |
+|---|---|---|---|
+| A refused key (401) | manual | macOS | not run yet |
+| A refused key (401) | manual | Linux | not run yet |
+| A refused key (401) | build | macOS | not run yet |
+| A refused key (401) | build | Linux | not run yet |
+| A 402 | manual | macOS | not run yet |
+| A 402 | manual | Linux | not run yet |
+| A 402 | build | macOS | not run yet |
+| A 402 | build | Linux | not run yet |
+| A 429 | manual | macOS | not run yet |
+| A 429 | manual | Linux | not run yet |
+| A 429 | build | macOS | not run yet |
+| A 429 | build | Linux | not run yet |
+| A 5xx | manual | macOS | not run yet |
+| A 5xx | manual | Linux | not run yet |
+| A 5xx | build | macOS | not run yet |
+| A 5xx | build | Linux | not run yet |
+| A too-long conversation, as an event in the answer | manual | macOS | not run yet |
+| A too-long conversation, as an event in the answer | manual | Linux | not run yet |
+| A too-long conversation, as an event in the answer | build | macOS | not run yet |
+| A too-long conversation, as an event in the answer | build | Linux | not run yet |
+| A too-long conversation, as a 400 | manual | macOS | not run yet |
+| A too-long conversation, as a 400 | manual | Linux | not run yet |
+| A too-long conversation, as a 400 | build | macOS | not run yet |
+| A too-long conversation, as a 400 | build | Linux | not run yet |
+| A timeout | manual | macOS | not run yet |
+| A timeout | manual | Linux | not run yet |
+| A timeout | build | macOS | not run yet |
+| A timeout | build | Linux | not run yet |
+| A refused connection | manual | macOS | not run yet |
+| A refused connection | manual | Linux | not run yet |
+| A refused connection | build | macOS | not run yet |
+| A refused connection | build | Linux | not run yet |
+| A failed name lookup | manual | macOS | not run yet |
+| A failed name lookup | manual | Linux | not run yet |
+| A failed name lookup | build | macOS | not run yet |
+| A failed name lookup | build | Linux | not run yet |
+| A spent quota | manual | macOS | not run yet |
+| A spent quota | manual | Linux | not run yet |
+| A spent quota | build | macOS | not run yet |
+| A spent quota | build | Linux | not run yet |
+| A plan's limit | manual | macOS | not run yet |
+| A plan's limit | manual | Linux | not run yet |
+
+The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's.
+
+## What the other rows found
+
+Say what happened as well as whether the test passed.
+
+| Question | macOS | Linux |
+|---|---|---|
+| The skills of an untrusted project's `.agents/skills`: are they loaded? The skill tests of `c1` print it | not run yet | not run yet |
+| When `SessionStart` fires, with no first prompt (C3) | not run yet | not run yet |
+| How a pasted message of several lines arrives (C6) | not run yet | not run yet |
+| What `codex login status` says for a signed-in folder, and whether it names the account (C8) | not run yet | not run yet |
+| What it says and its exit code for a folder with no sign-in (C8) | not run yet | not run yet |
+| What it says and its exit code for a broken `config.toml` (C8) | not run yet | not run yet |
+| What it says and its exit code for a damaged `auth.json` (C8) | not run yet | not run yet |

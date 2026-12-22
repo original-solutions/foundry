@@ -1,0 +1,150 @@
+model_reasoning_effort = "@EFFORT@"
+check_for_update_on_startup = false
+model_provider = "foundry"
+approval_policy = "never"
+web_search = "disabled"
+default_permissions = "foundry-build"
+
+[features]
+network_proxy = true
+
+[projects."@WORKTREE@"]
+trust_level = "untrusted"
+
+[permissions.foundry-build.filesystem]
+":root" = "read"
+"@HOME@/.ssh" = "deny"
+"@HOME@/.gnupg" = "deny"
+"@HOME@/.aws" = "deny"
+"@HOME@/.azure" = "deny"
+"@HOME@/.config/gcloud" = "deny"
+"@HOME@/.config/gh" = "deny"
+"@HOME@/.netrc" = "deny"
+"@HOME@/.docker/config.json" = "deny"
+"@HOME@/.kube" = "deny"
+"@HOME@/.git-credentials" = "deny"
+"@HOME@/.npmrc" = "deny"
+"@HOME@/.cargo/credentials" = "deny"
+"@HOME@/.cargo/credentials.toml" = "deny"
+"@HOME@/.pypirc" = "deny"
+"@HOME@/.gem/credentials" = "deny"
+"@HOME@/.bash_history" = "deny"
+"@HOME@/.zsh_history" = "deny"
+"@HOME@/Library/Keychains" = "deny"
+"@HOME@/Library/Cookies" = "deny"
+"@HOME@/Library/Application Support/Google/Chrome" = "deny"
+"@HOME@/Library/Application Support/Chromium" = "deny"
+"@HOME@/Library/Application Support/BraveSoftware" = "deny"
+"@HOME@/Library/Application Support/Microsoft Edge" = "deny"
+"@HOME@/Library/Application Support/Firefox" = "deny"
+"@HOME@/Library/Application Support/Arc" = "deny"
+"@HOME@/Library/Application Support/Vivaldi" = "deny"
+"@HOME@/Library/Application Support/com.operasoftware.Opera" = "deny"
+"@HOME@/.claude/.credentials.json" = "deny"
+"@HOME@/.claude.json" = "deny"
+"@HOME@/.claude/projects" = "deny"
+"@HOME@/.codex" = "deny"
+"@FOUNDRY_HOME@" = "deny"
+"@FOUNDRY_HOME@/secrets.json" = "deny"
+"@FOUNDRY_HOME@/accounts" = "deny"
+"@GIVEN_FILE@" = "deny"
+"@SESSION@" = "read"
+"@SESSION@/gh" = "write"
+"@SESSION@/tmp" = "write"
+"@HUB_STAGE@" = "read"
+"@FOUNDRY_HOME@/cache" = "write"
+"@FOUNDRY_HOME@/git-askpass" = "read"
+"@CLONE@" = "read"
+"@CLONE@/objects" = "write"
+"@CLONE@/objects/info" = "read"
+"@CLONE@/refs" = "write"
+"@CLONE@/refs/replace" = "read"
+"@CLONE@/logs" = "write"
+"@CLONE@/worktrees/@WORKTREE_NAME@" = "write"
+"@CLONE@/worktrees/@WORKTREE_NAME@/commondir" = "read"
+"@CLONE@/worktrees/@WORKTREE_NAME@/gitdir" = "read"
+"@CLONE@/worktrees/@WORKTREE_NAME@/config.worktree" = "read"
+"@WORKTREE@" = "write"
+"@WORKTREE@/.git" = "read"
+"@WORKTREE@/.codex" = "read"
+"@WORKTREE@/.agents" = "read"
+"@WORKTREE@/.claude" = "read"
+"@CODEX_PROGRAM@" = "read"
+
+[permissions.foundry-build.network]
+enabled = true
+allow_local_binding = true
+
+[permissions.foundry-build.network.domains]
+"*" = "allow"
+"@FLEET_ADDRESS@" = "deny"
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.UserPromptSubmit]]
+
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PreModelRequest]]
+
+[[hooks.PreModelRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PreToolUse]]
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PostToolUse]]
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PermissionRequest]]
+
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.PostModelRequest]]
+
+[[hooks.PostModelRequest.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+
+[[hooks.Interrupt]]
+
+[[hooks.Interrupt.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+timeout = 3
+
+[[hooks.SessionEnd]]
+
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "@POST_HOOK@"
+timeout = 3
+
+[model_providers.foundry]
+name = "Foundry"
+base_url = "@BASE_URL@"
+env_key = "FOUNDRY_PROVIDER_KEY"
+
+[shell_environment_policy]
+filters = { "FOUNDRY_PROVIDER_KEY" = "exclude" }
