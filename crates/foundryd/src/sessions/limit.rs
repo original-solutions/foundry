@@ -30,6 +30,10 @@ pub(super) struct LimitState {
     pub(super) fail_stop: AtomicBool,
     #[cfg(test)]
     pub(super) tried: AtomicU32,
+    #[cfg(test)]
+    pub(super) after_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    pub(super) every: Mutex<Option<Duration>>,
 }
 
 struct Owned {
@@ -103,12 +107,22 @@ fn limit_of(settings: &SharedSettings, one: &Owned) -> Option<(u32, OnLimit)> {
 
 async fn limits(inner: Arc<Inner>) {
     loop {
-        tokio::time::sleep(LIMIT_EVERY).await;
+        tokio::time::sleep(inner.limit_every()).await;
         inner.limit_pass().await;
     }
 }
 
 impl Inner {
+    fn limit_every(&self) -> Duration {
+        #[cfg(test)]
+        {
+            if let Some(every) = *lock(&self.limit.every) {
+                return every;
+            }
+        }
+        LIMIT_EVERY
+    }
+
     pub(super) fn clock_now(&self) -> Duration {
         match self.clock.get() {
             Some(clock) => clock.now(),
@@ -161,6 +175,13 @@ impl Inner {
                 return;
             }
         };
+        #[cfg(test)]
+        {
+            let after_read = lock(&self.limit.after_read).take();
+            if let Some(after_read) = after_read {
+                after_read();
+            }
+        }
         for one in owned {
             if one.workspace_gone && !holds(&one.trail, |e| matches!(e, TrailEvent::Archived)) {
                 self.note(one.schedule, one.slot, TrailEvent::Archived)

@@ -1082,6 +1082,13 @@ impl Store {
         Ok(held)
     }
 
+    pub fn over_limit_trails_since(
+        &self,
+        from: EpochMs,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        self.schedule_events_since(from)
+    }
+
     fn schedule_events_in(
         &self,
         from: &str,
@@ -3819,5 +3826,135 @@ mod arrived_as_sent {
             serde_json::to_value(&record).unwrap()
         );
         assert_eq!(ToStore::record(&record), &record);
+    }
+}
+
+#[cfg(test)]
+mod schedule_trail {
+    use foundry_proto::away::{ScheduleEvent, TrailEvent};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord};
+    use foundry_proto::ids::{MachineId, ScheduleId};
+    use foundry_proto::settings::OnLimit;
+    use foundry_proto::units::EpochMs;
+    use rusqlite::params;
+    use tempfile::TempDir;
+
+    use crate::store::Store;
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn put(
+        store: &mut Store,
+        owner: MachineId,
+        version: u64,
+        (schedule, slot): (ScheduleId, u64),
+        at: u64,
+        event: TrailEvent,
+    ) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::ScheduleEvent(ScheduleEvent {
+                schedule,
+                slot: EpochMs(slot),
+                at: EpochMs(at),
+                event,
+            }),
+        };
+        store.apply_factory(&record, owner).unwrap();
+    }
+
+    fn fired() -> TrailEvent {
+        TrailEvent::Fired {
+            name: "nightly-deps".into(),
+        }
+    }
+
+    fn over() -> TrailEvent {
+        TrailEvent::OverLimit {
+            action: OnLimit::Stop,
+            limit_minutes: 120,
+        }
+    }
+
+    fn spoil(store: &Store, schedule: ScheduleId, slot: u64, owner: MachineId, record: &str) {
+        let changed = store
+            .db
+            .conn()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record) \
+                 VALUES ('schedule_event', ?1, ?2, 1, ?3)",
+                params![
+                    format!("{schedule}/{slot}/{owner}/1"),
+                    owner.to_string(),
+                    record
+                ],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    fn read(events: &[crate::store::factory::StoredScheduleEvent]) -> Vec<(ScheduleId, u64, u64)> {
+        events
+            .iter()
+            .map(|e| (e.body.schedule, e.body.slot.0, e.version))
+            .collect()
+    }
+
+    #[test]
+    fn a_row_of_a_slot_this_build_cannot_read_is_left_out_and_the_rest_are_read() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let schedule = ScheduleId::random();
+        put(&mut store, owner, 1, (schedule, 1_000), 2_000, fired());
+        put(&mut store, owner, 2, (schedule, 1_000), 3_000, over());
+        let later = format!(
+            r#"{{"owner":"{owner}","version":1,"kind":"schedule_event","body":{{"schedule":"{schedule}","slot":1000,"at":4000,"event":{{"event":"over_limit","action":"later","limit_minutes":120}}}}}}"#
+        );
+        spoil(&store, schedule, 1_000, MachineId::random(), &later);
+        spoil(&store, schedule, 1_000, MachineId::random(), "not a record");
+        let want = [(schedule, 1_000, 1), (schedule, 1_000, 2)];
+        assert_eq!(
+            read(&store.slot_events(schedule, EpochMs(1_000)).unwrap()),
+            want
+        );
+        assert_eq!(read(&store.schedule_events(schedule).unwrap()), want);
+        assert_eq!(
+            read(&store.over_limit_trails_since(EpochMs(0)).unwrap()),
+            want
+        );
+    }
+
+    #[test]
+    fn over_limit_trails_since_reads_each_whole_slot_with_an_over_limit_after_from_and_no_other_slot()
+     {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let (x, y) = (ScheduleId::random(), ScheduleId::random());
+        put(&mut store, owner, 1, (x, 1_000), 100, fired());
+        put(&mut store, owner, 2, (x, 1_000), 6_000, over());
+        put(&mut store, owner, 3, (x, 2_000), 200, fired());
+        put(&mut store, owner, 4, (x, 2_000), 300, over());
+        put(&mut store, owner, 5, (y, 1_000), 7_000, fired());
+        put(
+            &mut store,
+            owner,
+            6,
+            (y, 1_000),
+            8_000,
+            TrailEvent::Prompted,
+        );
+        assert_eq!(
+            read(&store.over_limit_trails_since(EpochMs(5_000)).unwrap()),
+            [(x, 1_000, 1), (x, 1_000, 2)]
+        );
+        assert_eq!(
+            read(&store.over_limit_trails_since(EpochMs(9_000)).unwrap()),
+            []
+        );
     }
 }

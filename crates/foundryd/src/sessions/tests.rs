@@ -7952,4 +7952,100 @@ mod limit {
         pass(&run).await;
         assert_eq!(count(&run, |e| matches!(e, TrailEvent::Archived)), 1);
     }
+
+    fn prompted_after_the_read(run: &Run) {
+        let store = run.f.store.clone();
+        let (me, schedule, slot) = (run.f.me, run.schedule, run.slot);
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+            store
+                .lock()
+                .unwrap()
+                .write_own_factory(
+                    me,
+                    FactoryBody::ScheduleEvent(ScheduleEvent {
+                        schedule,
+                        slot,
+                        at: EpochMs(T0),
+                        event: TrailEvent::Prompted,
+                    }),
+                )
+                .unwrap();
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_lands_after_the_pass_read_the_trail_keeps_the_session_running() {
+        let run = scheduled().await;
+        working(&run).await;
+        pass_time(&run, 120 * MINUTE);
+        prompted_after_the_read(&run);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        assert_eq!(tried(&run), 0);
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_lands_after_the_pass_read_the_trail_ends_the_tries() {
+        let run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+        prompted_after_the_read(&run);
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(tried(&run), 1);
+        assert_eq!(count(&run, |e| matches!(e, TrailEvent::StopFailed)), 0);
+    }
+
+    #[tokio::test]
+    async fn a_session_this_daemon_started_is_aged_by_the_monotonic_clock_not_the_wall_clock() {
+        let run = scheduled().await;
+        working(&run).await;
+        fail_stops(&run.f.sessions);
+        run.wall.advance(1000 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        run.clock.advance(119 * MINUTE);
+        pass(&run).await;
+        assert!(overs(&run).is_empty());
+        run.clock.advance(MINUTE);
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(overs(&run).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn adopt_starts_the_pass_on_its_own_and_drop_aborts_it() {
+        let mut run = scheduled().await;
+        working(&run).await;
+        pass_time(&run, 120 * MINUTE);
+        restart(&mut run, |sessions| {
+            fail_stops(sessions);
+            *sessions.inner.limit.every.lock().unwrap() = Some(Duration::from_millis(20));
+        })
+        .await;
+        until("the pass to write over_limit on its own", || {
+            overs(&run).len() == 1
+        })
+        .await;
+        let task = run
+            .f
+            .sessions
+            .inner
+            .limit
+            .task
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert!(!task.is_finished());
+        restart(&mut run, |_| {}).await;
+        until("the dropped daemon's pass to be aborted", || {
+            task.is_finished()
+        })
+        .await;
+    }
 }
