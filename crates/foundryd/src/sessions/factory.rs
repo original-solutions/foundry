@@ -43,6 +43,7 @@ const DIRECTOR_OWNER: &str = "director";
 pub(super) const WORKSPACE: &str = "workspace";
 pub(super) const GATE: &str = "gate";
 pub(super) const COUNCIL: &str = "council";
+pub(super) const ASKED_BY: &str = "asked-by-comment";
 pub(super) const SEAT_REFUSALS: &str = "council-refused";
 pub(super) const SEAT_REFUSAL: &str = "x\n";
 
@@ -314,6 +315,7 @@ pub(super) struct FactoryLaunch {
     pub generation: u64,
     /// The body of the first message, written to a file in the session's folder.
     pub first_body: Option<String>,
+    pub comment: Option<u64>,
     pub args: FactoryArgs,
     pub hub: Option<crate::skills::hub::Listed>,
     pub run: Option<RunId>,
@@ -378,6 +380,20 @@ pub(super) fn write_files(
     claude::write_new_private(&folder.join(WORKSPACE), workspace.to_string().as_bytes())?;
     body.map(|body| write_body(folder, &hider.hide_body(body)?))
         .transpose()
+}
+
+pub(super) fn write_asking_comment(folder: &Path, id: u64) -> Result<(), SessionError> {
+    claude::write_new_private(&folder.join(ASKED_BY), id.to_string().as_bytes())
+}
+
+pub(super) fn asking_comment(folder: &Path) -> Option<u64> {
+    let path = folder.join(ASKED_BY);
+    let read = match std::fs::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        read => read.and_then(|text| text.parse().map_err(std::io::Error::other)),
+    };
+    read.inspect_err(|error| tracing::warn!("{}: not read: {error}", path.display()))
+        .ok()
 }
 
 pub(super) fn write_seat(folder: &Path, worktree: &Path) -> Result<(), SessionError> {
@@ -1118,6 +1134,7 @@ async fn local_launch(
         env,
         generation,
         first_body,
+        comment: None,
         args: FactoryArgs::Local,
         hub: Some(hub),
         run: start.run,
@@ -1189,6 +1206,7 @@ impl Sessions {
         resume: &super::Resume,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<(SessionId, TerminalId), SessionError> {
         check_body(&first)?;
         let workspace = resume.workspace;
@@ -1202,7 +1220,10 @@ impl Sessions {
         let prompt = super::first_prompt(&first.line);
         let first_body = first.body;
         tokio::spawn(async move {
-            let launch = local_launch(&inner, &worktree, start, generation, first_body).await?;
+            let launch = FactoryLaunch {
+                comment,
+                ..local_launch(&inner, &worktree, start, generation, first_body).await?
+            };
             let model = resume.model.clone();
             inner
                 .start_kind_with_terminal(
@@ -1395,6 +1416,7 @@ impl Sessions {
                 env,
                 generation,
                 first_body,
+                comment: None,
                 args,
                 hub: None,
                 run: None,
@@ -7107,7 +7129,13 @@ exec "$agent" "$@""#;
                 account: None,
             };
             let error = sessions
-                .start_factory_resumed(f.worktree.path(), &resume, f.start_for(project), f.line())
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume,
+                    f.start_for(project),
+                    f.line(),
+                    None,
+                )
                 .await
                 .unwrap_err();
             refused_for_the_sandbox(&error);
@@ -8709,7 +8737,7 @@ exec "$agent" "$@""#;
                 Start::Resumed => {
                     let resume = factory_resume::resume_of(workspace, SessionId::random());
                     sessions
-                        .start_factory_resumed(tree, &resume, f.start_for(project), line)
+                        .start_factory_resumed(tree, &resume, f.start_for(project), line, None)
                         .await
                         .map(|(id, _)| id)
                 }
@@ -9205,6 +9233,7 @@ exec "$agent" "$@""#;
                             &resume,
                             f.start_for(project),
                             f.line(),
+                            None,
                         )
                         .await
                 }
@@ -9230,6 +9259,7 @@ exec "$agent" "$@""#;
                 &resume,
                 f.start_for(project),
                 f.line(),
+                None,
             );
             tokio::pin!(start);
             assert!(futures::poll!(&mut start).is_pending());
@@ -9261,6 +9291,7 @@ exec "$agent" "$@""#;
                         ..f.start_for(project)
                     },
                     Fx::message("You were stopped as stuck. A person has resumed you."),
+                    Some(31),
                 )
                 .await
                 .unwrap();
@@ -9285,6 +9316,7 @@ exec "$agent" "$@""#;
                 std::fs::read_to_string(f.mark_file(id)).unwrap(),
                 format!("{project}\nbuild\n")
             );
+            assert_eq!(asking_comment(f.mark_file(id).parent().unwrap()), Some(31));
             assert_eq!(f.sessions.is_factory(id), Some(project));
             let record = f.store.lock().unwrap().session(id).unwrap().unwrap();
             assert_eq!(record.body.terminal, terminal);
@@ -9311,6 +9343,7 @@ exec "$agent" "$@""#;
                         ..f.start_for(project)
                     },
                     Fx::message("You were stopped as stuck."),
+                    None,
                 )
                 .await
                 .unwrap_err();
@@ -10504,6 +10537,7 @@ exec "$agent" "$@""#;
                     &resume,
                     f.start_for(ProjectId::random()),
                     f.line(),
+                    None,
                 )
                 .await
                 .unwrap();

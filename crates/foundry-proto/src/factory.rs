@@ -632,6 +632,10 @@ pub struct ResumeAsk {
     pub asked_by: ResumeAsker,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_reason: bool,
     #[serde(flatten)]
     pub state: ResumeState,
 }
@@ -7562,6 +7566,8 @@ pub(crate) mod tests {
                 },
                 message: None,
                 state: ResumeState::Starting,
+                used: Vec::new(),
+                public_reason: false,
             }
         }
 
@@ -7600,6 +7606,18 @@ pub(crate) mod tests {
             assert_eq!(json["asked_by"]["id"], 991, "{json}");
             assert_eq!(json["asked_by"]["login"], "tomkaczocha", "{json}");
             assert_eq!(json["message"], "Rebase first.", "{json}");
+            assert_round_trip(&ask);
+        }
+
+        #[test]
+        fn the_comments_an_ask_used_are_kept_and_an_ask_without_them_still_parses() {
+            let mut json = serde_json::to_value(ask()).unwrap();
+            assert!(json.get("used").is_none(), "{json}");
+            let old: ResumeAsk = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(old.used, Vec::<u64>::new());
+            json["used"] = serde_json::json!([991, 992]);
+            let ask: ResumeAsk = serde_json::from_value(json).unwrap();
+            assert_eq!(ask.used, [991, 992]);
             assert_round_trip(&ask);
         }
 

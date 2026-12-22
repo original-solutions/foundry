@@ -713,6 +713,7 @@ pub enum Step {
     DirectorAccepted {
         run: RunId,
     },
+    ResumeByComment,
     StuckCommenting {
         above: Option<u64>,
     },
@@ -847,6 +848,7 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("sandbox-waiting", None) => Some(Step::SandboxWaiting),
         ("approval-withdrawn", None) => Some(Step::ApprovalWithdrawn),
         ("approval-rechecked", None) => Some(Step::ApprovalRechecked),
+        ("resume-by-comment", None) => Some(Step::ResumeByComment),
         ("stuck-commenting", None) => Some(Step::StuckCommenting { above: None }),
         ("questions-commenting", None) => Some(Step::QuestionsCommenting { above: None }),
         ("result-line-reminded", None) => Some(Step::ResultLineReminded),
@@ -2014,6 +2016,7 @@ impl fmt::Display for Step {
             Step::ApprovalWithdrawn => f.write_str("approval-withdrawn"),
             Step::ApprovalRechecked => f.write_str("approval-rechecked"),
             Step::DirectorAccepted { run } => write!(f, "director-accepted {run}"),
+            Step::ResumeByComment => f.write_str("resume-by-comment"),
             Step::StuckCommenting { above } => {
                 f.write_str("stuck-commenting")?;
                 match above {
@@ -2335,6 +2338,7 @@ mod tests {
                 Step::DirectorAccepted { .. } => "DirectorAccepted",
                 Step::ApprovalWithdrawn => "ApprovalWithdrawn",
                 Step::ApprovalRechecked => "ApprovalRechecked",
+                Step::ResumeByComment => "ResumeByComment",
                 Step::StuckCommenting { .. } => "StuckCommenting",
                 Step::StuckStop { .. } => "StuckStop",
                 Step::StuckDetail { .. } => "StuckDetail",
@@ -2614,6 +2618,7 @@ mod tests {
                 },
                 Step::ApprovalWithdrawn,
                 Step::ApprovalRechecked,
+                Step::ResumeByComment,
                 Step::StuckCommenting { above: None },
                 Step::StuckCommenting {
                     above: Some(7_340_045_757),
@@ -5298,6 +5303,7 @@ pub(crate) mod launch_forms {
         "Approved",
         "ApprovalWithdrawn",
         "ApprovalRechecked",
+        "ResumeByComment",
         "StuckCommenting",
         "StuckStop",
         "StuckDetail",
@@ -5357,6 +5363,7 @@ pub(crate) mod launch_forms {
         ("Approved", "approved a b"),
         ("ApprovalWithdrawn", "approval-withdrawn"),
         ("ApprovalRechecked", "approval-rechecked"),
+        ("ResumeByComment", "resume-by-comment"),
         ("StuckCommenting", "stuck-commenting"),
         ("StuckCommenting", "stuck-commenting 0"),
         ("StuckCommenting", "stuck-commenting 7340045757"),
@@ -5456,6 +5463,7 @@ pub(crate) mod launch_forms {
         ("ApprovalRechecked", "approval-rechecked "),
         ("ApprovalRechecked", "approval-rechecked x"),
         ("ApprovalRechecked", "approval-recheckedx"),
+        ("ResumeByComment", "resume-by-comment 1"),
         ("StuckCommenting", "stuck-commenting "),
         ("StuckCommenting", "stuck-commenting x"),
         ("StuckCommenting", "stuck-commenting -1"),

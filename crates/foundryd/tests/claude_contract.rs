@@ -2381,6 +2381,7 @@ mod factory_resume {
                 &resume,
                 start,
                 Message::new(FIRST_LINE.into(), again),
+                None,
             )
             .await
             .unwrap_or_else(|error| panic!("the factory resume failed: {error}"));
