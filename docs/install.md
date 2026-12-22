@@ -154,7 +154,7 @@ The other way is a token you made by hand. The command reads one line from stdin
 foundryd secret set github:<login>
 ```
 
-Write the login in the case GitHub shows it, because the factory looks the token up by its exact name. Signing in does this for you.
+Write the login in the case GitHub shows it, because the factory looks the token up by its exact name. Signing in does this for you, and where the machine already holds the login in another case, that entry gets the new token too.
 
 A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. Signing in asks GitHub for what that needs, and a classic token with the `repo` and `workflow` scopes covers it too. Neither gives the account access to a repo it does not already have. No restart is needed.
 
@@ -166,7 +166,7 @@ foundryd github default <login>
 
 The default is read once, when a project's factory is turned on while this machine is the acting coordinator. It becomes that project's login. Set it on every machine that can be coordinator.
 
-A token is kept only on the machine that holds it. One stored from the Settings page passes through the machine serving the page on its way there. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
+A token is kept only on the machine that holds it. One pasted into the Settings page passes through the machine serving the page on its way there. One from **Sign in with GitHub** is made on the machine that keeps it, and does not pass through the machine serving the page. The factory hides every token and gateway key the machine holds from the comments it posts, the messages it sends a session and the events it records.
 
 ### A GitHub App key
 
