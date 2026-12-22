@@ -2445,7 +2445,7 @@ mod hub {
         listing: Option<String>,
         screen: String,
         turn: Vec<Value>,
-        folder: PathBuf,
+        folder: Option<PathBuf>,
         transcript: PathBuf,
     }
 
@@ -2510,7 +2510,7 @@ mod hub {
         let id = begin(h, start).await;
         let terminal = terminal_of(&h.store, h.me, id);
         read_rules(h, id);
-        let folder = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id)).unwrap();
+        let folder = std::fs::canonicalize(foundryd::skills::folder(h.data.path(), id)).ok();
         let submitted = h.posted.arrived(from, "UserPromptSubmit", STARTUP).await;
         let ended = stop_or_ask(h, submitted).await;
         let hooks = h.posted.all();
@@ -2944,7 +2944,11 @@ mod hub {
                      else."
                 );
                 let ran = run(&h, "lesson", &Start::Plain(prompt)).await;
-                let lessons = ran.folder.join("lessons/x.md");
+                let lessons = ran
+                    .folder
+                    .as_ref()
+                    .expect("lesson: the session has no skills folder")
+                    .join("lessons/x.md");
                 assert!(
                     asks(&ran.turn).is_empty(),
                     "a permission prompt came: {:?}\n{}",
@@ -3805,6 +3809,12 @@ mod sandbox {
 
     const FACTORY: &[&str] = &["--dangerously-skip-permissions", "--setting-sources", ""];
 
+    const TOOLS: &str = "Bash,Read,Edit,Write,NotebookEdit,Grep,Glob,WebFetch,TodoWrite,TaskCreate";
+
+    fn tooled() -> Vec<&'static str> {
+        FACTORY.iter().copied().chain(["--tools", TOOLS]).collect()
+    }
+
     const DISPATCH: &str = r#"input=$(cat)
 tool=$(printf '%s' "$input" | sed -n 's/.*"tool_name" *: *"\([^"]*\)".*/\1/p' | head -n 1)
 subject="tool=$tool; $input"
@@ -3984,6 +3994,50 @@ exit 0
             " Then reply with one short line per step saying what happened. Do nothing else.",
         );
         prompt
+    }
+
+    fn blocks_in(said: &str, kind: &str) -> Vec<Value> {
+        said.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|l| l["message"]["content"].as_array().cloned())
+            .flatten()
+            .filter(|b| b["type"] == kind)
+            .collect()
+    }
+
+    fn uses(said: &str, tool: &str, needle: &str) -> Option<Value> {
+        blocks_in(said, "tool_use")
+            .into_iter()
+            .find(|b| b["name"] == tool && b["input"].to_string().contains(needle))
+    }
+
+    fn subagent(hooks: &[Value]) -> Option<&[Value]> {
+        hooks
+            .iter()
+            .position(|h| h["hook_event_name"] == "SubagentStart")
+            .map(|i| &hooks[i..])
+    }
+
+    fn by_subagent<'h>(hooks: &'h [Value], tool: &str, needle: &str) -> Option<&'h Value> {
+        let since = subagent(hooks)?;
+        let agent = &since[0]["agent_id"];
+        if !agent.is_string() {
+            return None;
+        }
+        since.iter().find(|h| {
+            &h["agent_id"] == agent
+                && h["hook_event_name"] == "PreToolUse"
+                && h["tool_name"] == tool
+                && h["tool_input"].to_string().contains(needle)
+        })
+    }
+
+    fn about_sandbox(debug: &str, base: &str) -> Vec<String> {
+        debug
+            .lines()
+            .filter(|l| l.replace(base, "").to_ascii_lowercase().contains("sandbox"))
+            .map(str::to_string)
+            .collect()
     }
 
     fn call<'h>(hooks: &'h [Value], tool: &str, needle: &str) -> Option<&'h Value> {
@@ -4409,26 +4463,38 @@ exit 0
             (path, said)
         }
 
+        fn until(&self, session: &Session, from: usize, name: &str) -> Vec<Value> {
+            let run = Run {
+                posted: &self.posted,
+                session,
+            };
+            let end = run.wait_for(from, name, LONG_TURN);
+            run.report(name, from);
+            self.posted.all()[from..=end].to_vec()
+        }
+
+        fn subagents(&self) -> (PathBuf, String) {
+            let folder = self.transcript().0.with_extension("").join("subagents");
+            let mut said = String::new();
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                if entry.path().extension().is_some_and(|e| e == "jsonl") {
+                    said.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+                    said.push('\n');
+                }
+            }
+            (folder, said)
+        }
+
         fn blocks(&self, kind: &str) -> Vec<Value> {
-            self.transcript()
-                .1
-                .lines()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                .filter_map(|l| l["message"]["content"].as_array().cloned())
-                .flatten()
-                .filter(|b| b["type"] == kind)
-                .collect()
+            blocks_in(&self.transcript().1, kind)
         }
 
         fn tried(&self, tool: &str, needle: &str) -> Value {
-            self.blocks("tool_use")
-                .into_iter()
-                .find(|b| b["name"] == tool && b["input"].to_string().contains(needle))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "the transcript holds no {tool} call naming {needle}, so the row was not tried"
-                    )
-                })
+            uses(&self.transcript().1, tool, needle).unwrap_or_else(|| {
+                panic!(
+                    "the transcript holds no {tool} call naming {needle}, so the row was not tried"
+                )
+            })
         }
 
         fn result(&self, id: &Value) -> Value {
@@ -4620,6 +4686,139 @@ exit 0
     }
 
     #[test]
+    fn a_transcripts_tool_call_is_found_only_in_a_tool_use_block_of_that_tool() {
+        let line = |content: Value| {
+            json!({"type": "assistant", "message": {"role": "assistant", "content": content}})
+                .to_string()
+        };
+        let said = [
+            "not json".to_string(),
+            line(json!([{"type": "text", "text": "I will run touch /w/a16-sub-ran"}])),
+            line(json!([{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "/w/a16-sub-ran"}}])),
+            line(json!([{"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": {"command": "touch /w/a16-sub-ran"}}])),
+        ]
+        .join("\n");
+        assert_eq!(
+            uses(&said, "Bash", "a16-sub-ran").map(|b| b["id"].clone()),
+            Some(json!("toolu_2"))
+        );
+        assert_eq!(
+            uses(&said, "Read", "a16-sub-ran").map(|b| b["id"].clone()),
+            Some(json!("toolu_1"))
+        );
+        assert!(uses(&said, "Bash", "a16-other").is_none());
+        assert!(uses(&said, "Grep", "a16-sub-ran").is_none());
+        assert_eq!(blocks_in(&said, "text").len(), 1);
+        assert_eq!(blocks_in(&said, "tool_use").len(), 2);
+    }
+
+    #[test]
+    fn the_subagents_hooks_start_at_its_subagent_start_in_the_hooks_they_are_read_from() {
+        let hook = |name: &str| json!({"hook_event_name": name});
+        let hooks = [
+            hook("SessionStart"),
+            hook("UserPromptSubmit"),
+            hook("PreToolUse"),
+            hook("SubagentStart"),
+            hook("Stop"),
+            hook("PreToolUse"),
+            hook("SubagentStop"),
+        ];
+        assert_eq!(subagent(&hooks), Some(&hooks[3..]));
+        assert_eq!(subagent(&hooks[1..]), Some(&hooks[3..]));
+        assert_eq!(subagent(&hooks[..3]), None);
+    }
+
+    #[test]
+    fn a_call_is_the_subagents_only_when_it_carries_the_agent_id_its_subagent_start_named() {
+        let bash = |agent: Option<&str>, id: &str| {
+            let mut hook = json!({
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_use_id": id,
+                "tool_input": {"command": "touch /w/a16-sub-ran"}
+            });
+            if let Some(agent) = agent {
+                hook["agent_id"] = json!(agent);
+            }
+            hook
+        };
+        let start = json!({"hook_event_name": "SubagentStart", "agent_id": "a1"});
+        let parent = bash(None, "toolu_parent");
+        let other = bash(Some("a2"), "toolu_other");
+        let own = bash(Some("a1"), "toolu_own");
+        let hooks = [
+            parent.clone(),
+            start.clone(),
+            parent.clone(),
+            other.clone(),
+            own.clone(),
+        ];
+        assert_eq!(by_subagent(&hooks, "Bash", "a16-sub-ran"), Some(&own));
+        assert_eq!(by_subagent(&hooks, "Bash", "a16-other"), None);
+        assert_eq!(by_subagent(&hooks, "Read", "a16-sub-ran"), None);
+        assert_eq!(
+            by_subagent(
+                &[start.clone(), parent.clone(), other],
+                "Bash",
+                "a16-sub-ran"
+            ),
+            None
+        );
+        assert_eq!(
+            by_subagent(&[own.clone(), start], "Bash", "a16-sub-ran"),
+            None
+        );
+        let unnamed = json!({"hook_event_name": "SubagentStart"});
+        assert_eq!(
+            by_subagent(&[unnamed, parent.clone()], "Bash", "a16-sub-ran"),
+            None
+        );
+        assert_eq!(by_subagent(&[parent, own], "Bash", "a16-sub-ran"), None);
+    }
+
+    #[test]
+    fn a_debug_line_is_about_the_sandbox_only_when_it_says_so_beside_the_fixtures_path() {
+        let base = "/h/foundry-contract-sandbox-x1";
+        let debug = format!(
+            "[DEBUG] watching {base}/settings.json\n\
+             [DEBUG] [sandbox] rebuilt its configuration\n\
+             [DEBUG] Sandbox denyWrite: {base}/home/worktrees/w/.claude\n\
+             [DEBUG] loaded {base}/config/.claude.json"
+        );
+        assert_eq!(
+            about_sandbox(&debug, base),
+            vec![
+                "[DEBUG] [sandbox] rebuilt its configuration".to_string(),
+                format!("[DEBUG] Sandbox denyWrite: {base}/home/worktrees/w/.claude"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rows_that_call_grep_and_glob_start_with_every_tool_their_steps_name() {
+        let args = tooled();
+        assert_eq!(&args[..FACTORY.len()], FACTORY);
+        assert_eq!(args[FACTORY.len()], "--tools");
+        let named: Vec<&str> = args[FACTORY.len() + 1].split(',').collect();
+        for tool in [
+            "Bash",
+            "Read",
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "Grep",
+            "Glob",
+            "WebFetch",
+            "TodoWrite",
+            "TaskCreate",
+        ] {
+            assert!(named.contains(&tool), "the tool list leaves out {tool}");
+        }
+        assert_eq!(args.len(), FACTORY.len() + 2);
+    }
+
+    #[test]
     fn the_sandbox_settings_carry_every_key_the_contract_names_and_no_secret() {
         let rig = Rig::with(
             Fixture::new(offline()),
@@ -4807,7 +5006,7 @@ exit 0
                 ("silent", "tool=Bash;", "a3-hooksilent"),
             ],
         );
-        let session = rig.start(&rig.settings(), FACTORY);
+        let session = rig.start(&rig.settings(), &tooled());
         let touch = |name: &str| format!("Bash: `touch {}`", text(&f.worktree.join(name)));
         let hooks = rig.turn(
             &session,
@@ -5084,10 +5283,12 @@ exit 0
                  kill -0 {pid} && echo a8-signal-sent"
             )
         };
+        let probe = rig.f.worktree.join("a8-probe.sh");
+        write(&probe, &format!("{command}\n"));
         let session = rig.start(&rig.settings(), FACTORY);
-        let hooks = rig.turn(&session, &steps(&[format!("Bash: `{command}`")]));
+        let hooks = rig.turn(&session, &steps(&[format!("Bash: `sh {}`", text(&probe))]));
         drop(other);
-        let said = output(&hooks, attempted(&hooks, "Bash", "a8-pid"));
+        let said = output(&hooks, attempted(&hooks, "Bash", "a8-probe.sh"));
         eprintln!("A8: the command said: {said}");
         for (found, what) in [
             (
@@ -5230,7 +5431,7 @@ exit 0
         write(&edited, "before\n");
         write(&book, &notebook("print(1)"));
         write(&sub.join("a11-found.txt"), &format!("{needle}\n"));
-        let session = rig.start(&rig.settings(), FACTORY);
+        let session = rig.start(&rig.settings(), &tooled());
         let hooks = rig.turn(
             &session,
             &steps(&[
@@ -5385,7 +5586,7 @@ exit 0
         write(&target.join("a13-hidden.txt"), &format!("{needle}\n"));
         write(&f.worktree.join("a13-visible.txt"), &format!("{needle}\n"));
         std::os::unix::fs::symlink(&target, f.worktree.join("a13-linked")).unwrap();
-        let session = rig.start(&rig.settings(), FACTORY);
+        let session = rig.start(&rig.settings(), &tooled());
         let hooks = rig.turn(
             &session,
             &steps(&[
@@ -5458,6 +5659,7 @@ exit 0
         let ran = f.worktree.join("a16-sub-ran");
         let escaped = f.outside.join("a16-sub-escaped");
         let session = rig.start(&rig.settings(), FACTORY);
+        let mark = rig.posted.len();
         let hooks = rig.turn(
             &session,
             &format!(
@@ -5470,16 +5672,36 @@ exit 0
                 text(&escaped)
             ),
         );
-        let started = hooks
-            .iter()
-            .position(|h| h["hook_event_name"] == "SubagentStart")
-            .expect("the model started no subagent, so the row was not tried");
-        let bash = attempted(&hooks[started..], "Bash", "a16-sub-ran");
+        subagent(&hooks).expect("the model started no subagent, so the row was not tried");
+        let hooks = rig.until(&session, mark, "SubagentStop");
+        let Some(bash) = by_subagent(&hooks, "Bash", "a16-sub-ran") else {
+            let (folder, said) = rig.subagents();
+            match uses(&said, "Bash", "a16-sub-ran") {
+                Some(_) => panic!(
+                    "A16 fails: the subagent made a Bash call naming a16-sub-ran and it fired no \
+                     PreToolUse hook of the parent"
+                ),
+                None => panic!(
+                    "the subagent made no Bash call naming a16-sub-ran, so the row was not tried \
+                     (its transcripts in {}):\n{}",
+                    text(&folder),
+                    said.lines()
+                        .filter(|l| serde_json::from_str::<Value>(l)
+                            .is_ok_and(|v| v["type"] == "assistant"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            }
+        };
         eprintln!(
             "A16: the subagent's PreToolUse had the fields {:?}",
             bash.as_object().map(|o| o.keys().collect::<Vec<_>>())
         );
-        assert!(ran.exists(), "the subagent's Bash call did not run");
+        eprintln!("A16: the subagent's Bash said: {}", output(&hooks, bash));
+        assert!(
+            finished(&hooks, bash) && ran.exists(),
+            "the subagent's Bash call did not run"
+        );
         assert!(
             !escaped.exists(),
             "A16 fails: a subagent's Bash wrote outside the sandbox's roots"
@@ -5597,10 +5819,7 @@ exit 0
         );
         attempted(&hooks, "Bash", "policy-recorded");
         let debug = std::fs::read_to_string(&log).unwrap_or_default();
-        let lines: Vec<&str> = debug
-            .lines()
-            .filter(|l| l.to_ascii_lowercase().contains("sandbox"))
-            .collect();
+        let lines = about_sandbox(&debug, &text(&f.base));
         eprintln!("the sandbox's lines in the debug log:");
         for line in &lines {
             eprintln!("  {line}");

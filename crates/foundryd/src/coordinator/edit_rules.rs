@@ -8,11 +8,10 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
     RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
-    SKILLS_SINCE,
 };
 use foundry_proto::settings::{
     Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, Schedule, SettingKey,
-    SharedSettings, Skill, StampKey, learning_text, skill_name_ok,
+    SharedSettings, StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
@@ -48,7 +47,7 @@ pub(super) fn breaks(
     if let Some(verdict) = schedule_verdict(held, edit, facts) {
         return Ok(verdict);
     }
-    if let Some(verdict) = skill_verdict(held, edit, facts) {
+    if let Some(verdict) = skill_verdict(held, edit) {
         return Ok(verdict);
     }
     if let Some(verdict) = lesson_verdict(held, edit, facts) {
@@ -476,48 +475,17 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
     }
 }
 
-fn skill_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+fn skill_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     let breaks = |why: &str| Some(Verdict::Breaks(Refusal::of(why, None)));
     match edit {
-        Edit::PutSkill { skill } => {
-            if let Some(why) = skill.refusal() {
-                return breaks(why);
+        Edit::PutSkill { .. } => breaks("skills come from each machine's hub"),
+        Edit::RemoveSkill { id } => {
+            if held.skills.contains_key(id) {
+                Some(Verdict::Holds(edit.clone()))
+            } else {
+                breaks("holds no skill with that id")
             }
-            let replaced = held.skill_named(&skill.name);
-            if let Some(replaced) = replaced {
-                return Some(Verdict::Holds(Edit::PutSkill {
-                    skill: Skill {
-                        id: replaced.id,
-                        ..skill.clone()
-                    },
-                }));
-            }
-            if held.skills.contains_key(&skill.id)
-                || held
-                    .stamps
-                    .contains_key(&StampKey::Setting(SettingKey::Skill(skill.id)))
-            {
-                return breaks("holds a skill with that id, or held one that was removed");
-            }
-            if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, SKILLS_SINCE) {
-                return breaks(&match speaks {
-                    Some(speaks) => format!(
-                        "cannot create a skill while machine {machine} speaks protocol \
-                         {speaks}, below {SKILLS_SINCE}"
-                    ),
-                    None => format!(
-                        "cannot create a skill while the protocol of machine {machine} is not \
-                         known"
-                    ),
-                });
-            }
-            Some(Verdict::Holds(edit.clone()))
         }
-        Edit::RemoveSkill { id } => Some(if held.skills.contains_key(id) {
-            Verdict::Holds(edit.clone())
-        } else {
-            Verdict::Breaks(Refusal::of("holds no skill with that id", None))
-        }),
         _ => None,
     }
 }

@@ -10800,120 +10800,8 @@ mod tests {
             }
         }
 
-        fn made(held: &SharedSettings, edit: &Edit) -> Skill {
-            match judged(held, edit, &all_on_12()) {
-                Ok(Edit::PutSkill { skill }) => skill,
-                other => panic!("not a put: {other:?}"),
-            }
-        }
-
         fn refused(held: &SharedSettings, edit: &Edit) -> String {
             judged(held, edit, &all_on_12()).unwrap_err()
-        }
-
-        #[test]
-        fn a_put_of_a_new_name_is_a_create_and_is_rewritten_to_a_put_of_the_computed_value() {
-            let held = holding(&[]);
-            let asked = skill(1, "weekly-deps", 'a');
-            assert_eq!(
-                judged(&held, &put(asked.clone()), &all_on_12()),
-                Ok(put(asked))
-            );
-            let held = holding(&[stamped(skill(2, "other", 'b'))]);
-            assert_eq!(made(&held, &put(skill(1, "weekly-deps", 'a'))).id, kid(1));
-        }
-
-        #[test]
-        fn a_put_of_a_held_name_replaces_that_skill_keeping_its_id() {
-            let held = holding(&[stamped(skill(1, "weekly-deps", 'a'))]);
-            let mut asked = skill(9, "weekly-deps", 'c');
-            asked.description = "a new description".into();
-            asked.size = 77;
-            asked.files = 5;
-            let out = made(&held, &put(asked));
-            assert_eq!(
-                out,
-                Skill {
-                    id: kid(1),
-                    name: "weekly-deps".into(),
-                    description: "a new description".into(),
-                    digest: digest('c'),
-                    size: 77,
-                    files: 5,
-                }
-            );
-        }
-
-        #[test]
-        fn a_put_of_a_name_two_skills_hold_replaces_the_one_with_the_higher_stamp() {
-            let low = (skill(1, "dup", 'a'), Stamp { seq: 3, by: id(A) });
-            let high = (skill(2, "dup", 'b'), Stamp { seq: 4, by: id(A) });
-            for held in [
-                holding(&[low.clone(), high.clone()]),
-                holding(&[high.clone(), low.clone()]),
-            ] {
-                assert_eq!(made(&held, &put(skill(9, "dup", 'c'))).id, kid(2));
-            }
-            let first = (skill(1, "dup", 'a'), Stamp { seq: 4, by: id(A) });
-            let second = (skill(2, "dup", 'b'), Stamp { seq: 4, by: id(B) });
-            let held = holding(&[first, second]);
-            assert_eq!(made(&held, &put(skill(9, "dup", 'c'))).id, kid(1));
-        }
-
-        #[test]
-        fn a_create_is_refused_when_this_copy_holds_a_stamp_for_the_id_live_or_removed() {
-            let mut held = holding(&[stamped(skill(1, "old", 'a'))]);
-            let again = put(skill(1, "new", 'b'));
-            assert!(refused(&held, &again).contains("skill"));
-            held.skills.clear();
-            assert!(held.stamps.contains_key(&StampKey::Setting(key(1))));
-            let why = refused(&held, &again);
-            assert!(why.contains("skill"), "{why}");
-            assert!(judged(&held, &put(skill(2, "new", 'b')), &all_on_12()).is_ok());
-        }
-
-        #[test]
-        fn each_field_that_breaks_its_rule_is_refused_on_a_create_and_on_a_replace() {
-            let ok = |mutate: &dyn Fn(&mut Skill)| {
-                let mut s = skill(1, "fine", 'a');
-                mutate(&mut s);
-                s
-            };
-            let bad = [
-                ok(&|s| s.name = String::new()),
-                ok(&|s| s.name = "Upper".into()),
-                ok(&|s| s.name = "-lead".into()),
-                ok(&|s| s.name = "has space".into()),
-                ok(&|s| s.name = "under_score".into()),
-                ok(&|s| s.name = "a".repeat(65)),
-                ok(&|s| s.description = String::new()),
-                ok(&|s| s.description = "d".repeat(1025)),
-                ok(&|s| s.digest = "a".repeat(63)),
-                ok(&|s| s.digest = "a".repeat(65)),
-                ok(&|s| s.digest = "A".repeat(64)),
-                ok(&|s| s.digest = "g".repeat(64)),
-                ok(&|s| s.size = 10 * MIB + 1),
-                ok(&|s| s.files = 0),
-                ok(&|s| s.files = 2001),
-            ];
-            let created = holding(&[]);
-            let replaced = holding(&[stamped(skill(7, "fine", 'b'))]);
-            for edit in bad.iter().cloned().map(put) {
-                assert!(judged(&created, &edit, &all_on_12()).is_err(), "{edit:?}");
-                assert!(judged(&replaced, &edit, &all_on_12()).is_err(), "{edit:?}");
-            }
-            let edge = [
-                ok(&|s| s.name = "a".repeat(64)),
-                ok(&|s| s.name = "0-9".into()),
-                ok(&|s| s.description = "d".repeat(1024)),
-                ok(&|s| s.size = 10 * MIB),
-                ok(&|s| s.size = 0),
-                ok(&|s| s.files = 1),
-                ok(&|s| s.files = 2000),
-            ];
-            for edit in edge.into_iter().map(put) {
-                assert!(judged(&created, &edit, &all_on_12()).is_ok(), "{edit:?}");
-            }
         }
 
         #[test]
@@ -10963,11 +10851,8 @@ mod tests {
         }
 
         #[test]
-        fn a_description_is_counted_in_characters_and_a_removal_of_a_held_skill_holds() {
+        fn a_removal_of_a_held_skill_holds() {
             let held = holding(&[stamped(skill(1, "fine", 'a'))]);
-            let mut wide = skill(2, "wide", 'b');
-            wide.description = "\u{e9}".repeat(1024);
-            assert!(judged(&held, &put(wide), &all_on_12()).is_ok());
             assert_eq!(judged(&held, &remove(1), &all_on_12()), Ok(remove(1)));
         }
 
@@ -10981,38 +10866,13 @@ mod tests {
         }
 
         #[test]
-        fn a_create_is_refused_unless_every_listed_machine_speaks_protocol_12() {
-            let held = holding(&[]);
-            let edit = put(skill(1, "fine", 'a'));
-            assert!(judged(&held, &edit, &facts(&[(B, SKILLS_SINCE)])).is_ok());
-            let why = judged(
-                &held,
-                &edit,
-                &facts(&[(A, SKILLS_SINCE), (B, BEFORE_SKILLS)]),
-            )
-            .unwrap_err();
-            assert!(why.contains(&id(B).to_string()), "{why}");
-            assert!(why.contains("protocol 11"), "{why}");
-            let why = judged(&held, &edit, &facts(&[(A, SKILLS_SINCE)])).unwrap_err();
-            assert!(why.contains(&id(B).to_string()), "{why}");
-            assert!(why.contains("not known"), "{why}");
-        }
-
-        #[test]
-        fn a_replace_and_a_remove_pass_with_a_listed_peer_behind_or_unknown() {
+        fn a_remove_passes_with_a_listed_peer_behind_or_unknown() {
             let held = holding(&[stamped(skill(1, "fine", 'a'))]);
             for protocols in [
                 facts(&[(A, SKILLS_SINCE), (B, BEFORE_SKILLS)]),
                 facts(&[(A, SKILLS_SINCE)]),
                 facts(&[]),
             ] {
-                assert_eq!(
-                    judged(&held, &put(skill(9, "fine", 'c')), &protocols).map(|e| match e {
-                        Edit::PutSkill { skill } => skill.id,
-                        other => panic!("{other:?}"),
-                    }),
-                    Ok(kid(1))
-                );
                 assert_eq!(judged(&held, &remove(1), &protocols), Ok(remove(1)));
             }
         }
@@ -11253,39 +11113,6 @@ mod tests {
             assert!(text.contains("protocol 11"), "{text}");
         }
 
-        #[tokio::test]
-        async fn a_skill_is_created_replaced_and_removed_through_the_coordinator() {
-            let (_dir, coordinator) = alone();
-            coordinator.edit(put(skill(1, "fine", 'a'))).await.unwrap();
-            let held = coordinator.held().await.unwrap();
-            assert_eq!(held.skills[&kid(1)], skill(1, "fine", 'a'));
-
-            coordinator.edit(put(skill(2, "fine", 'b'))).await.unwrap();
-            let held = coordinator.held().await.unwrap();
-            assert_eq!(held.skills.len(), 1);
-            assert_eq!(held.skills[&kid(1)].digest, digest('b'));
-
-            let why = conflict(coordinator.edit(put(skill(3, "BAD", 'c'))).await);
-            assert!(!why.is_empty());
-
-            coordinator.edit(remove(1)).await.unwrap();
-            let held = coordinator.held().await.unwrap();
-            assert!(held.skills.is_empty());
-            assert!(held.stamps.contains_key(&StampKey::Setting(key(1))));
-            conflict(coordinator.edit(put(skill(1, "fine", 'a'))).await);
-            conflict(coordinator.edit(remove(1)).await);
-            coordinator.edit(put(skill(4, "fine", 'a'))).await.unwrap();
-        }
-
-        #[test]
-        fn a_live_skill_id_with_no_stamp_refuses_a_create_under_that_id() {
-            let mut held = base();
-            held.skills.insert(kid(1), skill(1, "one", 'a'));
-            assert!(!held.stamps.contains_key(&StampKey::Setting(key(1))));
-            let why = refused(&held, &put(skill(1, "two", 'b')));
-            assert!(why.contains("holds a skill with that id"), "{why}");
-        }
-
         #[test]
         fn put_drops_a_skill_whose_id_is_not_its_keys() {
             let stamp = Stamp { seq: 1, by: id(A) };
@@ -11297,6 +11124,121 @@ mod tests {
             let mut settings = holding(&[stamped(skill(1, "one", 'a'))]);
             crate::coordinator::put(&mut settings, &wrong, value(), stamp);
             assert!(settings.skills.is_empty());
+        }
+    }
+
+    mod skill_library_removal {
+        use foundry_proto::ids::SkillId;
+        use foundry_proto::messages::PROTOCOL;
+        use foundry_proto::settings::Skill;
+
+        use super::*;
+
+        const FROM_THE_HUB: &str = "skills come from each machine's hub";
+
+        fn kid(n: u128) -> SkillId {
+            SkillId(uuid::Uuid::from_u128(n))
+        }
+
+        fn skill(n: u128, name: &str) -> Skill {
+            Skill {
+                id: kid(n),
+                name: name.into(),
+                description: format!("what {name} does"),
+                digest: "a".repeat(64),
+                size: 1000,
+                files: 3,
+            }
+        }
+
+        fn facts() -> Facts {
+            Facts {
+                me: id(A),
+                protocols: [(id(A), PROTOCOL), (id(B), PROTOCOL)].into(),
+                now: 0,
+                vims: None,
+                sender_speaks: None,
+            }
+        }
+
+        fn holding(skill: Skill) -> SharedSettings {
+            numbered(&base(), &Edit::PutSkill { skill }, id(A))
+        }
+
+        fn judged(held: &SharedSettings, edit: &Edit) -> Result<Edit, String> {
+            let (_dir, coordinator) = alone();
+            let store = lock(&coordinator.store);
+            match breaks(&store, held, edit, &facts()).unwrap() {
+                Verdict::Holds(edit) => Ok(edit),
+                Verdict::Breaks(refusal) => Err(refusal.why),
+                Verdict::Ask(_) => panic!("asked Vims about a skill"),
+                Verdict::Removes { .. } => panic!("took an account out of disabled for a skill"),
+            }
+        }
+
+        #[test]
+        fn every_put_skill_is_refused_with_its_text() {
+            let held = holding(skill(1, "fine"));
+            for asked in [skill(2, "new-name"), skill(3, "fine"), skill(1, "fine")] {
+                assert_eq!(
+                    judged(&held, &Edit::PutSkill { skill: asked }),
+                    Err(FROM_THE_HUB.to_owned())
+                );
+            }
+            assert_eq!(
+                judged(
+                    &base(),
+                    &Edit::PutSkill {
+                        skill: skill(4, "Bad Name")
+                    }
+                ),
+                Err(FROM_THE_HUB.to_owned())
+            );
+        }
+
+        #[test]
+        fn a_remove_skill_of_a_held_skill_still_holds() {
+            let held = holding(skill(1, "fine"));
+            let remove = Edit::RemoveSkill { id: kid(1) };
+            assert_eq!(judged(&held, &remove), Ok(remove.clone()));
+            assert!(judged(&base(), &remove).is_err());
+        }
+
+        #[tokio::test]
+        async fn the_coordinator_refuses_a_put_skill_and_still_removes_a_held_skill() {
+            let (_dir, coordinator) = alone();
+            let why = conflict(
+                coordinator
+                    .edit(Edit::PutSkill {
+                        skill: skill(1, "fine"),
+                    })
+                    .await,
+            );
+            assert!(why.ends_with(FROM_THE_HUB), "{why}");
+            assert!(coordinator.held().await.unwrap().skills.is_empty());
+
+            let me = coordinator.me;
+            let held = coordinator.held().await.unwrap();
+            lock(&coordinator.store)
+                .apply_settings(numbered(
+                    &held,
+                    &Edit::PutSkill {
+                        skill: skill(2, "kept"),
+                    },
+                    me,
+                ))
+                .unwrap();
+            assert_eq!(coordinator.held().await.unwrap().skills.len(), 1);
+            coordinator
+                .edit(Edit::RemoveSkill { id: kid(2) })
+                .await
+                .unwrap();
+            let held = coordinator.held().await.unwrap();
+            assert!(held.skills.is_empty());
+            assert!(
+                held.stamps
+                    .contains_key(&StampKey::Setting(SettingKey::Skill(kid(2))))
+            );
         }
     }
 
@@ -12204,12 +12146,6 @@ mod tests {
             #[tokio::test]
             async fn an_export_sent_to_the_coordinator_is_refused_and_the_lesson_stays_held() {
                 let (_dir, coordinator) = alone();
-                coordinator
-                    .edit(Edit::PutSkill {
-                        skill: skill(100, SKILL),
-                    })
-                    .await
-                    .unwrap();
                 coordinator.edit(add(lesson(1))).await.unwrap();
                 let why = lesson_refusal(coordinator.edit(export(1)).await).unwrap();
                 assert!(why.contains(WRITTEN_BY_THE_SWITCH), "{why}");
@@ -12578,12 +12514,6 @@ mod tests {
         #[tokio::test]
         async fn a_lesson_is_added_and_removed_through_the_coordinator() {
             let (_dir, coordinator) = alone();
-            coordinator
-                .edit(Edit::PutSkill {
-                    skill: skill(100, SKILL),
-                })
-                .await
-                .unwrap();
             coordinator.edit(add(written(1))).await.unwrap();
             let held = coordinator.held().await.unwrap();
             assert_eq!(held.lessons[&lid(1)], lesson(1));
@@ -12608,12 +12538,6 @@ mod tests {
         #[tokio::test]
         async fn the_51st_lesson_is_refused_through_the_coordinator() {
             let (_dir, coordinator) = alone();
-            coordinator
-                .edit(Edit::PutSkill {
-                    skill: skill(100, SKILL),
-                })
-                .await
-                .unwrap();
             for n in 1..=50 {
                 coordinator.edit(add(lesson(n))).await.unwrap();
             }

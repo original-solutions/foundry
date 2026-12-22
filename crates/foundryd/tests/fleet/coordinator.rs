@@ -10,9 +10,7 @@ use foundry_proto::factory::{
     HostRunBody, HostSettings, HostWorkspace, LiveRun, ProjectFactory, ProjectHost, RunId,
     RunOnHost, VimsOptions, VimsRun, VimsSettings, VimsWorkspace, WorkspaceRole,
 };
-use foundry_proto::ids::{
-    LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId, WorkspaceId,
-};
+use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::messages::{
     HOST_SESSIONS_SINCE, HOSTS_SINCE, LOGINS_SINCE, PROTOCOL, PeerMessage, REFUSED_FIELDS_SINCE,
     RELAY_TURNS_SINCE,
@@ -20,7 +18,7 @@ use foundry_proto::messages::{
 use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::{
     Edit, EditId, Hour, Lesson, Limits, Minute, Outcome, Overwritten, Project, Schedule,
-    SettingKey, SettingValue, SharedSettings, Skill, Stamp, StampKey, When,
+    SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::TerminalState;
 use foundry_proto::units::{Bytes, EpochMs};
@@ -643,74 +641,6 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
     ));
 }
 
-fn uploaded(id: SkillId, digest: char) -> Skill {
-    Skill {
-        id,
-        name: "weekly-deps".into(),
-        description: "Update the dependencies each week.".into(),
-        digest: digest.to_string().repeat(64),
-        size: 100,
-        files: 2,
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_skill_removed_on_one_side_stays_removed_after_a_put_on_the_other() {
-    let fleet = Fleet::start_coordinated(3);
-    settled(&fleet, fleet.daemons[0].id).await;
-    let first = fleet.daemons[0].coordinator();
-    let id = SkillId::random();
-    first
-        .edit(Edit::PutSkill {
-            skill: uploaded(id, 'a'),
-        })
-        .await
-        .unwrap();
-    let held = agreed(&fleet, &[0, 1, 2], "the skill reaches everyone").await;
-    assert_eq!(held.skills[&id], uploaded(id, 'a'));
-    split(&fleet).await;
-
-    first.edit(Edit::RemoveSkill { id }).await.unwrap();
-    let removed = Stamp {
-        seq: fleet.daemons[0].settings().seq,
-        by: fleet.daemons[0].id,
-    };
-    let other = fleet.daemons[1].coordinator();
-    for max in [1, 2] {
-        other
-            .edit(set_limits(fleet.daemons[2].id, max))
-            .await
-            .unwrap();
-    }
-    other
-        .edit(Edit::PutSkill {
-            skill: uploaded(SkillId::random(), 'b'),
-        })
-        .await
-        .unwrap();
-    let replaced = fleet.daemons[1].settings();
-    assert_eq!(replaced.skills[&id].digest, "b".repeat(64));
-    assert!(replaced.stamps[&StampKey::Setting(SettingKey::Skill(id))] > removed);
-    agreed(&fleet, &[1, 2], "the rest agree").await;
-
-    fleet.heal(0);
-    let settings = agreed(&fleet, &[0, 1, 2], "the sides rejoin").await;
-    assert!(settings.skills.is_empty(), "{:?}", settings.skills);
-    assert_eq!(
-        settings.stamps[&StampKey::Setting(SettingKey::Skill(id))],
-        removed
-    );
-    assert_eq!(settings.limits[&fleet.daemons[2].id].max_sessions, 2);
-    let coordinator = fleet.daemons[0].coordinator();
-    let again = coordinator.edit(Edit::PutSkill {
-        skill: uploaded(id, 'c'),
-    });
-    assert!(matches!(
-        again.await,
-        Err(CoordinatorError::Conflict { .. })
-    ));
-}
-
 mod director_learnings {
     use super::*;
 
@@ -835,22 +765,15 @@ mod lesson_setting {
         StampKey::Setting(SettingKey::Lesson(LessonId([n; 16])))
     }
 
-    async fn holding_the_skill(fleet: &Fleet, which: &[usize]) {
+    async fn agreed_at_start(fleet: &Fleet, which: &[usize]) {
         settled(fleet, fleet.daemons[0].id).await;
-        fleet.daemons[0]
-            .coordinator()
-            .edit(Edit::PutSkill {
-                skill: uploaded(SkillId::random(), 'a'),
-            })
-            .await
-            .unwrap();
-        agreed(fleet, which, "the skill reaches everyone").await;
+        agreed(fleet, which, "every machine holds one copy").await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_lesson_added_on_one_machine_shows_in_the_others_copy() {
         let fleet = Fleet::start_coordinated(2);
-        holding_the_skill(&fleet, &[0, 1]).await;
+        agreed_at_start(&fleet, &[0, 1]).await;
         let added = lesson(1, "- run the audit first");
         fleet.daemons[1]
             .coordinator()
@@ -874,7 +797,7 @@ mod lesson_setting {
     #[tokio::test(start_paused = true)]
     async fn one_skill_given_a_lesson_on_each_side_of_a_split_keeps_both_after_the_merge() {
         let fleet = Fleet::start_coordinated(3);
-        holding_the_skill(&fleet, &[0, 1, 2]).await;
+        agreed_at_start(&fleet, &[0, 1, 2]).await;
         split(&fleet).await;
         let (left, right) = (lesson(1, "- from the left"), lesson(2, "- from the right"));
         fleet.daemons[0]
@@ -900,7 +823,6 @@ mod lesson_setting {
         assert_eq!(settings.lessons.len(), 2, "{:?}", settings.lessons);
         assert_eq!(settings.lessons[&left.id], left);
         assert_eq!(settings.lessons[&right.id], right);
-        assert_eq!(settings.skills.len(), 1);
         assert!(
             settings.overwritten.is_empty(),
             "{:?}",
@@ -911,7 +833,7 @@ mod lesson_setting {
     #[tokio::test(start_paused = true)]
     async fn a_lesson_removed_on_one_side_stays_removed_and_an_export_on_the_other_is_refused() {
         let fleet = Fleet::start_coordinated(3);
-        holding_the_skill(&fleet, &[0, 1, 2]).await;
+        agreed_at_start(&fleet, &[0, 1, 2]).await;
         let first = fleet.daemons[0].coordinator();
         let added = lesson(1, "- run the audit first");
         first
@@ -976,14 +898,7 @@ mod protocol_across_restart {
     async fn a_lesson_is_numbered_after_a_restart_with_a_listed_peer_not_linked_yet() {
         let mut fleet = Fleet::start_coordinated(2);
         settled(&fleet, fleet.daemons[0].id).await;
-        fleet.daemons[0]
-            .coordinator()
-            .edit(Edit::PutSkill {
-                skill: uploaded(SkillId::random(), 'a'),
-            })
-            .await
-            .unwrap();
-        agreed(&fleet, &[0, 1], "the skill reaches both").await;
+        agreed(&fleet, &[0, 1], "both machines hold one copy").await;
 
         fleet.cut(1);
         fleet.restart(0).await;

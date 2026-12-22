@@ -14,6 +14,20 @@ const HUB: &str = ".claude/skills";
 pub const STAGE: &str = "hub-stage";
 pub const FACTORY_BUILD: &str = "factory-build";
 
+macro_rules! factory_build_install {
+    () => {
+        concat!(
+            "git clone ",
+            crate::git_auth::github_web!(),
+            "rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+        )
+    };
+}
+
+pub(crate) use factory_build_install;
+
+pub const FACTORY_BUILD_INSTALL: &str = factory_build_install!();
+
 pub fn service_home(home: Option<OsString>) -> Option<PathBuf> {
     home.filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -538,6 +552,76 @@ mod tests {
             skill(dir.path(), "one", &described("one", "d"));
             assert_eq!(hub.check(dir.path()).unwrap().skills.len(), 1);
             assert_eq!(hub.parses, 2);
+        }
+    }
+
+    mod factory_build_install {
+        use super::super::*;
+
+        #[test]
+        fn the_install_command_clones_rawphp_skills_and_installs_factory_build_into_the_hub() {
+            assert_eq!(
+                FACTORY_BUILD_INSTALL,
+                "git clone https://github.com/rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+            );
+        }
+
+        #[test]
+        fn the_macro_the_box_scripts_read_says_the_same_command() {
+            assert_eq!(factory_build_install!(), FACTORY_BUILD_INSTALL);
+        }
+
+        mod run_again {
+            use std::os::unix::fs::PermissionsExt;
+            use std::path::Path;
+            use std::process::Command;
+
+            use super::FACTORY_BUILD_INSTALL;
+
+            fn executable(path: &Path, body: &str) {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+
+            fn install(home: &Path) -> std::process::Output {
+                let bin = home.join("bin");
+                executable(
+                    &bin.join("git"),
+                    "echo \"fatal: destination path '$3' already exists and is not an empty directory.\" >&2\nexit 128",
+                );
+                let path = std::env::var("PATH").unwrap_or_default();
+                Command::new("bash")
+                    .arg("-c")
+                    .arg(FACTORY_BUILD_INSTALL)
+                    .env("HOME", home)
+                    .env("PATH", format!("{}:{path}", bin.display()))
+                    .output()
+                    .unwrap()
+            }
+
+            #[test]
+            fn a_machine_that_cloned_before_still_runs_install_sh_when_the_clone_fails() {
+                let home = tempfile::tempdir().unwrap();
+                executable(
+                    &home.path().join("rawphp-skills/factory-build/install.sh"),
+                    "printf '%s' \"$AGENTS_SKILLS_HUB\" > \"$HOME/installed\"",
+                );
+                let out = install(home.path());
+                assert!(out.status.success(), "{out:?}");
+                assert_eq!(
+                    std::fs::read_to_string(home.path().join("installed")).unwrap(),
+                    format!("{}/.claude/skills", home.path().display())
+                );
+            }
+
+            #[test]
+            fn a_machine_with_no_clone_runs_nothing_when_the_clone_fails() {
+                let home = tempfile::tempdir().unwrap();
+                let out = install(home.path());
+                assert!(!out.status.success(), "{out:?}");
+                assert!(!home.path().join("installed").exists());
+            }
         }
     }
 }

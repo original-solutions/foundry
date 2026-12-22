@@ -223,7 +223,6 @@ describe("need you table rows", () => {
     ["update_refused", "warn"],
     ["claude_logged_out", "err"],
     ["gateway_unhealthy", "err"],
-    ["skill_missing", "err"],
   ] as const)("%s: a machine alert in %s, with Open Settings to that machine", async (kind, tone) => {
     fakeDaemon({});
     const card = await showCard(alertCard(item(kind, { what: "foundry-studio: it went wrong" })));

@@ -810,6 +810,12 @@ mod hub_in_launch {
     const FAILED: &str = r#"{"id":"op_skills","status":"succeeded","exitCode":1}"#;
     const OP: &str = r#"{"id":"op_skills","status":"running"}"#;
     const REASON: &str = "the skills hub did not reach the Vims workspace";
+    const INSTALL: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
+
+    fn says_not_reached(why: &str) {
+        let why = why.trim_end();
+        assert!(why.starts_with(&format!("{REASON}{INSTALL}")), "{why}");
+    }
 
     fn launch_args(relayed: &Relayed) -> Vec<String> {
         relayed
@@ -877,7 +883,7 @@ mod hub_in_launch {
     fn a_delivery_that_failed_launches_nothing_and_fails_the_start() {
         let relayed = failing(FAILED);
         let why = failed_start(&relayed, &relayed.worker());
-        assert!(why.contains(REASON), "{why}");
+        says_not_reached(&why);
         assert_eq!(relayed.relay_execs("launch"), 0);
         assert!(relayed.rig.entry().attempts.contains_key("skills"));
     }
@@ -898,7 +904,7 @@ mod hub_in_launch {
         .with_wall(rig.wall())
         .with_relay(relayed.relay.clone());
         let why = failed_start(&relayed, &worker);
-        assert!(why.contains(REASON), "{why}");
+        says_not_reached(&why);
         assert_eq!(relayed.relay_execs("launch"), 0);
     }
 
@@ -942,7 +948,7 @@ mod hub_in_launch {
             .fake
             .when("operation show", "op_skills", Reply::ok(FAILED.to_owned()));
         let why = failed_start(&relayed, &relayed.worker());
-        assert!(why.contains(REASON), "{why}");
+        says_not_reached(&why);
         assert_eq!(relayed.relay_execs("launch"), launches);
     }
 
@@ -962,18 +968,17 @@ mod hub_in_launch {
         relayed
             .rig
             .fake
-            .on("operation logs", Reply::ok(format!("{REASON}\n")));
+            .on("operation logs", Reply::ok(format!("{REASON}{INSTALL}\n")));
         relayed
             .worker()
             .start_session(build_id(), start(), first())
             .unwrap();
         relayed.ticks(10);
         let view = relayed.view(&relayed.relay);
-        assert!(
-            view.session_refused(session())
-                .is_some_and(|why| why.contains(REASON)),
-            "{:?}",
-            view.session_refused(session())
+        says_not_reached(
+            &view
+                .session_refused(session())
+                .expect("the session was refused"),
         );
     }
 
@@ -982,7 +987,7 @@ mod hub_in_launch {
         let relayed = failing(DELIVERED);
         std::fs::remove_dir_all(relayed.rig.skills.join("factory-build")).unwrap();
         let why = failed_start(&relayed, &relayed.worker());
-        assert!(why.contains(REASON), "{why}");
+        says_not_reached(&why);
         assert_eq!(relayed.relay_execs("launch"), 0);
     }
 

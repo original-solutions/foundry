@@ -3143,7 +3143,7 @@ async fn ui_routes_refuse_a_foreign_origin() {
         "/api/schedules",
         "/api/attention",
         "/api/join",
-        "/api/skills",
+        "/api/skills/{id}/remove",
         "/api/factory",
         "/api/machines/{id}/update",
         "/api/machines/{id}/secrets",
@@ -3257,7 +3257,6 @@ mod built_rig {
             ("GET", "/api/attention".to_owned()),
             ("POST", "/api/projects".to_owned()),
             ("GET", "/api/schedules".to_owned()),
-            ("POST", "/api/skills".to_owned()),
             ("GET", "/api/lessons".to_owned()),
             ("POST", format!("/api/machines/{me}/rename")),
             ("POST", "/api/join".to_owned()),
@@ -3281,6 +3280,16 @@ mod built_rig {
                 reply.body
             );
         }
+
+        let skill = daemon
+            .call("POST", "/api/skills/not-a-skill/remove", None)
+            .await;
+        assert!(
+            skill.body.contains("no skill "),
+            "POST /api/skills/not-a-skill/remove answered {}: {}",
+            skill.status,
+            skill.body
+        );
 
         let search = daemon
             .call(

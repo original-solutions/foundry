@@ -3233,6 +3233,59 @@ mod field_lessons {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(runs(&f), before);
     }
+
+    #[tokio::test]
+    async fn a_restart_harvests_an_ended_sessions_leftover_lessons_then_removes_its_plugin() {
+        let f = Fixture::new("- wait_input\n").await;
+        let recorder = lessons_to(&f.sessions);
+        let id = SessionId::random();
+        {
+            let mut store = lock(&f.store);
+            let record = Record {
+                owner: f.me,
+                version: store.own_next_version().unwrap(),
+                deleted: false,
+                body: Session {
+                    id,
+                    workspace: WorkspaceId::random(),
+                    terminal: TerminalId::random(),
+                    model: MODEL.into(),
+                    state: SessionState::Finished,
+                    name: None,
+                    since: None,
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
+                    account: None,
+                    run: None,
+                },
+            };
+            store.apply(&AnyRecord::Session(record), f.me).unwrap();
+        }
+        let folder = folder_of(&f, id);
+        let plugin = folder
+            .join(crate::skills::deliver::PLUGIN)
+            .join("skills/triage");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("SKILL.md"), "# Triage").unwrap();
+        std::fs::create_dir_all(lessons_file(&f, id).parent().unwrap()).unwrap();
+        std::fs::write(
+            lessons_file(&f, id),
+            "# triage field lessons\n\n- held\n- left\n",
+        )
+        .unwrap();
+        let delivered = crate::lessons::delivered_copy(&folder, "triage");
+        std::fs::create_dir_all(delivered.parent().unwrap()).unwrap();
+        std::fs::write(&delivered, "# triage field lessons\n\n- held\n").unwrap();
+
+        f.sessions.adopt().await;
+
+        until("the folder to go", || !folder.exists()).await;
+        let texts = recorder.texts();
+        assert!(texts.contains(&"- left".to_owned()), "{texts:?}");
+        assert!(!texts.contains(&"- held".to_owned()), "{texts:?}");
+    }
 }
 
 #[tokio::test]

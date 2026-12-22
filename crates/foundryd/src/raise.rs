@@ -25,7 +25,6 @@ pub enum Kind {
     FactoryIdle,
     ForeignClaim,
     GateInfra,
-    SkillMissing,
     ClaudeLoggedOut,
     KeyboardHeld,
     DirectorTokenMissing,

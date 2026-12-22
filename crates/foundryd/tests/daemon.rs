@@ -30,10 +30,10 @@ use foundry_proto::factory::{
     ClaudeCode, FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
 };
 use foundry_proto::hex::Hex;
-use foundry_proto::ids::{MachineId, ProjectId, SkillId, TerminalId};
+use foundry_proto::ids::{MachineId, ProjectId, TerminalId};
 use foundry_proto::messages::{PROTOCOL, PeerMessage, UiMessage};
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
-use foundry_proto::settings::{Machine, Project, SharedSettings, Skill};
+use foundry_proto::settings::{Machine, Project, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 use foundry_proto::units::Bytes;
 use foundryd::join::{KeyedDialer, Keys};
@@ -840,49 +840,6 @@ fn the_daemon_records_the_version_its_claude_command_prints_in_its_held_record()
             version: Some("2.1.401".into())
         }
     );
-}
-
-#[test]
-fn the_daemon_runs_the_skill_fetch_loop_which_cleans_up_its_bundle_folder() {
-    let mut fixture = Fixture::new();
-    let named = "a".repeat(64);
-    fixture.seed(|settings| {
-        let skill = Skill {
-            id: SkillId::random(),
-            name: "weekly-deps".into(),
-            description: "Updates the dependencies.".into(),
-            digest: named.clone(),
-            size: 10,
-            files: 1,
-        };
-        settings.skills.insert(skill.id, skill);
-    });
-    let folder = fixture.home.path().join("skills");
-    fs::create_dir_all(&folder).unwrap();
-    let two_hours_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
-    let [kept, unnamed, part] = [
-        format!("{named}.tar"),
-        format!("{}.tar", "b".repeat(64)),
-        format!("{}.0123.part", "c".repeat(64)),
-    ]
-    .map(|name| {
-        let path = folder.join(name);
-        fs::write(&path, b"old").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(two_hours_ago)
-            .unwrap();
-        path
-    });
-
-    fixture.start();
-
-    wait_for("the fetch loop to clean up the bundle folder", || {
-        (!unnamed.exists() && !part.exists()).then_some(())
-    });
-    assert!(kept.exists(), "{}", fixture.log());
 }
 
 #[test]
@@ -2513,34 +2470,23 @@ fn the_skill_routes_refuse_a_request_from_another_site() {
             .parse::<u16>()
             .unwrap()
     };
-    let skill = b"---\nname: weekly-deps\ndescription: Updates the dependencies.\n---\n";
-    let mut builder = tar::Builder::new(Vec::new());
-    let mut header = tar::Header::new_ustar();
-    header.set_size(skill.len() as u64);
-    header.set_mode(0o644);
-    builder
-        .append_data(&mut header, "SKILL.md", skill.as_slice())
-        .unwrap();
-    let archive = builder.into_inner().unwrap();
-    let chunk = format!(r#"{{"digest": "{}", "from": 0, "len": 1}}"#, "a".repeat(64));
     let remove = "/api/skills/00000000-0000-0000-0000-000000000001/remove";
-    let asks: [(&str, &str, &[u8]); 3] = [
-        ("/api/skills", "application/x-tar", &archive),
-        (remove, "application/json", b""),
-        ("/api/skills/bundle", "application/json", chunk.as_bytes()),
-    ];
     let here = format!("127.0.0.1:{}", fixture.port);
     let foreign = Some("http://evil.example");
-    for (path, kind, _) in asks {
-        assert_eq!(ask(path, &here, foreign, kind, b""), 403, "{path}");
-        assert_eq!(ask(path, "evil.example", None, kind, b""), 403, "{path}");
-    }
-    let skills = fixture.home.path().join("skills");
-    assert!(!skills.exists(), "{}", skills.display());
-    assert_eq!(ask(asks[2].0, &here, None, asks[2].1, asks[2].2), 404);
-    assert_eq!(ask(asks[1].0, &here, None, asks[1].1, asks[1].2), 404);
-    assert_eq!(ask(asks[0].0, &here, None, asks[0].1, asks[0].2), 201);
-    assert!(skills.exists(), "{}", skills.display());
+    let json = "application/json";
+    assert_eq!(ask(remove, &here, foreign, json, b""), 403);
+    assert_eq!(ask(remove, "evil.example", None, json, b""), 403);
+    assert_eq!(ask(remove, &here, None, json, b""), 404);
+    let chunk = format!(r#"{{"digest": "{}", "from": 0, "len": 1}}"#, "a".repeat(64));
+    assert_eq!(
+        ask("/api/skills", &here, None, "application/x-tar", b"tar"),
+        404
+    );
+    assert_eq!(
+        ask("/api/skills/bundle", &here, None, json, chunk.as_bytes()),
+        404
+    );
+    assert!(!fixture.home.path().join("skills").exists());
 }
 
 #[test]
@@ -3624,5 +3570,68 @@ mod settled_sessions {
         assert_eq!(ended.body.folder, working.body.folder);
         assert_eq!(ended.body.conversation.as_deref(), Some("conv-settle"));
         assert_eq!(ended.body.transcript.as_deref(), Some("/t/settle.jsonl"));
+    }
+}
+
+mod skill_library_removal {
+    use super::*;
+
+    #[test]
+    fn at_start_the_bundle_store_and_the_skill_caches_are_removed() {
+        let mut fixture = Fixture::new();
+        let home = fixture.home.path().to_path_buf();
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let unpacked = home
+            .join("skills")
+            .join("tmp")
+            .join("5f0c1a2e-3b4d-5e6f-8a9b-0c1d2e3f4a5b.0123456789abcdef0123456789abcdef")
+            .join("foundry");
+        fs::create_dir_all(&unpacked).unwrap();
+        fs::write(home.join("skills").join(format!("{digest}.tar")), "bundle").unwrap();
+        let plugin = home
+            .join("skills-cache")
+            .join(digest)
+            .join("foundry")
+            .join(".claude-plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("plugin.json"), "{}").unwrap();
+        let links = home.join("factory-skill").join(".claude").join("skills");
+        fs::create_dir_all(&links).unwrap();
+        std::os::unix::fs::symlink(home.join("nowhere"), links.join("factory-build")).unwrap();
+
+        fixture.start();
+        for name in ["skills", "skills-cache", "factory-skill"] {
+            assert!(!home.join(name).exists(), "{name} is still there");
+        }
+    }
+
+    #[test]
+    fn at_start_a_file_the_old_library_did_not_write_is_kept() {
+        let mut fixture = Fixture::new();
+        let home = fixture.home.path().to_path_buf();
+        let mine = [
+            home.join("skills").join("notes.md"),
+            home.join("skills")
+                .join("tmp")
+                .join("mine")
+                .join("notes.md"),
+            home.join("skills-cache")
+                .join("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
+                .join("notes.md"),
+        ];
+        for path in &mine {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "mine").unwrap();
+        }
+
+        fixture.start();
+        for path in &mine {
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                "mine",
+                "{}",
+                path.display()
+            );
+        }
     }
 }

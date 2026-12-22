@@ -312,7 +312,7 @@ fn target(path: &str) -> Option<Target> {
             issue.parse::<u64>().ok()?;
             Some(Target::View)
         }
-        ["skills", "bundle"] | ["factory", "room"] | ["issues", "search"] => Some(Target::View),
+        ["factory", "room"] | ["issues", "search"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
                 .parse::<foundry_proto::factory::RunId>()
@@ -753,11 +753,7 @@ mod tests {
         assert_eq!(council_state, Some(Worker::CouncilState(w)));
         let council_stop = at(format!("/api/workspaces/{id}/factory/council/stop"));
         assert_eq!(council_stop, Some(Worker::CouncilStop(w)));
-        for path in [
-            "/api/skills/bundle",
-            "/api/factory/room",
-            "/api/issues/search",
-        ] {
+        for path in ["/api/factory/room", "/api/issues/search"] {
             assert!(carries(path), "{path}");
             assert!(matches!(target(path), Some(Target::View)), "{path}");
         }
@@ -937,19 +933,15 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_bundles_chunk_is_taken_from_a_peer_and_answered_by_its_handler() {
-        let path = "/api/skills/bundle";
-        assert!(carries(path), "{path} is taken from a peer");
-        assert!(matches!(target(path), Some(Target::View)), "{path}");
-        assert!(worker(path).is_none(), "{path}");
+    fn no_skill_route_is_taken_from_a_peer() {
         let id = uuid::Uuid::new_v4();
         for path in [
+            "/api/skills/bundle".to_owned(),
             "/api/skills".to_owned(),
             format!("/api/skills/{id}/remove"),
-            "/api/skills/bundle/more".to_owned(),
-            "/api/skills/bundle?digest=a".to_owned(),
         ] {
             assert!(!carries(&path), "{path}");
+            assert!(target(&path).is_none(), "{path}");
         }
     }
 

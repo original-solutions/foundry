@@ -1,7 +1,7 @@
 //! The real worker, over local calls and peer calls.
 //!
 //! [`FleetWorker`] is the [`Worker`] the daemon's passes use. Each call is a `POST` to one of the
-//! worker routes of task 18 through [`api::factory::call`], which answers it here, by the same
+//! worker routes of task 18 through [`Carrier::call`], which answers it here, by the same
 //! code a carried call runs, when this machine owns what the call names, and otherwise carries
 //! it to the owner over [`Peers::call`](crate::sync::Peers::call). A forced archive is P1's
 //! archive route, `POST /api/workspaces/{id}/archive` `{"force": true}`: run here through
@@ -18,9 +18,13 @@
 //! the resume step reads as an interruption. Any other refusal of a turn read is failed. No answer
 //! holds a token, and every reason is passed through [`redact`](crate::secrets::redact) first.
 
+use std::sync::{Arc, Mutex};
+
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::Answering;
 use super::messages::Message;
 use super::worker::{
     CouncilReviewRead, CouncilReviewStart, CreateWorkspace, DirectorCitation, DirectorRead,
@@ -28,25 +32,78 @@ use super::worker::{
     RulingRead, RulingStart, RulingStop, RulingStopRead, Target, Worker, WorkerError,
     fleet_machine,
 };
-use crate::api::factory::{NOT_ROUTED, NotSent, NotSentReason};
-use crate::api::{self, Api};
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
+use crate::store::Store;
+use crate::sync::Peers;
 use crate::sync::call::{Answer, CallError};
-use crate::workspaces::WorkspaceError;
+use crate::workspaces::{WorkspaceError, Workspaces};
 
-/// The worker that calls the fleet.
+pub const TAIL_LIMIT: usize = 64 * 1024;
+
+pub(crate) const NOT_ROUTED: &str = "has not reached this machine yet";
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct NotSent {
+    pub(crate) error: String,
+    #[serde(flatten)]
+    pub(crate) reason: NotSentReason,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub(crate) enum NotSentReason {
+    NotIdle,
+    CountRose { now: u64 },
+    NoSuchSession,
+    BodyWithoutPath,
+    SecretsUnreadable,
+    Failed { prompts: Option<u64> },
+}
+
+impl From<&SendRefused> for NotSent {
+    fn from(refused: &SendRefused) -> Self {
+        let reason = match refused {
+            SendRefused::NotIdle => NotSentReason::NotIdle,
+            SendRefused::CountRose { now } => NotSentReason::CountRose { now: *now },
+            SendRefused::NoSuchSession => NotSentReason::NoSuchSession,
+            SendRefused::BodyWithoutPath => NotSentReason::BodyWithoutPath,
+            SendRefused::SecretsUnreadable => NotSentReason::SecretsUnreadable,
+            SendRefused::Failed { prompts, .. } => NotSentReason::Failed { prompts: *prompts },
+        };
+        Self {
+            error: redact(&refused.to_string()),
+            reason,
+        }
+    }
+}
+
+pub trait Carrier: Send + Sync {
+    fn call<'a>(
+        &'a self,
+        path: &'a str,
+        body: &'a [u8],
+    ) -> Answering<'a, Result<Answer, CallError>>;
+}
+
+#[derive(Clone)]
+pub struct Reach {
+    pub(crate) store: Arc<Mutex<Store>>,
+    pub(crate) peers: Peers,
+    pub(crate) workspaces: Arc<Workspaces>,
+    pub(crate) carrier: Arc<dyn Carrier>,
+}
+
 #[derive(Clone)]
 pub struct FleetWorker {
-    api: Api,
+    reach: Reach,
     runtime: tokio::runtime::Handle,
 }
 
 impl FleetWorker {
-    /// The worker over `api`, whose calls wait on `runtime`. Call it from a blocking thread.
-    pub fn new(api: Api, runtime: tokio::runtime::Handle) -> Self {
-        Self { api, runtime }
+    pub fn new(reach: Reach, runtime: tokio::runtime::Handle) -> Self {
+        Self { reach, runtime }
     }
 }
 
@@ -555,7 +612,7 @@ impl FleetWorker {
             .map(|b| b.to_string().into_bytes())
             .unwrap_or_default();
         self.runtime
-            .block_on(api::factory::call(&self.api, &request.path, &bytes))
+            .block_on(self.reach.carrier.call(&request.path, &bytes))
     }
 
     fn answered(&self, request: Request) -> Result<Answer, WorkerError> {
@@ -695,7 +752,7 @@ impl Worker for FleetWorker {
             return Err(WorkerError::Failed(reason(&answer)));
         }
         let text = String::from_utf8_lossy(&answer.body);
-        let mut at = text.len().saturating_sub(api::factory::TAIL_LIMIT);
+        let mut at = text.len().saturating_sub(TAIL_LIMIT);
         while !text.is_char_boundary(at) {
             at += 1;
         }
@@ -710,9 +767,9 @@ impl Worker for FleetWorker {
     }
 
     fn archive(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
-        let api = self.api.clone();
+        let reach = self.reach.clone();
         self.runtime.block_on(async move {
-            let store = api.store.clone();
+            let store = reach.store.clone();
             let owner = tokio::task::spawn_blocking(move || {
                 store
                     .lock()
@@ -725,13 +782,13 @@ impl Worker for FleetWorker {
             .map_err(|e| {
                 WorkerError::Failed(redact(&format!("the store could not be read: {e}")))
             })?;
-            match archive_at(owner, api.peers.me()) {
+            match archive_at(owner, reach.peers.me()) {
                 ArchiveAt::NotKnown => Err(not_known(workspace)),
-                ArchiveAt::Here => archived_here(api.workspaces.archive(workspace, true).await),
+                ArchiveAt::Here => archived_here(reach.workspaces.archive(workspace, true).await),
                 ArchiveAt::Owner(owner) => {
                     let request = archive_request(workspace);
                     let body = request.body.map(|b| b.to_string()).unwrap_or_default();
-                    let answer = api
+                    let answer = reach
                         .peers
                         .call(
                             owner,
@@ -929,7 +986,7 @@ mod tests {
             },
         ];
         for refused in refusals {
-            let written = serde_json::to_vec(&api::factory::NotSent::from(&refused)).unwrap();
+            let written = serde_json::to_vec(&NotSent::from(&refused)).unwrap();
             let read = sent(Ok(Answer {
                 status: 409,
                 body: Bytes::from(written),
@@ -1185,6 +1242,7 @@ mod tests {
             use futures::future::BoxFuture;
 
             use super::*;
+            use crate::api::Api;
             use crate::sessions::{self, Sessions};
             use crate::store::Store;
             use crate::sync::{Conn, Peers};
@@ -1229,7 +1287,7 @@ mod tests {
                     },
                 ));
                 let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
-                FleetWorker::new(api, runtime.handle().clone())
+                FleetWorker::new(crate::api::factory::reach(&api), runtime.handle().clone())
             }
 
             fn runtime() -> tokio::runtime::Runtime {
@@ -1273,10 +1331,10 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let runtime = runtime();
                 let worker = worker(dir.path(), &runtime);
-                let me = worker.api.peers.me();
+                let me = worker.reach.peers.me();
                 let workspace = WorkspaceId::random();
                 worker
-                    .api
+                    .reach
                     .store
                     .lock()
                     .unwrap()
