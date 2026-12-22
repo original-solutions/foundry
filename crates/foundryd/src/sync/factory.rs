@@ -2021,6 +2021,83 @@ mod tests {
         }
     }
 
+    mod hand_off {
+        use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind, DirectorSummary};
+        use foundry_proto::messages::DIRECTOR_THREAD_SINCE;
+        use foundry_proto::settings::Stamp;
+
+        use super::*;
+
+        const AT: &str = "2026-12-22T09:00:00.000Z";
+
+        fn draft(place: Stamp) -> FactoryBody {
+            FactoryBody::DirectorEvent(DirectorEvent {
+                place,
+                at: AT.into(),
+                project: None,
+                issue: None,
+                run: None,
+                event: DirectorEventKind::DraftMade,
+                text: "Use the lease generation.".into(),
+                work: None,
+            })
+        }
+
+        #[tokio::test]
+        async fn a_listed_event_from_a_machine_that_comes_back_is_refused_and_a_later_one_is_kept()
+        {
+            let data = tempfile::tempdir().unwrap();
+            let me = MachineId::random();
+            let store = Store::open(data.path().join("foundry.db")).unwrap();
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            let (writer, away) = (MachineId::random(), MachineId::random());
+            let place = |seq| Stamp { seq, by: away };
+            let summary = Stamp { seq: 9, by: writer };
+            let record = |owner, version, body| FactoryRecord {
+                owner,
+                version,
+                body,
+            };
+            take(
+                &peers.inner,
+                writer,
+                DIRECTOR_THREAD_SINCE,
+                vec![record(
+                    writer,
+                    1,
+                    FactoryBody::DirectorSummary(DirectorSummary {
+                        place: summary,
+                        at: AT.into(),
+                        text: "One draft.".into(),
+                        learnings: vec![],
+                        covers: vec![place(1), place(2)],
+                    }),
+                )],
+            )
+            .await
+            .unwrap();
+            take(
+                &peers.inner,
+                away,
+                DIRECTOR_THREAD_SINCE,
+                (1..=3)
+                    .map(|seq| record(away, seq, draft(place(seq))))
+                    .collect(),
+            )
+            .await
+            .unwrap();
+            let store = lock(&peers.inner.store);
+            let held: Vec<Stamp> = store
+                .director_thread()
+                .unwrap()
+                .iter()
+                .filter_map(FactoryBody::place)
+                .collect();
+            assert_eq!(held, [place(3), summary]);
+            assert_eq!(store.factory_versions().unwrap()[&away], 3);
+        }
+    }
+
     mod director_thread {
         use foundry_proto::director_thread::{
             DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,

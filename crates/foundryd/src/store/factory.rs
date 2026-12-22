@@ -4820,3 +4820,334 @@ mod settle_from_foundry {
         assert_eq!(read(&store, "acme/app", 7).len(), 2);
     }
 }
+
+#[cfg(test)]
+mod hand_off {
+    use foundry_proto::director_thread::{
+        DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+        DirectorReply, DirectorSummary, DirectorWork,
+    };
+    use foundry_proto::factory::{FactoryBody, FactoryRecord};
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::Stamp;
+    use tempfile::TempDir;
+    use uuid::Uuid;
+
+    use crate::store::{Applied, Store};
+
+    const AT: &str = "2026-12-22T09:00:00.000Z";
+
+    fn machine(id: u128) -> MachineId {
+        MachineId(Uuid::from_u128(id))
+    }
+
+    fn place(seq: u64, by: u128) -> Stamp {
+        Stamp {
+            seq,
+            by: machine(by),
+        }
+    }
+
+    fn asked(id: u128) -> DirectorMessageId {
+        DirectorMessageId(Uuid::from_u128(id))
+    }
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn event(place: Stamp) -> FactoryBody {
+        FactoryBody::DirectorEvent(DirectorEvent {
+            place,
+            at: AT.into(),
+            project: None,
+            issue: None,
+            run: None,
+            event: DirectorEventKind::DraftMade,
+            text: "the secret of a draft".into(),
+            work: Some(DirectorWork {
+                machine: place.by,
+                transcript: "/transcripts/draft.jsonl".into(),
+                turn: None,
+            }),
+        })
+    }
+
+    fn message(place: Stamp, id: u128) -> FactoryBody {
+        FactoryBody::DirectorMessage(DirectorMessage {
+            id: asked(id),
+            place,
+            at: AT.into(),
+            text: "the secret of a message".into(),
+        })
+    }
+
+    fn reply(place: Stamp, id: u128) -> FactoryBody {
+        FactoryBody::DirectorReply(DirectorReply {
+            message: asked(id),
+            place,
+            at: AT.into(),
+            answer: DirectorAnswer::Answered {
+                text: "the secret of a reply".into(),
+            },
+        })
+    }
+
+    fn summary(place: Stamp, covers: Vec<Stamp>) -> FactoryBody {
+        FactoryBody::DirectorSummary(DirectorSummary {
+            place,
+            at: AT.into(),
+            text: "What happened.".into(),
+            learnings: vec![],
+            covers,
+        })
+    }
+
+    fn put(store: &mut Store, by: u128, version: u64, body: FactoryBody) -> Applied {
+        let owner = machine(by);
+        let record = FactoryRecord {
+            owner,
+            version,
+            body,
+        };
+        store.apply_factory(&record, owner).unwrap()
+    }
+
+    fn places(store: &Store) -> Vec<Stamp> {
+        store
+            .director_thread()
+            .unwrap()
+            .iter()
+            .map(|body| body.place().unwrap())
+            .collect()
+    }
+
+    fn stored_text(store: &Store) -> String {
+        store
+            .db
+            .conn()
+            .query_row(
+                "SELECT GROUP_CONCAT(record, ' ') FROM factory_records",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn rows(store: &Store) -> i64 {
+        store
+            .db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_event_a_stored_summary_lists_is_discarded_and_every_other_is_kept() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, event(place(1, 1)));
+        put(&mut store, 1, 2, event(place(2, 1)));
+        put(&mut store, 1, 3, event(place(3, 1)));
+        put(
+            &mut store,
+            1,
+            4,
+            summary(place(4, 1), vec![place(1, 1), place(3, 1)]),
+        );
+
+        assert_eq!(places(&store), [place(2, 1), place(4, 1)]);
+        assert_eq!(rows(&store), 2);
+    }
+
+    #[test]
+    fn nothing_is_discarded_before_a_stored_summary_lists_it() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, event(place(1, 1)));
+        put(&mut store, 1, 2, summary(place(2, 1), vec![]));
+        assert_eq!(places(&store), [place(1, 1), place(2, 1)]);
+        assert!(stored_text(&store).contains("the secret of a draft"));
+    }
+
+    #[test]
+    fn a_waiting_message_and_an_event_from_the_far_side_of_a_split_are_kept_whatever_their_count() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, message(place(1, 1), 7));
+        put(&mut store, 1, 2, event(place(5, 1)));
+        put(&mut store, 2, 1, event(place(2, 2)));
+        put(&mut store, 1, 3, summary(place(6, 1), vec![place(5, 1)]));
+        assert_eq!(places(&store), [place(1, 1), place(2, 2), place(6, 1)]);
+        assert_eq!(put(&mut store, 3, 1, event(place(3, 3))), Applied::Stored);
+        assert_eq!(
+            places(&store),
+            [place(1, 1), place(2, 2), place(3, 3), place(6, 1)]
+        );
+    }
+
+    #[test]
+    fn a_listed_event_that_arrives_later_is_refused_and_its_text_is_not_stored() {
+        let (_dir, mut store) = open();
+        put(
+            &mut store,
+            1,
+            1,
+            summary(place(9, 1), vec![place(1, 2), place(2, 2), place(3, 2)]),
+        );
+        assert_eq!(put(&mut store, 2, 1, event(place(1, 2))), Applied::Stale);
+        assert_eq!(
+            put(&mut store, 2, 2, message(place(2, 2), 7)),
+            Applied::Stale
+        );
+        assert_eq!(put(&mut store, 2, 3, reply(place(3, 2), 7)), Applied::Stale);
+        assert_eq!(places(&store), [place(9, 1)]);
+        let text = stored_text(&store);
+        assert!(!text.contains("the secret of"), "{text}");
+    }
+
+    #[test]
+    fn a_batch_that_brings_a_summary_and_the_events_it_lists_leaves_only_the_summary() {
+        let (_dir, mut store) = open();
+        let owner = machine(1);
+        let bodies = [
+            event(place(1, 1)),
+            summary(place(3, 1), vec![place(1, 1), place(2, 1)]),
+            event(place(2, 1)),
+            event(place(4, 1)),
+        ];
+        let records: Vec<FactoryRecord> = (1..)
+            .zip(bodies)
+            .map(|(version, body)| FactoryRecord {
+                owner,
+                version,
+                body,
+            })
+            .collect();
+        let mut stored = Vec::new();
+        store
+            .apply_factory_batch(
+                &records,
+                owner,
+                |record| stored.push(record.version),
+                |_| panic!("every record is its owner's"),
+            )
+            .unwrap();
+        assert_eq!(stored, [1, 2, 4]);
+        assert_eq!(places(&store), [place(3, 1), place(4, 1)]);
+    }
+
+    #[test]
+    fn discarding_a_machines_newest_record_keeps_the_version_its_hello_names_and_none_of_its_text()
+    {
+        let (_dir, mut store) = open();
+        put(&mut store, 2, 4, event(place(1, 2)));
+        put(&mut store, 2, 5, event(place(2, 2)));
+        put(
+            &mut store,
+            1,
+            1,
+            summary(place(3, 1), vec![place(1, 2), place(2, 2)]),
+        );
+        assert_eq!(
+            store.factory_versions().unwrap(),
+            [(machine(1), 1), (machine(2), 5)].into()
+        );
+        assert_eq!(
+            store
+                .factory_since(machine(2), 0, 10)
+                .unwrap()
+                .iter()
+                .map(|record| record.version)
+                .collect::<Vec<_>>(),
+            [5]
+        );
+        assert_eq!(places(&store), [place(3, 1)]);
+        let text = stored_text(&store);
+        assert!(!text.contains("the secret of"), "{text}");
+        assert!(!text.contains("draft.jsonl"), "{text}");
+
+        put(&mut store, 2, 6, event(place(4, 2)));
+        put(&mut store, 1, 2, summary(place(5, 1), vec![place(4, 2)]));
+        assert_eq!(rows(&store), 3);
+        assert_eq!(store.factory_versions().unwrap()[&machine(2)], 6);
+    }
+
+    #[test]
+    fn a_reply_already_held_that_names_a_listed_message_is_dropped_with_it() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, message(place(1, 1), 7));
+        put(&mut store, 1, 2, reply(place(2, 1), 7));
+        put(&mut store, 2, 1, reply(place(3, 2), 7));
+        put(&mut store, 2, 2, reply(place(4, 2), 8));
+        put(
+            &mut store,
+            1,
+            3,
+            summary(place(5, 1), vec![place(1, 1), place(2, 1)]),
+        );
+        assert_eq!(places(&store), [place(4, 2), place(5, 1)]);
+        assert!(!stored_text(&store).contains("the secret of a message"));
+    }
+
+    #[test]
+    fn a_competing_reply_that_is_its_machines_newest_record_is_dropped_too() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, message(place(1, 1), 7));
+        put(&mut store, 1, 2, reply(place(2, 1), 7));
+        put(&mut store, 2, 1, reply(place(3, 2), 7));
+        put(
+            &mut store,
+            1,
+            3,
+            summary(place(5, 1), vec![place(1, 1), place(2, 1)]),
+        );
+        assert_eq!(places(&store), [place(5, 1)]);
+        assert_eq!(store.factory_versions().unwrap()[&machine(2)], 1);
+        assert!(!stored_text(&store).contains("the secret of"));
+    }
+
+    #[test]
+    fn a_reply_that_names_a_listed_message_and_arrives_later_is_dropped() {
+        let covers = || vec![place(1, 1), place(2, 1)];
+        let (_dir, mut held_it) = open();
+        put(&mut held_it, 1, 1, message(place(1, 1), 7));
+        put(&mut held_it, 1, 2, reply(place(2, 1), 7));
+        put(&mut held_it, 1, 3, summary(place(3, 1), covers()));
+        let (_dir, mut never_held_it) = open();
+        put(&mut never_held_it, 1, 3, summary(place(3, 1), covers()));
+        put(&mut never_held_it, 1, 1, message(place(1, 1), 7));
+
+        for mut store in [held_it, never_held_it] {
+            assert_eq!(put(&mut store, 2, 1, reply(place(9, 2), 7)), Applied::Stale);
+            assert_eq!(
+                put(&mut store, 2, 2, reply(place(10, 2), 8)),
+                Applied::Stored
+            );
+            assert_eq!(places(&store), [place(3, 1), place(10, 2)]);
+        }
+    }
+
+    #[test]
+    fn a_message_that_arrives_after_the_competing_reply_and_the_summary_drops_that_reply() {
+        let (_dir, mut store) = open();
+        put(&mut store, 2, 1, reply(place(3, 2), 7));
+        put(
+            &mut store,
+            1,
+            3,
+            summary(place(4, 1), vec![place(1, 1), place(2, 1)]),
+        );
+        assert_eq!(places(&store), [place(3, 2), place(4, 1)]);
+        put(&mut store, 1, 1, message(place(1, 1), 7));
+        assert_eq!(places(&store), [place(4, 1)]);
+        assert!(!stored_text(&store).contains("the secret of"));
+    }
+
+    #[test]
+    fn a_summary_another_summary_lists_is_never_discarded() {
+        let (_dir, mut store) = open();
+        put(&mut store, 1, 1, summary(place(1, 1), vec![]));
+        put(&mut store, 1, 2, summary(place(2, 1), vec![place(1, 1)]));
+        assert_eq!(places(&store), [place(1, 1), place(2, 1)]);
+    }
+}
