@@ -1,0 +1,703 @@
+use std::collections::BTreeSet;
+use std::ops::Deref;
+use std::sync::PoisonError;
+
+use foundry_proto::factory::{
+    DirectorState, DirectorStateName, DirectorStop, FactorySettings, ResumeAsk, ResumeAsker,
+    ResumeFailure, ResumeState, RunEvent, RunId, Target,
+};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::messages::FACTORY_RESUME_SINCE;
+use foundry_proto::settings::SharedSettings;
+
+use super::gating;
+use super::progress::{
+    Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
+    step_text, workspace_machine,
+};
+use super::round::model_of;
+use super::start::approval;
+use super::{RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, recorded_code};
+use crate::factory::config;
+use crate::factory::director_records::Move;
+use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::ledger::Ledger;
+use crate::factory::ledger::events::{
+    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
+};
+use crate::factory::ledger::steps::Step;
+use crate::factory::lifecycle::State;
+use crate::factory::lifecycle::approval::TextCheck;
+use crate::factory::messages::{self, Message};
+use crate::factory::pass::{Book, launched};
+use crate::factory::resume_asks::{New, ResumeAskError};
+use crate::factory::worker::Resumed;
+use crate::placement::why_not;
+use crate::sessions::expiry::past_window;
+use crate::sessions::factory::FactoryStart;
+use crate::store::factory::StoredResumeAsk;
+use crate::store::{Store, StoreError};
+
+const RESUMED_BY_A_PERSON: &str = "A person resumed the run before the retry was sent.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumedStep {
+    Left,
+    Failed(ResumeFailure),
+    Waiting,
+    Resumed,
+}
+
+pub fn build_session(
+    store: &Store,
+    run: &RunId,
+    workspace: WorkspaceId,
+    session: SessionId,
+    now: u64,
+) -> Result<Result<MachineId, String>, StoreError> {
+    let replacement = match next_of(run) {
+        Ok(next) => store.replacement_in(workspace, session, &next)?,
+        Err(_) => None,
+    };
+    let record = match replacement {
+        Some(record) => record,
+        None => {
+            let Some(record) = store.session(session)?.filter(|record| !record.deleted) else {
+                return Ok(Err(format!("the session of run {run} is no longer stored")));
+            };
+            if record.body.run.as_ref() != Some(run) {
+                return Ok(Err(format!(
+                    "session of run {run} is not marked with it, so it is not resumed"
+                )));
+            }
+            record
+        }
+    };
+    if record.body.conversation.is_none() {
+        return Ok(Err(format!(
+            "session of run {run} has no conversation to resume"
+        )));
+    }
+    if past_window(record.body.since, now) {
+        return Ok(Err(format!(
+            "session of run {run} settled over seven days ago, so it is not resumed"
+        )));
+    }
+    Ok(Ok(record.owner))
+}
+
+pub struct Asking<'a> {
+    pub ledger: &'a Ledger,
+    pub project: ProjectId,
+    pub book: &'a Book,
+    pub online: &'a dyn Fn() -> BTreeSet<MachineId>,
+    pub asked_by: ResumeAsker,
+    pub message: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum NotAsked {
+    NoRun,
+    Refused(String),
+    NoRoom(String),
+    NoTracker,
+    Tracker(TrackerError),
+    Store(StoreError),
+    Unrecorded(ResumeAskError),
+}
+
+impl From<TrackerError> for NotAsked {
+    fn from(error: TrackerError) -> Self {
+        NotAsked::Tracker(error)
+    }
+}
+
+impl From<StoreError> for NotAsked {
+    fn from(error: StoreError) -> Self {
+        NotAsked::Store(error)
+    }
+}
+
+struct Resumable {
+    session: SessionId,
+    owner: MachineId,
+    approved_at: String,
+}
+
+pub fn ask<P>(
+    asking: Asking<'_>,
+    run: &RunId,
+    tracker: impl FnOnce(&SharedSettings) -> Option<(P, Option<String>)>,
+) -> Result<(), NotAsked>
+where
+    P: Deref,
+    P::Target: Tracker,
+{
+    let found = resumable(asking.ledger, run)?;
+    let settings = asking.ledger.lock().settings()?;
+    let (tracker, bot) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
+    issue_allows(&*tracker, run, &found.approved_at, bot.as_deref())?;
+    let online = (asking.online)();
+    machine_allows(
+        &asking.ledger.lock(),
+        &settings,
+        &online,
+        asking.ledger.me(),
+        found.owner,
+        run,
+    )?;
+    let asks = asking.ledger.resume_asks();
+    if asks.read(run)?.is_some_and(|held| held.record.starting()) {
+        return Err(already(run));
+    }
+    let max = settings.factory.as_ref().map_or_else(
+        || FactorySettings::default().max_runs,
+        |factory| factory.max_runs,
+    );
+    let ticket = asking.book.ticket(asking.project);
+    if !asking.book.take_run(ticket, max) {
+        return Err(NotAsked::NoRoom(
+            "no run slot is free, so the resume was not asked".into(),
+        ));
+    }
+    let written = asks.write(New {
+        run: run.clone(),
+        session: found.session,
+        asked_by: asking.asked_by,
+        message: asking.message,
+    });
+    let Err(error) = written else {
+        return Ok(());
+    };
+    asking.book.give_run(ticket);
+    Err(match error {
+        ResumeAskError::Superseded { .. } => NotAsked::Refused(format!(
+            "the lease was lost before the resume was asked, so it was not: {error}"
+        )),
+        ResumeAskError::Starting { .. } => already(run),
+        other => NotAsked::Unrecorded(other),
+    })
+}
+
+fn already(run: &RunId) -> NotAsked {
+    NotAsked::Refused(format!("run {run} already has a resume starting"))
+}
+
+fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
+    let events = ledger.read(run)?;
+    if events.is_empty() {
+        return Err(NotAsked::NoRun);
+    }
+    let refused = |said: String| Err(NotAsked::Refused(said));
+    if ledger.next_attempt(run.repo(), run.issue())? != run.attempt().saturating_add(1) {
+        return refused(format!("run {run} is not the newest attempt of its issue"));
+    }
+    let seen = read_progress(&events);
+    if seen.state != Some(State::Stuck) || !seen.finished {
+        return refused(format!("run {run} is not stuck"));
+    }
+    if recorded_code(&seen).is_some_and(|code| TEXT_STOP_CODES.contains(&code)) {
+        return refused(format!(
+            "run {run} stopped over its issue's text, so it is not resumed"
+        ));
+    }
+    if Target::claimed_host(seen.machine.as_deref()).is_some() {
+        return refused(format!("run {run} ran on Vims, so it is not resumed"));
+    }
+    let Some((workspace, session)) = launched(&events).1 else {
+        return refused(format!("run {run} has no session to resume"));
+    };
+    let owner = build_session(&ledger.lock(), run, workspace, session, ledger.now_ms())?
+        .map_err(NotAsked::Refused)?;
+    let Some(approved_at) = seen.approved_at else {
+        return refused(format!(
+            "run {run} has no approval to check its issue's text against"
+        ));
+    };
+    Ok(Resumable {
+        session,
+        owner,
+        approved_at,
+    })
+}
+
+fn issue_allows<T: Tracker + ?Sized>(
+    tracker: &T,
+    run: &RunId,
+    approved_at: &str,
+    bot: Option<&str>,
+) -> Result<(), NotAsked> {
+    let (repo, issue) = (run.repo(), run.issue());
+    let refused = |said: String| Err(NotAsked::Refused(said));
+    let labels = tracker.issue_labels(repo, &[issue])?;
+    let Some(card) = labels.get(&issue) else {
+        return refused(format!("issue {issue} is not on GitHub"));
+    };
+    if card.closed {
+        return refused(format!("issue {issue} is closed"));
+    }
+    let stuck = State::Stuck.label();
+    if !card.labels.iter().any(|label| label == stuck) {
+        return refused(format!("issue {issue} no longer carries {stuck}"));
+    }
+    let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
+    match tracker.text_check(repo, issue, approved_at, &instructors, bot)? {
+        TextCheck::Unchanged => Ok(()),
+        _ => refused(format!(
+            "the text of issue {issue} changed since it was approved"
+        )),
+    }
+}
+
+fn machine_allows(
+    store: &Store,
+    settings: &SharedSettings,
+    online: &BTreeSet<MachineId>,
+    me: MachineId,
+    owner: MachineId,
+    run: &RunId,
+) -> Result<(), NotAsked> {
+    if let Some(why) = why_not(store, settings, online, owner)? {
+        return Err(NotAsked::NoRoom(format!(
+            "the session's machine is not free ({why}), so run {run} is not resumed; try again \
+             once it is"
+        )));
+    }
+    let Some((machine, speaks)) = store.fleet_behind(me, FACTORY_RESUME_SINCE)? else {
+        return Ok(());
+    };
+    let name = settings.machine_name(machine);
+    Err(NotAsked::Refused(match speaks {
+        Some(speaks) => format!(
+            "machine {name} speaks protocol {speaks}, below {FACTORY_RESUME_SINCE}, so run {run} \
+             is not resumed"
+        ),
+        None => {
+            format!("the protocol of machine {name} is not known, so run {run} is not resumed")
+        }
+    }))
+}
+
+pub fn next_of(run: &RunId) -> Result<RunId, RunError> {
+    RunId::new(run.repo(), run.issue(), run.attempt() + 1).map_err(RunError::Invalid)
+}
+
+fn has(events: &[RunEvent], name: &str) -> bool {
+    events.iter().any(|event| event.event == name)
+}
+
+pub fn from(run: &RunId, events: &[RunEvent]) -> Option<RunId> {
+    let seen = read_progress(events);
+    let launches = events
+        .iter()
+        .filter(|event| event.event == names::SESSION_LAUNCHED)
+        .count();
+    if seen.finished || launches != 1 {
+        return None;
+    }
+    resumed_in_place(run, &seen)
+}
+
+pub fn first_message(ctx: &RunContext<'_>, from: &RunId) -> Result<Message, RunError> {
+    let ask = ctx.ledger.resume_asks().read_any(from)?;
+    Ok(messages::resume_first(
+        ask.as_ref()
+            .and_then(|stored| stored.record.message.as_deref()),
+    ))
+}
+
+const OWED_FAILURE: &str = "owed-gate-failure ";
+
+pub(super) fn owed_failure_key(turn: u64) -> String {
+    format!("{OWED_FAILURE}{turn}")
+}
+
+fn owed_failure_turn(key: &str) -> Option<u64> {
+    key.strip_prefix(OWED_FAILURE)?.parse().ok()
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Carried {
+    Nothing,
+    Taken { key: String },
+    Sent,
+    Owed { from: RunId, events: Vec<RunEvent> },
+}
+
+impl Carried {
+    pub(super) fn holds_the_turn(&self) -> bool {
+        matches!(self, Carried::Sent | Carried::Owed { .. })
+    }
+}
+
+pub(super) fn carried(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    seen: &Seen,
+    turn: u64,
+) -> Result<Carried, RunError> {
+    let newest = seen
+        .sends
+        .iter()
+        .filter(|(_, sent)| sent.typed || sent.pending())
+        .filter_map(|(key, sent)| Some((owed_failure_turn(key)?, key, sent)))
+        .max_by_key(|(n, ..)| *n);
+    if let Some((n, key, sent)) = newest {
+        match (turn > n, sent.typed) {
+            (true, true) => return Ok(Carried::Nothing),
+            (true, false) => return Ok(Carried::Taken { key: key.clone() }),
+            (false, true) => return Ok(Carried::Sent),
+            (false, false) => {}
+        }
+    }
+    Ok(match unsent_before(ctx, run, events)? {
+        Some((from, events)) => Carried::Owed { from, events },
+        None => Carried::Nothing,
+    })
+}
+
+fn unsent_before(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<(RunId, Vec<RunEvent>)>, RunError> {
+    let mut run = run.clone();
+    let mut events = events.to_vec();
+    loop {
+        if !has(&events, names::COMMENT_FLOOR) || events.iter().any(failure_typed) {
+            return Ok(None);
+        }
+        let Some(from) = first_resumed_from(&events)
+            .and_then(|from| from.run.parse::<RunId>().ok())
+            .filter(|from| from.attempt() < run.attempt())
+        else {
+            return Ok(None);
+        };
+        let before = ctx.ledger.read(&from)?;
+        if gating::went_unsent(&before) {
+            return Ok(Some((from, before)));
+        }
+        (run, events) = (from, before);
+    }
+}
+
+fn failure_typed(event: &RunEvent) -> bool {
+    step_text(event).is_some_and(|text| {
+        matches!(Step::parse(&text), Step::SendTyped { key } if owed_failure_turn(&key).is_some())
+    })
+}
+
+fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(), RunError> {
+    ctx.ledger
+        .resume_asks()
+        .finish(ask, state)
+        .map_err(|error| match error {
+            ResumeAskError::Store(error) => RunError::Store(error),
+            other => RunError::Invalid(other.to_string()),
+        })
+}
+
+pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedStep, RunError> {
+    let ask = &held.record;
+    let run = &ask.run;
+    let next = next_of(run)?;
+    let events = ctx.ledger.read(&next)?;
+    if events.is_empty() && ctx.ledger.next_attempt(run.repo(), run.issue())? > next.attempt() {
+        finish(ctx, ask, ResumeState::Deleted)?;
+        return Ok(ResumedStep::Left);
+    }
+    if has(&events, names::FINISHED)
+        || (has(&events, names::SESSION_LAUNCHED) && !resumes(&events, run))
+    {
+        finish(ctx, ask, ResumeState::Deleted)?;
+        return Ok(ResumedStep::Left);
+    }
+    let before = ctx.seen(run)?;
+    let session = if has(&events, names::SESSION_LAUNCHED) {
+        None
+    } else {
+        let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
+        if detail.closed
+            || !detail
+                .labels
+                .iter()
+                .any(|label| label == State::Stuck.label())
+        {
+            finish(ctx, ask, ResumeState::Deleted)?;
+            return Ok(ResumedStep::Left);
+        }
+        let start = FactoryStart {
+            project: ctx.project.id,
+            login: ctx.acting_login(&before).to_owned(),
+            model: model_of(ctx, &before),
+            effort: ctx.settings.fleet.effort.clone(),
+            run: Some(next.clone()),
+        };
+        match ctx.worker()?.resume_session(
+            ask.session,
+            start,
+            messages::resume_first(ask.message.as_deref()),
+        ) {
+            Ok(resumed) => Some(resumed),
+            Err(refused) if refused.answered() => {
+                let cause = refused.failure();
+                finish(
+                    ctx,
+                    ask,
+                    ResumeState::Failed {
+                        cause,
+                        reason: Some(ctx.hide(refused.reason())),
+                    },
+                )?;
+                return Ok(ResumedStep::Failed(cause));
+            }
+            Err(refused) => {
+                if lost_for_long(ctx, &before) || unanswered_for_long(ctx, held) {
+                    finish(
+                        ctx,
+                        ask,
+                        ResumeState::Failed {
+                            cause: ResumeFailure::Unreachable,
+                            reason: Some(ctx.hide(refused.reason())),
+                        },
+                    )?;
+                    return Ok(ResumedStep::Failed(ResumeFailure::Unreachable));
+                }
+                return Ok(ResumedStep::Waiting);
+            }
+        }
+    };
+    let missing = missing(ctx, ask, &before, &events, session.as_ref())?;
+    ctx.record_all(&next, &missing)?;
+    finish_on_github(ctx, ask, &before, &next)?;
+    Ok(ResumedStep::Resumed)
+}
+
+fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
+    placed_on(seen).is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
+}
+
+fn unanswered_for_long(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> bool {
+    ctx.reads
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .unanswered_for(held, ctx.clock.now())
+        >= UNREACHABLE_FOR
+}
+
+fn placed_on(seen: &Seen) -> Option<Target> {
+    launched_workspace(seen)
+        .and_then(|workspace| workspace_machine(seen, workspace))
+        .map(Target::Machine)
+        .or_else(|| run_machine(seen)?.parse().ok())
+}
+
+fn first_resumed_from(events: &[RunEvent]) -> Option<ResumedFrom> {
+    let first = events
+        .iter()
+        .find(|event| event.event == names::SESSION_LAUNCHED)?;
+    match Event::from_parts(&first.event, &first.data) {
+        Some(Event::SessionLaunched { resumed_from, .. }) => resumed_from,
+        _ => None,
+    }
+}
+
+fn resumes(events: &[RunEvent], run: &RunId) -> bool {
+    first_resumed_from(events).is_some_and(|from| from.run == run.to_string())
+}
+
+fn missing(
+    ctx: &RunContext<'_>,
+    ask: &ResumeAsk,
+    before: &Seen,
+    events: &[RunEvent],
+    resumed: Option<&Resumed>,
+) -> Result<Vec<(Event, Cause)>, RunError> {
+    let cause = Cause::new(CauseStep::Start, "resumed");
+    let mut missing = Vec::new();
+    if let Some(resumed) = resumed {
+        let at = read_progress(events);
+        if !at.claimed {
+            missing.push((
+                Event::Claimed {
+                    machine: placed_on(before)
+                        .map(|target| target.to_string())
+                        .or_else(|| before.machine.clone())
+                        .unwrap_or_default(),
+                    github_user: ctx.acting_login(before).to_owned(),
+                },
+                cause.clone(),
+            ));
+        }
+        if at.approved_at.is_none()
+            && let Some(approved) = &before.approved_at
+        {
+            missing.push(approval(
+                approved,
+                before.approved_by.as_deref(),
+                CauseStep::Start,
+            ));
+        }
+        if at.last_pr.is_none()
+            && let Some(pr) = &before.last_pr
+        {
+            missing.push((
+                Event::PrOpened {
+                    pr: pr.pr,
+                    url: pr.url.clone(),
+                },
+                cause.clone(),
+            ));
+        }
+        let old = launched_of(ctx, &ask.run)?;
+        missing.push((
+            Event::SessionLaunched {
+                thread_id: resumed.session.to_string(),
+                worktree: before.worktree.clone(),
+                branch: old.branch.clone(),
+                model_instance: None,
+                model: Some(model_of(ctx, before)),
+                model_options: Some(vec![ModelOption {
+                    id: "effort".into(),
+                    value: OptionValue::Text(ctx.settings.fleet.effort.clone()),
+                }]),
+                resumed_from: Some(ResumedFrom {
+                    run: ask.run.to_string(),
+                    branch: old.branch.unwrap_or_default(),
+                }),
+                base: old.base,
+                title: old.title,
+            },
+            cause.clone(),
+        ));
+    }
+    if !has(events, names::COMMENT_FLOOR) {
+        let at = floor(ctx, ask.run.issue(), before)?;
+        missing.push((Event::CommentFloor { at }, cause.clone()));
+    }
+    if !has(events, names::STATE_CHANGED) {
+        missing.push((
+            Event::StateChanged {
+                from: State::Stuck,
+                to: State::Building,
+            },
+            cause,
+        ));
+    }
+    Ok(missing)
+}
+
+struct Launched {
+    branch: Option<String>,
+    base: Option<String>,
+    title: Option<String>,
+}
+
+fn launched_of(ctx: &RunContext<'_>, run: &RunId) -> Result<Launched, RunError> {
+    let events = ctx.ledger.read(run)?;
+    let newest = events
+        .iter()
+        .rev()
+        .filter(|event| event.event == names::SESSION_LAUNCHED)
+        .find_map(|event| Event::from_parts(&event.event, &event.data));
+    Ok(match newest {
+        Some(Event::SessionLaunched {
+            branch,
+            base,
+            title,
+            ..
+        }) => Launched {
+            branch,
+            base,
+            title,
+        },
+        _ => Launched {
+            branch: None,
+            base: None,
+            title: None,
+        },
+    })
+}
+
+fn floored(at: &str) -> Option<String> {
+    let moment: jiff::Timestamp = at.parse().ok()?;
+    let earlier = moment
+        .checked_sub(jiff::SignedDuration::from_secs(1))
+        .ok()?;
+    Some(earlier.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
+fn floor(ctx: &RunContext<'_>, issue: u64, before: &Seen) -> Result<String, RunError> {
+    if let Some(own) = newest_own(ctx, issue)?.filter(|own| own.body.starts_with(STUCK_HEADER))
+        && let Some(at) = floored(&own.created_at)
+    {
+        return Ok(at);
+    }
+    let ms = before.stuck_ms.or(before.claimed_ms).unwrap_or_default();
+    let at = jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap_or_default())
+        .map_err(|error| RunError::Invalid(error.to_string()))?;
+    Ok(floored(&at.to_string()).unwrap_or_else(|| at.to_string()))
+}
+
+fn finish_on_github(
+    ctx: &RunContext<'_>,
+    ask: &ResumeAsk,
+    before: &Seen,
+    next: &RunId,
+) -> Result<(), RunError> {
+    let issue = ask.run.issue();
+    let at = ctx.seen(next)?;
+    ctx.assign(issue, ctx.acting_login(before))?;
+    ctx.set_state(issue, State::Building)?;
+    let machine = placed_on(before).map_or_else(
+        || before.machine.clone().unwrap_or_default(),
+        |target| ctx.target_name(target),
+    );
+    let by = match &ask.asked_by {
+        ResumeAsker::Card { machine } => ctx.target_name(Target::Machine(*machine)),
+        ResumeAsker::Comment { login, .. } => login.clone(),
+    };
+    let session = at.thread_id.clone();
+    ctx.upsert_status(
+        issue,
+        &messages::resumed_status(
+            &machine,
+            session.as_deref(),
+            before.last_pr.as_ref().map(|pr| pr.pr),
+            &by,
+        ),
+    )?;
+    clear_draft(ctx, &ask.run);
+    finish(ctx, ask, ResumeState::Deleted)
+}
+
+fn clear_draft(ctx: &RunContext<'_>, run: &RunId) {
+    let Ok(Some(held)) = ctx.director.read(run) else {
+        return;
+    };
+    let record = held.record;
+    if !matches!(record.stop, DirectorStop::StuckRetry { .. })
+        || !matches!(
+            record.state,
+            DirectorState::Waiting
+                | DirectorState::NotDrafted
+                | DirectorState::Drafted
+                | DirectorState::Held
+        )
+    {
+        return;
+    }
+    let from: DirectorStateName = record.state.named();
+    let ended = ctx.director.move_to(
+        run,
+        from,
+        Move {
+            reason: Some(RESUMED_BY_A_PERSON.to_owned()),
+            ..Move::to(DirectorState::Dead)
+        },
+    );
+    if let Err(error) = ended {
+        tracing::warn!(run = %run, "factory: the retry's director record was not ended: {error}");
+    }
+}

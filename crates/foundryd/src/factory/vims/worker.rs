@@ -2637,15 +2637,7 @@ impl<'a> VimsWorker<'a> {
 
     fn fleet_behind_gates(&self) -> Option<String> {
         let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let behind = store.settings().and_then(|held| {
-            let mut protocols = BTreeMap::new();
-            for machine in held.machines.iter().filter(|m| m.id != self.scope.me) {
-                if let Some(speaks) = store.factory_catch_up(machine.id)?.spoke {
-                    protocols.insert(machine.id, speaks);
-                }
-            }
-            Ok(held.behind(self.scope.me, &protocols, HOST_GATES_SINCE))
-        });
+        let behind = store.fleet_behind(self.scope.me, HOST_GATES_SINCE);
         match behind {
             Ok(None) => None,
             Ok(Some((machine, Some(speaks)))) => Some(format!(
@@ -3444,6 +3436,17 @@ impl Worker for VimsWorker<'_> {
     ) -> Result<crate::factory::worker::DirectorRead, WorkerError> {
         Err(WorkerError::Failed(
             "a Vims host runs no director session".into(),
+        ))
+    }
+
+    fn resume_session(
+        &self,
+        _: SessionId,
+        _: FactoryStart,
+        _: Message,
+    ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
+        Err(crate::factory::worker::ResumeRefused::Refused(
+            "a run on Vims cannot be resumed".into(),
         ))
     }
 

@@ -1597,6 +1597,10 @@ mod session_credentials {
             "helpers_off_env blanks the variable a terminal could inherit",
         ),
         (
+            "github_sign_in.rs",
+            "gh's sign-in runs with the variable removed, since gh refuses to sign in while it is set",
+        ),
+        (
             "workspaces/mod.rs",
             "REVIEW_TOKEN_VAR names the review terminal's token, which create sets and the review round reads",
         ),
