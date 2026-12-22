@@ -75,18 +75,20 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
     ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode,
 };
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
-use foundry_proto::record::{AnyRecord, Session, Terminal};
+use foundry_proto::record::{AnyRecord, Origin, Session, Terminal};
 use foundry_proto::settings::{
-    AwaySettings, CouncilLens, CouncilSettings, Day, DirectorSettings, Edit, Project, SettingKey,
-    SettingValue, SharedSettings, Stamp, StampKey, When,
+    AwaySettings, CouncilLens, CouncilSettings, Day, DirectorSettings, Edit, OnLimit, Project,
+    SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::EpochMs;
 
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
@@ -1238,6 +1240,7 @@ struct AttentionSnap {
     settings: SharedSettings,
     statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
     relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
+    trail: Arc<Vec<StoredScheduleEvent>>,
     fleet: Option<(BTreeSet<MachineId>, Arc<Fleet>)>,
 }
 
@@ -1358,6 +1361,7 @@ impl Attention {
     ) -> Option<Hit> {
         let snap = held.snap.as_ref().filter(|s| s.revision == revision)?;
         let (statuses, relay) = (Arc::clone(&snap.statuses), Arc::clone(&snap.relay));
+        let trail = Arc::clone(&snap.trail);
         let cached = snap
             .fleet
             .as_ref()
@@ -1383,6 +1387,7 @@ impl Attention {
             fleet,
             statuses,
             relay,
+            trail,
         })
     }
 
@@ -1396,12 +1401,13 @@ impl Attention {
         let revision = store_revision(&self.store).await?;
         let hit = self.cached(&mut lock(&self.held), revision, &online);
 
-        let (fleet, statuses, relay) = match hit {
+        let (fleet, statuses, relay, trail) = match hit {
             Some(Hit {
                 fleet,
                 statuses,
                 relay,
-            }) => (fleet, statuses, relay),
+                trail,
+            }) => (fleet, statuses, relay, trail),
             None => {
                 let load = on_store(&self.store, {
                     let (held, online) = (Arc::clone(&self.held), online.clone());
@@ -1420,15 +1426,19 @@ impl Attention {
                             (Some(sessions), Some(workspaces)) => (sessions, workspaces),
                             _ => Default::default(),
                         };
+                        let since = crate::wall::system_ms()
+                            .saturating_sub(LIMIT_TRAIL_DAYS * 24 * 60 * 60 * 1000);
+                        let trail = store.schedule_events_since(EpochMs(since))?;
                         Ok::<_, StoreError>((
                             held.as_seen(&online),
                             settings,
                             Arc::new(statuses),
                             Arc::new(relay),
+                            Arc::new(trail),
                         ))
                     }
                 });
-                let ((records, settings, statuses, relay), save_rev) =
+                let ((records, settings, statuses, relay, trail), save_rev) =
                     at_one_revision(&self.store, revision, load).await?;
                 let fleet = Arc::new(Fleet {
                     me: self.me,
@@ -1443,10 +1453,11 @@ impl Attention {
                         settings,
                         statuses: Arc::clone(&statuses),
                         relay: Arc::clone(&relay),
+                        trail: Arc::clone(&trail),
                         fleet: Some((online.clone(), Arc::clone(&fleet))),
                     });
                 }
-                (fleet, statuses, relay)
+                (fleet, statuses, relay, trail)
             }
         };
 
@@ -1457,6 +1468,7 @@ impl Attention {
         };
         let mut items = fleet_items(&fleet, &factory);
         items.extend(relay_items(&fleet, &relay.0, &relay.1));
+        items.extend(limit_items(&fleet, &trail));
         for source in &self.sources {
             items.extend(source.items(&fleet));
         }
@@ -1465,15 +1477,154 @@ impl Attention {
     }
 }
 
+const LIMIT_TRAIL_DAYS: u64 = 90;
+
 pub fn limit_items(fleet: &Fleet, trail: &[StoredScheduleEvent]) -> Vec<Item> {
-    let _ = (fleet, trail);
-    Vec::new()
+    let mut slots: BTreeMap<(ScheduleId, EpochMs), Vec<&StoredScheduleEvent>> = BTreeMap::new();
+    for event in trail {
+        slots
+            .entry((event.body.schedule, event.body.slot))
+            .or_default()
+            .push(event);
+    }
+    slots
+        .into_iter()
+        .filter_map(|((schedule, slot), events)| over_limit_item(fleet, schedule, slot, &events))
+        .collect()
+}
+
+fn over_limit_item(
+    fleet: &Fleet,
+    schedule: ScheduleId,
+    slot: EpochMs,
+    events: &[&StoredScheduleEvent],
+) -> Option<Item> {
+    let holds = |want: fn(&TrailEvent) -> bool| events.iter().any(|e| want(&e.body.event));
+    let (over, action, limit) = events.iter().find_map(|e| match &e.body.event {
+        TrailEvent::OverLimit {
+            action,
+            limit_minutes,
+        } => Some((*e, *action, *limit_minutes)),
+        _ => None,
+    })?;
+    if holds(|e| matches!(e, TrailEvent::Prompted | TrailEvent::Archived)) {
+        return None;
+    }
+    let started = events.iter().find_map(|e| match &e.body.event {
+        TrailEvent::Started { session, .. } => Some(*session),
+        _ => None,
+    });
+    let origin = Some(Origin::Scheduled { schedule, slot });
+    let record = fleet.records.iter().find_map(|record| match record {
+        AnyRecord::Session(r) if started.map_or(r.body.origin == origin, |id| r.body.id == id) => {
+            Some(r)
+        }
+        _ => None,
+    });
+    let session = started.or(record.map(|r| r.body.id))?;
+    let resumed = fleet.records.iter().any(
+        |record| matches!(record, AnyRecord::Session(r) if r.body.resumed_from == Some(session)),
+    );
+    if resumed {
+        return None;
+    }
+    let workspace = record.map(|r| r.body.workspace).or_else(|| {
+        events.iter().find_map(|e| match &e.body.event {
+            TrailEvent::Placed { workspace, .. } => Some(*workspace),
+            _ => None,
+        })
+    });
+    let archived = workspace.is_some_and(|id| {
+        fleet
+            .records
+            .iter()
+            .any(|record| matches!(record, AnyRecord::Workspace(w) if w.body.id == id && w.deleted))
+    });
+    if archived {
+        return None;
+    }
+    let owner = record.map_or(over.owner, |r| r.owner);
+    let ended = holds(|e| matches!(e, TrailEvent::Ended { .. }))
+        || record.is_some_and(|r| r.body.state.is_ended());
+    let name = events
+        .iter()
+        .find_map(|e| match &e.body.event {
+            TrailEvent::Fired { name } => Some(name.clone()),
+            _ => None,
+        })
+        .or_else(|| {
+            fleet
+                .settings
+                .schedules
+                .get(&schedule)
+                .map(|s| s.name.clone())
+        })
+        .unwrap_or_else(|| "a removed schedule".to_owned());
+    let machine_name = fleet.name(owner);
+    let outcome = match (action, ended) {
+        (OnLimit::Stop, true) => match waiting_tool(events, over) {
+            Some(tool) => format!(
+                "stopped after {limit} minutes while waiting for permission to use {tool}; \
+                 Resume it to carry on"
+            ),
+            None => format!("stopped after {limit} minutes; Resume it to carry on"),
+        },
+        (OnLimit::Stop, false) if holds(|e| matches!(e, TrailEvent::StopFailed)) => {
+            "could not stop it: it is still running".to_owned()
+        }
+        (OnLimit::Stop, false) => format!("stopping it after {limit} minutes"),
+        (OnLimit::Notify, false) => format!("still running past {limit} minutes"),
+        (OnLimit::Notify, true) => format!("ran past {limit} minutes and ended"),
+    };
+    let todo = match (action, ended) {
+        (OnLimit::Stop, true) => "Resume it from its card, or archive its workspace",
+        _ => "Open its terminal and see what it is doing",
+    };
+    let terminal = record.map(|r| r.body.terminal).filter(|id| {
+        fleet.records.iter().any(
+            |record| matches!(record, AnyRecord::Terminal(t) if t.body.id == *id && !t.deleted),
+        )
+    });
+    Some(Item {
+        terminal,
+        raised_at: Some(over.body.at),
+        sentence: Some(format!(
+            "The scheduled session of {name} on {machine_name} passed its {limit}-minute limit"
+        )),
+        ..fleet.item_detailed(
+            Kind::ScheduledOverLimit,
+            session,
+            owner,
+            "Scheduled session over its limit".to_owned(),
+            format!("{name} on {machine_name}: {outcome}"),
+            todo.to_owned(),
+        )
+    })
+}
+
+fn waiting_tool<'a>(
+    events: &[&'a StoredScheduleEvent],
+    over: &StoredScheduleEvent,
+) -> Option<&'a str> {
+    let state = events
+        .iter()
+        .filter(|e| e.owner == over.owner && e.version < over.version)
+        .filter_map(|e| match &e.body.event {
+            TrailEvent::State { to, waiting_for } => Some((e.version, to, waiting_for)),
+            _ => None,
+        })
+        .max_by_key(|(version, ..)| *version)?;
+    match state {
+        (_, TrailState::WaitingForYou, Some(tool)) => Some(tool.as_str()),
+        _ => None,
+    }
 }
 
 struct Hit {
     fleet: Arc<Fleet>,
     statuses: Arc<BTreeMap<ProjectId, Vec<(MachineId, FactoryStatus)>>>,
     relay: Arc<(Vec<HostSession>, Vec<ManualWorkspace>)>,
+    trail: Arc<Vec<StoredScheduleEvent>>,
 }
 
 #[derive(Debug)]
