@@ -7,6 +7,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::{Known, launched, placements};
+use crate::factory::gate;
 use crate::factory::ledger::steps::QueuedKind;
 use crate::factory::lifecycle::State;
 use crate::factory::placing;
@@ -266,7 +267,14 @@ impl placing::GateRoom for Queueing<'_> {
     ) -> Result<MachineId, placing::Refused> {
         let mut state = self.book.lock();
         let on = state.counted(view);
-        let kept = state.for_gates(view, &settings.paused, self.ticket.project, Some(run), need);
+        let shadow = gate::is_shadow(run, name);
+        let kept = state.for_gates(
+            view,
+            &settings.paused,
+            self.ticket.project,
+            (!shadow).then_some(run),
+            need,
+        );
         let picked = placing::place_check(
             view,
             settings,
@@ -277,12 +285,20 @@ impl placing::GateRoom for Queueing<'_> {
         )?;
         if state.current(self.ticket) {
             let project = self.ticket.project;
-            state
-                .queue
-                .retain(|entry| entry.project != project || &entry.run != run);
+            if !shadow {
+                state
+                    .queue
+                    .retain(|entry| entry.project != project || &entry.run != run);
+            }
             if reviews(need) {
-                let holds = state.holds.entry(self.ticket.project).or_default();
-                holds.retain(|hold| hold.gate.is_none() || hold.run.as_ref() != Some(run));
+                let holds = state.holds.entry(project).or_default();
+                holds.retain(|hold| match &hold.gate {
+                    None => true,
+                    Some(held) if hold.run.as_ref() == Some(run) => {
+                        held != name && gate::is_shadow(run, held) != shadow
+                    }
+                    Some(_) => true,
+                });
                 holds.push(Hold {
                     run: Some(run.clone()),
                     gate: Some(name.to_owned()),

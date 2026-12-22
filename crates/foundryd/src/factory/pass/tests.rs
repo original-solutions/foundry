@@ -21465,6 +21465,27 @@ mod gate_queue {
         .place(view, &settings(1), LOGIN, need, run, "fac/gate")
     }
 
+    fn place_shadow(
+        book: &Book,
+        ticket: Ticket,
+        view: &StoreView,
+        run: &RunId,
+    ) -> Result<MachineId, Refused> {
+        Queueing {
+            book,
+            ticket,
+            pass: 1,
+        }
+        .place(
+            view,
+            &settings(1),
+            LOGIN,
+            Need::Council,
+            run,
+            &crate::factory::gate::shadow_name(run, 2),
+        )
+    }
+
     fn claim(book: &Book, ticket: Ticket, view: &StoreView) -> Result<Target, Refused> {
         let booking = Booking {
             book,
@@ -21697,6 +21718,50 @@ mod gate_queue {
 
     fn on_builder(book: &Book, view: &StoreView) -> Option<u32> {
         book.lock().counted(view).get(&builder_machine()).copied()
+    }
+
+    #[test]
+    fn a_shadow_that_is_placed_leaves_its_run_s_gate_in_line() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        wait(&book, a, &gate(5), Need::Gate, false, 100);
+        place_shadow(&book, a, &one_machine(0), &gate(5)).unwrap();
+        let line = wait(&book, a, &gate(6), Need::Gate, false, 200);
+        assert_eq!((line.place, line.of), (2, 2));
+    }
+
+    #[test]
+    fn a_shadow_that_is_placed_leaves_its_run_s_gate_session_held() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = one_machine(0);
+        place(&book, a, &view, &gate(5), Need::GateSession).unwrap();
+        place_shadow(&book, a, &view, &gate(5)).unwrap();
+        assert_eq!(on_builder(&book, &view), Some(2));
+        place_shadow(&book, a, &view, &gate(5)).unwrap();
+        assert_eq!(on_builder(&book, &view), Some(2));
+    }
+
+    #[test]
+    fn a_gate_session_that_is_placed_leaves_its_run_s_shadow_held() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        let view = one_machine(0);
+        place_shadow(&book, a, &view, &gate(5)).unwrap();
+        place(&book, a, &view, &gate(5), Need::GateSession).unwrap();
+        assert_eq!(on_builder(&book, &view), Some(2));
+    }
+
+    #[test]
+    fn a_shadow_takes_no_machine_kept_for_its_own_run_s_waiting_gate() {
+        let book = Book::default();
+        let a = begun(&book, project_id());
+        wait(&book, a, &gate(5), Need::GateSession, true, 100);
+        let refused = place_shadow(&book, a, &one_machine(0), &gate(5)).unwrap_err();
+        assert_eq!(
+            refused.reasons,
+            vec!["builder: kept for a waiting gate".to_owned()]
+        );
     }
 
     #[test]

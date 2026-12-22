@@ -62,6 +62,11 @@ pub fn shadow_name(run: &RunId, k: u32) -> String {
     format!("{}-s{k}", build_name(run))
 }
 
+pub fn is_shadow(run: &RunId, name: &str) -> bool {
+    name.strip_prefix(&format!("{}-s", build_name(run)))
+        .is_some_and(|k| k.parse::<u32>().is_ok())
+}
+
 pub fn worker_run(run: &RunId, k: u32) -> String {
     format!("{}-{}-a{k}", run.issue(), run.attempt())
 }
