@@ -450,6 +450,7 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
             ask.session,
             start,
             messages::resume_first(ask.message.as_deref()),
+            asking_comment(ask),
         ) {
             Ok(resumed) => Some(resumed),
             Err(refused) if refused.answered() => {
@@ -484,6 +485,13 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
     ctx.record_all(&next, &missing)?;
     finish_on_github(ctx, ask, &before, &next)?;
     Ok(ResumedStep::Resumed)
+}
+
+fn asking_comment(ask: &ResumeAsk) -> Option<u64> {
+    match ask.asked_by {
+        ResumeAsker::Comment { id, .. } => Some(id),
+        ResumeAsker::Card { .. } => None,
+    }
 }
 
 fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {

@@ -3444,6 +3444,7 @@ impl Worker for VimsWorker<'_> {
         _: SessionId,
         _: FactoryStart,
         _: Message,
+        _: Option<u64>,
     ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
         Err(crate::factory::worker::ResumeRefused::Refused(
             "a run on Vims cannot be resumed".into(),

@@ -226,6 +226,7 @@ fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> 
             (Some(session), Some(terminal)) => Ok(Resumed {
                 session: SessionId(session),
                 terminal: TerminalId(terminal),
+                comment: value.as_ref().and_then(|value| value["comment"].as_u64()),
             }),
             _ => Err(ResumeRefused::Failed(
                 "the machine's answer names no session and terminal".into(),
@@ -356,9 +357,17 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     }
 }
 
-fn resume_request(session: SessionId, start: &FactoryStart, first: &Message) -> Request {
+fn resume_request(
+    session: SessionId,
+    start: &FactoryStart,
+    first: &Message,
+    comment: Option<u64>,
+) -> Request {
     let mut request = start_request(WorkspaceId(uuid::Uuid::nil()), start, first);
     request.path = format!("/api/sessions/{session}/factory/resume");
+    if let (Some(comment), Some(body)) = (comment, request.body.as_mut()) {
+        body["comment"] = comment.into();
+    }
     request
 }
 
@@ -800,8 +809,9 @@ impl Worker for FleetWorker {
         session: SessionId,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused> {
-        resumed(self.call(resume_request(session, &start, &first)))
+        resumed(self.call(resume_request(session, &start, &first, comment)))
     }
 
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
@@ -2404,7 +2414,7 @@ mod tests {
                 line: "go".into(),
                 body: None,
             };
-            let request = resume_request(session(), &start(), &first);
+            let request = resume_request(session(), &start(), &first, None);
             assert_eq!(
                 request.path,
                 format!("/api/sessions/{}/factory/resume", session())
@@ -2414,6 +2424,17 @@ mod tests {
             assert_eq!(body["model"], "opus");
             assert_eq!(body["message"]["line"], "go");
             assert!(body["run"].is_string());
+            assert!(body.get("comment").is_none());
+
+            let request = resume_request(session(), &start(), &first, Some(31));
+            assert_eq!(request.body.unwrap()["comment"], 31);
+        }
+
+        #[test]
+        fn an_answer_names_the_comment_the_session_was_started_with() {
+            let (s, t) = (uuid::Uuid::from_u128(0xa), uuid::Uuid::from_u128(0xb));
+            let body = format!(r#"{{"session":"{s}","terminal":"{t}","comment":31}}"#);
+            assert_eq!(resumed(Ok(answer(200, &body))).unwrap().comment, Some(31));
         }
 
         #[test]
@@ -2424,7 +2445,8 @@ mod tests {
                 resumed(Ok(answer(200, &body))).unwrap(),
                 Resumed {
                     session: SessionId(s),
-                    terminal: TerminalId(t)
+                    terminal: TerminalId(t),
+                    comment: None
                 }
             );
         }

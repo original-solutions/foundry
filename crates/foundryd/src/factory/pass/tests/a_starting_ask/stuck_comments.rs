@@ -8,22 +8,32 @@ fn own(rig: &Rig, body: &str, at: &str) {
         .comment_at(7, LOGIN, &format!("{body}\n\n<!-- softfac -->"), at);
 }
 
-fn commented_stuck(rig: &Rig) -> RunId {
+fn stuck_events(rig: &Rig) -> Vec<Event> {
     let above = rig.hub.lock().next_comment - 1;
-    let run = stuck_after_a_pull_request_with(
-        rig,
-        7,
-        vec![
-            Event::StepChanged {
-                step: format!("stuck-commenting {above}"),
-            },
-            Event::Stuck {
-                reason: "it broke".into(),
-                branch: None,
-                commits_ahead: None,
-            },
-        ],
-    );
+    vec![
+        Event::StepChanged {
+            step: "resume-by-comment".into(),
+        },
+        Event::StepChanged {
+            step: format!("stuck-commenting {above}"),
+        },
+        Event::Stuck {
+            reason: "it broke".into(),
+            branch: None,
+            commits_ahead: None,
+        },
+    ]
+}
+
+fn commented_stuck(rig: &Rig) -> RunId {
+    let run = stuck_after_a_pull_request_with(rig, 7, stuck_events(rig));
+    own(rig, STUCK_SAID, STUCK_AT);
+    run
+}
+
+fn stuck_on_an_older_build(rig: &Rig) -> RunId {
+    let events = stuck_events(rig).split_off(1);
+    let run = stuck_after_a_pull_request_with(rig, 7, events);
     own(rig, STUCK_SAID, STUCK_AT);
     run
 }
@@ -61,7 +71,9 @@ fn the_floor_is_the_stuck_comments_when_later_own_comments_follow_it() {
     own(&rig, "Resume failed (gone): lost.", "2031-05-06T07:20:00Z");
     ask_from_comment(&rig, &run, ASKING, "try again");
     replacement_runs(&mut rig, 7, SessionState::Working);
-    rig.worker.inner.on_resume_session(resumed());
+    rig.worker
+        .inner
+        .on_resume_session(resumed_for(Some(ASKING)));
     let report = rig.pass();
     assert_eq!(report.failed, None, "{report:?}");
     assert_eq!(
@@ -80,7 +92,9 @@ fn an_earlier_attempts_stuck_comment_is_not_this_runs() {
     rig.hub.lock().comments.pop();
     ask_from_comment(&rig, &run, ASKING, "try again");
     replacement_runs(&mut rig, 7, SessionState::Working);
-    rig.worker.inner.on_resume_session(resumed());
+    rig.worker
+        .inner
+        .on_resume_session(resumed_for(Some(ASKING)));
     let stuck_ms = rig
         .ledger
         .read(&run)
@@ -104,16 +118,18 @@ fn the_asking_comment_is_recorded_as_forwarded_before_the_run_builds() {
     let run = commented_stuck(&rig);
     ask_from_comment(&rig, &run, ASKING, "try again");
     replacement_runs(&mut rig, 7, SessionState::Working);
-    rig.worker.inner.on_resume_session(resumed());
+    rig.worker
+        .inner
+        .on_resume_session(resumed_for(Some(ASKING)));
     let report = rig.pass();
     assert_eq!(report.failed, None, "{report:?}");
     let next = next_run(&run);
     assert_eq!(
         names(&rig, &next)[3..],
         [
+            "comment_forwarded",
             "session_launched",
             "comment_floor",
-            "comment_forwarded",
             "state_changed"
         ]
     );
@@ -172,6 +188,10 @@ mod an_instructors_comment {
 
     fn resumable(rig: &mut Rig) -> RunId {
         let run = commented_stuck(rig);
+        resumable_run(rig, run)
+    }
+
+    fn resumable_run(rig: &mut Rig, run: RunId) -> RunId {
         stored(rig, 1, the_session(&run), false);
         rig.fleet_settings(|factory| factory.feedback_seconds = 0);
         replacement_runs(rig, 7, SessionState::Working);
@@ -236,8 +256,68 @@ mod an_instructors_comment {
     }
 
     fn resumes_on(rig: &mut Rig) {
-        rig.worker.inner.on_resume_session(resumed());
+        let by = asker(rig, &RunId::new(REPO, 7, 1).unwrap());
+        rig.worker.inner.on_resume_session(resumed_for(by));
         clean(rig);
+    }
+
+    fn calls_with(rig: &Rig, needle: &str) -> usize {
+        rig.hub
+            .calls()
+            .iter()
+            .filter(|call| call.join(" ").contains(needle))
+            .count()
+    }
+
+    fn behind(rig: &Rig, speaks: Option<u16>) {
+        let other = MachineId(uuid::Uuid::from_u128(0xbe));
+        let mut store = rig.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        if settings.machines.iter().all(|machine| machine.id != other) {
+            settings.machines.push(foundry_proto::settings::Machine {
+                id: other,
+                name: "machine-behind".into(),
+                address: "100.64.0.9".into(),
+                key: Default::default(),
+            });
+        }
+        assert!(store.apply_settings(settings).unwrap());
+        if let Some(speaks) = speaks {
+            store.note_factory_link(other, speaks).unwrap();
+        }
+    }
+
+    struct LostAfter {
+        hub: Arc<Hub>,
+        needle: &'static str,
+        seen: usize,
+    }
+
+    impl Guard for LostAfter {
+        fn check(&self) -> Result<u64, LeaseLost> {
+            let read = self
+                .hub
+                .calls()
+                .iter()
+                .skip(self.seen)
+                .any(|call| call.join(" ").contains(self.needle));
+            if read {
+                self.hub.lost.store(true, Ordering::SeqCst);
+                return Err(LeaseLost {
+                    reason: "the lease was lost during the comment read".into(),
+                });
+            }
+            Ok(1)
+        }
+    }
+
+    fn lost_after(rig: &mut Rig, needle: &'static str) {
+        rig.guard = Box::new(LostAfter {
+            hub: rig.hub.clone(),
+            needle,
+            seen: rig.hub.calls().len(),
+        });
     }
 
     fn idle_pass(rig: &mut Rig, turn: u64) {
@@ -548,6 +628,7 @@ mod an_instructors_comment {
         let said = failures(&rig);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("Resume failed (refused): "), "{said:?}");
+        assert!(said[0].contains("seven days"), "{said:?}");
         assert!(said[0].contains(FRESH), "{said:?}");
         clean(&mut rig);
         assert_eq!(failures(&rig).len(), 1);
@@ -556,6 +637,18 @@ mod an_instructors_comment {
         clean(&mut rig);
         assert_eq!(used(&rig, &run), [id, next]);
         assert_eq!(failures(&rig).len(), 1);
+        stored(&rig, 3, the_session(&run), false);
+        behind(&rig, None);
+        let last = tom(&rig, "once more", THIRD);
+        clean(&mut rig);
+        assert_eq!(used(&rig, &run), [id, next, last]);
+        let said = failures(&rig);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[1].starts_with("Resume failed (refused): "), "{said:?}");
+        assert!(said[1].contains("the protocol of machine"), "{said:?}");
+        rig.memo = Memo::default();
+        clean(&mut rig);
+        assert_eq!(failures(&rig).len(), 2);
     }
 
     fn failed_once(rig: &mut Rig) -> RunId {
@@ -797,5 +890,422 @@ mod an_instructors_comment {
             all_sent(&rig, &["alpha", "bravo", "charlie"]),
             ["bravo", "charlie"]
         );
+    }
+
+    mod the_review_found {
+        use super::*;
+        use crate::factory::worker::ResumeRefused;
+        use foundry_proto::messages::{FACTORY_RESUME_SINCE, RESUME_COMMENTS_SINCE};
+
+        const APPROVAL: &str = "LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT";
+
+        fn as_the_daemon_builds_it(rig: &mut Rig) {
+            rig.ledger = Ledger::new(
+                rig.store.clone(),
+                rig.me,
+                0,
+                crate::factory::ledger::testing::shown(),
+            );
+        }
+
+        #[test]
+        fn a_later_one_asks_after_a_failure_under_the_lease_generation() {
+            let mut rig = Rig::new();
+            as_the_daemon_builds_it(&mut rig);
+            let run = failed_once(&mut rig);
+            let second = tom(&rig, "and again", SECOND);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(second));
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            let stored = rig.ledger.resume_asks().read_any(&run).unwrap().unwrap();
+            assert_eq!(stored.record.generation, 1);
+        }
+
+        #[test]
+        fn a_later_one_is_refused_after_a_failure_under_the_lease_generation() {
+            let mut rig = Rig::new();
+            as_the_daemon_builds_it(&mut rig);
+            let run = failed_once(&mut rig);
+            behind(&rig, None);
+            let second = tom(&rig, "and again", SECOND);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(second));
+            assert_eq!(failures(&rig).len(), 2);
+            assert_eq!(used(&rig, &run).len(), 2);
+        }
+
+        #[test]
+        fn a_paused_factory_asks_nothing_until_it_is_unpaused() {
+            type Pause = fn(&mut Rig, bool);
+            let cases: [(&str, Pause); 2] = [
+                ("fleet", |rig, on| rig.fleet_settings(|f| f.paused = on)),
+                ("project", |rig, on| rig.project_settings(|p| p.paused = on)),
+            ];
+            for (name, pause) in cases {
+                let mut rig = Rig::new();
+                let run = resumable(&mut rig);
+                pause(&mut rig, true);
+                let id = tom(&rig, "try again", FIRST);
+                clean(&mut rig);
+                clean(&mut rig);
+                assert_eq!(ask_state(&rig, &run), None, "{name}");
+                assert_eq!(reads(&rig), 0, "{name}");
+                assert_eq!(failures(&rig), Vec::<String>::new(), "{name}");
+                pause(&mut rig, false);
+                clean(&mut rig);
+                assert_eq!(asker(&rig, &run), Some(id), "{name}");
+            }
+        }
+
+        #[test]
+        fn a_paused_factory_still_answers_a_failure_it_already_owes() {
+            let mut rig = Rig::new();
+            resumable(&mut rig);
+            tom(&rig, "try again", FIRST);
+            clean(&mut rig);
+            rig.worker.inner.on_resume_session(Err(gone()));
+            rig.hub.fail("Resume failed", 9);
+            clean(&mut rig);
+            rig.hub.lock().failures.clear();
+            rig.fleet_settings(|factory| factory.paused = true);
+            clean(&mut rig);
+            assert_eq!(failures(&rig).len(), 1);
+        }
+
+        #[test]
+        fn a_run_an_older_build_stuck_does_not_act_on_its_backlog() {
+            let mut rig = Rig::new();
+            let run = stuck_on_an_older_build(&rig);
+            let run = resumable_run(&mut rig, run);
+            tom(&rig, "thanks, I will do this by hand", FIRST);
+            tom(&rig, "still on it", SECOND);
+            clean(&mut rig);
+            clean(&mut rig);
+            assert_eq!(ask_state(&rig, &run), None);
+            assert_eq!(failures(&rig), Vec::<String>::new());
+            let id = tom(&rig, "now resume it", THIRD);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(id));
+            assert_eq!(used(&rig, &run), [id]);
+        }
+
+        #[test]
+        fn a_run_an_older_build_stuck_with_no_backlog_takes_the_next_one() {
+            let mut rig = Rig::new();
+            let run = stuck_on_an_older_build(&rig);
+            let run = resumable_run(&mut rig, run);
+            clean(&mut rig);
+            let id = tom(&rig, "resume it", FIRST);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(id));
+        }
+
+        #[test]
+        fn an_older_peer_refuses_a_comment_naming_its_protocol() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            behind(&rig, Some(FACTORY_RESUME_SINCE));
+            tom(&rig, "try again", FIRST);
+            clean(&mut rig);
+            assert!(
+                matches!(
+                    ask_state(&rig, &run),
+                    Some(ResumeState::Failed {
+                        cause: ResumeFailure::Refused,
+                        ..
+                    })
+                ),
+                "{:?}",
+                ask_state(&rig, &run)
+            );
+            let said = failures(&rig);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].contains(&format!("below {RESUME_COMMENTS_SINCE}")),
+                "{said:?}"
+            );
+        }
+
+        #[test]
+        fn an_older_peer_that_dropped_the_used_list_does_not_free_the_asking_one() {
+            let mut rig = Rig::new();
+            let run = failed_once(&mut rig);
+            let held = rig.ledger.resume_asks().read_any(&run).unwrap().unwrap();
+            let first = asker(&rig, &run).unwrap();
+            rig.store
+                .lock()
+                .unwrap()
+                .write_own_factory(
+                    rig.me,
+                    foundry_proto::factory::FactoryBody::ResumeAsk(
+                        foundry_proto::factory::ResumeAsk {
+                            used: Vec::new(),
+                            ..held.record
+                        },
+                    ),
+                )
+                .unwrap();
+            clean(&mut rig);
+            assert_eq!(resume_calls(&rig).len(), 1);
+            assert!(!matches!(
+                ask_state(&rig, &run),
+                Some(ResumeState::Starting)
+            ));
+            let second = tom(&rig, "and again", SECOND);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(second));
+            assert_eq!(used(&rig, &run), [first, second]);
+        }
+
+        #[test]
+        fn a_github_failure_while_asking_leaves_the_comment_unused() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            let id = tom(&rig, "try again", FIRST);
+            rig.hub.fail(APPROVAL, 9);
+            clean(&mut rig);
+            assert_eq!(reads(&rig), 1);
+            assert!(calls_with(&rig, APPROVAL) >= 1);
+            assert_eq!(ask_state(&rig, &run), None);
+            assert_eq!(used(&rig, &run), Vec::<u64>::new());
+            assert_eq!(failures(&rig), Vec::<String>::new());
+            rig.hub.lock().failures.clear();
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(id));
+        }
+
+        #[test]
+        fn a_lease_lost_during_the_comment_read_asks_nothing() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            tom(&rig, "try again", FIRST);
+            lost_after(&mut rig, "since=");
+            rig.pass();
+            assert_eq!(reads(&rig), 1);
+            assert_eq!(ask_state(&rig, &run), None);
+            assert_eq!(rig.hub.late_writes(), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_lease_lost_before_the_failure_is_posted_posts_nothing() {
+            let mut rig = Rig::new();
+            resumable(&mut rig);
+            tom(&rig, "try again", FIRST);
+            clean(&mut rig);
+            rig.worker.inner.on_resume_session(Err(gone()));
+            rig.hub.fail("Resume failed", 9);
+            clean(&mut rig);
+            rig.hub.lock().failures.clear();
+            lost_after(&mut rig, "issues/7/comments");
+            let before = calls_with(&rig, "issues/7/comments");
+            rig.pass();
+            assert!(calls_with(&rig, "issues/7/comments") > before);
+            assert_eq!(failures(&rig), Vec::<String>::new());
+            assert_eq!(rig.hub.late_writes(), Vec::<String>::new());
+        }
+
+        fn attempt_two_sticks(rig: &mut Rig) -> RunId {
+            let second = RunId::new(REPO, 7, 2).unwrap();
+            let cause = Cause::new(CauseStep::Start, "test");
+            let ended = stuck_events(rig).into_iter().chain([Event::StateChanged {
+                from: State::Building,
+                to: State::Stuck,
+            }]);
+            for event in ended {
+                rig.ledger.write(&second, &event, &cause).unwrap();
+            }
+            rig.ledger
+                .finish(&second, Outcome::Stuck, None, None, &cause, None)
+                .unwrap();
+            own(rig, STUCK_SAID, "2031-05-06T08:00:00Z");
+            rig.hub.edit(7, |issue| {
+                issue.labels = vec!["factory:stuck".into()];
+                issue.updated_at = "2031-05-06T08:00:01Z".into();
+            });
+            rig.clock.advance(Duration::from_secs(61));
+            stored(
+                rig,
+                2,
+                Session {
+                    id: replacement(),
+                    conversation: Some("conversation-2".into()),
+                    ..the_session(&second)
+                },
+                false,
+            );
+            second
+        }
+
+        #[test]
+        fn the_next_attempt_takes_only_comments_after_its_own_stuck_comment() {
+            let mut rig = Rig::new();
+            let first = resumable(&mut rig);
+            tom(&rig, "alpha", FIRST);
+            tom(&rig, "bravo", SECOND);
+            clean(&mut rig);
+            resumes_on(&mut rig);
+            let second = attempt_two_sticks(&mut rig);
+            assert_ne!(first, second);
+            let before = reads(&rig);
+            clean(&mut rig);
+            clean(&mut rig);
+            assert!(reads(&rig) > before);
+            assert_eq!(ask_state(&rig, &second), None);
+            assert_eq!(resume_calls(&rig).len(), 1);
+            let id = tom(&rig, "charlie", "2031-05-06T08:01:00Z");
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &second), Some(id));
+            assert_eq!(ask_state(&rig, &second), Some(ResumeState::Starting));
+            assert_eq!(rig.ledger.read(&next_run(&second)).unwrap(), vec![]);
+        }
+
+        #[test]
+        fn the_workers_own_words_stay_out_of_the_public_comment() {
+            let path = "/home/op/.claude.json";
+            let cases = [
+                ResumeRefused::Gone(format!("{path} is gone")),
+                ResumeRefused::Unknown(format!("{path} is unknown")),
+                ResumeRefused::Failed(format!("{path} cannot be used")),
+                ResumeRefused::Refused(format!("{path} says no")),
+            ];
+            for refused in cases {
+                let word = refused.failure().word();
+                let mut rig = Rig::new();
+                let run = resumable(&mut rig);
+                tom(&rig, "try again", FIRST);
+                clean(&mut rig);
+                rig.worker.inner.on_resume_session(Err(refused));
+                clean(&mut rig);
+                let said = failures(&rig);
+                assert_eq!(said.len(), 1, "{said:?}");
+                assert!(
+                    said[0].starts_with(&format!("Resume failed ({word}): ")),
+                    "{said:?}"
+                );
+                assert!(!said[0].contains("/home"), "{said:?}");
+                assert!(said[0].contains(FRESH), "{said:?}");
+                let Some(ResumeState::Failed { reason, .. }) = ask_state(&rig, &run) else {
+                    panic!("{:?}", ask_state(&rig, &run));
+                };
+                assert!(reason.unwrap().contains(path), "{word}");
+            }
+        }
+
+        #[test]
+        fn an_unreadable_secret_store_leaves_the_comment_unused() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            let id = tom(&rig, "try again", FIRST);
+            let shown = rig.ledger.clone();
+            rig.ledger = Ledger::new(
+                rig.store.clone(),
+                rig.me,
+                1,
+                Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
+            );
+            clean(&mut rig);
+            assert_eq!(reads(&rig), 1);
+            assert_eq!(ask_state(&rig, &run), None);
+            assert_eq!(failures(&rig), Vec::<String>::new());
+            rig.ledger = shown;
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(id));
+            let stored = rig.ledger.resume_asks().read_any(&run).unwrap().unwrap();
+            assert_eq!(stored.record.message.as_deref(), Some("try again"));
+        }
+
+        #[test]
+        fn a_later_one_is_not_forwarded_away_when_an_earlier_one_started_the_session() {
+            let mut rig = Rig::new();
+            let run = failed_once(&mut rig);
+            let first = asker(&rig, &run);
+            let second = tom(&rig, "bravo", SECOND);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(second));
+            rig.worker.inner.on_resume_session(resumed_for(first));
+            clean(&mut rig);
+            assert_eq!(
+                events_named(&rig, &next_run(&run), "comment_forwarded"),
+                [Event::CommentForwarded {
+                    comment_id: first.unwrap().to_string()
+                }]
+            );
+            idle_pass(&mut rig, 1);
+            idle_pass(&mut rig, 2);
+            idle_pass(&mut rig, 3);
+            assert_eq!(all_sent(&rig, &["try again", "bravo"]), ["bravo"]);
+        }
+
+        #[test]
+        fn one_that_started_the_session_a_card_then_found_is_not_sent_again() {
+            let mut rig = Rig::new();
+            let run = failed_once(&mut rig);
+            let first = asker(&rig, &run);
+            ask_with(&rig, &run, Some("from the card"));
+            rig.worker.inner.on_resume_session(resumed_for(first));
+            clean(&mut rig);
+            idle_pass(&mut rig, 1);
+            idle_pass(&mut rig, 2);
+            assert_eq!(all_sent(&rig, &["try again"]), Vec::<String>::new());
+        }
+
+        #[test]
+        fn one_that_found_a_session_a_card_started_is_forwarded() {
+            let mut rig = Rig::new();
+            resumable(&mut rig);
+            tom(&rig, "alpha", FIRST);
+            clean(&mut rig);
+            rig.worker.inner.on_resume_session(resumed_for(None));
+            clean(&mut rig);
+            idle_pass(&mut rig, 1);
+            idle_pass(&mut rig, 2);
+            assert_eq!(all_sent(&rig, &["alpha"]), ["alpha"]);
+        }
+
+        #[test]
+        fn a_first_prompt_sent_again_is_the_one_the_session_started_with() {
+            let mut rig = Rig::new();
+            let run = failed_once(&mut rig);
+            let first = asker(&rig, &run);
+            tom(&rig, "bravo", SECOND);
+            clean(&mut rig);
+            rig.worker.inner.on_resume_session(resumed_for(first));
+            replacement_runs(&mut rig, 7, SessionState::Idle);
+            clean(&mut rig);
+            clean(&mut rig);
+            let sent = sends_to(&rig, replacement());
+            assert_eq!(
+                sent.first(),
+                Some(&(
+                    crate::factory::messages::resume_first(Some("try again")),
+                    Some(0)
+                )),
+                "{sent:?}"
+            );
+        }
+
+        #[test]
+        fn a_long_one_is_cleaned_and_says_where_it_was_cut() {
+            let mut rig = Rig::new();
+            resumable(&mut rig);
+            let body = format!("start\u{1b}[31m\r\nnext{}", "x".repeat(30_000));
+            tom(&rig, &body, FIRST);
+            clean(&mut rig);
+            resumes_on(&mut rig);
+            let calls = resume_calls(&rig);
+            let first = calls[0].body.clone().unwrap();
+            assert!(!first.contains('\u{1b}'), "an escape reached the session");
+            assert!(
+                !first.contains('\r'),
+                "a carriage return reached the session"
+            );
+            assert!(first.contains("\nnext"), "the line break was lost");
+            assert!(
+                first.contains("[The factory cut this text at 20000 characters."),
+                "{}",
+                &first[first.len() - 300..]
+            );
+            assert!(first.len() < 21_000, "{}", first.len());
+        }
     }
 }

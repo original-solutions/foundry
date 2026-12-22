@@ -191,8 +191,9 @@ impl Worker for Watched {
         s: SessionId,
         st: FactoryStart,
         f: crate::factory::messages::Message,
+        c: Option<u64>,
     ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
-        self.inner.resume_session(s, st, f)
+        self.inner.resume_session(s, st, f, c)
     }
     fn turn(&self, s: SessionId, n: u64) -> Result<TurnText, WorkerError> {
         self.inner.turn(s, n)
@@ -6622,6 +6623,7 @@ mod guarding_a_resumed_run {
                 message: None,
                 state,
                 used: Vec::new(),
+                public_reason: false,
             },
         );
     }
@@ -14321,6 +14323,7 @@ mod director {
                             message: None,
                             state,
                             used: Vec::new(),
+                            public_reason: false,
                         },
                     );
                 }
@@ -14357,6 +14360,7 @@ mod director {
                             message: None,
                             state,
                             used: Vec::new(),
+                            public_reason: false,
                         },
                     );
                 }
@@ -14382,6 +14386,7 @@ mod director {
                         .on_resume_session(Ok(crate::factory::worker::Resumed {
                             session: SessionId::random(),
                             terminal: TerminalId(uuid::Uuid::from_u128(0xd1)),
+                            comment: None,
                         }));
                     ask_for(&rig, &sends.run, ResumeState::Starting);
 
@@ -20402,8 +20407,9 @@ mod which_step_acts {
         );
     }
 
-    const STUCK_PATH: [&str; 5] = [
+    const STUCK_PATH: [&str; 6] = [
         "step_changed stuck-stop",
+        "step_changed resume-by-comment",
         "step_changed stuck-commenting",
         "stuck",
         "state_changed",
@@ -26671,9 +26677,16 @@ mod a_starting_ask {
     }
 
     fn resumed() -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
+        resumed_for(None)
+    }
+
+    fn resumed_for(
+        comment: Option<u64>,
+    ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
         Ok(crate::factory::worker::Resumed {
             session: replacement(),
             terminal: TerminalId(uuid::Uuid::from_u128(0xd1)),
+            comment,
         })
     }
 

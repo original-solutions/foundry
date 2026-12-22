@@ -1374,6 +1374,7 @@ mod tests {
                     message: None,
                     state: foundry_proto::factory::ResumeState::Starting,
                     used: Vec::new(),
+                    public_reason: false,
                 }),
             ];
             let refused =

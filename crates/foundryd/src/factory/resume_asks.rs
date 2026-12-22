@@ -19,6 +19,8 @@ pub enum ResumeAskError {
     Starting { run: RunId },
     #[error("the resume ask of run {run} was not stored: {applied:?}")]
     NotStored { run: RunId, applied: Applied },
+    #[error("the secret store could not be read, so the resume ask of run {run} was not recorded")]
+    SecretsUnreadable { run: RunId },
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -138,6 +140,7 @@ impl ResumeAsks {
             asked_by: new.asked_by,
             message: new.message.map(|text| (self.hide)(&text)),
             used,
+            public_reason: false,
             state,
         };
         let (_, applied) =
@@ -356,7 +359,61 @@ mod the_resume_asks {
             let (_dir, _store, asks) = asks(1);
             let wrote = asks.write(by(run(7, 1), 991)).unwrap();
             assert_eq!(wrote.used, [991]);
+            assert!(!wrote.public_reason);
             assert_eq!(used(&asks), [991]);
+        }
+
+        #[test]
+        fn an_ask_after_a_refusal_does_not_keep_its_public_reason() {
+            let (_dir, _store, asks) = asks(1);
+            asks.refuse(by(run(7, 1), 991), "no").unwrap();
+            let next = asks.write(by(run(7, 1), 992)).unwrap();
+            assert!(!next.public_reason);
+        }
+
+        #[test]
+        fn the_asking_comment_stays_used_when_an_older_peer_dropped_the_list() {
+            let (_dir, store, asks) = asks(1);
+            let first = asks.write(by(run(7, 1), 991)).unwrap();
+            store
+                .lock()
+                .unwrap()
+                .write_own_factory(
+                    asks.me,
+                    FactoryBody::ResumeAsk(ResumeAsk {
+                        used: Vec::new(),
+                        state: failed(),
+                        ..first
+                    }),
+                )
+                .unwrap();
+            let card = asks.write(new(run(7, 1), None)).unwrap();
+            assert_eq!(card.used, [991]);
+        }
+
+        #[test]
+        fn text_the_secret_store_could_not_hide_is_not_recorded() {
+            use crate::secrets::HIDDEN_UNREADABLE;
+            let (_dir, store, asks) = asks(1);
+            let blind = ResumeAsks::new(
+                store,
+                asks.me,
+                1,
+                Arc::new(|_: &str| HIDDEN_UNREADABLE.to_owned()),
+            );
+            assert!(matches!(
+                blind.write(by(run(7, 1), 991)),
+                Err(ResumeAskError::SecretsUnreadable { .. })
+            ));
+            assert!(matches!(
+                blind.refuse(new(run(7, 1), None), "no"),
+                Err(ResumeAskError::SecretsUnreadable { .. })
+            ));
+            assert_eq!(asks.read_any(&run(7, 1)).unwrap(), None);
+            let wrote = blind
+                .write(new(run(7, 1), Some(HIDDEN_UNREADABLE)))
+                .unwrap();
+            assert_eq!(wrote.message.as_deref(), Some(HIDDEN_UNREADABLE));
         }
 
         #[test]
@@ -379,6 +436,7 @@ mod the_resume_asks {
             asks.finish(&first, failed()).unwrap();
             let refused = asks.refuse(by(run(7, 1), 992), "no SECRET").unwrap();
             assert_eq!(refused.used, [991, 992]);
+            assert!(refused.public_reason);
             assert_eq!(
                 refused.state,
                 ResumeState::Failed {

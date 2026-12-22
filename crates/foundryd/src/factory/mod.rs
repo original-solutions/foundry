@@ -1580,6 +1580,7 @@ impl Worker for NoWorker {
         _: foundry_proto::ids::SessionId,
         _: crate::sessions::factory::FactoryStart,
         _: messages::Message,
+        _: Option<u64>,
     ) -> Result<worker::Resumed, worker::ResumeRefused> {
         Err(worker::ResumeRefused::Failed(
             "the pass did not begin".into(),

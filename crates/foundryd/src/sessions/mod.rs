@@ -665,6 +665,7 @@ impl Inner {
                     factory::folder(&self.dir, id),
                     f.project,
                     f.first_body.clone(),
+                    f.comment,
                     self.hider().also(token.clone()),
                 )
             });
@@ -709,7 +710,7 @@ impl Inner {
                 }
                 let stage = seen.map(|seen| seen.stage);
                 match marked {
-                    Some((folder, project, body, hider)) => {
+                    Some((folder, project, body, comment, hider)) => {
                         let body_path = factory::write_files(
                             &folder,
                             project,
@@ -718,6 +719,9 @@ impl Inner {
                             &hider,
                             gate,
                         )?;
+                        if let Some(comment) = comment {
+                            factory::write_asking_comment(&folder, comment)?;
+                        }
                         if council {
                             factory::write_seat(&folder, &worktree)?;
                         }

@@ -194,9 +194,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             session: SessionId,
             start: FactoryStart,
             first: messages::Message,
+            comment: Option<u64>,
         ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused>
         {
-            self.inner.resume_session(session, start, first)
+            self.inner.resume_session(session, start, first, comment)
         }
 
         fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {

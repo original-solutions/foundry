@@ -282,6 +282,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ConflictsAsked
         | Step::ClaimMovedGivenUp { .. }
         | Step::ApprovalWithdrawn
+        | Step::ResumeByComment
         | Step::StuckCommenting { .. }
         | Step::StuckStop { .. }
         | Step::StuckDetail { .. }

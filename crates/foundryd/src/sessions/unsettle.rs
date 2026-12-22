@@ -10,8 +10,8 @@ use foundry_proto::record::{AnyRecord, Record, Session, SessionAccount};
 
 use super::expiry::{cleared, past_window, settled};
 use super::{
-    Inner, SessionError, Sessions, blocking, lock, read_resume_marker, record_marker, resumed_file,
-    terminal_exit,
+    Inner, SessionError, Sessions, blocking, factory, lock, read_resume_marker, record_marker,
+    resumed_file, terminal_exit,
 };
 use crate::store::{Store, StoreError};
 use crate::terminals::TerminalError;
@@ -44,6 +44,7 @@ pub enum FactoryResumed {
     Started {
         session: SessionId,
         terminal: TerminalId,
+        comment: Option<u64>,
     },
     Unknown,
     Gone,
@@ -171,7 +172,7 @@ impl Sessions {
             return Ok(answer);
         }
         if let Some((session, terminal)) = self.replacement(id, run.clone()).await? {
-            return Ok(FactoryResumed::Started { session, terminal });
+            return Ok(self.started(session, terminal).await?);
         }
         let Some(found) = self.resumable(id).await? else {
             return Ok(FactoryResumed::Unknown);
@@ -207,7 +208,20 @@ impl Sessions {
         if let Err(error) = self.hand_over(old, found.terminal_there).await {
             tracing::warn!("sessions: {id} resumed as {session}, but is not handed over: {error}");
         }
-        Ok(FactoryResumed::Started { session, terminal })
+        Ok(self.started(session, terminal).await?)
+    }
+
+    async fn started(
+        &self,
+        session: SessionId,
+        terminal: TerminalId,
+    ) -> Result<FactoryResumed, SessionError> {
+        let folder = factory::folder(&self.inner.dir, session);
+        Ok(FactoryResumed::Started {
+            session,
+            terminal,
+            comment: blocking(move || factory::asking_comment(&folder)).await?,
+        })
     }
 
     async fn finish_half_done_as(
@@ -234,7 +248,7 @@ impl Sessions {
         if let Err(error) = self.hand_over(old, terminal_there).await {
             tracing::warn!("sessions: {id} resumed as {session}, but is not handed over: {error}");
         }
-        Ok(Some(FactoryResumed::Started { session, terminal }))
+        Ok(Some(self.started(session, terminal).await?))
     }
 
     async fn replacement(
@@ -1061,6 +1075,7 @@ mod forget {
                 FactoryResumed::Started {
                     session: new.id,
                     terminal: new.terminal,
+                    comment: None,
                 }
             );
             assert_eq!(starts.load(Ordering::SeqCst), 1);
@@ -1084,6 +1099,9 @@ mod forget {
                 .await
                 .unwrap();
 
+            factory::write_asking_comment(&factory::folder(&held.sessions.inner.dir, new.id), 31)
+                .unwrap();
+
             let again = resumed(
                 &held,
                 id,
@@ -1099,6 +1117,7 @@ mod forget {
                 FactoryResumed::Started {
                     session: new.id,
                     terminal: new.terminal,
+                    comment: Some(31),
                 }
             );
             assert_eq!(starts.load(Ordering::SeqCst), 1);
@@ -1138,6 +1157,8 @@ mod forget {
             let marker = resumed_file(&held.sessions.inner.dir, id);
             std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
             std::fs::write(&marker, serde_json::to_vec(&new).unwrap()).unwrap();
+            factory::write_asking_comment(&factory::folder(&held.sessions.inner.dir, new.id), 31)
+                .unwrap();
             let starts = AtomicUsize::new(0);
 
             let answer = resumed(
@@ -1155,6 +1176,7 @@ mod forget {
                 FactoryResumed::Started {
                     session: new.id,
                     terminal: new.terminal,
+                    comment: Some(31),
                 }
             );
             assert_eq!(starts.load(Ordering::SeqCst), 0);
@@ -1196,6 +1218,7 @@ mod forget {
                 FactoryResumed::Started {
                     session: new.id,
                     terminal: new.terminal,
+                    comment: None,
                 }
             );
             assert_eq!(starts.load(Ordering::SeqCst), 0);
@@ -1216,6 +1239,7 @@ mod forget {
             let started = FactoryResumed::Started {
                 session: new.id,
                 terminal: new.terminal,
+                comment: None,
             };
             let marker = resumed_file(&held.sessions.inner.dir, id);
             let starts = AtomicUsize::new(0);
@@ -1381,6 +1405,7 @@ mod forget {
                 FactoryResumed::Started {
                     session: new.id,
                     terminal: new.terminal,
+                    comment: None,
                 }
             );
             assert_eq!(
@@ -1438,6 +1463,7 @@ mod forget {
             let started = FactoryResumed::Started {
                 session: new.id,
                 terminal: new.terminal,
+                comment: None,
             };
             let starts = AtomicUsize::new(0);
             refuse_the_hand_over(&held, id);
@@ -1464,6 +1490,7 @@ mod forget {
             let started = FactoryResumed::Started {
                 session: new.id,
                 terminal: new.terminal,
+                comment: None,
             };
             let marker = resumed_file(&held.sessions.inner.dir, id);
             std::fs::create_dir_all(marker.parent().unwrap()).unwrap();

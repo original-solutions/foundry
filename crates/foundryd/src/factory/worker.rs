@@ -87,6 +87,7 @@ pub const NO_COUNCIL: &str = "this worker runs no council seats";
 pub struct Resumed {
     pub session: SessionId,
     pub terminal: TerminalId,
+    pub comment: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -749,6 +750,7 @@ pub trait Worker: Send + Sync {
         session: SessionId,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused>;
 
     /// The final message and the waiting question of turn `n` of `session`. This is the only call
@@ -1420,9 +1422,10 @@ impl Worker for Routed<'_> {
         session: SessionId,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused> {
         self.of_session(session)
-            .resume_session(session, start, first)
+            .resume_session(session, start, first, comment)
     }
 
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
@@ -1694,6 +1697,7 @@ pub enum Call {
         effort: String,
         run: Option<RunId>,
         first: Message,
+        comment: Option<u64>,
     },
     /// [`Worker::turn`].
     Turn {
@@ -2291,6 +2295,7 @@ impl Worker for FakeWorker {
         session: SessionId,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused> {
         let mut state = self.lock();
         state.calls.push(Call::ResumeSession {
@@ -2301,6 +2306,7 @@ impl Worker for FakeWorker {
             effort: start.effort,
             run: start.run,
             first,
+            comment,
         });
         state
             .resume_session
@@ -4097,8 +4103,9 @@ mod tests {
             s: SessionId,
             st: FactoryStart,
             f: Message,
+            c: Option<u64>,
         ) -> Result<Resumed, ResumeRefused> {
-            self.worker.resume_session(s, st, f)
+            self.worker.resume_session(s, st, f, c)
         }
         fn turn(&self, s: SessionId, n: u64) -> Result<TurnText, WorkerError> {
             self.worker.turn(s, n)
@@ -4717,6 +4724,7 @@ mod tests {
                 _: SessionId,
                 _: FactoryStart,
                 _: Message,
+                _: Option<u64>,
             ) -> Result<Resumed, ResumeRefused> {
                 Err(ResumeRefused::Failed("bare".into()))
             }
@@ -5492,20 +5500,22 @@ mod tests {
             let resumed = Resumed {
                 session: SessionId(id(6)),
                 terminal: TerminalId(id(7)),
+                comment: Some(11),
             };
             fake.on_resume_session(Ok(resumed));
             assert_eq!(
-                fake.resume_session(session, start(), msg("go")).unwrap(),
+                fake.resume_session(session, start(), msg("go"), Some(11))
+                    .unwrap(),
                 resumed
             );
             assert!(matches!(
-                fake.resume_session(session, start(), msg("go")),
+                fake.resume_session(session, start(), msg("go"), None),
                 Err(ResumeRefused::Unknown(_))
             ));
             let calls = fake.calls();
             assert!(matches!(
                 &calls[0],
-                Call::ResumeSession { session: s, run: Some(_), first, .. }
+                Call::ResumeSession { session: s, run: Some(_), first, comment: Some(11), .. }
                     if *s == session && first.line == "go"
             ));
         }
