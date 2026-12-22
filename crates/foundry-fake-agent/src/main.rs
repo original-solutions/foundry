@@ -135,7 +135,7 @@ struct Script {
 }
 
 struct Agent {
-    hooks: serde_json::Value,
+    config: serde_json::Value,
     session_id: String,
     transcript_path: Option<String>,
     prompt: Option<String>,
@@ -225,8 +225,14 @@ fn read_script(path: Option<&Path>, codex: bool) -> Result<Script, String> {
         }
         steps => (None, None, steps),
     };
-    let steps =
+    let steps: Vec<Step> =
         serde_yaml_ng::with::singleton_map_recursive::deserialize(steps).map_err(cannot_parse)?;
+    if !codex && steps.iter().any(|step| matches!(step, Step::FirstPrompt)) {
+        return Err(format!(
+            "cannot parse {}: first_prompt is a codex step",
+            path.display()
+        ));
+    }
     Ok(Script {
         login,
         models,
@@ -244,7 +250,7 @@ fn session(cli: &Cli) -> Result<u8, String> {
                 .map_err(|e| format!("cannot parse {}: {e}", settings_path.display()))
         })?;
     let agent = Agent {
-        hooks: settings,
+        config: settings,
         session_id: "fake-session".to_string(),
         transcript_path: None,
         prompt: None,
@@ -265,21 +271,11 @@ fn act(agent: &Agent, steps: Vec<Step>) -> Result<u8, String> {
                 let _ = std::io::stdout().flush();
                 let prompt = read_prompt().unwrap_or_default();
                 drop(quiet);
-                say(&format!(
-                    "\nPROMPT={}",
-                    serde_json::Value::from(prompt.as_str())
-                ));
-                let extra = BTreeMap::from([("prompt".to_string(), prompt.into())]);
-                fire(agent, "UserPromptSubmit", extra);
+                submit(agent, "\n", &prompt);
             }
             Step::FirstPrompt => {
                 if let Some(prompt) = &agent.prompt {
-                    say(&format!(
-                        "PROMPT={}",
-                        serde_json::Value::from(prompt.as_str())
-                    ));
-                    let extra = BTreeMap::from([("prompt".to_string(), prompt.as_str().into())]);
-                    fire(agent, "UserPromptSubmit", extra);
+                    submit(agent, "", prompt);
                 }
             }
             Step::Stop {
@@ -320,6 +316,12 @@ fn act(agent: &Agent, steps: Vec<Step>) -> Result<u8, String> {
         }
     }
     Ok(0)
+}
+
+fn submit(agent: &Agent, lead: &str, prompt: &str) {
+    say(&format!("{lead}PROMPT={}", serde_json::Value::from(prompt)));
+    let extra = BTreeMap::from([("prompt".to_string(), prompt.into())]);
+    fire(agent, "UserPromptSubmit", extra);
 }
 
 struct Quiet(Option<Termios>);
@@ -404,7 +406,10 @@ fn fire(agent: &Agent, event: &str, extra: BTreeMap<String, serde_json::Value>) 
     payload.extend(extra);
     let payload = serde_json::Value::Object(payload).to_string();
 
-    let entries = agent.hooks["hooks"][event].as_array().into_iter().flatten();
+    let entries = agent.config["hooks"][event]
+        .as_array()
+        .into_iter()
+        .flatten();
     for hook in entries.flat_map(|e| e["hooks"].as_array().into_iter().flatten()) {
         if hook["type"] != "command" {
             continue;
@@ -442,7 +447,7 @@ const NO_MODELS: &str = "{\"models\":[]}";
 
 #[derive(Default)]
 struct CodexCli {
-    script: Option<String>,
+    script: Option<PathBuf>,
     profile: Option<String>,
     model: Option<String>,
     no_daemon: bool,
@@ -459,18 +464,10 @@ impl CodexCli {
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             let flag = arg.as_str();
-            let mut value = |slot: &mut Option<String>| match (slot.is_some(), args.next()) {
-                (true, _) => Err(format!("{flag} is given twice")),
-                (false, None) => Err(format!("{flag} needs a value")),
-                (false, Some(value)) => {
-                    *slot = Some(value.clone());
-                    Ok(())
-                }
-            };
             match flag {
-                "--script" => value(&mut cli.script)?,
-                "-p" => value(&mut cli.profile)?,
-                "-m" => value(&mut cli.model)?,
+                "--script" => take(&mut cli.script, flag, &mut args)?,
+                "-p" => take(&mut cli.profile, flag, &mut args)?,
+                "-m" => take(&mut cli.model, flag, &mut args)?,
                 "--no-daemon" => cli.no_daemon = true,
                 "--dangerously-bypass-hook-trust" => cli.bypass_hook_trust = true,
                 "--device-auth" => cli.device_auth = true,
@@ -498,6 +495,21 @@ impl CodexCli {
     }
 }
 
+fn take<T: for<'a> From<&'a String>>(
+    slot: &mut Option<T>,
+    flag: &str,
+    args: &mut std::slice::Iter<String>,
+) -> Result<(), String> {
+    match (slot.is_some(), args.next()) {
+        (true, _) => Err(format!("{flag} is given twice")),
+        (false, None) => Err(format!("{flag} needs a value")),
+        (false, Some(value)) => {
+            *slot = Some(T::from(value));
+            Ok(())
+        }
+    }
+}
+
 fn codex(args: &[String]) -> Result<u8, String> {
     let cli = CodexCli::parse(args)?;
     let words: Vec<&str> = cli.words.iter().map(String::as_str).collect();
@@ -510,7 +522,7 @@ fn codex(args: &[String]) -> Result<u8, String> {
         ([], _, false, false) => codex_session(&cli, None),
         (["resume", id], _, false, false) => codex_session(&cli, Some(id)),
         (["login"], false, device_auth, false) => {
-            let script = read_script(cli.script.as_deref().map(Path::new), true)?;
+            let script = read_script(cli.script.as_deref(), true)?;
             let code = if device_auth {
                 "Enter this one-time code: FAKE-DEVICE-CODE"
             } else {
@@ -536,21 +548,21 @@ fn codex_home() -> Result<PathBuf, String> {
 
 fn codex_session(cli: &CodexCli, id: Option<&str>) -> Result<u8, String> {
     let name = cli.profile.as_deref().ok_or("-p is required")?;
-    let steps = read_script(cli.script.as_deref().map(Path::new), true)?.steps;
+    let steps = read_script(cli.script.as_deref(), true)?.steps;
     let home = codex_home()?;
     let path = home.join(format!("{name}.config.toml"));
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let profile: toml::Table =
         toml::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
-    let hooks = serde_json::to_value(profile)
+    let config = serde_json::to_value(profile)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let session_id = id.map_or_else(new_session_id, str::to_string);
     let transcript_path = home
         .join("sessions")
         .join(format!("rollout-{session_id}.jsonl"));
     let agent = Agent {
-        hooks,
+        config,
         session_id,
         transcript_path: Some(transcript_path.to_string_lossy().into_owned()),
         prompt: cli.prompt.clone(),
@@ -587,7 +599,7 @@ fn codex_login_status() -> Result<u8, String> {
 
 fn codex_models(cli: &CodexCli) -> Result<u8, String> {
     let models = match cli.script.as_deref() {
-        Some(path) => read_script(Some(Path::new(path)), true)?.models,
+        Some(path) => read_script(Some(path), true)?.models,
         None => None,
     };
     match models {
