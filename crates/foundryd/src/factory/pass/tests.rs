@@ -14365,6 +14365,30 @@ mod director {
                 }
 
                 #[test]
+                fn the_stuck_retry_draft_is_cleared() {
+                    let mut rig = Rig::new();
+                    let sends = held_on_checks(&mut rig);
+                    rig.worker
+                        .inner
+                        .on_resume_session(Ok(crate::factory::worker::Resumed {
+                            session: SessionId::random(),
+                            terminal: TerminalId(uuid::Uuid::from_u128(0xd1)),
+                        }));
+                    ask_for(&rig, &sends.run, ResumeState::Starting);
+
+                    directed(&mut rig, DIRECTOR);
+
+                    assert_eq!(
+                        state_of(&rig, &sends.run),
+                        Some((
+                            "dead",
+                            Some("A person resumed the run before the retry was sent.".into())
+                        ))
+                    );
+                    assert_eq!(sends.hand.log(), Vec::<String>::new());
+                }
+
+                #[test]
                 fn a_drafted_retry_is_not_buried_while_its_runs_ask_is_starting() {
                     let mut rig = Rig::new();
                     let sends = sends(&mut rig);
@@ -26590,5 +26614,267 @@ mod a_starting_ask {
             .write_own_factory(me(), foundry_proto::factory::FactoryBody::ResumeAsk(failed))
             .unwrap();
         assert_eq!(seeded(&rig).runs_free(3), 3);
+    }
+
+    fn started(rig: &mut Rig, message: Option<&str>) -> RunId {
+        let run = stuck_after_a_pull_request(rig, 7);
+        ask_with(rig, &run, message);
+        replacement_runs(rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(resumed());
+        run
+    }
+
+    fn resume_calls(rig: &Rig) -> Vec<crate::factory::messages::Message> {
+        rig.worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::factory::worker::Call::ResumeSession { first, .. } => Some(first),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn launched_of(rig: &Rig, run: &RunId) -> Vec<Event> {
+        rig.ledger
+            .read(run)
+            .unwrap()
+            .iter()
+            .filter(|event| event.event == "session_launched")
+            .filter_map(|event| Event::from_parts(&event.event, &event.data))
+            .collect()
+    }
+
+    fn ask_state(rig: &Rig, run: &RunId) -> Option<ResumeState> {
+        rig.ledger
+            .resume_asks()
+            .read_any(run)
+            .unwrap()
+            .map(|stored| stored.record.state)
+    }
+
+    #[test]
+    fn run_n_plus_one_uses_n_workspace_branch_and_pr() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let next = next_run(&run);
+        let launched = launched_of(&rig, &next);
+        assert_eq!(launched.len(), 1);
+        let Event::SessionLaunched {
+            thread_id,
+            worktree,
+            branch,
+            resumed_from,
+            ..
+        } = &launched[0]
+        else {
+            unreachable!()
+        };
+        assert_eq!(thread_id, &replacement().to_string());
+        assert_eq!(
+            worktree,
+            &Some(WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)).to_string())
+        );
+        assert_eq!(branch.as_deref(), Some("fac/7-1"));
+        assert_eq!(
+            resumed_from,
+            &Some(crate::factory::ledger::events::ResumedFrom {
+                run: run.to_string(),
+                branch: "fac/7-1".into()
+            })
+        );
+        let events = rig.ledger.read(&next).unwrap();
+        assert!(events.iter().any(|event| event.event == "pr_opened"));
+        assert!(
+            !events
+                .iter()
+                .any(|event| format!("{:?}", event.data).contains("workspace-requested")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn the_label_moves_stuck_to_building_and_ready_is_removed() {
+        let mut rig = Rig::new();
+        started(&mut rig, None);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+    }
+
+    #[test]
+    fn the_status_comment_names_who_resumed() {
+        let mut rig = Rig::new();
+        started(&mut rig, None);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let comments = rig.hub.lock().comments.clone();
+        let status: Vec<_> = comments
+            .iter()
+            .filter(|(_, issue, _, body)| *issue == 7 && body.contains("- Resumed by: "))
+            .collect();
+        assert_eq!(status.len(), 1, "{comments:?}");
+    }
+
+    #[test]
+    fn the_ask_is_deleted_when_done() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        rig.pass();
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+        assert!(rig.ledger.resume_asks().read(&run).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_first_prompt_carries_the_message() {
+        let mut rig = Rig::new();
+        started(&mut rig, Some("take the other approach"));
+        rig.pass();
+        assert_eq!(
+            resume_calls(&rig),
+            vec![crate::factory::messages::resume_first(Some(
+                "take the other approach"
+            ))]
+        );
+    }
+
+    #[test]
+    fn the_first_prompt_without_message() {
+        let mut rig = Rig::new();
+        started(&mut rig, None);
+        rig.pass();
+        assert_eq!(
+            resume_calls(&rig),
+            vec![crate::factory::messages::resume_first(None)]
+        );
+    }
+
+    fn refused_with(answer: crate::factory::worker::ResumeRefused, cause: ResumeFailure) {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        rig.worker.inner.on_resume_session(Err(answer));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(matches!(
+            ask_state(&rig, &run),
+            Some(ResumeState::Failed { cause: got, .. }) if got == cause
+        ));
+        assert_eq!(rig.ledger.read(&next_run(&run)).unwrap(), vec![]);
+        assert_eq!(rig.hub.labels(7), vec!["factory:stuck".to_string()]);
+        assert_eq!(seeded(&rig).runs_free(3), 3, "a failed ask holds no slot");
+    }
+
+    #[test]
+    fn an_answered_refusal_fails_the_ask_and_frees_the_slot() {
+        use crate::factory::worker::ResumeRefused as R;
+        refused_with(R::Gone("gone".into()), ResumeFailure::Gone);
+        refused_with(R::Unknown("unknown".into()), ResumeFailure::Unknown);
+        refused_with(R::Failed("broke".into()), ResumeFailure::Error);
+        refused_with(R::Refused("no".into()), ResumeFailure::Refused);
+    }
+
+    fn unreachable_for_a_while(rig: &mut Rig, minutes: u64) {
+        rig.view = StoreView::builder()
+            .online(me())
+            .sample(sample(builder_machine(), 1))
+            .unreachable(builder_machine(), Duration::from_secs(minutes * 60))
+            .build();
+    }
+
+    fn silent() -> crate::factory::worker::ResumeRefused {
+        crate::factory::worker::ResumeRefused::Unreachable("no answer".into())
+    }
+
+    #[test]
+    fn no_answer_keeps_the_ask_starting() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        unreachable_for_a_while(&mut rig, 14);
+        rig.worker.inner.on_resume_session(Err(silent()));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        assert_eq!(rig.ledger.read(&next_run(&run)).unwrap(), vec![]);
+        assert_eq!(rig.book.runs_free(3), 2);
+    }
+
+    #[test]
+    fn fifteen_minutes_unreachable_fails_the_ask() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        unreachable_for_a_while(&mut rig, 15);
+        rig.worker.inner.on_resume_session(Err(silent()));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(matches!(
+            ask_state(&rig, &run),
+            Some(ResumeState::Failed {
+                cause: ResumeFailure::Unreachable,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_lost_reply_after_handover_becomes_n_plus_one_when_the_machine_is_back() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(Err(silent()));
+        rig.worker.inner.on_resume_session(resumed());
+        rig.pass();
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        assert_eq!(rig.ledger.read(&next_run(&run)).unwrap(), vec![]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1);
+        assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+        assert_eq!(resume_calls(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_takeover_after_state_changed_and_before_the_label_move_makes_one_attempt() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        rig.hub.fail("--add-label factory:building", 1);
+        let first = rig.pass();
+        assert!(first.failed.is_some(), "{first:?}");
+        let next = next_run(&run);
+        assert_eq!(
+            names(&rig, &next).last().map(String::as_str),
+            Some("state_changed")
+        );
+        assert!(!names(&rig, &next).contains(&"finished".to_string()));
+        assert_eq!(rig.hub.labels(7), vec!["factory:stuck".to_string()]);
+        let second = rig.pass();
+        assert_eq!(second.failed, None, "{second:?}");
+        assert_eq!(launched_of(&rig, &next).len(), 1);
+        assert_eq!(resume_calls(&rig).len(), 1);
+        assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+        assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    }
+
+    #[test]
+    fn a_takeover_after_the_label_move_and_before_the_ask_is_deleted_makes_one_attempt() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        rig.hub.fail("Resumed by", 1);
+        let first = rig.pass();
+        assert!(first.failed.is_some(), "{first:?}");
+        assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        let second = rig.pass();
+        assert_eq!(second.failed, None, "{second:?}");
+        assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1);
+        assert_eq!(resume_calls(&rig).len(), 1);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+        assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
     }
 }
