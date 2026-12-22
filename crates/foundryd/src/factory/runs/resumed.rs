@@ -10,7 +10,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::messages::FACTORY_RESUME_SINCE;
 use foundry_proto::settings::SharedSettings;
 
-use super::directing::add_known_apps;
+use super::directing::known_apps;
 use super::gating;
 use super::progress::{
     Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
@@ -119,6 +119,15 @@ impl From<StoreError> for NotAsked {
     }
 }
 
+pub(crate) const COPIED: &str = "resumed";
+
+pub(crate) fn copied(event: &RunEvent) -> bool {
+    event
+        .cause
+        .as_ref()
+        .is_some_and(|cause| cause["reason"] == COPIED)
+}
+
 struct Resumable {
     session: SessionId,
     owner: MachineId,
@@ -138,12 +147,11 @@ where
     let found = resumable(asking.ledger, run)?;
     let settings = asking.ledger.lock().settings()?;
     let (tracker, bot) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
-    let mut bots: Vec<String> = bot.into_iter().collect();
-    if let Some(stopped) = &found.director_accepted
-        && let Some(stored) = asking.ledger.director_records().read(stopped)?
-    {
-        add_known_apps(&mut bots, &stored.record);
-    }
+    let bots = known_apps(
+        &asking.ledger.director_records(),
+        found.director_accepted.as_ref(),
+        bot,
+    )?;
     issue_allows(&*tracker, run, &found.approved_at, &bots)?;
     let online = (asking.online)();
     machine_allows(
@@ -523,7 +531,7 @@ fn missing(
     events: &[RunEvent],
     resumed: Option<&Resumed>,
 ) -> Result<Vec<(Event, Cause)>, RunError> {
-    let cause = Cause::new(CauseStep::Start, "resumed");
+    let cause = Cause::new(CauseStep::Start, COPIED);
     let mut missing = Vec::new();
     if let Some(resumed) = resumed {
         let at = read_progress(events);

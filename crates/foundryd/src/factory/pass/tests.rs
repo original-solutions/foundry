@@ -15076,6 +15076,57 @@ mod director {
             }
 
             #[test]
+            fn a_later_stop_s_record_keeps_the_apps_the_answered_one_named() {
+                const ANOTHER: &str = "another-app[bot]";
+                for label in ["factory:needs-info", "factory:stuck"] {
+                    for (now, kept) in [
+                        (None, vec![APP_BOT]),
+                        (Some(APP_BOT), vec![APP_BOT]),
+                        (Some(ANOTHER), vec![ANOTHER, APP_BOT]),
+                    ] {
+                        let mut rig = Rig::new();
+                        rig.project.bot = Some(APP_BOT.into());
+                        drafting(&mut rig);
+                        rig.shared.director.stuck_retry = StuckRetryMode::Draft;
+                        rig.hub.issue(5, &[label]);
+                        let stop = |rig: &Rig, attempt| {
+                            if label == "factory:stuck" {
+                                super::super::retry::stuck_on_a_server_error_at(rig, 5, attempt)
+                            } else {
+                                stopped(rig, 5, attempt, Stop::default())
+                            }
+                        };
+                        let answered = stop(&rig, 1);
+                        directed(&mut rig, DIRECTOR);
+                        assert_eq!(record(&rig, &answered).unwrap().apps, [APP_BOT]);
+                        rig.project.bot = now.map(str::to_owned);
+                        for (attempt, stopped) in [(2, 1), (3, 2)] {
+                            let next = RunId::new(REPO, 5, attempt).unwrap();
+                            let accepted = RunId::new(REPO, 5, stopped).unwrap();
+                            rig.ledger
+                                .write(
+                                    &next,
+                                    &Event::StepChanged {
+                                        step: format!("director-accepted {accepted}"),
+                                    },
+                                    &Cause::new(CauseStep::Start, "director-accepted"),
+                                )
+                                .unwrap();
+                            assert_eq!(stop(&rig, attempt), next);
+
+                            directed(&mut rig, DIRECTOR);
+
+                            assert_eq!(
+                                record(&rig, &next).expect("a record").apps,
+                                kept,
+                                "{label} {now:?} {attempt}"
+                            );
+                        }
+                    }
+                }
+            }
+
+            #[test]
             fn a_post_that_never_landed_leaves_the_project_s_app_on_the_record() {
                 let mut rig = Rig::new();
                 let (run, hand) = as_the_project(&mut rig);
@@ -27249,14 +27300,15 @@ mod a_starting_ask {
         rig.worker.inner.on_resume_session(resumed());
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
-        let copied = rig
+        let copied: Vec<bool> = rig
             .ledger
             .read(&next_run(&run))
             .unwrap()
             .iter()
             .filter(|event| event.data["step"] == step.as_str())
-            .count();
-        assert_eq!(copied, 1);
+            .map(crate::factory::runs::resumed::copied)
+            .collect();
+        assert_eq!(copied, [true]);
     }
 
     #[test]

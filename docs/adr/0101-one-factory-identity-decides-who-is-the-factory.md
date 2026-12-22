@@ -34,6 +34,6 @@ Whose comments, claims and pull requests count as the factory's is a trust bound
 - `crates/foundryd/src/factory/runs/mod.rs`: `RunProject::identity`, `RunContext::unassign`, `RunContext::upsert_status`, `newest_own`
 - `crates/foundryd/src/factory/runs/start.rs`: `is_own_pull`, `repair_claim`, `advance`, `takeover`, `existing_pull_request`
 - `crates/foundryd/src/factory/runs/building.rs`: `release_old_claim`
-- `crates/foundryd/src/factory/runs/directing.rs`: `authors_of`, `add_known_apps`
+- `crates/foundryd/src/factory/runs/directing.rs`: `authors_of`, `known_apps`
 - `crates/foundryd/src/factory/runs/stop.rs`: `persons_move`
 - `crates/foundryd/src/factory/pass.rs`: `found_claim`, `announce_hold`

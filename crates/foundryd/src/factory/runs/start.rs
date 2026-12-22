@@ -308,14 +308,11 @@ fn director_identity(ctx: &RunContext<'_>, record: &DirectorRecord) -> FactoryId
 }
 
 pub(super) fn known_apps(ctx: &RunContext<'_>, seen: &Seen) -> Result<Vec<String>, RunError> {
-    let stored = match &seen.director_accepted {
-        Some(stopped) => ctx.director.read(stopped)?,
-        None => None,
-    };
-    Ok(match stored {
-        Some(stored) => director_identity(ctx, &stored.record).bots,
-        None => ctx.project.bot.clone().into_iter().collect(),
-    })
+    Ok(directing::known_apps(
+        &ctx.director,
+        seen.director_accepted.as_ref(),
+        ctx.project.bot.clone(),
+    )?)
 }
 
 fn readied_record(
@@ -1318,14 +1315,14 @@ pub(super) fn director_paragraph(
     ctx: &RunContext<'_>,
     events: &[RunEvent],
 ) -> Result<Option<String>, RunError> {
-    let Some(stopped) =
-        events
-            .iter()
-            .filter_map(step_text)
-            .find_map(|step| match Step::parse(&step) {
-                Step::DirectorAccepted { run } => Some(run),
-                _ => None,
-            })
+    let Some(stopped) = events
+        .iter()
+        .filter(|event| !super::resumed::copied(event))
+        .filter_map(step_text)
+        .find_map(|step| match Step::parse(&step) {
+            Step::DirectorAccepted { run } => Some(run),
+            _ => None,
+        })
     else {
         return Ok(None);
     };

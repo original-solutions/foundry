@@ -375,9 +375,10 @@ impl Director<'_> {
         let read = self
             .ledger
             .director_records()
-            .of_issue(&self.project.repo, issue);
-        let records = match read {
-            Ok(records) => records,
+            .of_issue(&self.project.repo, issue)
+            .and_then(|records| Ok((records, self.apps(seen)?)));
+        let (records, apps) = match read {
+            Ok(read) => read,
             Err(error) => {
                 tracing::warn!(
                     project = %self.project.id,
@@ -424,7 +425,7 @@ impl Director<'_> {
             text: text
                 .as_ref()
                 .map(|(title, body)| (title.as_str(), body.as_str())),
-            apps: self.project.bot.as_slice(),
+            apps: &apps,
             seen,
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
@@ -605,6 +606,10 @@ impl Director<'_> {
             },
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let apps = match self.apps(seen) {
+            Ok(apps) => apps,
+            Err(error) => return Ok(Err(error.into())),
+        };
         let records = self.records()?;
         let new = New {
             run: run.clone(),
@@ -615,7 +620,7 @@ impl Director<'_> {
             body: &body,
             approved_at: seen.approved_at.as_deref().unwrap_or_default(),
             approved_by: seen.approved_by.as_deref().unwrap_or_default(),
-            apps: self.project.bot.as_slice(),
+            apps: &apps,
             state: state.clone(),
             reason: reason.as_deref(),
         };
@@ -665,6 +670,14 @@ impl Director<'_> {
             return Ok(Ok(false));
         };
         Ok(self.place(&records, run, draft, mode))
+    }
+
+    fn apps(&self, seen: &Seen) -> Result<Vec<String>, StoreError> {
+        known_apps(
+            &self.ledger.director_records(),
+            seen.director_accepted.as_ref(),
+            self.project.bot.clone(),
+        )
     }
 
     fn classified(&self, run: &RunId, seen: &Seen) -> Option<Option<DirectorDraft>> {
@@ -1682,10 +1695,24 @@ pub fn authors(mut identity: FactoryIdentity, director: &str) -> FactoryIdentity
     identity
 }
 
-pub(super) fn add_known_apps(bots: &mut Vec<String>, record: &DirectorRecord) {
+fn add_known_apps(bots: &mut Vec<String>, record: &DirectorRecord) {
     for app in std::iter::once(&record.approved_by).chain(&record.apps) {
         add_app(bots, app);
     }
+}
+
+pub(super) fn known_apps(
+    records: &DirectorRecords,
+    answered: Option<&RunId>,
+    bot: Option<String>,
+) -> Result<Vec<String>, StoreError> {
+    let mut bots: Vec<String> = bot.into_iter().collect();
+    if let Some(stopped) = answered
+        && let Some(stored) = records.read(stopped)?
+    {
+        add_known_apps(&mut bots, &stored.record);
+    }
+    Ok(bots)
 }
 
 pub fn authors_of(mut identity: FactoryIdentity, record: &DirectorRecord) -> FactoryIdentity {
