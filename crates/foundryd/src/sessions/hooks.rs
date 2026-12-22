@@ -356,10 +356,12 @@ impl Paths<'_> {
         if open {
             return Ok(());
         }
+        let lessons = self.reach.lessons.iter().map(|root| root.join("*.md"));
+        let roots: Vec<PathBuf> = self.reach.write.iter().cloned().chain(lessons).collect();
         Err(format!(
             "{given} is outside the paths this session's file tools may write, or is closed inside \
              them, so this write was refused. They write only in {}: {}",
-            listed(&self.reach.write),
+            listed(&roots),
             stuck_naming("path")
         ))
     }
@@ -2631,6 +2633,7 @@ mod tool_check {
                 "../sibling/x",
                 &text(&t.worktree),
                 &text(&t.data.join("cache")),
+                &text(&t.folder.join("skills/lessons/*.md")),
                 "work inside the worktree",
                 "FACTORY-STOP: stuck",
             ] {
