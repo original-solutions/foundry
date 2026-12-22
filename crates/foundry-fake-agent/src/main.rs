@@ -1,11 +1,13 @@
-//! Stands in for Claude Code in tests. It reads a script of steps and acts them out: waits for a
-//! line of input, sleeps, prints, and fires hooks the way Claude Code does, by running every
-//! command registered for the event in the settings file with the payload on stdin. Used only by
-//! tests.
+//! Stands in for Claude Code in tests, or for Codex when `codex` is the first argument. It reads
+//! a script of steps and acts them out: waits for input, sleeps, prints, and fires hooks by
+//! running every command registered for the event, with the payload on stdin. Claude mode reads
+//! them from the `--settings` file, Codex mode from `$CODEX_HOME/<profile>.config.toml` for
+//! `-p <profile>` (`$HOME/.codex` when unset), adding `transcript_path` to every payload.
 //!
 //! ```yaml
 //! - wait_input                          # read one line from stdin; EOF carries on
 //! - wait_prompt                         # take one prompt as Claude Code does (below)
+//! - first_prompt                        # codex only: the `-- <prompt>` argument (below)
 //! - hook: {event: PreToolUse, tool_name: Bash}   # extra keys join the payload
 //! - stop: {last_assistant_message: "done"}       # fires Stop with that message
 //! - notify: "may I?"                    # fires Notification with that message
@@ -18,17 +20,15 @@
 //! - exit: 3
 //! ```
 //!
-//! The end of the script exits 0.
+//! A script is that list, or a mapping of `steps`, `login` (what a login writes, so status reads
+//! signed in) and, in Codex mode only, `models` (what `debug models` prints). The end exits 0.
 //!
-//! `wait_prompt` acts out Claude Code's raw-mode input box: it turns the terminal's echo and line
-//! editing off while it reads, and bracketed paste on, then reads one prompt, a bracketed paste
-//! and the Enter after it, or else one typed line. It prints `PROMPT=` and the prompt as a JSON
-//! string on a line of its own, and fires `UserPromptSubmit` with it as `prompt`.
-//!
-//! `wait_line` reads a prompt as `wait_prompt` does and prints `LINE=` and it as a JSON string,
-//! but fires no hook: it stands for a line Claude Code never reported as a prompt. With a
-//! non-empty argument it keeps reading, printing `LINE=` for each line, until one starts with
-//! that text. The end of the input ends the wait.
+//! `wait_prompt` acts out Claude Code's raw-mode input box: echo and line editing off, bracketed
+//! paste on, it reads one paste and the Enter after it, or else one typed line. It prints `PROMPT=`
+//! and the prompt as a JSON string, and fires `UserPromptSubmit` with it as `prompt`.
+//! `first_prompt` does the same with the prompt argument, and nothing without one. `wait_line`
+//! reads as `wait_prompt` does, prints `LINE=` and a JSON string, and fires no hook. With a
+//! non-empty argument it reads until a line starts with that text, or the input ends.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, Write as _};
