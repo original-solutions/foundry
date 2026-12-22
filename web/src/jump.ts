@@ -45,7 +45,7 @@ export interface Doing {
   path: string;
 }
 
-export type Ended = Pick<SettledSession, "id" | "name" | "workspace" | "workspaceId" | "model" | "archived" | "run" | "stuck" | "onlyFresh"> & { until: number };
+export type Ended = Pick<SettledSession, "id" | "name" | "workspace" | "workspaceId" | "model" | "archived" | "run" | "stuck"> & { until: number };
 
 export type Standing = "need" | "busy" | "rest" | "away";
 
@@ -173,7 +173,7 @@ function settledOf(machine: MachineView, now: number): Destination[] {
       kind: "settled",
       key: `settled:${s.id}`,
       terminal: s.terminal,
-      ended: { id: s.id, name: s.name, workspace: s.workspace, workspaceId: s.workspaceId, model: s.model, ...(s.archived ? { archived: s.archived } : {}), ...(s.run ? { run: s.run } : {}), ...(s.stuck ? { stuck: s.stuck } : {}), ...(s.onlyFresh ? { onlyFresh: s.onlyFresh } : {}), until },
+      ended: { id: s.id, name: s.name, workspace: s.workspace, workspaceId: s.workspaceId, model: s.model, ...(s.archived ? { archived: s.archived } : {}), ...(s.run ? { run: s.run } : {}), ...(s.stuck ? { stuck: s.stuck } : {}), until },
       title: s.name,
       subtitle: [s.name === s.workspace ? undefined : s.workspace, s.model, s.archived ? "workspace archived" : undefined].filter(Boolean).join(" · "),
       ago: agoText(s.since, now),

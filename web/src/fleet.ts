@@ -193,19 +193,19 @@ export interface SettledSession {
   run?: string;
   project?: string;
   replaced?: string;
-  stuck?: true;
-  onlyFresh?: true;
+  stuck?: string;
 }
 
 export type SettledRecord = SettledSession & { owner: string; version: number };
 
 export const canResume = (held: HeldUp): boolean => held.kind === "stuck" && held.sessions.length > 0 && (held.retryable || held.code === undefined);
 
-const onlyFresh = (held: HeldUp): boolean => !held.retryable && !canResume(held);
+const canRetry = (held: HeldUp): boolean => held.retryable && held.approved_at !== null;
 
-export const stuckText = (fresh: boolean | undefined): string => (fresh ? "Stuck. Set factory:ready to start a fresh run." : "Stuck. Resume it, or retry for a fresh run.");
-
-export const stuckBuildText = (held: HeldUp): string => stuckText(onlyFresh(held));
+export function stuckBuildText(held: HeldUp): string {
+  if (canResume(held)) return canRetry(held) ? "Stuck. Resume it, or retry for a fresh run." : "Stuck. Resume it.";
+  return canRetry(held) ? "Stuck. Retry for a fresh run." : "Stuck. Set factory:ready to start a fresh run.";
+}
 
 export const RUN_ENDED = "Ended. It resumes through its run.";
 
@@ -590,10 +590,10 @@ function listedSettled(machines: MachineView[], statuses: Record<string, Factory
   if (!machines.some((m) => m.settled?.some((s) => s.run !== undefined))) return machines;
   const held = buildSessionHeld(statuses);
   const letGo = buildSessionLetGo(statuses);
-  const fresh = new Set(Object.values(statuses ?? {}).flatMap((status) => status.held_up.filter(onlyFresh).map((h) => h.run)));
+  const texts = new Map(Object.values(statuses ?? {}).flatMap((status) => status.held_up.map((h) => [h.run, stuckBuildText(h)] as const)));
   const marked = ({ replaced, ...s }: SettledSession): SettledSession => {
     const run = [s.run, replaced].find((of) => of !== undefined && held(of, s.project) === "stuck");
-    return run === undefined ? s : { ...s, run, stuck: true, ...(fresh.has(run) ? { onlyFresh: true } : {}) };
+    return run === undefined ? s : { ...s, run, stuck: texts.get(run) };
   };
   return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => !letGo(s)).map(marked) } : machine));
 }

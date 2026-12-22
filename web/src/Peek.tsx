@@ -4,7 +4,7 @@ import { useLeaving } from "./Archive";
 import { changesQuery } from "./changesRead";
 import { totals } from "./changes";
 import { ageText, type FlowCard } from "./flow/place";
-import { branchOf, locate, rows, RUN_ENDED, stuckText, type Located, type MachineView, type Row, type WorkspaceView } from "./fleet";
+import { branchOf, locate, rows, RUN_ENDED, type Located, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import { workOf, type Destination } from "./jump";
 import { addsSteps, words, type Glyph } from "./labels";
 import { topFiles } from "./lanes";
@@ -258,7 +258,7 @@ function TabLists({ acts }: { acts: Act[] }) {
 }
 
 function resumeText(at: Extract<Destination, { kind: "settled" }>, resuming = false): string {
-  if (at.ended.run !== undefined) return at.ended.stuck ? stuckText(at.ended.onlyFresh) : RUN_ENDED;
+  if (at.ended.run !== undefined) return at.ended.stuck ?? RUN_ENDED;
   if (resuming) return "Resuming it now.";
   return at.unreachable ? `Its machine, ${at.machine}, is unreachable.` : `You can resume it until ${untilText(at.ended.until)}.`;
 }
