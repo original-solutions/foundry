@@ -694,6 +694,7 @@ mod webhook {
     enum Reply {
         Status(u16),
         Later(u16, String),
+        Elsewhere(String),
         Never,
     }
 
@@ -753,6 +754,7 @@ mod webhook {
                     [("retry-after", after)],
                 )
                     .into_response(),
+                Reply::Elsewhere(url) => (StatusCode::FOUND, [("location", url)]).into_response(),
                 Reply::Never => std::future::pending().await,
             }
         }
@@ -1277,6 +1279,31 @@ mod webhook {
         assert_eq!(world.tries(), []);
     }
 
+    #[tokio::test]
+    async fn a_machine_that_stops_acting_between_two_posts_makes_no_second_one() {
+        let stub = Stub::always(Reply::Never).await;
+        let world = World::new(&stub.url, FakeWall::at(noon()), Duration::from_secs(2));
+        world.given.set(vec![
+            raised(Kind::RunStuck, "one", 1),
+            raised(Kind::RunStuck, "two", 2),
+        ]);
+        let handing_over = async {
+            tokio::time::timeout(Duration::from_secs(60), async {
+                while stub.count() == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the receiver is asked");
+            world.yields_to(MachineId::random()).await;
+            world.tries().len()
+        };
+        let ((), before) = tokio::join!(world.poster.tick(), handing_over);
+        assert_eq!(before, 0);
+        assert_eq!(stub.count(), 1);
+        assert_eq!(world.tries().len(), 1);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn nothing_is_posted_before_away_is_first_saved() {
         let stub = Stub::ok().await;
@@ -1399,11 +1426,21 @@ mod webhook {
 
     #[tokio::test(start_paused = true)]
     async fn a_redirect_is_a_failure_and_is_not_followed() {
-        let stub = Stub::always(Reply::Status(302)).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let elsewhere = format!("http://{}/", listener.local_addr().unwrap());
+        let followed = Arc::new(Mutex::new(0));
+        let counted = followed.clone();
+        let app = Router::new().fallback(move || {
+            *counted.lock().unwrap() += 1;
+            std::future::ready(StatusCode::OK)
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let stub = Stub::always(Reply::Elsewhere(elsewhere)).await;
         let world = World::answered(&stub, FakeWall::at(noon()));
         world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
         world.poster.tick().await;
         assert_eq!(stub.count(), 1);
+        assert_eq!(*followed.lock().unwrap(), 0);
         assert!(!world.tries()[0].body.delivered);
     }
 
