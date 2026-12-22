@@ -379,6 +379,8 @@ async fn drop_plugin_prefix(here: &impl Here, settings: &mut SharedSettings) -> 
             prompt: prompt.clone(),
             when: s.when,
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
         };
         match here.change(edit).await {
             Ok(()) => s.prompt = prompt,
@@ -553,6 +555,9 @@ mod tests {
             armed: EpochMs(armed),
             fired: fired.map(EpochMs),
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
+            limit_stamp: foundry_proto::settings::Stamp::NONE,
         }
     }
 
@@ -885,6 +890,9 @@ mod firing {
             armed: EpochMs(ms("2026-11-30T20:00:00+10:00")),
             fired: None,
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
+            limit_stamp: foundry_proto::settings::Stamp::NONE,
         }
     }
 
@@ -2136,6 +2144,9 @@ mod schedule_changes {
             armed: EpochMs(ms("2026-11-20T20:00:00+10:00")),
             fired: Some(EpochMs(ms(fired))),
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
+            limit_stamp: foundry_proto::settings::Stamp::NONE,
         }
     }
 
@@ -2165,6 +2176,8 @@ mod schedule_changes {
                 prompt: prompt.into(),
                 when,
                 effort: held.effort.clone(),
+                limit_minutes: None,
+                on_limit: None,
             })
             .await
             .unwrap();

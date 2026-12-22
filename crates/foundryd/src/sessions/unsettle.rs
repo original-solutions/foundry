@@ -597,6 +597,7 @@ mod forget {
                 resumed_from: Some(SessionId::random()),
                 account: None,
                 run: None,
+                origin: None,
             }
         }
 

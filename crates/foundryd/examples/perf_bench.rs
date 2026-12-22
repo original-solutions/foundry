@@ -443,6 +443,7 @@ fn build_heavy_fleet(
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             }));
         }
@@ -932,6 +933,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             });
             st.apply(&rec, me).expect("apply sentinel");
@@ -1016,6 +1018,9 @@ async fn bench_s3_sqlite_queries_and_usage(scale: usize) -> BenchResult {
                 armed: EpochMs(1_730_000_000_000),
                 fired: None,
                 effort: None,
+                limit_minutes: None,
+                on_limit: None,
+                limit_stamp: foundry_proto::settings::Stamp::NONE,
             },
         );
         settings_a.stamps.insert(
