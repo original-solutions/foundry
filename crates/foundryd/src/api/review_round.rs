@@ -105,6 +105,38 @@ pub(crate) fn round_choice(
     gateway_secret()
 }
 
+fn issue_from(
+    found: Option<RoundKeys>,
+    round: String,
+) -> BoxFuture<'static, Result<Option<RoundKey>, String>> {
+    Box::pin(async move {
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || issue_round(found, round))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "a review round's key was not issued");
+                Err(refusal_sentence(&Refusal::Failed { status: None }).to_owned())
+            })
+    })
+}
+
+fn let_go(found: Option<RoundKeys>, key: RoundKey) {
+    let Some(found) = found else {
+        return;
+    };
+    let keys = found.keys;
+    let done = move || match &key {
+        RoundKey::Issued { .. } => keys.end(key.round()),
+        RoundKey::Static { .. } => keys.static_key_ended(key.round()),
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => drop(runtime.spawn_blocking(done)),
+        Err(_) => done(),
+    }
+}
+
 fn issue_round(found: RoundKeys, round: String) -> Result<Option<RoundKey>, String> {
     let RoundKeys {
         mode,
@@ -288,33 +320,11 @@ impl RoundHost for LiveHost {
     }
 
     fn issue(&self, round: String) -> BoxFuture<'static, Result<Option<RoundKey>, String>> {
-        let found = self.sessions.round_keys();
-        Box::pin(async move {
-            let Some(found) = found else {
-                return Ok(None);
-            };
-            tokio::task::spawn_blocking(move || issue_round(found, round))
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "a review round's key was not issued");
-                    Err(refusal_sentence(&Refusal::Failed { status: None }).to_owned())
-                })
-        })
+        issue_from(self.sessions.round_keys(), round)
     }
 
     fn key_done(&self, key: RoundKey) {
-        let Some(found) = self.sessions.round_keys() else {
-            return;
-        };
-        let keys = found.keys;
-        let done = move || match &key {
-            RoundKey::Issued { .. } => keys.end(key.round()),
-            RoundKey::Static { .. } => keys.static_key_ended(key.round()),
-        };
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => drop(runtime.spawn_blocking(done)),
-            Err(_) => done(),
-        }
+        let_go(self.sessions.round_keys(), key);
     }
 }
 
@@ -2815,7 +2825,9 @@ mod tests {
                 key: key.value().to_owned(),
             };
             let_go(live.found(), key);
+            until_revoked(&issuer, 1).await;
             let_go(live.found(), again);
+            tokio::time::sleep(Duration::from_millis(200)).await;
             assert_eq!(issuer.revokes().len(), 1, "{:?}", issuer.calls());
             assert_eq!(issuer.revokes()[0]["session"], round.as_str());
         }
