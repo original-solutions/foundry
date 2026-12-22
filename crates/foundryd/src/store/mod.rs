@@ -118,6 +118,10 @@ const MIGRATIONS: &[&str] = &[
          ON records (version)
          WHERE kind = 'workspace'
              AND CASE WHEN json_valid(record) THEN json_extract(record, '$.deleted') END IS NOT 1;",
+    "CREATE TABLE own_thread_count (
+         only INTEGER PRIMARY KEY CHECK (only = 1),
+         count INTEGER NOT NULL
+     );",
 ];
 
 /// The session row with an id, by the records table's key.

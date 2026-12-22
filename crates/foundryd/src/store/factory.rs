@@ -1726,11 +1726,26 @@ fn write_thread_entry_in_tx(
     entry: impl FnOnce(Stamp) -> FactoryBody,
 ) -> Result<(Stamp, Applied), StoreError> {
     let place = Stamp {
-        seq: highest_thread_count(tx)?.saturating_add(1),
+        seq: own_thread_count(tx)?
+            .max(highest_thread_count(tx)?)
+            .saturating_add(1),
         by: owner,
     };
     let (_, applied) = write_own_in_tx(tx, owner, entry(place))?;
+    tx.prepare_cached(
+        "INSERT INTO own_thread_count (only, count) VALUES (1, ?1)
+         ON CONFLICT (only) DO UPDATE SET count = excluded.count",
+    )?
+    .execute([to_sql("place", place.seq)?])?;
     Ok((place, applied))
+}
+
+fn own_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let count: Option<i64> = tx
+        .prepare_cached("SELECT count FROM own_thread_count")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    Ok(count.map_or(0, from_sql))
 }
 
 fn highest_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
@@ -4076,6 +4091,61 @@ mod director_thread {
             "{refused:?}"
         );
         assert_eq!(held(&store), 0);
+    }
+
+    #[test]
+    fn a_count_used_before_the_thread_was_deleted_is_never_used_again() {
+        let (dir, mut store) = open();
+        let me = machine(1);
+        let peer_dir = tempfile::tempdir().unwrap();
+        let mut peer = Store::open(peer_dir.path().join("foundry.db")).unwrap();
+        for text in ["one", "two"] {
+            store
+                .write_thread_entry(me, |place| event(place, text))
+                .unwrap();
+        }
+        let synced = store.factory_since(me, 0, 10).unwrap();
+        for record in &synced {
+            peer.apply_factory(record, me).unwrap();
+        }
+        store
+            .db
+            .conn()
+            .execute("DELETE FROM factory_records", [])
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+
+        let (third, applied) = store
+            .write_thread_entry(me, |place| event(place, "three"))
+            .unwrap();
+        assert_eq!(
+            (third, applied),
+            (Stamp { seq: 3, by: me }, Applied::Stored)
+        );
+        let last = synced.last().unwrap().version;
+        for record in store.factory_since(me, last, 10).unwrap() {
+            peer.apply_factory(&record, me).unwrap();
+        }
+        assert_eq!(places(&peer), [(1, me), (2, me), (3, me)]);
+    }
+
+    #[test]
+    fn a_thread_written_before_its_count_was_kept_goes_on_from_the_rows_held() {
+        let (_dir, mut store) = open();
+        let me = machine(1);
+        store
+            .apply_factory(&record(me, 1, event(Stamp { seq: 6, by: me }, "x")), me)
+            .unwrap();
+        store
+            .db
+            .conn()
+            .execute("DELETE FROM own_thread_count", [])
+            .unwrap();
+        let (next, _) = store
+            .write_thread_entry(me, |place| event(place, "two"))
+            .unwrap();
+        assert_eq!(next, Stamp { seq: 7, by: me });
     }
 
     #[test]

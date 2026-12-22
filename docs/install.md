@@ -356,7 +356,7 @@ The Director's thread is an exception for syncing. A release from before it cann
 sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved')"
 ```
 
-Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched.
+Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched, and a peer that already has the rows keeps them. The machine keeps the last count it gave an entry in its own table, `own_thread_count`, which the command leaves alone, so entries it writes on a later release go on from that count and never replace one a peer holds.
 
 ## Uninstall
 
