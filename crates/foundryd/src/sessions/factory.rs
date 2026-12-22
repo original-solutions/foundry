@@ -82,6 +82,27 @@ pub struct GateStart {
     pub effort: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadSessionKind {
+    Conversation,
+    HandOff,
+}
+
+impl ThreadSessionKind {
+    fn mark(self) -> MarkKind {
+        match self {
+            Self::Conversation => MarkKind::Conversation,
+            Self::HandOff => MarkKind::HandOff,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ThreadSessionStart {
+    pub kind: ThreadSessionKind,
+    pub effort: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct ArbiterStart {
     pub project: ProjectId,
@@ -253,6 +274,13 @@ pub(super) enum FactoryArgs {
     Watching,
     Arbiter,
     Council,
+    Thread,
+}
+
+impl FactoryArgs {
+    pub fn reads_checked(self) -> bool {
+        matches!(self, Self::Council | Self::Thread)
+    }
 }
 
 /// The factory sessions, live or ended, and the mark each has, and how many times each
@@ -273,6 +301,7 @@ pub(super) struct FactoryState {
     pub counts: HashMap<SessionId, turns::Tally>,
     /// The workspaces of `workspaces` that were archived, until their sessions are swept.
     pub archived: HashSet<WorkspaceId>,
+    pub done_with: HashSet<SessionId>,
     /// The sweeper task, once started. It holds the daemon's state, so dropping the sessions
     /// aborts it.
     pub sweeper: Option<tokio::task::AbortHandle>,
@@ -304,7 +333,6 @@ impl FactoryState {
 /// What [`Inner::start`] adds for a factory session. It holds the token, so it has no `Debug`.
 pub(super) struct FactoryLaunch {
     pub id: SessionId,
-    pub project: ProjectId,
     pub mark: Mark,
     pub effort: String,
     /// The child's extra environment: the token and the askpass.
@@ -1112,7 +1140,6 @@ async fn local_launch(
     .await??;
     Ok(FactoryLaunch {
         id,
-        project: start.project,
         mark: Mark::of(start.project, MarkKind::Build),
         effort: start.effort,
         env,
@@ -1353,6 +1380,68 @@ impl Sessions {
         }
     }
 
+    pub async fn start_thread_session(
+        &self,
+        workspace: WorkspaceId,
+        own_folder: &Path,
+        start: ThreadSessionStart,
+        line: &str,
+    ) -> Result<SessionId, SessionError> {
+        let generation = self.ends_so_far(workspace);
+        let inner = self.inner.clone();
+        let own_folder = own_folder.to_path_buf();
+        let prompt = super::first_prompt(line);
+        tokio::spawn(async move {
+            let mut env = git_auth::helpers_off_env();
+            env.push((claude::NO_AUTO_COMPACT_VAR.into(), "1".into()));
+            let launch = FactoryLaunch {
+                id: SessionId::random(),
+                mark: Mark {
+                    owner: MarkOwner::Director,
+                    kind: Some(start.kind.mark()),
+                },
+                effort: start.effort,
+                env,
+                generation,
+                first_body: None,
+                args: FactoryArgs::Thread,
+                hub: None,
+                run: None,
+            };
+            inner
+                .start_kind(
+                    workspace,
+                    &own_folder,
+                    claude::ARBITER_MODEL,
+                    prompt.as_deref(),
+                    super::Kind::Gate(&launch),
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub async fn end_thread_session(&self, session: SessionId) -> Result<(), SessionError> {
+        self.end_factory_session(session).await?;
+        let mut state = lock(&self.inner.factory);
+        if state
+            .marks
+            .get(&session)
+            .is_some_and(|mark| mark.project().is_none())
+        {
+            state.done_with.insert(session);
+        }
+        Ok(())
+    }
+
+    fn ends_so_far(&self, workspace: WorkspaceId) -> u64 {
+        lock(&self.inner.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0)
+    }
+
     async fn start_gate_kind(
         &self,
         workspace: WorkspaceId,
@@ -1363,11 +1452,7 @@ impl Sessions {
         args: FactoryArgs,
     ) -> Result<SessionId, SessionError> {
         check_body(&first)?;
-        let generation = lock(&self.inner.factory)
-            .ended
-            .get(&workspace)
-            .copied()
-            .unwrap_or(0);
+        let generation = self.ends_so_far(workspace);
         let inner = self.inner.clone();
         let worktree = worktree.to_path_buf();
         let prompt = super::first_prompt(&first.line);
@@ -1389,7 +1474,6 @@ impl Sessions {
             }
             let launch = FactoryLaunch {
                 id,
-                project: start.project,
                 mark,
                 effort: start.effort,
                 env,
@@ -1497,11 +1581,7 @@ impl Sessions {
 
     #[cfg(test)]
     pub(crate) fn factory_ends(&self, workspace: WorkspaceId) -> u64 {
-        lock(&self.inner.factory)
-            .ended
-            .get(&workspace)
-            .copied()
-            .unwrap_or(0)
+        self.ends_so_far(workspace)
     }
 
     pub async fn cut_off_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
@@ -1568,11 +1648,19 @@ impl Inner {
         }
     }
 
-    pub(super) fn seat_worktree(&self, id: SessionId) -> Option<PathBuf> {
-        lock(&self.factory)
-            .seats
+    pub(super) fn seat_roots(&self, id: SessionId) -> Option<(PathBuf, PathBuf)> {
+        let state = lock(&self.factory);
+        let worktree = state.seats.get(&id)?.worktree.clone();
+        let of_the_director = state
+            .marks
             .get(&id)
-            .map(|seat| seat.worktree.clone())
+            .is_some_and(|mark| mark.project().is_none());
+        let second = if of_the_director {
+            worktree.clone()
+        } else {
+            folder(&self.dir, id)
+        };
+        Some((worktree, second))
     }
 
     pub(super) fn seat_read_refused(&self, id: SessionId) {
@@ -1768,7 +1856,8 @@ impl Inner {
             state
                 .workspaces
                 .iter()
-                .filter(|(id, ws)| state.archived.contains(ws) && self.live(**id).is_none())
+                .filter(|(id, ws)| state.archived.contains(ws) || state.done_with.contains(id))
+                .filter(|(id, _)| self.live(**id).is_none())
                 .filter(|(id, _)| {
                     let projects = state.marks.get(id).is_none_or(|m| m.project().is_some());
                     !projects
@@ -1816,6 +1905,7 @@ impl Inner {
                     state.workspaces.remove(&session);
                     state.counts.remove(&session);
                     state.transcripts.remove(&session);
+                    state.done_with.remove(&session);
                     if !state.workspaces.values().any(|ws| *ws == workspace) {
                         state.archived.remove(&workspace);
                     }
@@ -8003,7 +8093,6 @@ exec "$agent" "$@""#;
 "#;
         const TURN: &str = "
 - hook: {event: SessionStart, session_id: conv-a, transcript_path: /t/a.jsonl}
-- wait_prompt
 - hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
 - hook: {event: Stop, last_assistant_message: the answer}
 - wait_input

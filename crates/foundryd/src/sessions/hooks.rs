@@ -196,8 +196,7 @@ async fn seat_decided(
     if hook != Hook::PreToolUse {
         return None;
     }
-    let worktree = inner.seat_worktree(live.id)?;
-    let folder = super::factory::folder(&inner.dir, live.id);
+    let (worktree, folder) = inner.seat_roots(live.id)?;
     let payload = payload.clone();
     Some(
         super::blocking(move || seat_decision(&payload, &worktree, &folder, answer_by))

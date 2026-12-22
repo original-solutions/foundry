@@ -301,6 +301,7 @@ fn foundry_machinery() -> Vec<String> {
         "/relay/**",
         "/reviews/**",
         "/councils/**",
+        "/director/**",
         "/removing/**",
         "/reads/**",
         "/update.json*",
@@ -516,7 +517,12 @@ pub(super) fn hub_flag(args: Option<FactoryArgs>, other_account: bool) -> bool {
     match args {
         Some(FactoryArgs::Local) => true,
         None => other_account,
-        Some(FactoryArgs::Watching | FactoryArgs::Arbiter | FactoryArgs::Council) => false,
+        Some(
+            FactoryArgs::Watching
+            | FactoryArgs::Arbiter
+            | FactoryArgs::Council
+            | FactoryArgs::Thread,
+        ) => false,
     }
 }
 
@@ -952,6 +958,23 @@ pub fn council_factory_args(effort: &str) -> Vec<String> {
     arbiter_factory_args(effort)
 }
 
+pub const NO_AUTO_COMPACT_VAR: &str = "DISABLE_AUTO_COMPACT";
+
+pub fn thread_factory_args(effort: &str) -> Vec<String> {
+    [
+        "--dangerously-skip-permissions",
+        "--effort",
+        effort,
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--tools",
+        "Read,Grep,Glob",
+    ]
+    .map(str::to_owned)
+    .into()
+}
+
 pub const SEAT_UNCHECKED: &str = "Foundry could not check this read, so it was refused. A \
      council seat reads only its workspace and its own message files.";
 
@@ -999,6 +1022,12 @@ pub fn council_settings_json(curl_config: &Path, refusals: &Path) -> Value {
         "matcher": "*",
         "hooks": [{"type": "command", "command": seat_check_command(curl_config, refusals)}],
     }]);
+    settings
+}
+
+pub fn thread_settings_json(curl_config: &Path, refusals: &Path) -> Value {
+    let mut settings = council_settings_json(curl_config, refusals);
+    settings["autoCompactEnabled"] = json!(false);
     settings
 }
 
