@@ -1774,3 +1774,17 @@ describe("director on the need you card", () => {
     });
   });
 });
+
+describe("need you removed machine not revoked at the gateway", () => {
+  it("is a machine alert in err naming the machine, with Open Settings to this machine", async () => {
+    fakeDaemon({});
+    const title = "Removed machine not revoked at the gateway";
+    const removed = "0b8f6f0e-6f0a-4f0e-9d0e-3f1c2a7b9d11";
+    const detail = `machine ${removed} was removed but is still enrolled; revoke it on the gateway`;
+    const card = await showCard(alertCard(item("removed_machine_not_revoked", { id: `removed_machine_not_revoked:${removed}`, title, detail, what: `${title}: ${detail}`, todo: `Revoke machine ${removed} on the gateway` })));
+    expect(within(card).getByRole("heading", { name: title })).toBeDefined();
+    expectReason(card, detail, "err");
+    expect(actionsOf(card)).toEqual(["Open Settings"]);
+    expect(hrefOf(card, "Open Settings")).toBe(`/settings/machines/${ME}`);
+  });
+});

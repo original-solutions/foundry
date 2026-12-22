@@ -29,6 +29,7 @@ pub enum Kind {
     ClaudeLoggedOut,
     KeyboardHeld,
     DirectorTokenMissing,
+    RemovedMachineNotRevoked,
     WebhookFailing,
 }
 
@@ -61,6 +62,7 @@ pub fn title(kind: Kind) -> &'static str {
         Kind::ClaudeLoggedOut => "Claude Code logged out",
         Kind::KeyboardHeld => "Keyboard held",
         Kind::DirectorTokenMissing => "Director's token is missing",
+        Kind::RemovedMachineNotRevoked => "Removed machine not revoked at the gateway",
         Kind::WebhookFailing => "Webhook not delivering",
     }
 }
