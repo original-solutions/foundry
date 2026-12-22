@@ -2388,6 +2388,35 @@ mod tests {
         }
     }
 
+    mod thread_start {
+        use super::*;
+
+        #[test]
+        fn a_thread_session_runs_with_the_arbiters_flags_but_no_autocompact() {
+            let mut arbiter = arbiter_factory_args("high");
+            let at = arbiter.iter().position(|a| a == "--autocompact").unwrap();
+            arbiter.drain(at..at + 2);
+            assert_eq!(thread_factory_args("high"), arbiter);
+        }
+
+        #[test]
+        fn a_thread_session_sees_no_hub() {
+            use FactoryArgs::Thread;
+            assert!(!sees_hub(Some(Thread)));
+            assert!(!hub_flag(Some(Thread), false));
+            assert!(!hub_flag(Some(Thread), true));
+        }
+
+        #[test]
+        fn its_settings_are_a_seats_with_automatic_compaction_off() {
+            let (curl, refusals) = (Path::new(CURL), Path::new("/s/refused"));
+            let mut wanted = council_settings_json(curl, refusals);
+            assert_eq!(wanted.get("autoCompactEnabled"), None);
+            wanted["autoCompactEnabled"] = json!(false);
+            assert_eq!(thread_settings_json(curl, refusals), wanted);
+        }
+    }
+
     mod council_seat {
         use std::io::Read as _;
 
@@ -3698,6 +3727,7 @@ mod tests {
                 "relay/**",
                 "reviews/**",
                 "councils/**",
+                "director/**",
                 "removing/**",
                 "reads/**",
                 "update.json*",
