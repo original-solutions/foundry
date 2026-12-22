@@ -258,18 +258,6 @@ fn slot_of_key(key: &str) -> Option<(ScheduleId, EpochMs)> {
     slot
 }
 
-fn newer_or_unreadable(json: &str, from: EpochMs) -> bool {
-    #[derive(Deserialize)]
-    struct Timed {
-        body: At,
-    }
-    #[derive(Deserialize)]
-    struct At {
-        ms: u64,
-    }
-    serde_json::from_str::<Timed>(json).map_or(true, |timed| timed.body.ms > from.0)
-}
-
 /// [`wrong_kind`], naming the row's `key` as well.
 fn wrong_kind_of(kind: &str, key: &str, body: &FactoryBody) -> StoreError {
     StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
@@ -388,10 +376,25 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
-const NAMED_EVENTS: &str = "SELECT record FROM factory_records \
-     INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
-     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
-     AND id >= ?1 AND id < ?2";
+pub(super) const RUNS_CHANGED: &str = "SELECT factory_records.id FROM json_each(?1) AS named \
+     CROSS JOIN factory_records INDEXED BY factory_records_run_event_time \
+     WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS named.value \
+     AND CASE WHEN json_valid(record) THEN \
+     CASE WHEN json_type(record, '$.body.ms') = 'integer' \
+     AND json_extract(record, '$.body.ms') >= 0 \
+     THEN json_extract(record, '$.body.ms') END END > ?2 \
+     UNION ALL SELECT factory_records.id FROM json_each(?1) AS named \
+     CROSS JOIN factory_records INDEXED BY factory_records_run_event_time \
+     WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS named.value \
+     AND CASE WHEN json_valid(record) THEN \
+     CASE WHEN json_type(record, '$.body.ms') = 'integer' \
+     AND json_extract(record, '$.body.ms') >= 0 \
+     THEN json_extract(record, '$.body.ms') END END IS NULL";
+
+const PAGE_OF_SLOTS: &str = "SELECT COUNT(*), MAX(id) FROM (SELECT id FROM factory_records \
+     WHERE kind = 'schedule_event' AND id > ?1 ORDER BY id LIMIT ?2)";
 
 const EVENTS_OF_RUN: &str = "SELECT id, record FROM factory_records \
      WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 ORDER BY version, owner";
@@ -903,25 +906,32 @@ impl Store {
         Ok(events)
     }
 
-    pub fn run_events_if_newer(
+    pub fn runs_changed(
         &self,
-        run: &RunId,
         named: &[&str],
         from: EpochMs,
-    ) -> Result<Option<Vec<RunEvent>>, StoreError> {
-        let since = from;
-        let (from, to) = range(&run.to_string());
-        let mut of_name = self.db.read(NAMED_EVENTS)?;
-        let mut found = false;
-        for name in named.iter().copied().map(Some).chain([None]) {
-            let mut rows = of_name.query(params![from, to, name])?;
-            while !found && let Some(row) = rows.next()? {
-                found = newer_or_unreadable(&row.get::<_, String>(0)?, since);
+    ) -> Result<BTreeSet<RunId>, StoreError> {
+        let named: Vec<Option<&str>> = named.iter().copied().map(Some).chain([None]).collect();
+        let named = serde_json::to_string(&named)?;
+        let from = i64::try_from(from.0).unwrap_or(i64::MAX);
+        let mut query = self.db.read(RUNS_CHANGED)?;
+        let mut rows = query.query(params![named, from])?;
+        let mut runs = BTreeSet::new();
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            counted::add(1);
+            match run_of_key(&key) {
+                Ok(run) => {
+                    runs.insert(run);
+                }
+                Err(_) => tracing::warn!(%key, "a run event's key names no run"),
             }
         }
-        if !found {
-            return Ok(None);
-        }
+        Ok(runs)
+    }
+
+    pub fn run_events_unquoted(&self, run: &RunId) -> Result<Vec<RunEvent>, StoreError> {
+        let (from, to) = range(&run.to_string());
         let mut query = self.db.read(EVENTS_OF_RUN)?;
         let rows = query.query_map(params![from, to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -939,7 +949,7 @@ impl Store {
             }
         }
         events.sort_by_key(|event| event.generation);
-        Ok(Some(events))
+        Ok(events)
     }
 
     /// The machines that wrote an event of `run`, each once, in the order of their ids. Read
@@ -1534,10 +1544,7 @@ impl Store {
         from: EpochMs,
         page: u32,
     ) -> Result<ChangedSlots, StoreError> {
-        let mut bound = self.db.read(
-            "SELECT COUNT(*), MAX(id) FROM (SELECT id FROM factory_records
-             WHERE kind = 'schedule_event' AND id > ?1 LIMIT ?2)",
-        )?;
+        let mut bound = self.db.read(PAGE_OF_SLOTS)?;
         let (read, last) = bound.query_row(params![after, page], |row| {
             Ok((row.get::<_, u32>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
@@ -3162,25 +3169,17 @@ mod run_read_tests {
         }
 
         #[test]
-        fn a_run_is_read_whole_only_once_a_named_event_is_newer() {
+        fn a_run_is_read_whole_in_the_order_of_its_generations() {
             let (_dir, mut store) = open();
             let eight = run("rawphp/softfac", 8, 1);
             put_at(&mut store, 1, 2, 100, "stuck");
             put_at(&mut store, 2, 1, 900, "gate_started");
-            let read = Store::run_rows_read();
-            for from in [100, 101, u64::MAX] {
-                let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(from));
-                assert!(held.unwrap().is_none(), "{from}");
-            }
-            assert_eq!(Store::run_rows_read(), read);
-            let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(99));
-            let held = held.unwrap().unwrap();
+            let held = store.run_events_unquoted(&eight).unwrap();
             assert_eq!(held, store.run_events(&eight).unwrap());
             assert_eq!(held[0].event, "gate_started");
             assert_eq!(held.len(), 2);
             let other = run("rawphp/softfac", 8, 11);
-            let held = store.run_events_if_newer(&other, &NAMED, EpochMs(0));
-            assert!(held.unwrap().is_none());
+            assert_eq!(store.run_events_unquoted(&other).unwrap(), []);
         }
 
         #[test]
@@ -3194,7 +3193,7 @@ mod run_read_tests {
                 let (dir, store) = open();
                 let eight = run("rawphp/softfac", 8, 1);
                 put_raw(&dir, &eight, record);
-                let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(5));
+                let held = store.run_events_unquoted(&eight);
                 let Err(StoreError::Json(error)) = held else {
                     panic!("{record}: {held:?}");
                 };
@@ -3221,8 +3220,130 @@ mod run_read_tests {
             put_at(&mut store, 1, 1, 9, "stuck");
             let eight = run("rawphp/softfac", 8, 1);
             put_raw(&dir, &eight, &serde_json::to_string(&record).unwrap());
-            let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(5));
+            let held = store.run_events_unquoted(&eight);
             assert!(matches!(held, Err(StoreError::Json(_))), "{held:?}");
+        }
+
+        mod changed_runs {
+            use super::*;
+
+            fn put_of(store: &mut Store, of: &RunId, version: u64, ms: u64, event: &str) {
+                let me = MachineId::random();
+                let body = RunEvent {
+                    run: of.clone(),
+                    generation: 1,
+                    ms,
+                    event: event.into(),
+                    ts: String::new(),
+                    data: json!({}),
+                    cause: None,
+                };
+                let record = FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::RunEvent(body),
+                };
+                store.apply_factory(&record, me).unwrap();
+            }
+
+            fn changed(store: &Store, from: u64) -> Vec<RunId> {
+                let held = store.runs_changed(&NAMED, EpochMs(from)).unwrap();
+                held.into_iter().collect()
+            }
+
+            #[test]
+            fn a_run_is_named_once_and_only_for_a_named_event_after_from() {
+                let (_dir, mut store) = open();
+                let eight = run("rawphp/softfac", 8, 1);
+                let nine = run("o/other", 9, 2);
+                let quiet = run("rawphp/softfac", 10, 1);
+                put_of(&mut store, &eight, 1, 100, "stuck");
+                put_of(&mut store, &eight, 2, 101, "stuck");
+                put_of(&mut store, &eight, 3, 102, "finished");
+                put_of(&mut store, &nine, 4, 101, "finished");
+                put_of(&mut store, &quiet, 5, 100, "stuck");
+                put_of(&mut store, &quiet, 6, 900, "gate_started");
+                assert_eq!(changed(&store, 100), [nine.clone(), eight.clone()]);
+                assert_eq!(changed(&store, 101), std::slice::from_ref(&eight));
+                assert_eq!(changed(&store, 0), [nine, eight, quiet]);
+                let read = Store::run_rows_read();
+                for from in [102, i64::MAX as u64, u64::MAX] {
+                    assert_eq!(changed(&store, from), [], "{from}");
+                }
+                assert_eq!(Store::run_rows_read(), read);
+                assert_eq!(store.runs_changed(&[], EpochMs(0)).unwrap().len(), 0);
+            }
+
+            #[test]
+            fn a_time_past_the_integers_of_the_database_is_still_after_from() {
+                let (_dir, mut store) = open();
+                let eight = run("rawphp/softfac", 8, 1);
+                put_of(&mut store, &eight, 1, u64::MAX, "stuck");
+                assert_eq!(changed(&store, 100), [eight]);
+            }
+
+            #[test]
+            fn a_row_that_cannot_be_read_counts_its_run_as_changed_whatever_from_is() {
+                for record in [
+                    "not json",
+                    "",
+                    "3",
+                    "{}",
+                    r#"{"body":{"event":"stuck"}}"#,
+                    r#"{"body":{"event":"stuck","ms":null}}"#,
+                    r#"{"body":{"event":"stuck","ms":"900"}}"#,
+                    r#"{"body":{"event":"finished","ms":-1}}"#,
+                    r#"{"body":{"event":"finished","ms":1.5}}"#,
+                    r#"{"body":{"event":"finished","ms":true}}"#,
+                    r#"{"body":{"event":"finished","ms":[900]}}"#,
+                ] {
+                    let (dir, mut store) = open();
+                    let nine = run("rawphp/softfac", 9, 1);
+                    put_of(&mut store, &nine, 1, 100, "stuck");
+                    let eight = run("rawphp/softfac", 8, 1);
+                    put_raw(&dir, &eight, record);
+                    for from in [100, u64::MAX] {
+                        assert_eq!(
+                            changed(&store, from),
+                            std::slice::from_ref(&eight),
+                            "{record} {from}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn a_row_whose_key_names_no_run_is_left_out() {
+                let (_dir, mut store) = open();
+                let eight = run("rawphp/softfac", 8, 1);
+                put_of(&mut store, &eight, 1, 101, "stuck");
+                let (kept, spoiled) = (eight.to_string(), "UPDATE factory_records SET id = ?1");
+                store.db.conn().execute(spoiled, ["nowhere/1"]).unwrap();
+                assert_eq!(changed(&store, 100), []);
+                store
+                    .db
+                    .conn()
+                    .execute(spoiled, [format!("{kept}/m/1")])
+                    .unwrap();
+                assert_eq!(changed(&store, 100), [eight]);
+            }
+
+            #[test]
+            fn the_index_is_built_over_rows_that_are_not_json() {
+                let (dir, mut store) = open();
+                let (seven, eight) = (run("rawphp/softfac", 7, 1), run("rawphp/softfac", 8, 1));
+                let index = "factory_records_run_event_time";
+                let drop = format!("DROP INDEX {index}");
+                store.db.conn().execute(&drop, []).unwrap();
+                put_raw(&dir, &eight, "not json");
+                put_of(&mut store, &seven, 1, 101, "stuck");
+                let steps = crate::store::MIGRATIONS.iter();
+                let mut adding = steps.filter(|step| step.contains(index));
+                let step = adding.next().unwrap();
+                assert!(adding.next().is_none() && !step.contains("UNIQUE"));
+                store.db.conn().execute_batch(step).unwrap();
+                assert_eq!(changed(&store, 100), [seven, eight]);
+            }
         }
     }
 }

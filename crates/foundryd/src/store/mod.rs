@@ -154,6 +154,13 @@ const MIGRATIONS: &[&str] = &[
          only INTEGER PRIMARY KEY CHECK (only = 1),
          count INTEGER NOT NULL
      );",
+    "CREATE INDEX factory_records_run_event_time ON factory_records (
+         CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END,
+         CASE WHEN json_valid(record) THEN
+             CASE WHEN json_type(record, '$.body.ms') = 'integer'
+                 AND json_extract(record, '$.body.ms') >= 0
+                 THEN json_extract(record, '$.body.ms') END END)
+       WHERE kind = 'run_event';",
     "CREATE INDEX factory_records_schedule_event_name
          ON factory_records (
              CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END,
