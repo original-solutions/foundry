@@ -36,24 +36,10 @@ pub(super) async fn hook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !peer.ip().to_canonical().is_loopback() {
-        tracing::warn!(peer = %peer, "hook refused: not from this machine");
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(live) = session
-        .parse::<uuid::Uuid>()
-        .ok()
-        .and_then(|id| inner.live(SessionId(id)))
-    else {
-        tracing::warn!(session = %session, "hook refused: no such session or wrong token");
-        return StatusCode::FORBIDDEN.into_response();
+    let live = match caller(&inner, peer, &session, &headers, "hook") {
+        Ok(live) => live,
+        Err(refused) => return refused,
     };
-    let wanted = format!("Bearer {}", live.token);
-    let presented = headers.get(AUTHORIZATION).map_or(&[][..], |v| v.as_bytes());
-    if !ct_eq(presented, wanted.as_bytes()) {
-        tracing::warn!(session = %session, "hook refused: no such session or wrong token");
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let payload = serde_json::from_slice::<serde_json::Value>(&body).ok();
     let Some((payload, hook)) = payload.and_then(|p| Hook::from_payload(&p).map(|hook| (p, hook)))
     else {
@@ -68,24 +54,10 @@ pub(super) async fn key(
     Path(session): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if !peer.ip().to_canonical().is_loopback() {
-        tracing::warn!(peer = %peer, "key refused: not from this machine");
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(live) = session
-        .parse::<uuid::Uuid>()
-        .ok()
-        .and_then(|id| inner.live(SessionId(id)))
-    else {
-        tracing::warn!(session = %session, "key refused: no such session or wrong token");
-        return StatusCode::FORBIDDEN.into_response();
+    let live = match caller(&inner, peer, &session, &headers, "key") {
+        Ok(live) => live,
+        Err(refused) => return refused,
     };
-    let wanted = format!("Bearer {}", live.token);
-    let presented = headers.get(AUTHORIZATION).map_or(&[][..], |v| v.as_bytes());
-    if !ct_eq(presented, wanted.as_bytes()) {
-        tracing::warn!(session = %session, "key refused: no such session or wrong token");
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let Some((_, keys)) = inner.session_keys() else {
         return StatusCode::FORBIDDEN.into_response();
     };
@@ -113,6 +85,34 @@ pub(super) async fn key(
         }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+fn caller(
+    inner: &Inner,
+    peer: SocketAddr,
+    session: &str,
+    headers: &HeaderMap,
+    route: &'static str,
+) -> Result<Arc<Live>, Response> {
+    if !peer.ip().to_canonical().is_loopback() {
+        tracing::warn!(peer = %peer, route, "refused: not from this machine");
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some(live) = session
+        .parse::<uuid::Uuid>()
+        .ok()
+        .and_then(|id| inner.live(SessionId(id)))
+    else {
+        tracing::warn!(session = %session, route, "refused: no such session or wrong token");
+        return Err(StatusCode::FORBIDDEN.into_response());
+    };
+    let wanted = format!("Bearer {}", live.token);
+    let presented = headers.get(AUTHORIZATION).map_or(&[][..], |v| v.as_bytes());
+    if !ct_eq(presented, wanted.as_bytes()) {
+        tracing::warn!(session = %session, route, "refused: no such session or wrong token");
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    Ok(live)
 }
 
 pub(super) async fn answered(
