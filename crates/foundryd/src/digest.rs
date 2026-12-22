@@ -1,7 +1,7 @@
 pub mod shape;
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{FactoryStatus, PrEnd, RunEvent, RunId};
@@ -21,22 +21,39 @@ use crate::factory::{github_repo, issue_url};
 use crate::raise::{Item, Kind};
 use crate::secrets::redact;
 use crate::store::factory::StoredScheduleEvent;
-use crate::store::{Store, StoreError};
+use crate::store::{SharedStore, Store, StoreError};
 
 const HELD: &str = "held: ";
 const MERGE_RECORDED: &str = "merge-recorded ";
 const ISSUE_CLOSED: &str = "issue-closed";
+const LISTS_A_RUN: [&str; 3] = [names::STUCK, names::STATE_CHANGED, names::FINISHED];
+
+pub(crate) trait Reads {
+    fn read<T>(&self, work: impl FnOnce(&Store) -> Result<T, StoreError>) -> Result<T, StoreError>;
+}
+
+impl Reads for Store {
+    fn read<T>(&self, work: impl FnOnce(&Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        work(self)
+    }
+}
+
+impl Reads for SharedStore {
+    fn read<T>(&self, work: impl FnOnce(&Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
+        work(&self.lock())
+    }
+}
 
 pub(crate) fn since(
-    store: &Store,
+    store: &impl Reads,
     attention: &[Item],
     status: &BTreeMap<ProjectId, (MachineId, FactoryStatus)>,
     from: EpochMs,
 ) -> Result<Digest, StoreError> {
-    let settings = store.settings()?;
+    let settings = store.read(Store::settings)?;
     let mut digest = Digest {
         from,
-        needs_you: needs_you(store, &settings, attention)?,
+        needs_you: store.read(|store| needs_you(store, &settings, attention))?,
         wedged_runs: Vec::new(),
         wedged_slots: Vec::new(),
         ready: Vec::new(),
@@ -123,7 +140,7 @@ fn held(
 }
 
 fn add_runs(
-    store: &Store,
+    store: &impl Reads,
     settings: &SharedSettings,
     digest: &mut Digest,
 ) -> Result<(), StoreError> {
@@ -131,12 +148,14 @@ fn add_runs(
         let Some(repo) = github_repo(&project.repo) else {
             continue;
         };
-        for run in store.runs_of(&repo)? {
-            match store.run_events(&run) {
-                Ok(events) => add_run(project, &run, &events, digest),
-                Err(error) => {
+        for run in store.read(|store| store.runs_of(&repo))? {
+            match store.read(|store| store.run_events_if_newer(&run, &LISTS_A_RUN, digest.from)) {
+                Ok(Some(events)) => add_run(project, &run, &events, digest),
+                Ok(None) => {}
+                Err(error @ StoreError::Json(_)) => {
                     tracing::warn!(%run, %error, "a run's events could not be read, so the digest leaves it out");
                 }
+                Err(error) => return Err(error),
             }
         }
     }
@@ -263,21 +282,18 @@ fn newest<'a, T>(
 }
 
 fn add_slots(
-    store: &Store,
+    store: &impl Reads,
     settings: &SharedSettings,
     digest: &mut Digest,
 ) -> Result<(), StoreError> {
-    let changed = store.schedule_events_since(digest.from)?;
-    let slots: BTreeSet<(ScheduleId, EpochMs)> = changed
-        .iter()
-        .map(|e| (e.body.schedule, e.body.slot))
-        .collect();
-    for (schedule, slot) in slots {
-        let trail = store.slot_events(schedule, slot)?;
-        let read = read_slot(store, settings, (schedule, slot), &trail)?;
-        let of_slot = changed
-            .iter()
-            .filter(|e| (e.body.schedule, e.body.slot) == (schedule, slot));
+    let changed = store.read(|store| store.schedule_events_since(digest.from))?;
+    let slot_of = |e: &StoredScheduleEvent| (e.body.schedule, e.body.slot);
+    for of_slot in changed.chunk_by(|a, b| slot_of(a) == slot_of(b)) {
+        let (schedule, slot) = slot_of(&of_slot[0]);
+        let read = store.read(|store| {
+            let trail = store.slot_events(schedule, slot)?;
+            read_slot(store, settings, (schedule, slot), &trail)
+        })?;
         if let Some((_, why)) = newest(of_slot, wedged) {
             digest.wedged_slots.push(DigestWedgedSlot {
                 slot: read.clone(),
@@ -439,10 +455,10 @@ mod digest {
     use serde_json::{Value, json};
 
     use super::shape::{self, Digest, DigestRun, DigestSlot, SlotEnd, SlotLimit, SlotWedged};
-    use super::since;
+    use super::{Reads, since};
     use crate::factory::ledger::testing::{T0, open_store, put};
     use crate::raise::{Item, Kind};
-    use crate::store::Store;
+    use crate::store::{SharedStore, Store, StoreError};
 
     const FROM: EpochMs = EpochMs(T0);
     const BEFORE: u64 = T0 - 60_000;
@@ -542,6 +558,17 @@ mod digest {
             );
         }
 
+        fn damage(&self, run: &RunId, record: &str) {
+            let db = rusqlite::Connection::open(self._data.path().join("foundry.db")).unwrap();
+            let changed = db
+                .execute(
+                    "UPDATE factory_records SET record = ?1 WHERE id LIKE ?2",
+                    (record, format!("{run}/%")),
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+        }
+
         fn trail(&self, schedule: ScheduleId, slot: u64, at: u64, event: TrailEvent) {
             self.trail_at(self.next_version(), schedule, slot, at, event);
         }
@@ -635,7 +662,7 @@ mod digest {
         }
 
         fn digest_from(&self, attention: &[Item], from: EpochMs) -> Digest {
-            since(&self.store.lock().unwrap(), attention, &self.status, from).unwrap()
+            since(&*self.store.lock().unwrap(), attention, &self.status, from).unwrap()
         }
 
         fn slot(&self, schedule: ScheduleId, slot: u64) -> DigestSlot {
@@ -919,12 +946,10 @@ mod digest {
     fn a_closed_pull_request_and_a_closed_issue_each_end_without_a_merge() {
         let night = Night::new();
         night.project("alpha");
-        night.run(
-            &run_of("alpha", 7, 1),
-            AFTER,
-            "finished",
-            finished("closed", None),
-        );
+        let url = "https://github.com/o/alpha/pull/3";
+        let closed = run_of("alpha", 7, 1);
+        night.run(&closed, BEFORE, "pr_opened", json!({ "pr": 3, "url": url }));
+        night.run(&closed, AFTER, "finished", finished("closed", None));
         let abandoned = json!({
             "outcome": "stuck", "total_ms": 1, "gate_attempts": 0, "review_cycles": 0,
         });
@@ -943,6 +968,8 @@ mod digest {
         }
         let digest = night.digest(&[]);
         assert_eq!(issues(&digest.ended), [("alpha", 7, 1), ("alpha", 8, 1)]);
+        assert_eq!(digest.ended[0].pr_url.as_deref(), Some(url));
+        assert_eq!(digest.ended[1].pr_url, None);
         assert_eq!(digest.merged, []);
         assert_eq!(digest.wedged_runs, []);
     }
@@ -1281,8 +1308,165 @@ mod digest {
         night.trail(schedule, 1, AFTER, failed);
         let asks = state(TrailState::WaitingForYou, Some(told));
         night.trail(schedule, 1, AFTER, asks);
-        let shown = serde_json::to_string(&night.digest(&[])).unwrap();
-        assert_eq!(shown.matches("example.com").count(), 6, "{shown}");
+        let origin = Origin::Scheduled {
+            schedule,
+            slot: EpochMs(1),
+        };
+        let (_, terminal) = night.session(Some(origin));
+        let waiting = Item {
+            terminal: Some(terminal),
+            ..night.item("a", Kind::SessionWaiting, Some(project))
+        };
+        let digest = night.digest(&[waiting]);
+        let asked = digest.needs_you[0].waiting_for.as_deref().unwrap();
+        assert!(asked.contains("example.com"), "{asked}");
+        assert!(!asked.contains("hunter2"), "{asked}");
+        let shown = serde_json::to_string(&digest).unwrap();
+        assert_eq!(shown.matches("example.com").count(), 7, "{shown}");
         assert!(!shown.contains("hunter2"), "{shown}");
+    }
+
+    struct Holds<'a> {
+        store: &'a Store,
+        count: Cell<usize>,
+    }
+
+    impl<'a> Holds<'a> {
+        fn new(store: &'a Store) -> Self {
+            Self {
+                store,
+                count: Cell::new(0),
+            }
+        }
+    }
+
+    impl Reads for Holds<'_> {
+        fn read<T>(
+            &self,
+            work: impl FnOnce(&Store) -> Result<T, StoreError>,
+        ) -> Result<T, StoreError> {
+            self.count.set(self.count.get() + 1);
+            work(self.store)
+        }
+    }
+
+    #[test]
+    fn each_run_and_each_slot_is_read_in_a_hold_of_its_own() {
+        let night = Night::new();
+        let schedule = night.schedule(night.project("alpha"), "nightly");
+        let holds = |night: &Night| {
+            let store = night.store.lock().unwrap();
+            let holds = Holds::new(&store);
+            since(&holds, &[], &night.status, FROM).unwrap();
+            holds.count.get()
+        };
+        let quiet = holds(&night);
+        for issue in 1..=3 {
+            let run = run_of("alpha", issue, 1);
+            night.run(&run, AFTER, "stuck", json!({ "reason": "why" }));
+        }
+        assert_eq!(holds(&night), quiet + 3);
+        for slot in 1..=2 {
+            night.trail(schedule, slot, AFTER, fired("nightly"));
+        }
+        assert_eq!(holds(&night), quiet + 5);
+    }
+
+    #[test]
+    fn a_shared_store_is_free_between_its_reads_and_answers_the_same() {
+        let night = Night::new();
+        night.project("alpha");
+        let run = run_of("alpha", 7, 1);
+        night.run(&run, AFTER, "stuck", json!({ "reason": "why" }));
+        let shared = SharedStore::from(night.store.clone());
+        let digest = since(&shared, &[], &night.status, FROM).unwrap();
+        assert_eq!(digest, night.digest(&[]));
+        assert_eq!(issues(&digest.wedged_runs), [("alpha", 7, 1)]);
+        shared.read(|_| Ok(())).unwrap();
+        assert!(night.store.try_lock().is_ok());
+    }
+
+    #[test]
+    fn a_run_and_a_slot_with_nothing_newer_are_never_decoded() {
+        let night = Night::new();
+        let schedule = night.schedule(night.project("alpha"), "nightly");
+        for issue in 1..=4 {
+            let run = run_of("alpha", issue, 1);
+            night.run(&run, BEFORE, "stuck", json!({ "reason": "old" }));
+            night.run(&run, BEFORE, "finished", finished("merged", None));
+            night.run(&run, AFTER, "gate_started", json!({}));
+        }
+        for slot in 1..=4 {
+            night.trail(schedule, slot, BEFORE, fired("nightly"));
+        }
+        let decoded = || {
+            let before = Store::run_rows_read();
+            let digest = night.digest(&[]);
+            (digest, Store::run_rows_read() - before)
+        };
+        let (digest, old) = decoded();
+        assert_eq!(digest.wedged_runs, []);
+        assert_eq!(digest.scheduled, []);
+        let run = run_of("alpha", 9, 1);
+        night.run(&run, BEFORE, "gate_started", json!({}));
+        night.run(&run, AFTER, "stuck", json!({ "reason": "new" }));
+        let (digest, with_new) = decoded();
+        assert_eq!(issues(&digest.wedged_runs), [("alpha", 9, 1)]);
+        assert_eq!(with_new - old, 3);
+        assert_eq!(old, 4);
+    }
+
+    #[test]
+    fn a_run_whose_record_cannot_be_read_is_left_out_and_every_other_is_listed() {
+        for record in [
+            "{}",
+            "not json",
+            r#"{"kind":"schedule_event","body":{}}"#,
+            r#"{"kind":"run_event","body":{"event":"stuck","ms":"soon"}}"#,
+        ] {
+            let night = Night::new();
+            night.project("alpha");
+            for issue in [7, 8] {
+                let run = run_of("alpha", issue, 1);
+                night.run(&run, AFTER, "stuck", json!({ "reason": "why" }));
+            }
+            night.damage(&run_of("alpha", 7, 1), record);
+            let digest = night.digest(&[]);
+            assert_eq!(issues(&digest.wedged_runs), [("alpha", 8, 1)], "{record}");
+        }
+    }
+
+    #[test]
+    fn a_read_the_database_refuses_fails_the_digest() {
+        struct Refuses<'a>(&'a Store, usize, Cell<usize>);
+        impl Reads for Refuses<'_> {
+            fn read<T>(
+                &self,
+                work: impl FnOnce(&Store) -> Result<T, StoreError>,
+            ) -> Result<T, StoreError> {
+                self.2.set(self.2.get() + 1);
+                if self.2.get() == self.1 {
+                    return Err(StoreError::Sqlite(rusqlite::Error::InvalidQuery));
+                }
+                work(self.0)
+            }
+        }
+        let night = Night::new();
+        let schedule = night.schedule(night.project("alpha"), "nightly");
+        let run = run_of("alpha", 7, 1);
+        night.run(&run, AFTER, "stuck", json!({ "reason": "why" }));
+        night.trail(schedule, 1, AFTER, fired("nightly"));
+        let store = night.store.lock().unwrap();
+        let whole = Refuses(&store, usize::MAX, Cell::new(0));
+        since(&whole, &[], &night.status, FROM).unwrap();
+        for refused in 1..=whole.2.get() {
+            let store = Refuses(&store, refused, Cell::new(0));
+            let answered = since(&store, &[], &night.status, FROM);
+            assert!(
+                matches!(answered, Err(StoreError::Sqlite(_))),
+                "read {refused} of {}",
+                whole.2.get()
+            );
+        }
     }
 }

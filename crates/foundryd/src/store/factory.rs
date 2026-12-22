@@ -345,6 +345,18 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
+const HAS_NEWER_EVENT: &str = "SELECT EXISTS (SELECT 1 FROM factory_records \
+     INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
+     AND id >= ?1 AND id < ?2 \
+     AND CASE WHEN json_valid(record) \
+     THEN COALESCE(json_extract(record, '$.body.ms') > ?4, 1) ELSE 1 END)";
+
+const EVENTS_OF_RUN: &str = "SELECT id, record FROM factory_records \
+     WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 \
+     ORDER BY CASE WHEN json_valid(record) THEN json_extract(record, '$.body.generation') END, \
+     version, owner";
+
 const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
      THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \
      INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
@@ -732,6 +744,41 @@ impl Store {
         Ok(events)
     }
 
+    pub fn run_events_if_newer(
+        &self,
+        run: &RunId,
+        named: &[&str],
+        from: EpochMs,
+    ) -> Result<Option<Vec<RunEvent>>, StoreError> {
+        let since = i64::try_from(from.0).unwrap_or(i64::MAX);
+        let (from, to) = range(&run.to_string());
+        let mut newer = self.db.read(HAS_NEWER_EVENT)?;
+        let mut found = false;
+        for name in named.iter().copied().map(Some).chain([None]) {
+            found = found || newer.query_row(params![from, to, name, since], |row| row.get(0))?;
+        }
+        if !found {
+            return Ok(None);
+        }
+        let mut query = self.db.read(EVENTS_OF_RUN)?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            counted::add(1);
+            match decode_row("run_event", &id, &json)? {
+                FactoryBody::RunEvent(event) => events.push(event),
+                other => {
+                    let held = wrong_kind_of("run_event", &id, &other).to_string();
+                    return Err(StoreError::Json(serde::de::Error::custom(held)));
+                }
+            }
+        }
+        Ok(Some(events))
+    }
+
     /// The machines that wrote an event of `run`, each once, in the order of their ids. Read
     /// from the keys alone, one seek per writer, so a run's history is never visited and a row
     /// whose record cannot be read still names its writer. A key whose writer is not a machine
@@ -1056,7 +1103,7 @@ impl Store {
         schedule: ScheduleId,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
         let (from, to) = range(&schedule.to_string());
-        let mut held = self.schedule_events_in(&from, &to)?;
+        let mut held = self.schedule_events_in(&from, &to, None)?;
         held.sort_by_key(|e| (std::cmp::Reverse(e.body.slot), e.owner, e.version));
         Ok(held)
     }
@@ -1067,7 +1114,7 @@ impl Store {
         slot: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
         let (from, to) = range(&format!("{schedule}/{}", slot.0));
-        let mut held = self.schedule_events_in(&from, &to)?;
+        let mut held = self.schedule_events_in(&from, &to, None)?;
         held.sort_by_key(|e| (e.owner, e.version));
         Ok(held)
     }
@@ -1076,8 +1123,7 @@ impl Store {
         &self,
         from: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
-        let mut held = self.schedule_events_in("", &char::MAX.to_string())?;
-        held.retain(|e| e.body.at > from);
+        let mut held = self.schedule_events_in("", &char::MAX.to_string(), Some(from))?;
         held.sort_by_key(|e| (e.body.schedule, e.body.slot, e.owner, e.version));
         Ok(held)
     }
@@ -1086,12 +1132,16 @@ impl Store {
         &self,
         from: &str,
         to: &str,
+        after: Option<EpochMs>,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let after = after.map(|at| i64::try_from(at.0).unwrap_or(i64::MAX));
         let mut query = self.db.read(
             "SELECT id, owner, version, record FROM factory_records
-             WHERE kind = 'schedule_event' AND id >= ?1 AND id < ?2",
+             WHERE kind = 'schedule_event' AND id >= ?1 AND id < ?2
+             AND (?3 IS NULL OR CASE WHEN json_valid(record)
+                  THEN COALESCE(json_extract(record, '$.body.at') > ?3, 1) ELSE 1 END)",
         )?;
-        let rows = query.query_map(params![from, to], |row| {
+        let rows = query.query_map(params![from, to, after], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 parse_machine(1, &row.get::<_, String>(1)?)?,
@@ -1102,6 +1152,7 @@ impl Store {
         let mut held = Vec::new();
         for row in rows {
             let (id, owner, version, json) = row?;
+            counted::add(1);
             let body = match decode_row("schedule_event", &id, &json)? {
                 FactoryBody::ScheduleEvent(body) => body,
                 other => return Err(wrong_kind_of("schedule_event", &id, &other)),
@@ -2471,6 +2522,98 @@ mod run_read_tests {
                 first,
                 BTreeMap::from([(eight, Some("vims".to_owned())), (nine, None)])
             );
+        }
+    }
+
+    mod digest {
+        use foundry_proto::units::EpochMs;
+
+        use super::*;
+        use crate::store::StoreError;
+
+        const NAMED: [&str; 2] = ["stuck", "finished"];
+
+        fn put_at(store: &mut Store, version: u64, generation: u64, ms: u64, event: &str) {
+            let me = MachineId::random();
+            let body = RunEvent {
+                run: run("rawphp/softfac", 8, 1),
+                generation,
+                ms,
+                event: event.into(),
+                ts: String::new(),
+                data: json!({}),
+                cause: None,
+            };
+            let record = FactoryRecord {
+                owner: me,
+                version,
+                body: FactoryBody::RunEvent(body),
+            };
+            store.apply_factory(&record, me).unwrap();
+        }
+
+        #[test]
+        fn a_run_is_read_whole_only_once_a_named_event_is_newer() {
+            let (_dir, mut store) = open();
+            let eight = run("rawphp/softfac", 8, 1);
+            put_at(&mut store, 1, 2, 100, "stuck");
+            put_at(&mut store, 2, 1, 900, "gate_started");
+            let read = Store::run_rows_read();
+            for from in [100, 101, u64::MAX] {
+                let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(from));
+                assert!(held.unwrap().is_none(), "{from}");
+            }
+            assert_eq!(Store::run_rows_read(), read);
+            let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(99));
+            let held = held.unwrap().unwrap();
+            assert_eq!(held, store.run_events(&eight).unwrap());
+            assert_eq!(held[0].event, "gate_started");
+            assert_eq!(held.len(), 2);
+            let other = run("rawphp/softfac", 8, 11);
+            let held = store.run_events_if_newer(&other, &NAMED, EpochMs(0));
+            assert!(held.unwrap().is_none());
+        }
+
+        #[test]
+        fn a_row_that_cannot_be_read_is_a_json_error_that_never_quotes_it() {
+            for record in [
+                "{}",
+                "not json hunter2",
+                r#"{"kind":"run_event","body":{"event":"stuck","ms":"hunter2"}}"#,
+                r#"{"kind":"run_event","owner":"hunter2"}"#,
+            ] {
+                let (dir, store) = open();
+                let eight = run("rawphp/softfac", 8, 1);
+                put_raw(&dir, &eight, record);
+                let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(5));
+                let Err(StoreError::Json(error)) = held else {
+                    panic!("{record}: {held:?}");
+                };
+                let said = StoreError::Json(error).to_string();
+                assert!(!said.contains("hunter2"), "{said}");
+            }
+        }
+
+        #[test]
+        fn a_row_of_another_kind_is_a_json_error() {
+            let (dir, mut store) = open();
+            let me = MachineId::random();
+            let record = FactoryRecord {
+                owner: me,
+                version: 1,
+                body: FactoryBody::ScheduleEvent(foundry_proto::away::ScheduleEvent {
+                    schedule: foundry_proto::ids::ScheduleId::random(),
+                    slot: EpochMs(1),
+                    at: EpochMs(1),
+                    event: foundry_proto::away::TrailEvent::Archived,
+                }),
+            };
+            store.apply_factory(&record, me).unwrap();
+            put_at(&mut store, 1, 1, 9, "stuck");
+            let eight = run("rawphp/softfac", 8, 1);
+            put_raw(&dir, &eight, &serde_json::to_string(&record).unwrap());
+            let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(5));
+            assert!(matches!(held, Err(StoreError::Json(_))), "{held:?}");
         }
     }
 }
