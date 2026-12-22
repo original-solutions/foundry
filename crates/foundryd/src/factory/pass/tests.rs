@@ -27063,4 +27063,38 @@ mod a_starting_ask {
             "{steps:?}"
         );
     }
+
+    #[test]
+    fn taken_over_between_the_workers_answer_and_the_first_ledger_write() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(Err(silent()));
+        rig.worker.inner.on_resume_session(resumed());
+        let before = rig.pass();
+        assert_eq!(before.failed, None, "{before:?}");
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        assert_eq!(rig.ledger.read(&next_run(&run)).unwrap(), vec![]);
+        rig.book = Arc::new(seeded(&rig));
+        let after = rig.pass();
+        assert_eq!(after.failed, None, "{after:?}");
+        let next = next_run(&run);
+        let launched = launched_of(&rig, &next);
+        assert_eq!(launched.len(), 1, "{launched:?}");
+        let sessions: Vec<_> = rig
+            .worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::factory::worker::Call::ResumeSession { session, .. } => Some(session),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sessions, vec![build_session(), build_session()]);
+        assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+        assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+    }
 }
