@@ -7477,6 +7477,20 @@ mod tests {
                 },
                 502,
             ),
+            (
+                CoordinatorError::RefusedInFull {
+                    sentence: "no".into(),
+                    conflict: false,
+                },
+                502,
+            ),
+            (
+                CoordinatorError::RefusedInFull {
+                    sentence: "no".into(),
+                    conflict: true,
+                },
+                409,
+            ),
             (CoordinatorError::NoAnswer { acting: id }, 504),
             (
                 CoordinatorError::Unwritable(serde_json::from_str::<u8>("x").unwrap_err()),
