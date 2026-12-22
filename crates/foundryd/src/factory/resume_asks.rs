@@ -6,6 +6,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, SessionId};
 
 use crate::factory::ledger::{Hide, Ledger};
+use crate::secrets::HIDDEN_UNREADABLE;
 use crate::store::factory::StoredResumeAsk;
 use crate::store::{Applied, Store, StoreError};
 
@@ -98,21 +99,39 @@ impl ResumeAsks {
     }
 
     pub fn write(&self, new: New) -> Result<ResumeAsk, ResumeAskError> {
-        self.replace(new, ResumeState::Starting)
+        self.replace(new, ResumeState::Starting, false)
     }
 
     pub fn refuse(&self, new: New, reason: &str) -> Result<ResumeAsk, ResumeAskError> {
-        let reason = Some((self.hide)(reason));
+        let reason = Some(self.hidden(&new.run, reason)?);
         self.replace(
             new,
             ResumeState::Failed {
                 cause: ResumeFailure::Refused,
                 reason,
             },
+            true,
         )
     }
 
-    fn replace(&self, new: New, state: ResumeState) -> Result<ResumeAsk, ResumeAskError> {
+    fn hidden(&self, run: &RunId, text: &str) -> Result<String, ResumeAskError> {
+        let hidden = (self.hide)(text);
+        if hidden == HIDDEN_UNREADABLE && text != HIDDEN_UNREADABLE {
+            return Err(ResumeAskError::SecretsUnreadable { run: run.clone() });
+        }
+        Ok(hidden)
+    }
+
+    fn replace(
+        &self,
+        new: New,
+        state: ResumeState,
+        public_reason: bool,
+    ) -> Result<ResumeAsk, ResumeAskError> {
+        let message = new
+            .message
+            .map(|text| self.hidden(&new.run, &text))
+            .transpose()?;
         let mut store = self.lock();
         let mut used = Vec::new();
         if let Some(held) = store.resume_ask(&new.run)? {
@@ -126,7 +145,7 @@ impl ResumeAsks {
             if held.record.starting() {
                 return Err(ResumeAskError::Starting { run: new.run });
             }
-            used = held.record.used;
+            used = used_by(held.record);
         }
         if let ResumeAsker::Comment { id, .. } = &new.asked_by
             && !used.contains(id)
@@ -138,9 +157,9 @@ impl ResumeAsks {
             generation: self.generation,
             session: new.session,
             asked_by: new.asked_by,
-            message: new.message.map(|text| (self.hide)(&text)),
+            message,
             used,
-            public_reason: false,
+            public_reason,
             state,
         };
         let (_, applied) =
@@ -157,6 +176,16 @@ impl ResumeAsks {
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+pub fn used_by(ask: ResumeAsk) -> Vec<u64> {
+    let mut used = ask.used;
+    if let ResumeAsker::Comment { id, .. } = ask.asked_by
+        && !used.contains(&id)
+    {
+        used.push(id);
+    }
+    used
 }
 
 pub fn count_starting(ledger: &Ledger, repo: &str) -> Result<u32, StoreError> {

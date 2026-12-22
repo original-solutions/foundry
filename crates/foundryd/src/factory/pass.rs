@@ -3165,6 +3165,21 @@ impl<'a, 'w> Pass<'a, 'w> {
         if self.memo.held_said.contains(&(issue, attempt)) {
             return Ok(());
         }
+        let body = stuck_rounds::comment(hold, rounds, hours);
+        let marked = |body: &str| stuck_rounds::marked(body, attempt);
+        if self.say_once(issue, "hold comment", &body, marked)? {
+            self.memo.held_said.insert((issue, attempt));
+        }
+        Ok(())
+    }
+
+    fn say_once(
+        &self,
+        issue: u64,
+        what: &str,
+        body: &str,
+        marked: impl Fn(&str) -> bool,
+    ) -> Result<bool, Ended> {
         let world = self.world;
         let project = world.project;
         let comments = match world.tracker.issue_comments(&project.repo, issue) {
@@ -3173,46 +3188,39 @@ impl<'a, 'w> Pass<'a, 'w> {
                 tracing::warn!(
                     project = %project.id,
                     issue,
-                    "factory: a held issue's comments could not be read, so its hold comment waits for the next pass: {error}"
+                    "factory: an issue's comments could not be read, so its {what} waits for the next pass: {error}"
                 );
-                return Ok(());
+                return Ok(false);
             }
         };
         let identity = project.identity();
-        let said = comments.iter().any(|comment| {
-            identity.is_own_comment(comment.author.as_deref())
-                && stuck_rounds::marked(&comment.body, attempt)
-        });
-        if !said {
-            if world.guard.check().is_err() {
-                return Err(Ended::Lost);
+        if comments.iter().any(|comment| {
+            identity.is_own_comment(comment.author.as_deref()) && marked(&comment.body)
+        }) {
+            return Ok(true);
+        }
+        if world.guard.check().is_err() {
+            return Err(Ended::Lost);
+        }
+        match post_comment_if(world.tracker, &project.repo, issue, body, marked) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                tracing::warn!(
+                    project = %project.id,
+                    issue,
+                    "factory: an issue's {what} would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
+                );
+                Ok(false)
             }
-            let body = stuck_rounds::comment(hold, rounds, hours);
-            let posted = post_comment_if(world.tracker, &project.repo, issue, &body, |sent| {
-                stuck_rounds::marked(sent, attempt)
-            });
-            match posted {
-                Ok(true) => {}
-                Ok(false) => {
-                    tracing::warn!(
-                        project = %project.id,
-                        issue,
-                        "factory: a held issue's hold comment would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
-                    );
-                    return Ok(());
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        project = %project.id,
-                        issue,
-                        "factory: a held issue's hold comment could not be posted, so the next pass reads its comments again: {error}"
-                    );
-                    return Ok(());
-                }
+            Err(error) => {
+                tracing::warn!(
+                    project = %project.id,
+                    issue,
+                    "factory: an issue's {what} could not be posted, so the next pass reads its comments again: {error}"
+                );
+                Ok(false)
             }
         }
-        self.memo.held_said.insert((issue, attempt));
-        Ok(())
     }
 }
 

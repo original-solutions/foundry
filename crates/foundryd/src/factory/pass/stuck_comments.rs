@@ -2,11 +2,10 @@ use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeFailure, ResumeState}
 
 use super::*;
 use crate::factory::github::Comment;
-use crate::factory::resume_asks::{New, ResumeAskError};
+use crate::factory::resume_asks::{New, ResumeAskError, used_by};
 use crate::factory::review::POSTED_MARKER;
 use crate::factory::runs::resumed::{Asking, NotAsked, StuckAt};
 
-const OPENING: &str = "Resume failed (";
 const MARKER: &str = "foundry:resume-failed";
 const REASON_CHARS: usize = 12;
 
@@ -14,7 +13,14 @@ const REASON_CHARS: usize = 12;
 pub(super) struct StuckPoll {
     polled: Option<Duration>,
     stuck_at: Option<StuckAt>,
+    backlog: Option<u64>,
     said: BTreeSet<String>,
+}
+
+struct StuckSession {
+    session: SessionId,
+    stuck: StuckAt,
+    resumes_by_comment: bool,
 }
 
 struct Unused {
@@ -22,7 +28,15 @@ struct Unused {
     comment: Comment,
 }
 
-fn oldest_unused(comments: Vec<Comment>, stuck: &StuckAt, used: &[u64]) -> Option<Unused> {
+fn newest_id(comments: &[Comment]) -> u64 {
+    comments
+        .iter()
+        .filter_map(|comment| comment.id.parse().ok())
+        .max()
+        .unwrap_or_default()
+}
+
+fn oldest_unused(comments: Vec<Comment>, above: Option<u64>, used: &[u64]) -> Option<Unused> {
     comments
         .into_iter()
         .filter(|comment| !comment.body.starts_with(POSTED_MARKER))
@@ -30,24 +44,25 @@ fn oldest_unused(comments: Vec<Comment>, stuck: &StuckAt, used: &[u64]) -> Optio
             let id = comment.id.parse().ok()?;
             Some(Unused { id, comment })
         })
-        .filter(|found| stuck.comment.is_none_or(|stuck| found.id > stuck))
+        .filter(|found| above.is_none_or(|above| found.id > above))
         .filter(|found| !used.contains(&found.id))
         .min_by(|a, b| (&a.comment.created_at, a.id).cmp(&(&b.comment.created_at, b.id)))
 }
 
-fn marker(run: &RunId, cause: ResumeFailure, reason: &str) -> String {
+fn marker(run: &RunId, cause: ResumeFailure, public: Option<&str>) -> String {
     let word = cause.word();
-    let key = if cause == ResumeFailure::Refused {
-        let hash = crate::factory::text::sha256(reason);
-        format!("{word}-{}", &hash[..REASON_CHARS])
-    } else {
-        word.to_string()
+    let key = match public {
+        Some(reason) => {
+            let hash = crate::factory::text::sha256(reason);
+            format!("{word}-{}", &hash[..REASON_CHARS])
+        }
+        None => word.to_string(),
     };
     format!("<!-- {MARKER} {} {key} -->", run.attempt())
 }
 
 fn marked(body: &str, marker: &str) -> bool {
-    body.trim_start().starts_with(OPENING) && body.lines().any(|line| line.trim() == marker)
+    messages::is_resume_failed(body) && body.lines().any(|line| line.trim() == marker)
 }
 
 impl Pass<'_, '_> {
@@ -56,7 +71,7 @@ impl Pass<'_, '_> {
         let issues: BTreeSet<u64> = listing.items.iter().map(|issue| issue.number).collect();
         let mut newest: BTreeMap<u64, RunId> = BTreeMap::new();
         if !issues.is_empty() {
-            let runs = self.world.ledger.lock().runs_of(&self.world.project.repo)?;
+            let runs = self.ledger.lock().runs_of(&self.world.project.repo)?;
             for run in runs {
                 if issues.contains(&run.issue())
                     && newest
@@ -90,7 +105,7 @@ impl Pass<'_, '_> {
         let world = self.world;
         let project = world.project;
         let issue = run.issue();
-        let ask = world
+        let ask = self
             .ledger
             .resume_asks()
             .read_any(run)?
@@ -100,6 +115,9 @@ impl Pass<'_, '_> {
         {
             return Ok(());
         }
+        if start::claims_paused(self.settings).is_some() {
+            return Ok(());
+        }
         let now = world.clock.now();
         let every = Duration::from_secs(self.settings.fleet.feedback_seconds);
         let poll = self.memo.stuck_polls.entry(run.clone()).or_default();
@@ -107,7 +125,12 @@ impl Pass<'_, '_> {
             return Ok(());
         }
         poll.polled = Some(now);
-        let Some((session, stuck)) = self.stuck_session(run)? else {
+        let Some(StuckSession {
+            session,
+            stuck,
+            resumes_by_comment,
+        }) = self.stuck_session(run)?
+        else {
             return Ok(());
         };
         let found = world.tracker.activity_since(
@@ -127,8 +150,15 @@ impl Pass<'_, '_> {
                 return Ok(());
             }
         };
-        let used = ask.map(|ask| ask.used).unwrap_or_default();
-        let Some(Unused { id, comment }) = oldest_unused(comments, &stuck, &used) else {
+        let above = if resumes_by_comment {
+            stuck.comment
+        } else {
+            let poll = self.memo.stuck_polls.entry(run.clone()).or_default();
+            let backlog = *poll.backlog.get_or_insert_with(|| newest_id(&comments));
+            stuck.comment.max(Some(backlog))
+        };
+        let used = ask.map(used_by).unwrap_or_default();
+        let Some(Unused { id, comment }) = oldest_unused(comments, above, &used) else {
             return Ok(());
         };
         if self.stuck_hold(issue, known, refreshed)?.is_some() {
@@ -147,7 +177,7 @@ impl Pass<'_, '_> {
             &comment.body,
         ));
         let asking = Asking {
-            ledger: world.ledger,
+            ledger: self.ledger,
             project: project.id,
             book: world.book,
             online: &|| world.view_online(),
@@ -158,7 +188,7 @@ impl Pass<'_, '_> {
         let said = match asked {
             Ok(()) => format!("comment {id} asked to resume it"),
             Err(NotAsked::Refused(reason)) => {
-                let refused = world.ledger.resume_asks().refuse(
+                let refused = self.ledger.resume_asks().refuse(
                     New {
                         run: run.clone(),
                         session,
@@ -192,9 +222,9 @@ impl Pass<'_, '_> {
         Ok(())
     }
 
-    fn stuck_session(&mut self, run: &RunId) -> Result<Option<(SessionId, StuckAt)>, Ended> {
+    fn stuck_session(&mut self, run: &RunId) -> Result<Option<StuckSession>, Ended> {
         let world = self.world;
-        let events = world.ledger.read(run)?;
+        let events = self.ledger.read(run)?;
         let seen = read_progress(&events);
         if seen.state != Some(State::Stuck) || !seen.finished {
             return Ok(None);
@@ -202,17 +232,22 @@ impl Pass<'_, '_> {
         let Some((workspace, session)) = launched(&events).1 else {
             return Ok(None);
         };
-        let record = resumed::build_record(&world.ledger.lock(), run, workspace, session)?;
+        let record = resumed::build_record(&self.ledger.lock(), run, workspace, session)?;
         if record.is_none_or(|record| record.body.conversation.is_none()) {
             return Ok(None);
         }
+        let resumes_by_comment = seen.resume_by_comment;
         let kept = self
             .memo
             .stuck_polls
             .get(run)
             .and_then(|poll| poll.stuck_at.clone());
         if let Some(stuck) = kept {
-            return Ok(Some((session, stuck)));
+            return Ok(Some(StuckSession {
+                session,
+                stuck,
+                resumes_by_comment,
+            }));
         }
         let stuck = match resumed::stuck_at(&self.ctx(self.config), run.issue(), &seen) {
             Ok(Some(stuck)) => stuck,
@@ -235,7 +270,11 @@ impl Pass<'_, '_> {
             let poll = self.memo.stuck_polls.entry(run.clone()).or_default();
             poll.stuck_at = Some(stuck.clone());
         }
-        Ok(Some((session, stuck)))
+        Ok(Some(StuckSession {
+            session,
+            stuck,
+            resumes_by_comment,
+        }))
     }
 
     fn say_failed(&mut self, ask: &ResumeAsk) -> Result<bool, Ended> {
@@ -245,63 +284,23 @@ impl Pass<'_, '_> {
             return Ok(true);
         };
         let run = &ask.run;
-        let issue = run.issue();
-        let reason = reason.as_deref().unwrap_or("no reason was recorded");
-        let marker = marker(run, *cause, reason);
+        let public = reason.as_deref().filter(|_| ask.public_reason);
+        let marker = marker(run, *cause, public);
         let kept = self.memo.stuck_polls.get(run);
         if kept.is_some_and(|poll| poll.said.contains(&marker)) {
             return Ok(true);
         }
-        let world = self.world;
-        let project = world.project;
-        let comments = match world.tracker.issue_comments(&project.repo, issue) {
-            Ok(comments) => comments,
-            Err(error) => {
-                tracing::warn!(
-                    project = %project.id,
-                    issue,
-                    "factory: a stuck issue's comments could not be read, so its failed resume's comment waits for the next pass: {error}"
-                );
-                return Ok(false);
-            }
-        };
-        let identity = project.identity();
-        let said = comments.iter().any(|comment| {
-            identity.is_own_comment(comment.author.as_deref()) && marked(&comment.body, &marker)
-        });
-        if !said {
-            if world.guard.check().is_err() {
-                return Err(Ended::Lost);
-            }
-            let body = format!(
-                "{}\n\n{marker}",
-                messages::resume_failed(cause.word(), reason)
-            );
-            let posted = post_comment_if(world.tracker, &project.repo, issue, &body, |sent| {
-                marked(sent, &marker)
-            });
-            match posted {
-                Ok(true) => {}
-                Ok(false) => {
-                    tracing::warn!(
-                        project = %project.id,
-                        issue,
-                        "factory: a failed resume's comment would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
-                    );
-                    return Ok(false);
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        project = %project.id,
-                        issue,
-                        "factory: a failed resume's comment could not be posted, so the next pass tries again: {error}"
-                    );
-                    return Ok(false);
-                }
-            }
+        let body = format!(
+            "{}\n\n{marker}",
+            messages::resume_failed_publicly(*cause, public)
+        );
+        let said = self.say_once(run.issue(), "failed resume's comment", &body, |body| {
+            marked(body, &marker)
+        })?;
+        if said {
+            let poll = self.memo.stuck_polls.entry(run.clone()).or_default();
+            poll.said.insert(marker);
         }
-        let poll = self.memo.stuck_polls.entry(run.clone()).or_default();
-        poll.said.insert(marker);
-        Ok(true)
+        Ok(said)
     }
 }

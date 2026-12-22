@@ -865,6 +865,9 @@ pub fn apply_actions(
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newest comment of ours that opens as a
                     // stuck comment does is taken as it.
+                    if !at.seen.resume_by_comment {
+                        ctx.write_step(&at.run, &Step::ResumeByComment, cause)?;
+                    }
                     match at.seen.stuck_commenting {
                         None => {
                             let above = newest_own_id(ctx, issue)?;

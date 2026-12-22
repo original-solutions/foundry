@@ -29,7 +29,7 @@ use super::receipt::{Reason, Rejection};
 use super::review::Saved;
 use super::text::{command_line, sanitize, short_sha, tail};
 use super::worker::Target;
-use foundry_proto::factory::{HostKind, RunId};
+use foundry_proto::factory::{HostKind, ResumeFailure, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::settings::{Machine, machine_name};
 
@@ -343,11 +343,28 @@ pub fn asking_comment(repo: &str, issue: u64, body: &str) -> String {
     instruction_text(body, repo, issue)
 }
 
+const RESUME_FAILED: &str = "Resume failed (";
+
 pub fn resume_failed(cause: &str, reason: &str) -> String {
     format!(
-        "Resume failed ({cause}): {}. Set `factory:ready` to start a fresh run.",
+        "{RESUME_FAILED}{cause}): {}. Set `factory:ready` to start a fresh run.",
         one_line(reason.trim_end_matches('.'), NAME_LIMIT)
     )
+}
+
+pub fn is_resume_failed(body: &str) -> bool {
+    body.trim_start().starts_with(RESUME_FAILED)
+}
+
+pub fn resume_failed_publicly(cause: ResumeFailure, reason: Option<&str>) -> String {
+    let said = reason.unwrap_or(match cause {
+        ResumeFailure::Gone => "the session or its workspace is no longer on its machine",
+        ResumeFailure::Unknown => "the session's machine does not know the session",
+        ResumeFailure::Error => "the session could not be started on its machine",
+        ResumeFailure::Refused => "the session's machine refused to resume it",
+        ResumeFailure::Unreachable => "the session's machine could not be reached",
+    });
+    resume_failed(cause.word(), said)
 }
 
 pub const DIRECTOR_TOKEN_WAITING: &str = "Waiting: the Director's token is not set on";

@@ -7,7 +7,7 @@ use foundry_proto::factory::{
     ResumeFailure, ResumeState, RunEvent, RunId, Target,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
-use foundry_proto::messages::FACTORY_RESUME_SINCE;
+use foundry_proto::messages::{FACTORY_RESUME_SINCE, RESUME_COMMENTS_SINCE};
 use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::SharedSettings;
 
@@ -33,7 +33,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{self, Message};
 use crate::factory::pass::{Book, launched};
-use crate::factory::resume_asks::{New, ResumeAskError};
+use crate::factory::resume_asks::{New, ResumeAskError, used_by};
 use crate::factory::worker::Resumed;
 use crate::placement::why_not;
 use crate::sessions::expiry::past_window;
@@ -146,15 +146,25 @@ where
     let (tracker, bot) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
     issue_allows(&*tracker, run, &found.approved_at, bot.as_deref())?;
     let online = (asking.online)();
+    let asks = asking.ledger.resume_asks();
+    let by_comment = matches!(asking.asked_by, ResumeAsker::Comment { .. })
+        || asks
+            .read_any(run)?
+            .is_some_and(|held| !used_by(held.record).is_empty());
+    let since = if by_comment {
+        RESUME_COMMENTS_SINCE
+    } else {
+        FACTORY_RESUME_SINCE
+    };
     machine_allows(
         &asking.ledger.lock(),
         &settings,
         &online,
         asking.ledger.me(),
         found.owner,
+        since,
         run,
     )?;
-    let asks = asking.ledger.resume_asks();
     if asks.read(run)?.is_some_and(|held| held.record.starting()) {
         return Err(already(run));
     }
@@ -267,6 +277,7 @@ fn machine_allows(
     online: &BTreeSet<MachineId>,
     me: MachineId,
     owner: MachineId,
+    since: u16,
     run: &RunId,
 ) -> Result<(), NotAsked> {
     if let Some(why) = why_not(store, settings, online, owner)? {
@@ -275,14 +286,14 @@ fn machine_allows(
              once it is"
         )));
     }
-    let Some((machine, speaks)) = store.fleet_behind(me, FACTORY_RESUME_SINCE)? else {
+    let Some((machine, speaks)) = store.fleet_behind(me, since)? else {
         return Ok(());
     };
     let name = settings.machine_name(machine);
     Err(NotAsked::Refused(match speaks {
         Some(speaks) => format!(
-            "machine {name} speaks protocol {speaks}, below {FACTORY_RESUME_SINCE}, so run {run} \
-             is not resumed"
+            "machine {name} speaks protocol {speaks}, below {since}, so run {run} is not \
+             resumed"
         ),
         None => {
             format!("the protocol of machine {name} is not known, so run {run} is not resumed")
@@ -310,12 +321,43 @@ pub fn from(run: &RunId, events: &[RunEvent]) -> Option<RunId> {
     resumed_in_place(run, &seen)
 }
 
-pub fn first_message(ctx: &RunContext<'_>, from: &RunId) -> Result<Message, RunError> {
-    let ask = ctx.ledger.resume_asks().read_any(from)?;
-    Ok(messages::resume_first(
-        ask.as_ref()
-            .and_then(|stored| stored.record.message.as_deref()),
-    ))
+pub fn first_message(
+    ctx: &RunContext<'_>,
+    from: &RunId,
+    events: &[RunEvent],
+) -> Result<Message, RunError> {
+    let started_by = started_by(events);
+    let ask = ctx
+        .ledger
+        .resume_asks()
+        .read_any(from)?
+        .map(|stored| stored.record);
+    if let Some(ask) = &ask
+        && asking_comment(ask) == started_by
+    {
+        return Ok(messages::resume_first(ask.message.as_deref()));
+    }
+    let Some(id) = started_by else {
+        return Ok(messages::resume_first(None));
+    };
+    let (repo, issue) = (from.repo(), from.issue());
+    let said = ctx
+        .tracker()?
+        .issue_comments(repo, issue)?
+        .into_iter()
+        .find(|comment| comment.id == id)
+        .map(|comment| messages::asking_comment(repo, issue, &comment.body));
+    Ok(messages::resume_first(said.as_deref()))
+}
+
+fn started_by(events: &[RunEvent]) -> Option<u64> {
+    events
+        .iter()
+        .take_while(|event| event.event != names::SESSION_LAUNCHED)
+        .find_map(|event| match Event::from_parts(&event.event, &event.data) {
+            Some(Event::CommentForwarded { comment_id }) => comment_id.parse().ok(),
+            _ => None,
+        })
 }
 
 const OWED_FAILURE: &str = "owed-gate-failure ";
@@ -570,6 +612,12 @@ fn missing(
                 cause.clone(),
             ));
         }
+        if let Some(id) = resumed.comment {
+            let comment_id = id.to_string();
+            if !at.forwarded.contains(&comment_id) {
+                missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
+            }
+        }
         let old = launched_of(ctx, &ask.run)?;
         missing.push((
             Event::SessionLaunched {
@@ -595,12 +643,6 @@ fn missing(
     if !has(events, names::COMMENT_FLOOR) {
         let at = floor(ctx, ask.run.issue(), before)?;
         missing.push((Event::CommentFloor { at }, cause.clone()));
-    }
-    if let ResumeAsker::Comment { id, .. } = &ask.asked_by {
-        let comment_id = id.to_string();
-        if !read_progress(events).forwarded.contains(&comment_id) {
-            missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
-        }
     }
     if !has(events, names::STATE_CHANGED) {
         missing.push((
