@@ -223,7 +223,7 @@ Session folder layout, from P5 "Delivery":
   - `crates/foundryd/src/factory/mod.rs` (`Factory::run` passes `with_skills`), `crates/foundryd/src/daemon.rs` (only the `Factory::run` call, to pass the data dir and fetcher);
   - `crates/foundryd/tests/vims_contract.rs`.
 - **Produces:**
-  - `skills::vims_exec(dir, key, tar)` and `skills::tar_folder`;
+  - `factory::vims::skills::vims_exec(dir, key, tar)` and `skills::tar_folder`;
   - `Step::Skills`, with the lookup-first send, an unreadable first lookup held as `Held::Wait`, and the retry and success paths;
   - the turn-1 marker and the flag in `LAUNCH_SCRIPT`;
   - `with_skills` on `VimsWorker`, delivering with `deliver_now`.

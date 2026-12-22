@@ -107,6 +107,7 @@ enum Step {
     Print(String),
     PrintEnv(String),
     PrintArgs,
+    KeyHelper,
     Exit(u8),
 }
 
@@ -312,6 +313,7 @@ fn act(agent: &Agent, steps: Vec<Step>) -> Result<u8, String> {
                     say(&format!("ARG={arg}"));
                 }
             }
+            Step::KeyHelper => say(&format!("KEY_LENGTH={}", helper_key_length(&agent.config))),
             Step::Exit(code) => return Ok(code),
         }
     }
@@ -390,6 +392,20 @@ fn say(text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{text}");
     let _ = out.flush();
+}
+
+fn helper_key_length(settings: &serde_json::Value) -> usize {
+    let Some(helper) = settings["apiKeyHelper"].as_str() else {
+        return 0;
+    };
+    Command::new("sh")
+        .arg("-c")
+        .arg(helper)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().len())
+        .unwrap_or(0)
 }
 
 /// Runs each command hook registered for `event`, with the payload on its stdin, and waits for
