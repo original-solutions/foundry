@@ -235,6 +235,7 @@ describe("need you table rows", () => {
     ["disk_low", "warn"],
     ["update_refused", "warn"],
     ["claude_logged_out", "err"],
+    ["webhook_failing", "warn"],
     ["gateway_unhealthy", "err"],
   ] as const)("%s: a machine alert in %s, with Open Settings to that machine", async (kind, tone) => {
     fakeDaemon({});

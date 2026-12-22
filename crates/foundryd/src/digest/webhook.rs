@@ -1,0 +1,1579 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use foundry_proto::factory::FactoryStatus;
+use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::SharedSettings;
+
+use super::shape::Since;
+use crate::attention::Attention;
+use crate::coordinator::Coordinator;
+use crate::raise::{Fleet, Item, Source};
+use crate::secrets::Secrets;
+use crate::store::{Store, StoreError};
+use crate::sync::Peers;
+use crate::wall::WallClock;
+
+pub type Statuses = fn(
+    &Store,
+    &SharedSettings,
+    &BTreeSet<MachineId>,
+) -> Result<BTreeMap<ProjectId, (MachineId, FactoryStatus)>, StoreError>;
+
+pub struct Parts {
+    pub me: MachineId,
+    pub attention: Arc<Attention>,
+    pub store: Arc<Mutex<Store>>,
+    pub peers: Peers,
+    pub coordinator: Arc<Coordinator>,
+    pub secrets: Arc<dyn Secrets>,
+    pub wall: Arc<dyn WallClock>,
+    pub port: u16,
+    pub within: Duration,
+    pub statuses: Statuses,
+    pub failing: Arc<Failing>,
+}
+
+pub struct Poster {
+    parts: Parts,
+    since: Option<Since>,
+}
+
+impl Poster {
+    pub fn new(parts: Parts) -> Self {
+        Self { parts, since: None }
+    }
+
+    pub fn with_digest(mut self, since: Since) -> Self {
+        self.since = Some(since);
+        self
+    }
+
+    pub async fn run(self) {
+        self.tick().await;
+    }
+
+    async fn tick(&self) {}
+}
+
+#[derive(Default)]
+pub struct Failing(Mutex<Option<String>>);
+
+impl Source for Failing {
+    fn items(&self, _fleet: &Fleet) -> Vec<Item> {
+        Vec::new()
+    }
+}
+
+type Entry = (&'static [&'static str], String);
+
+fn cut(_entries: &[Entry]) -> String {
+    String::new()
+}
+
+#[cfg(test)]
+mod webhook {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use axum::Router;
+    use axum::extract::Request;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use foundry_proto::away::{AwayPost, Posted};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, RunId};
+    use foundry_proto::ids::{ScheduleId, TerminalId};
+    use foundry_proto::messages::{PROTOCOL, PeerMessage};
+    use foundry_proto::settings::{AwayKind, AwaySettings, Machine, Project};
+    use foundry_proto::units::EpochMs;
+    use serde_json::{Value, json};
+
+    use super::super::shape::{
+        Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, DigestWedgedSlot, SlotEnd,
+        SlotWedged,
+    };
+    use super::*;
+    use crate::raise::Kind;
+    use crate::secrets::{MemorySecrets, NOTIFY_WEBHOOK};
+    use crate::store::factory::StoredAwayPost;
+    use crate::sync::{Conn, Dialer, on_store};
+    use crate::test_log::Logged;
+
+    const SECRET: &str = "T0PSECRET-hook-path";
+    const PORT: u16 = 7420;
+    const MINUTE: u64 = 60_000;
+    const SECOND: u64 = 1_000;
+    const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+    const NEVER_WITHIN: Duration = Duration::from_millis(30);
+
+    fn ms(text: &str) -> u64 {
+        text.parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond()
+            .try_into()
+            .unwrap()
+    }
+
+    fn noon() -> u64 {
+        ms("2026-07-01T12:00:00Z")
+    }
+
+    struct FakeWall(AtomicU64);
+
+    impl FakeWall {
+        fn at(ms: u64) -> Arc<Self> {
+            Arc::new(Self(AtomicU64::new(ms)))
+        }
+
+        fn set(&self, ms: u64) {
+            self.0.store(ms, Ordering::SeqCst);
+        }
+
+        fn pass(&self, ms: u64) {
+            self.0.fetch_add(ms, Ordering::SeqCst);
+        }
+    }
+
+    impl WallClock for FakeWall {
+        fn now(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    struct TokioWall {
+        base: u64,
+        from: tokio::time::Instant,
+    }
+
+    impl TokioWall {
+        fn from(base: u64) -> Arc<Self> {
+            Arc::new(Self {
+                base,
+                from: tokio::time::Instant::now(),
+            })
+        }
+    }
+
+    impl WallClock for TokioWall {
+        fn now(&self) -> u64 {
+            self.base + u64::try_from(self.from.elapsed().as_millis()).unwrap()
+        }
+    }
+
+    struct NoDial;
+
+    impl Dialer for NoDial {
+        fn dial(
+            &self,
+            _machine: &Machine,
+        ) -> futures::future::BoxFuture<'static, std::io::Result<Conn>> {
+            Box::pin(async { Err(std::io::Error::other("no machine is dialled")) })
+        }
+    }
+
+    #[derive(Default)]
+    struct Given(Mutex<Vec<Item>>);
+
+    impl Given {
+        fn set(&self, items: Vec<Item>) {
+            *self.0.lock().unwrap() = items;
+        }
+    }
+
+    impl Source for Given {
+        fn items(&self, _fleet: &Fleet) -> Vec<Item> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[derive(Clone)]
+    enum Reply {
+        Status(u16),
+        Later(u16, String),
+        Never,
+    }
+
+    struct Asked {
+        at: tokio::time::Instant,
+        method: String,
+        path: String,
+        content_type: String,
+        body: Value,
+    }
+
+    struct Stub {
+        url: String,
+        next: Mutex<VecDeque<Reply>>,
+        always: Mutex<Reply>,
+        asked: Mutex<Vec<Asked>>,
+    }
+
+    impl Stub {
+        async fn always(reply: Reply) -> Arc<Self> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stub = Arc::new(Self {
+                url: format!("http://{}/{SECRET}", listener.local_addr().unwrap()),
+                next: Mutex::default(),
+                always: Mutex::new(reply),
+                asked: Mutex::default(),
+            });
+            let served = stub.clone();
+            let app = Router::new().fallback(move |request: Request| {
+                let served = served.clone();
+                async move { served.answer(request).await }
+            });
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            stub
+        }
+
+        async fn ok() -> Arc<Self> {
+            Self::always(Reply::Status(200)).await
+        }
+
+        async fn answer(&self, request: Request) -> axum::response::Response {
+            let (head, body) = request.into_parts();
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            self.asked.lock().unwrap().push(Asked {
+                at: tokio::time::Instant::now(),
+                method: head.method.to_string(),
+                path: head.uri.to_string(),
+                content_type: head.headers["content-type"].to_str().unwrap().to_owned(),
+                body: serde_json::from_slice(&body).unwrap(),
+            });
+            let queued = self.next.lock().unwrap().pop_front();
+            let reply = queued.unwrap_or_else(|| self.always.lock().unwrap().clone());
+            match reply {
+                Reply::Status(status) => StatusCode::from_u16(status).unwrap().into_response(),
+                Reply::Later(status, after) => (
+                    StatusCode::from_u16(status).unwrap(),
+                    [("retry-after", after)],
+                )
+                    .into_response(),
+                Reply::Never => std::future::pending().await,
+            }
+        }
+
+        fn then(&self, replies: impl IntoIterator<Item = Reply>) {
+            self.next.lock().unwrap().extend(replies);
+        }
+
+        fn now_always(&self, reply: Reply) {
+            *self.always.lock().unwrap() = reply;
+        }
+
+        fn count(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+
+        fn bodies(&self) -> Vec<Value> {
+            let asked = self.asked.lock().unwrap();
+            asked.iter().map(|asked| asked.body.clone()).collect()
+        }
+
+        fn minutes(&self, from: tokio::time::Instant) -> Vec<u64> {
+            let asked = self.asked.lock().unwrap();
+            asked
+                .iter()
+                .map(|asked| (asked.at.duration_since(from).as_millis() as u64 + 500) / MINUTE)
+                .collect()
+        }
+    }
+
+    fn away(kinds: impl IntoIterator<Item = AwayKind>) -> AwaySettings {
+        AwaySettings {
+            digest_at: "07:30".to_owned(),
+            zone: "Australia/Brisbane".to_owned(),
+            notify: kinds.into_iter().collect(),
+        }
+    }
+
+    fn no_statuses(
+        _: &Store,
+        _: &SharedSettings,
+        _: &BTreeSet<MachineId>,
+    ) -> Result<BTreeMap<ProjectId, (MachineId, FactoryStatus)>, StoreError> {
+        Ok(BTreeMap::new())
+    }
+
+    struct World {
+        _data: tempfile::TempDir,
+        path: std::path::PathBuf,
+        me: MachineId,
+        store: Arc<Mutex<Store>>,
+        peers: Peers,
+        attention: Arc<Attention>,
+        given: Arc<Given>,
+        secrets: Arc<MemorySecrets>,
+        poster: Poster,
+    }
+
+    impl World {
+        fn new(url: &str, wall: Arc<dyn WallClock>, within: Duration) -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let path = data.path().join("foundry.db");
+            let me = MachineId::random();
+            let store = Arc::new(Mutex::new(Store::open(path.clone()).unwrap()));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            peers.coordinate(coordinator.clone());
+            let given = Arc::new(Given::default());
+            let failing = Arc::new(Failing::default());
+            let attention = Arc::new(
+                Attention::new(me, store.clone(), peers.clone(), coordinator.clone())
+                    .with_source(given.clone())
+                    .with_source(failing.clone()),
+            );
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(NOTIFY_WEBHOOK, url).unwrap();
+            let poster = Poster::new(Parts {
+                me,
+                attention: attention.clone(),
+                store: store.clone(),
+                peers: peers.clone(),
+                coordinator,
+                secrets: secrets.clone(),
+                wall,
+                port: PORT,
+                within,
+                statuses: no_statuses,
+                failing,
+            });
+            let world = Self {
+                _data: data,
+                path,
+                me,
+                store,
+                peers,
+                attention,
+                given,
+                secrets,
+                poster,
+            };
+            world.settings(|held| {
+                held.machines.push(Machine {
+                    id: me,
+                    name: "tower".to_owned(),
+                    address: "100.64.0.7".to_owned(),
+                    key: Default::default(),
+                });
+                held.away = Some(away(AwayKind::ALL));
+            });
+            world
+        }
+
+        fn answered(stub: &Stub, wall: Arc<dyn WallClock>) -> Self {
+            Self::new(&stub.url, wall, ANSWERS_WITHIN)
+        }
+
+        fn digesting(mut self, since: Since) -> Self {
+            self.poster = self.poster.with_digest(since);
+            self
+        }
+
+        fn settings(&self, change: impl FnOnce(&mut SharedSettings)) {
+            let mut store = self.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            change(&mut held);
+            store.apply_settings(held).unwrap();
+        }
+
+        fn tries(&self) -> Vec<StoredAwayPost> {
+            let mut tries = self
+                .store
+                .lock()
+                .unwrap()
+                .away_posts_by(self.me, 100)
+                .unwrap();
+            tries.reverse();
+            tries
+        }
+
+        fn takes(&self, tries: &[StoredAwayPost]) {
+            let mut store = self.store.lock().unwrap();
+            for held in tries {
+                let record = FactoryRecord {
+                    owner: held.owner,
+                    version: held.version,
+                    body: FactoryBody::AwayPost(held.body.clone()),
+                };
+                store.apply_factory(&record, held.owner).unwrap();
+            }
+        }
+
+        async fn failing(&self) -> Option<Item> {
+            let mut items = self.attention.items().await.unwrap();
+            items.retain(|item| item.kind == Kind::WebhookFailing);
+            assert!(items.len() <= 1, "{items:?}");
+            items.pop()
+        }
+
+        async fn yields_to(&self, peer: MachineId) {
+            self.settings(|held| held.priority = vec![peer, self.me]);
+            let (ours, theirs) = Conn::pair();
+            let accepting = tokio::spawn({
+                let peers = self.peers.clone();
+                async move { peers.accept(ours).await }
+            });
+            let hello = PeerMessage::Hello {
+                protocol: PROTOCOL,
+                machine: peer,
+                versions: BTreeMap::new(),
+                factory_versions: BTreeMap::new(),
+            };
+            let nothing = PeerMessage::Records {
+                protocol: PROTOCOL,
+                records: Vec::new(),
+            };
+            for message in [hello, nothing] {
+                let message = serde_json::to_string(&message).unwrap();
+                theirs.send.send(message).await.unwrap();
+            }
+            while !self.peers.online().contains(&peer) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(theirs);
+            accepting.await.unwrap();
+        }
+    }
+
+    fn item(kind: Kind, about: &str) -> Item {
+        Item {
+            id: format!("{kind}:{about}"),
+            kind,
+            project: None,
+            machine: MachineId::random(),
+            machine_name: "builder".to_owned(),
+            what: "what the page shows".to_owned(),
+            title: None,
+            detail: None,
+            todo: "what to do".to_owned(),
+            terminal: None,
+            issue_url: None,
+            pr_url: None,
+            retryable: false,
+            approved_at: None,
+            raised_at: None,
+            sentence: None,
+        }
+    }
+
+    fn raised(kind: Kind, about: &str, at: u64) -> Item {
+        Item {
+            raised_at: Some(EpochMs(at)),
+            sentence: Some(format!("the fixed sentence of {kind}")),
+            ..item(kind, about)
+        }
+    }
+
+    fn post_of(item: &Item) -> Posted {
+        Posted::Item {
+            item: item.id.clone(),
+            raised_at: item.raised_at.unwrap(),
+        }
+    }
+
+    mod readers {
+        use super::*;
+
+        fn body(at: u64, post: Posted, delivered: bool) -> AwayPost {
+            AwayPost {
+                at: EpochMs(at),
+                post,
+                delivered,
+                retry_at: None,
+            }
+        }
+
+        fn slot(at: u64) -> Posted {
+            Posted::Digest { slot: EpochMs(at) }
+        }
+
+        struct Held {
+            data: tempfile::TempDir,
+            store: Store,
+            low: MachineId,
+            high: MachineId,
+        }
+
+        impl Held {
+            fn new() -> Self {
+                let data = tempfile::tempdir().unwrap();
+                let store = Store::open(data.path().join("foundry.db")).unwrap();
+                let (one, two) = (MachineId::random(), MachineId::random());
+                Self {
+                    data,
+                    store,
+                    low: one.min(two),
+                    high: one.max(two),
+                }
+            }
+
+            fn put(&mut self, owner: MachineId, version: u64, body: AwayPost) -> StoredAwayPost {
+                let record = FactoryRecord {
+                    owner,
+                    version,
+                    body: FactoryBody::AwayPost(body.clone()),
+                };
+                self.store.apply_factory(&record, owner).unwrap();
+                StoredAwayPost {
+                    owner,
+                    version,
+                    body,
+                }
+            }
+        }
+
+        #[test]
+        fn the_tries_of_a_post_come_by_owner_then_version_whatever_their_times() {
+            let mut held = Held::new();
+            let (low, high) = (held.low, held.high);
+            let raise = Posted::Item {
+                item: "run_stuck:one".to_owned(),
+                raised_at: EpochMs(5),
+            };
+            let of_high = held.put(high, 1, body(10, raise.clone(), false));
+            let ninth = held.put(low, 9, body(900, raise.clone(), false));
+            let tenth = held.put(low, 10, body(20, raise.clone(), true));
+            held.put(low, 11, body(30, slot(5), true));
+            let another_time = Posted::Item {
+                item: "run_stuck:one".to_owned(),
+                raised_at: EpochMs(6),
+            };
+            held.put(high, 2, body(40, another_time, true));
+            let another_item = Posted::Item {
+                item: "run_stuck:two".to_owned(),
+                raised_at: EpochMs(5),
+            };
+            held.put(high, 3, body(40, another_item, true));
+
+            assert_eq!(
+                held.store.away_posts_for(&raise).unwrap(),
+                [ninth, tenth, of_high]
+            );
+        }
+
+        #[test]
+        fn a_writers_newest_tries_come_highest_version_first_whatever_their_times() {
+            let mut held = Held::new();
+            let (low, high) = (held.low, held.high);
+            held.put(low, 8, body(5_000, slot(1), false));
+            let ninth = held.put(low, 9, body(900, slot(1), false));
+            let tenth = held.put(low, 10, body(20, slot(2), true));
+            held.put(high, 40, body(9_000, slot(3), true));
+
+            assert_eq!(held.store.away_posts_by(low, 2).unwrap(), [tenth, ninth]);
+            assert_eq!(held.store.away_posts_by(low, 100).unwrap().len(), 3);
+            assert_eq!(
+                held.store.away_posts_by(MachineId::random(), 3).unwrap(),
+                []
+            );
+        }
+
+        #[test]
+        fn the_last_delivered_digest_is_the_highest_slot_and_ignores_an_undelivered_try() {
+            let mut held = Held::new();
+            let (low, high) = (held.low, held.high);
+            assert_eq!(held.store.last_delivered_digest().unwrap(), None);
+            held.put(low, 1, body(1, slot(900), false));
+            assert_eq!(held.store.last_delivered_digest().unwrap(), None);
+            held.put(high, 1, body(9_000, slot(200), true));
+            held.put(low, 2, body(10, slot(300), true));
+            held.put(low, 3, body(9_999, slot(100), true));
+            let raise = Posted::Item {
+                item: "run_stuck:one".to_owned(),
+                raised_at: EpochMs(8_000),
+            };
+            held.put(low, 4, body(1, raise, true));
+            assert_eq!(
+                held.store.last_delivered_digest().unwrap(),
+                Some(EpochMs(300))
+            );
+        }
+
+        #[test]
+        fn a_row_this_build_cannot_read_is_an_error_and_never_skipped() {
+            let mut held = Held::new();
+            let owner = held.low;
+            held.put(owner, 1, body(1, slot(100), true));
+            let raw = rusqlite::Connection::open(held.data.path().join("foundry.db")).unwrap();
+            raw.execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record) \
+                 VALUES ('away_post', ?1, ?2, 2, '{\"owner\":1}')",
+                rusqlite::params![format!("{owner}/2"), owner.to_string()],
+            )
+            .unwrap();
+            assert!(held.store.away_posts_for(&slot(100)).is_err());
+            assert!(held.store.last_delivered_digest().is_err());
+            assert!(held.store.away_posts_by(owner, 3).is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_raise_is_posted_once_and_carries_only_the_fixed_sentence() {
+        let stub = Stub::ok().await;
+        let wall = FakeWall::at(noon());
+        let world = World::answered(&stub, wall.clone());
+        let terminal = TerminalId::random();
+        let stuck = Item {
+            what: "MARKER-REASON the stuck reason".to_owned(),
+            detail: Some("MARKER-REASON the stuck reason".to_owned()),
+            todo: "MARKER-REASON".to_owned(),
+            ..raised(Kind::RunStuck, "acme__site__4__1", ms("2026-07-01T11:59:07Z"))
+        };
+        let asks = Item {
+            what: "MARKER-QUESTION which colour?".to_owned(),
+            detail: Some("MARKER-QUESTION which colour?".to_owned()),
+            terminal: Some(terminal),
+            ..raised(Kind::RunNeedsInfo, "acme__site__5__1", noon())
+        };
+        world.given.set(vec![stuck, asks]);
+
+        for _ in 0..5 {
+            world.poster.tick().await;
+            wall.pass(30 * SECOND);
+        }
+
+        assert_eq!(
+            stub.bodies(),
+            [
+                json!({
+                    "fleet": "tower",
+                    "kind": "run_stuck",
+                    "title": "Run stuck",
+                    "what": "the fixed sentence of run_stuck",
+                    "link": "http://100.64.0.7:7420/",
+                    "at": "2026-07-01T11:59:07Z",
+                }),
+                json!({
+                    "fleet": "tower",
+                    "kind": "run_needs_info",
+                    "title": "Run needs info",
+                    "what": "the fixed sentence of run_needs_info",
+                    "link": format!("http://100.64.0.7:7420/terminals/{terminal}"),
+                    "at": "2026-07-01T12:00:00Z",
+                }),
+            ]
+        );
+        let asked = stub.asked.lock().unwrap();
+        assert_eq!(asked[0].method, "POST");
+        assert_eq!(asked[0].path, format!("/{SECRET}"));
+        assert_eq!(asked[0].content_type, "application/json");
+        for asked in asked.iter() {
+            assert!(!asked.body.to_string().contains("MARKER"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delivered_try_is_recorded_with_no_later_try() {
+        let stub = Stub::always(Reply::Status(204)).await;
+        let world = World::answered(&stub, FakeWall::at(noon()));
+        let stuck = raised(Kind::RunStuck, "one", noon() - 5);
+        world.given.set(vec![stuck.clone()]);
+        world.poster.tick().await;
+        let tries = world.tries();
+        assert_eq!(tries.len(), 1);
+        assert_eq!(tries[0].owner, world.me);
+        assert_eq!(
+            tries[0].body,
+            AwayPost {
+                at: EpochMs(noon()),
+                post: post_of(&stuck),
+                delivered: true,
+                retry_at: None,
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_link_takes_the_host_of_any_address_a_machine_may_have() {
+        for (address, link) in [
+            ("tower.tail.ts.net", "http://tower.tail.ts.net:7420/"),
+            ("tower.tail.ts.net:9000", "http://tower.tail.ts.net:7420/"),
+            ("100.64.0.7:9000", "http://100.64.0.7:7420/"),
+            ("fd7a::7", "http://[fd7a::7]:7420/"),
+            ("[fd7a::7]", "http://[fd7a::7]:7420/"),
+            ("[fd7a::7]:9000", "http://[fd7a::7]:7420/"),
+        ] {
+            let stub = Stub::ok().await;
+            let world = World::answered(&stub, FakeWall::at(noon()));
+            world.settings(|held| held.machines[0].address = address.to_owned());
+            world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+            world.poster.tick().await;
+            assert_eq!(stub.bodies()[0]["link"], link, "{address}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_scheduled_session_is_posted_under_the_default_kinds() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon()));
+        world
+            .given
+            .set(vec![raised(Kind::SessionFailed, "one", noon())]);
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 1);
+        assert_eq!(stub.bodies()[0]["kind"], "session_failed");
+        assert_eq!(stub.bodies()[0]["title"], "Session failed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_item_no_away_kind_names_or_without_both_fields_is_not_posted() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon()));
+        world.given.set(vec![
+            raised(Kind::GateInfra, "one", 1),
+            raised(Kind::DirectorTokenMissing, "one", 1),
+            raised(Kind::PlacementWaiting, "one", 1),
+            raised(Kind::GatewayUnhealthy, "one", 1),
+            item(Kind::SessionWaiting, "one"),
+            item(Kind::SessionStuck, "one"),
+            item(Kind::SessionFailed, "one"),
+            Item {
+                raised_at: None,
+                ..raised(Kind::SessionFailed, "two", 1)
+            },
+            Item {
+                sentence: None,
+                ..raised(Kind::SessionFailed, "three", 1)
+            },
+        ]);
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 0);
+        assert_eq!(world.tries(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_kinds_the_fleet_chose_are_posted() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon()));
+        world.settings(|held| held.away = Some(away([AwayKind::RunNeedsInfo])));
+        world.given.set(vec![
+            raised(Kind::RunStuck, "one", 1),
+            raised(Kind::RunNeedsInfo, "one", 1),
+            raised(Kind::SessionWaiting, "one", 1),
+        ]);
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 1);
+        assert_eq!(stub.bodies()[0]["kind"], "run_needs_info");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_is_not_acting_posts_and_writes_nothing() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon())).digesting(digest_of_from);
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world.yields_to(MachineId::random()).await;
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 0);
+        assert_eq!(world.tries(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_posted_before_away_is_first_saved() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon())).digesting(digest_of_from);
+        world.settings(|held| held.away = None);
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 0);
+        assert_eq!(world.tries(), []);
+        world.settings(|held| held.away = Some(away(AwayKind::ALL)));
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_posted_with_no_secret_or_an_empty_one() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon())).digesting(digest_of_from);
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        for empty in ["", "  \n"] {
+            world.secrets.set(NOTIFY_WEBHOOK, empty).unwrap();
+            world.poster.tick().await;
+        }
+        let bare = World {
+            secrets: Arc::new(MemorySecrets::default()),
+            ..World::answered(&stub, FakeWall::at(noon()))
+        };
+        let mut poster = bare.poster;
+        poster.parts.secrets = bare.secrets.clone();
+        bare.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        poster.tick().await;
+        assert_eq!(stub.count(), 0);
+        assert_eq!(world.tries(), []);
+        world.secrets.set(NOTIFY_WEBHOOK, &stub.url).unwrap();
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_wait_is_a_new_raise() {
+        let stub = Stub::ok().await;
+        let wall = FakeWall::at(noon());
+        let first = World::answered(&stub, wall.clone());
+        first
+            .given
+            .set(vec![raised(Kind::SessionWaiting, "one", noon())]);
+        first.poster.tick().await;
+        first.given.set(Vec::new());
+        wall.pass(MINUTE);
+        first.poster.tick().await;
+        let again = raised(Kind::SessionWaiting, "one", noon() + 2 * MINUTE);
+
+        let second = World::answered(&stub, wall.clone());
+        second.takes(&first.tries());
+        second
+            .given
+            .set(vec![raised(Kind::SessionWaiting, "one", noon())]);
+        second.poster.tick().await;
+        assert_eq!(stub.count(), 1);
+        second.given.set(vec![again.clone()]);
+        second.poster.tick().await;
+        assert_eq!(stub.count(), 2);
+        assert_eq!(stub.bodies()[1]["at"], "2026-07-01T12:02:00Z");
+
+        wall.pass(2 * MINUTE);
+        first.given.set(vec![again]);
+        first.poster.tick().await;
+        first.poster.tick().await;
+        assert_eq!(stub.count(), 3);
+        assert_eq!(stub.bodies()[2]["at"], "2026-07-01T12:02:00Z");
+    }
+
+    async fn tried_at(stub: Arc<Stub>, within: Duration) -> (Vec<u64>, World) {
+        let from = tokio::time::Instant::now();
+        let mut world = World::new(&stub.url, TokioWall::from(noon()), within);
+        world.given.set(vec![raised(Kind::RunStuck, "one", noon())]);
+        let spare = World::new(&stub.url, TokioWall::from(noon()), within).poster;
+        let running = tokio::spawn(std::mem::replace(&mut world.poster, spare).run());
+        tokio::time::sleep(Duration::from_secs(45 * 60)).await;
+        assert!(!running.is_finished());
+        running.abort();
+        (stub.minutes(from), world)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_receiver_that_always_fails_is_asked_five_times_and_never_again() {
+        let stub = Stub::always(Reply::Status(500)).await;
+        let (minutes, world) = tried_at(stub, ANSWERS_WITHIN).await;
+        assert_eq!(minutes, [0, 1, 3, 7, 15]);
+        let tries = world.tries();
+        assert!(tries.iter().all(|held| !held.body.delivered));
+        let waits: Vec<Option<u64>> = tries
+            .iter()
+            .map(|held| held.body.retry_at.map(|retry| retry.0 - held.body.at.0))
+            .collect();
+        assert_eq!(
+            waits,
+            [
+                Some(MINUTE),
+                Some(2 * MINUTE),
+                Some(4 * MINUTE),
+                Some(8 * MINUTE),
+                None
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_receiver_that_never_answers_is_asked_five_times_and_never_again() {
+        let stub = Stub::always(Reply::Never).await;
+        let (minutes, world) = tried_at(stub, NEVER_WITHIN).await;
+        assert_eq!(minutes, [0, 1, 3, 7, 15]);
+        assert_eq!(world.tries().len(), 5);
+        let item = world.failing().await.unwrap();
+        assert_eq!(
+            item.detail.as_deref(),
+            Some("it did not answer within 10 seconds")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_redirect_is_a_failure_and_is_not_followed() {
+        let stub = Stub::always(Reply::Status(302)).await;
+        let world = World::answered(&stub, FakeWall::at(noon()));
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 1);
+        assert!(!world.tries()[0].body.delivered);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_coordinator_makes_only_the_tries_that_are_left() {
+        let stub = Stub::always(Reply::Status(500)).await;
+        let wall = FakeWall::at(noon());
+        let first = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        let stuck = raised(Kind::RunStuck, "one", noon());
+        first.given.set(vec![stuck.clone()]);
+        for wait in [1, 2] {
+            first.poster.tick().await;
+            wall.pass(wait * MINUTE);
+        }
+        first.poster.tick().await;
+        assert_eq!(stub.count(), 6);
+
+        let second = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        second.takes(&first.tries());
+        second.given.set(vec![stuck.clone()]);
+        second.poster.tick().await;
+        wall.pass(4 * MINUTE - 1);
+        second.poster.tick().await;
+        assert_eq!(stub.count(), 6);
+        wall.pass(1);
+        second.poster.tick().await;
+        assert_eq!(stub.count(), 8);
+        for held in second.tries() {
+            assert_eq!(held.body.retry_at, Some(EpochMs(wall.now() + 8 * MINUTE)));
+        }
+        wall.pass(8 * MINUTE);
+        second.poster.tick().await;
+        assert_eq!(stub.count(), 10);
+
+        let third = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        third.takes(&first.tries());
+        third.takes(&second.tries());
+        third.given.set(vec![stuck]);
+        for _ in 0..4 {
+            wall.pass(20 * MINUTE);
+            second.poster.tick().await;
+            third.poster.tick().await;
+        }
+        assert_eq!(stub.count(), 10);
+        assert_eq!(third.tries(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_coordinator_posts_again_neither_the_items_nor_the_digest() {
+        let stub = Stub::ok().await;
+        let wall = FakeWall::at(noon());
+        let first = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        let items = vec![
+            raised(Kind::RunStuck, "one", noon()),
+            raised(Kind::SessionStuck, "two", noon()),
+        ];
+        first.given.set(items.clone());
+        first.poster.tick().await;
+        assert_eq!(stub.count(), 3);
+        let second = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        second.takes(&first.tries());
+        second.given.set(items);
+        for _ in 0..3 {
+            wall.pass(MINUTE);
+            second.poster.tick().await;
+        }
+        assert_eq!(stub.count(), 3);
+        assert_eq!(second.tries(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_longer_retry_after_is_honoured_and_a_shorter_one_is_not() {
+        let date = "Wed, 01 Jul 2026 12:05:00 GMT";
+        for (after, waits) in [
+            ("300", 5 * MINUTE),
+            (date, 5 * MINUTE),
+            ("5", MINUTE),
+            ("Wed, 01 Jul 2026 11:00:00 GMT", MINUTE),
+            ("soon", MINUTE),
+            ("-300", MINUTE),
+        ] {
+            let stub = Stub::ok().await;
+            stub.then([Reply::Later(429, after.to_owned())]);
+            let wall = FakeWall::at(noon());
+            let first = World::answered(&stub, wall.clone());
+            let stuck = raised(Kind::RunStuck, "one", noon());
+            first.given.set(vec![stuck.clone()]);
+            first.poster.tick().await;
+            assert_eq!(
+                first.tries()[0].body.retry_at,
+                Some(EpochMs(noon() + waits)),
+                "{after}"
+            );
+            let second = World::answered(&stub, wall.clone());
+            second.takes(&first.tries());
+            second.given.set(vec![stuck]);
+            wall.pass(waits - 1);
+            first.poster.tick().await;
+            second.poster.tick().await;
+            assert_eq!(stub.count(), 1, "{after}");
+            wall.pass(1);
+            second.poster.tick().await;
+            assert_eq!(stub.count(), 2, "{after}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_after_on_the_fifth_failure_or_a_delivery_leaves_no_later_try() {
+        let stub = Stub::always(Reply::Later(503, "60".to_owned())).await;
+        let wall = FakeWall::at(noon());
+        let world = World::answered(&stub, wall.clone());
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        for _ in 0..8 {
+            world.poster.tick().await;
+            wall.pass(10 * MINUTE);
+        }
+        assert_eq!(stub.count(), 5);
+        assert_eq!(world.tries()[4].body.retry_at, None);
+        stub.now_always(Reply::Later(200, "3600".to_owned()));
+        world.given.set(vec![raised(Kind::RunStuck, "two", 1)]);
+        world.poster.tick().await;
+        let last = world.tries().pop().unwrap().body;
+        assert!(last.delivered);
+        assert_eq!(last.retry_at, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn three_failures_raise_an_item_that_the_next_delivery_clears() {
+        let stub = Stub::always(Reply::Status(500)).await;
+        let wall = FakeWall::at(noon());
+        let world = World::answered(&stub, wall.clone());
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        for _ in 0..2 {
+            world.poster.tick().await;
+            assert_eq!(world.failing().await, None);
+            wall.pass(10 * MINUTE);
+        }
+        world.poster.tick().await;
+        let item = world.failing().await.unwrap();
+        assert_eq!(item.id, format!("webhook_failing:{}", world.me));
+        assert_eq!(item.machine, world.me);
+        assert_eq!(item.title.as_deref(), Some("Webhook not delivering"));
+        assert_eq!(item.detail.as_deref(), Some("it answered 500"));
+        assert_eq!(
+            item.todo,
+            "Check the webhook address set on tower in Settings → Machines, and that the \
+             receiver is up"
+        );
+        assert_eq!((item.raised_at, item.sentence), (None, None));
+
+        wall.pass(10 * MINUTE);
+        stub.then([Reply::Status(503)]);
+        world.poster.tick().await;
+        assert_eq!(
+            world.failing().await.unwrap().detail.as_deref(),
+            Some("it answered 503")
+        );
+        wall.pass(10 * MINUTE);
+        stub.now_always(Reply::Status(200));
+        world.poster.tick().await;
+        assert_eq!(world.failing().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_item_stands_after_a_restart_and_clears_when_another_machine_acts() {
+        let stub = Stub::always(Reply::Status(500)).await;
+        let wall = FakeWall::at(noon());
+        let mut world = World::answered(&stub, wall.clone());
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        for _ in 0..3 {
+            world.poster.tick().await;
+            wall.pass(10 * MINUTE);
+        }
+        let failing = Arc::new(Failing::default());
+        world.attention = Arc::new(
+            Attention::new(
+                world.me,
+                world.store.clone(),
+                world.peers.clone(),
+                world.poster.parts.coordinator.clone(),
+            )
+            .with_source(failing.clone()),
+        );
+        world.poster.parts.attention = world.attention.clone();
+        world.poster.parts.failing = failing;
+        assert_eq!(world.failing().await, None);
+        world.poster.tick().await;
+        assert_eq!(
+            world.failing().await.unwrap().detail.as_deref(),
+            Some("its last three tries were not delivered")
+        );
+        world.yields_to(MachineId::random()).await;
+        world.poster.tick().await;
+        assert_eq!(world.failing().await, None);
+        assert_eq!(world.tries().len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_webhook_url_reaches_no_log_line_record_or_item() {
+        let logged = Logged::everywhere();
+        let refused = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}/{SECRET}", listener.local_addr().unwrap())
+        };
+        let never = Stub::always(Reply::Never).await;
+        let wrong = Stub::always(Reply::Status(500)).await;
+        let no_host = format!("http://{SECRET}.invalid/{SECRET}");
+        for (url, words) in [
+            (refused.as_str(), "it could not be reached"),
+            (no_host.as_str(), "it could not be reached"),
+            (&format!("not a url {SECRET}"), "it could not be reached"),
+            (&never.url, "it did not answer within 10 seconds"),
+            (&wrong.url, "it answered 500"),
+        ] {
+            let within = if url == never.url {
+                NEVER_WITHIN
+            } else {
+                ANSWERS_WITHIN
+            };
+            let wall = FakeWall::at(noon());
+            let world = World::new(url, wall.clone(), within);
+            world.given.set(vec![raised(Kind::RunStuck, "logged", 1)]);
+            for _ in 0..3 {
+                world.poster.tick().await;
+                wall.pass(10 * MINUTE);
+            }
+            let item = world.failing().await.unwrap();
+            assert_eq!(item.detail.as_deref(), Some(words), "{url}");
+            assert!(!format!("{item:?}").contains(SECRET));
+            assert!(!format!("{:?}", world.tries()).contains(SECRET));
+        }
+        let ours: Vec<String> = logged
+            .warnings()
+            .into_iter()
+            .filter(|line| line.contains("run_stuck:logged"))
+            .collect();
+        assert_eq!(ours.len(), 15, "{ours:?}");
+        assert!(!logged.text().contains(SECRET), "{}", logged.text());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_post_whose_tries_cannot_be_read_is_not_made_and_the_log_says_so() {
+        let logged = Logged::default();
+        let _capturing = logged.capture();
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon()));
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        rusqlite::Connection::open(&world.path)
+            .unwrap()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record) \
+                 VALUES ('away_post', ?1, ?2, 2, '{}')",
+                rusqlite::params![format!("{}/2", world.me), world.me.to_string()],
+            )
+            .unwrap();
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 0);
+        let warned = logged.warnings();
+        assert!(
+            warned.iter().any(|line| line.contains("run_stuck:one")),
+            "{warned:?}"
+        );
+    }
+
+    fn empty(from: EpochMs) -> Digest {
+        Digest {
+            from,
+            needs_you: Vec::new(),
+            wedged_runs: Vec::new(),
+            wedged_slots: Vec::new(),
+            ready: Vec::new(),
+            merged: Vec::new(),
+            merged_by_factory: Vec::new(),
+            held: Vec::new(),
+            ended: Vec::new(),
+            scheduled: Vec::new(),
+        }
+    }
+
+    fn slot_named(name: &str) -> DigestSlot {
+        DigestSlot {
+            schedule: ScheduleId::random(),
+            name: name.to_owned(),
+            project: None,
+            project_name: None,
+            slot: EpochMs(1),
+            machine: None,
+            machine_name: Some("builder".to_owned()),
+            session: None,
+            terminal: None,
+            end: SlotEnd::Ended,
+            last_state: None,
+            waiting_for: Some("MARKER question".to_owned()),
+            code: None,
+            place_failed: Some("MARKER placement".to_owned()),
+            limit: None,
+            fired_at: None,
+            started_at: None,
+            ended_at: None,
+        }
+    }
+
+    fn digest_of_from(
+        _: &Store,
+        _: &[Item],
+        _: &BTreeMap<ProjectId, (MachineId, FactoryStatus)>,
+        from: EpochMs,
+    ) -> Result<Digest, StoreError> {
+        Ok(Digest {
+            scheduled: vec![slot_named(&format!("from {}", from.0))],
+            ..empty(from)
+        })
+    }
+
+    fn digests(stub: &Stub) -> Vec<(String, String)> {
+        stub.bodies()
+            .iter()
+            .filter(|body| body["kind"] == "digest")
+            .map(|body| {
+                let text = |key: &str| body[key].as_str().unwrap().to_owned();
+                (text("at"), text("what"))
+            })
+            .collect()
+    }
+
+    fn since_text(from: &str) -> String {
+        format!("Scheduled sessions\nfrom {}, builder, ended", ms(from))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_poster_without_the_digest_posts_none_and_records_none() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon()));
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 0);
+        assert_eq!(world.tries(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_latest_slot_is_posted_once_and_a_missed_one_only_when_it_is_the_latest() {
+        let stub = Stub::ok().await;
+        let wall = FakeWall::at(ms("2026-07-01T21:29:59Z"));
+        let world = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        world.poster.tick().await;
+        assert_eq!(
+            digests(&stub),
+            [(
+                "2026-06-30T21:30:00Z".to_owned(),
+                since_text("2026-06-30T21:29:59Z")
+            )]
+        );
+        assert_eq!(
+            world.tries()[0].body.post,
+            Posted::Digest {
+                slot: EpochMs(ms("2026-06-30T21:30:00Z"))
+            }
+        );
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 1);
+        wall.set(ms("2026-07-05T03:00:00Z"));
+        world.poster.tick().await;
+        world.poster.tick().await;
+        assert_eq!(
+            digests(&stub)[1..],
+            [(
+                "2026-07-04T21:30:00Z".to_owned(),
+                since_text("2026-06-30T21:30:00Z")
+            )]
+        );
+        let body = &stub.bodies()[1];
+        assert_eq!(body["title"], "Morning digest");
+        assert_eq!(body["link"], "http://100.64.0.7:7420/");
+        assert_eq!(body["fleet"], "tower");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slot_that_passed_while_no_machine_acted_is_posted_when_one_does() {
+        let stub = Stub::ok().await;
+        let wall = FakeWall::at(ms("2026-07-01T21:31:00Z"));
+        let world = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        world.yields_to(MachineId::random()).await;
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 0);
+        tokio::time::sleep(crate::sync::OFFLINE_AFTER + Duration::from_secs(1)).await;
+        wall.set(ms("2026-07-03T22:00:00Z"));
+        world.poster.tick().await;
+        world.poster.tick().await;
+        assert_eq!(digests(&stub).len(), 1);
+        assert_eq!(digests(&stub)[0].0, "2026-07-03T21:30:00Z");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_digest_that_is_not_delivered_is_tried_again_from_the_same_time() {
+        let stub = Stub::ok().await;
+        stub.then([Reply::Status(500)]);
+        let wall = FakeWall::at(noon());
+        let world = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        world.poster.tick().await;
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 1);
+        wall.pass(MINUTE);
+        world.poster.tick().await;
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 2);
+        assert_eq!(digests(&stub)[1].1, since_text("2026-06-30T12:01:00Z"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_digest_is_posted_once_across_a_clock_change() {
+        let cases = [
+            (
+                "America/New_York",
+                "02:30",
+                "2026-03-07T07:30:00Z",
+                "2026-03-09T12:00:00Z",
+                ["2026-03-07T07:30:00Z", "2026-03-08T07:30:00Z", "2026-03-09T06:30:00Z"],
+            ),
+            (
+                "America/New_York",
+                "01:30",
+                "2026-10-31T05:30:00Z",
+                "2026-11-02T12:00:00Z",
+                ["2026-10-31T05:30:00Z", "2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z"],
+            ),
+            (
+                "America/Havana",
+                "00:30",
+                "2026-10-31T04:30:00Z",
+                "2026-11-02T12:00:00Z",
+                ["2026-10-31T04:30:00Z", "2026-11-01T04:30:00Z", "2026-11-02T05:30:00Z"],
+            ),
+        ];
+        for (zone, digest_at, from, to, expected) in cases {
+            let stub = Stub::ok().await;
+            let wall = FakeWall::at(ms(from));
+            let world = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+            world.settings(|held| {
+                held.away = Some(AwaySettings {
+                    digest_at: digest_at.to_owned(),
+                    zone: zone.to_owned(),
+                    notify: BTreeSet::new(),
+                });
+            });
+            while wall.now() < ms(to) {
+                world.poster.tick().await;
+                wall.pass(30 * MINUTE);
+            }
+            let slots: Vec<String> = digests(&stub).into_iter().map(|(at, _)| at).collect();
+            assert_eq!(slots, expected, "{zone} {digest_at}");
+        }
+    }
+
+    fn run_of(repo: &str, issue: u64, pr: Option<u64>) -> DigestRun {
+        DigestRun {
+            project: ProjectId::random(),
+            project_name: "Site\nwork".to_owned(),
+            run: RunId::new(repo, issue, 1).unwrap(),
+            issue,
+            title: Some("MARKER title".to_owned()),
+            issue_url: format!("https://github.com/{repo}/issues/{issue}"),
+            pr_url: pr.map(|pr| format!("https://github.com/{repo}/pull/{pr}")),
+            code: None,
+            reason: Some("MARKER stuck reason".to_owned()),
+            squash: None,
+        }
+    }
+
+    const HELD_PROJECT: &str = "018f2f5e-0000-7000-8000-00000000abcd";
+
+    fn full_digest(
+        _: &Store,
+        items: &[Item],
+        _: &BTreeMap<ProjectId, (MachineId, FactoryStatus)>,
+        from: EpochMs,
+    ) -> Result<Digest, StoreError> {
+        Ok(Digest {
+            needs_you: items
+                .iter()
+                .map(|item| DigestNeed {
+                    item: item.clone(),
+                    waiting_for: Some("MARKER tool".to_owned()),
+                })
+                .collect(),
+            wedged_runs: vec![run_of("acme/site", 1, None)],
+            wedged_slots: vec![DigestWedgedSlot {
+                slot: DigestSlot {
+                    end: SlotEnd::Running,
+                    ..slot_named("nightly")
+                },
+                why: SlotWedged::Stuck,
+            }],
+            ready: vec![run_of("acme/site", 2, Some(20))],
+            merged: vec![run_of("acme/site", 3, Some(30))],
+            merged_by_factory: vec![run_of("acme/site", 4, Some(40))],
+            held: vec![DigestHeld {
+                project: serde_json::from_value(json!(HELD_PROJECT)).unwrap(),
+                project_name: "Site".to_owned(),
+                issue: 5,
+                title: "MARKER title".to_owned(),
+                reason: "MARKER held reason".to_owned(),
+            }],
+            ended: vec![run_of("acme/site", 6, Some(60))],
+            scheduled: vec![
+                DigestSlot {
+                    end: SlotEnd::NotStarted,
+                    machine_name: None,
+                    ..slot_named("weekly")
+                },
+                DigestSlot {
+                    end: SlotEnd::PlaceFailed,
+                    ..slot_named("daily")
+                },
+                DigestSlot {
+                    end: SlotEnd::Archived,
+                    ..slot_named("hourly")
+                },
+            ],
+            ..empty(from)
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_digest_reads_as_its_sections_in_order_with_a_line_for_each_entry() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon())).digesting(full_digest);
+        world.settings(|held| {
+            held.away = Some(away([]));
+            held.projects.push(Project {
+                id: serde_json::from_value(json!(HELD_PROJECT)).unwrap(),
+                name: "Site".to_owned(),
+                repo: "https://github.com/acme/site".to_owned(),
+            });
+        });
+        let terminal = TerminalId::random();
+        world.given.set(vec![
+            item(Kind::DiskLow, "one"),
+            Item {
+                terminal: Some(terminal),
+                ..raised(Kind::SessionWaiting, "one", 1)
+            },
+        ]);
+        world.poster.tick().await;
+        let root = "http://100.64.0.7:7420/";
+        let github = "https://github.com/acme/site";
+        assert_eq!(
+            digests(&stub)[0].1,
+            [
+                "Needs you now".to_owned(),
+                format!(
+                    "Session waiting for you: the fixed sentence of session_waiting \
+                     {root}terminals/{terminal}"
+                ),
+                format!("Disk low: builder {root}"),
+                String::new(),
+                "Wedged since".to_owned(),
+                format!("Wedged: acme/site#1, Site work {github}/issues/1"),
+                "nightly, builder, still running".to_owned(),
+                String::new(),
+                "Ready for review".to_owned(),
+                format!("Ready: acme/site#2, Site work {github}/pull/20"),
+                "Merged".to_owned(),
+                format!("Merged: acme/site#3, Site work {github}/pull/30"),
+                "Merged by the factory".to_owned(),
+                format!("Merged by the factory: acme/site#4, Site work {github}/pull/40"),
+                "Held".to_owned(),
+                format!("Held: acme/site#5, Site {github}/issues/5"),
+                String::new(),
+                "Ended without a merge".to_owned(),
+                format!("Ended: acme/site#6, Site work {github}/pull/60"),
+                String::new(),
+                "Scheduled sessions".to_owned(),
+                "weekly, no machine, not started".to_owned(),
+                "daily, builder, placement failed".to_owned(),
+                "hourly, builder, archived".to_owned(),
+            ]
+            .join("\n")
+        );
+    }
+
+    fn only_a_held_issue(
+        _: &Store,
+        _: &[Item],
+        _: &BTreeMap<ProjectId, (MachineId, FactoryStatus)>,
+        from: EpochMs,
+    ) -> Result<Digest, StoreError> {
+        Ok(Digest {
+            held: vec![DigestHeld {
+                project: ProjectId::random(),
+                project_name: "Gone".to_owned(),
+                issue: 5,
+                title: String::new(),
+                reason: String::new(),
+            }],
+            ..empty(from)
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_issue_of_a_project_the_settings_lost_still_has_its_line() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon())).digesting(only_a_held_issue);
+        world.poster.tick().await;
+        assert_eq!(
+            digests(&stub)[0].1,
+            "Ready for review\nHeld\nHeld: #5, Gone http://100.64.0.7:7420/"
+        );
+    }
+
+    fn long_digest(
+        _: &Store,
+        _: &[Item],
+        _: &BTreeMap<ProjectId, (MachineId, FactoryStatus)>,
+        from: EpochMs,
+    ) -> Result<Digest, StoreError> {
+        Ok(Digest {
+            wedged_runs: vec![run_of("acme/site", 1, None)],
+            scheduled: (0..400)
+                .map(|n| slot_named(&format!("schedule číslo {n}")))
+                .collect(),
+            ..empty(from)
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_digest_past_4_kb_is_cut_from_its_end_and_counts_what_was_cut() {
+        let stub = Stub::ok().await;
+        let world = World::answered(&stub, FakeWall::at(noon())).digesting(long_digest);
+        world.poster.tick().await;
+        let what = digests(&stub)[0].1.clone();
+        assert!(what.len() <= 4096, "{}", what.len());
+        assert!(what.len() > 4096 - 60, "{}", what.len());
+        assert!(what.starts_with("Wedged since\nWedged: acme/site#1"));
+        let kept = what.matches("schedule číslo").count();
+        let last = what.lines().last().unwrap();
+        assert_eq!(last, format!("and {} more in Foundry", 400 - kept));
+        assert!(what.contains(&format!("schedule číslo {}, builder, ended\nand ", kept - 1)));
+    }
+
+    #[test]
+    fn a_text_of_exactly_4096_bytes_is_whole_and_one_more_byte_cuts_an_entry() {
+        let entry = |text: String| (&["Ended without a merge"][..], text);
+        let heading = "Ended without a merge\n".len();
+        let first = "a".repeat(100);
+        let fits = "b".repeat(4096 - heading - 101);
+        let whole = cut(&[entry(first.clone()), entry(fits.clone())]);
+        assert_eq!(whole.len(), 4096);
+        assert!(whole.ends_with('b'));
+        assert_eq!(
+            cut(&[entry(first.clone()), entry(format!("{fits}b"))]),
+            format!("Ended without a merge\n{first}\nand 1 more in Foundry")
+        );
+        assert_eq!(
+            cut(&[entry("c".repeat(5_000)), entry(first)]),
+            "and 2 more in Foundry"
+        );
+        assert_eq!(cut(&[]), "");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_store_answers_while_a_receiver_holds_its_answer() {
+        let stub = Stub::always(Reply::Never).await;
+        let world = World::new(&stub.url, FakeWall::at(noon()), Duration::from_millis(400));
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        let posting = world.poster.tick();
+        let reading = async {
+            tokio::time::timeout(Duration::from_secs(60), async {
+                while stub.count() == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the receiver is asked");
+            on_store(&world.store, |store| store.settings().unwrap()).await;
+            world.tries().len()
+        };
+        let ((), held) = tokio::join!(posting, reading);
+        assert_eq!(held, 0);
+        assert_eq!(world.tries().len(), 1);
+    }
+}

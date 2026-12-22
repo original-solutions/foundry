@@ -1363,6 +1363,7 @@ mod tests {
         let placements = Arc::new(Queue::new(me));
         let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
+        let webhook = Arc::new(crate::digest::webhook::Failing::default());
         let attention = attention(
             me,
             &store,
@@ -1380,6 +1381,7 @@ mod tests {
             ),
             Arc::new(crate::secrets::MemorySecrets::default()),
             Arc::new(crate::factory::Leases::default()),
+            webhook.clone(),
         );
         placements.wait(
             Want {
@@ -1398,6 +1400,19 @@ mod tests {
             items.iter().any(|item| item.kind == Kind::PlacementWaiting),
             "{items:?}"
         );
+        webhook.raise("it answered 500".to_owned());
+        let items = attention.items().await.unwrap();
+        assert!(
+            items.iter().any(|item| item.kind == Kind::WebhookFailing),
+            "{items:?}"
+        );
+    }
+
+    mod webhook {
+        #[test]
+        fn one_post_to_the_webhook_has_10_seconds() {
+            assert_eq!(super::POST_WITHIN, std::time::Duration::from_secs(10));
+        }
     }
 
     /// A retry reaches GitHub only as a login the store holds a usable token for, and a GitHub
@@ -2248,6 +2263,7 @@ mod tests {
                     "the Claude Code login check",
                     "placement",
                     "schedules",
+                    "the notify webhook",
                     "the factory",
                     "the relay",
                     "the cut-off",

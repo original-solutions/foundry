@@ -188,6 +188,7 @@ pub const GATEWAY: &str = "gateway";
 pub const GATEWAY_MANAGEMENT: &str = "gateway-management";
 
 pub const GATEWAY_URL: &str = "gateway-url";
+pub const NOTIFY_WEBHOOK: &str = "notify-webhook";
 
 pub(crate) const KEYS_SECRET: &str = "machine-keys";
 

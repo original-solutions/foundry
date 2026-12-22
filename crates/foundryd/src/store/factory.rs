@@ -14,11 +14,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use foundry_proto::away::{AwayPost, Posted};
 use foundry_proto::factory::{
     AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
     HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::units::EpochMs;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::de::Error as _;
@@ -64,6 +66,13 @@ pub struct StoredDirector {
     pub owner: MachineId,
     pub version: u64,
     pub record: DirectorRecord,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredAwayPost {
+    pub owner: MachineId,
+    pub version: u64,
+    pub body: AwayPost,
 }
 
 /// The first key above every id that starts with `prefix/`: `0` is the character after `/`.
@@ -911,6 +920,22 @@ impl Store {
             return Ok(Vec::new());
         };
         self.newest_host_runs(&from, &to, |run| run.repo() == repo, HostRunsRead::Own)
+    }
+
+    pub fn away_posts_for(&self, _post: &Posted) -> Result<Vec<StoredAwayPost>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    pub fn last_delivered_digest(&self) -> Result<Option<EpochMs>, StoreError> {
+        Ok(None)
+    }
+
+    pub fn away_posts_by(
+        &self,
+        _writer: MachineId,
+        _limit: usize,
+    ) -> Result<Vec<StoredAwayPost>, StoreError> {
+        Ok(Vec::new())
     }
 
     pub fn director_record(&self, run: &RunId) -> Result<Option<StoredDirector>, StoreError> {
