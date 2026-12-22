@@ -9,9 +9,9 @@ const HEAD: Record<Held, { text: string; tone: string }> = {
 };
 
 const BULLET = /^\s*- (.*)$/;
-const NUMBERED = /^\s*\d+\. (.*)$/;
+const NUMBERED = /^\s*(\d+)\. (.*)$/;
 
-type Block = { kind: "p"; text: string } | { kind: "ul" | "ol"; items: string[] };
+type Block = { kind: "p"; text: string } | { kind: "ul"; items: string[] } | { kind: "ol"; start: number; items: string[] };
 
 function blocksOf(text: string): Block[] {
   const blocks: Block[] = [];
@@ -20,11 +20,12 @@ function blocksOf(text: string): Block[] {
     for (const line of chunk.split("\n")) {
       const bullet = BULLET.exec(line);
       const numbered = bullet ? null : NUMBERED.exec(line);
-      const list = bullet ? "ul" : numbered ? "ol" : null;
-      if (list) {
-        const item = (bullet ?? numbered)![1];
-        if (last?.kind === list) last.items.push(item);
-        else blocks.push((last = { kind: list, items: [item] }));
+      if (bullet) {
+        if (last?.kind === "ul") last.items.push(bullet[1]);
+        else blocks.push((last = { kind: "ul", items: [bullet[1]] }));
+      } else if (numbered) {
+        if (last?.kind === "ol") last.items.push(numbered[2]);
+        else blocks.push((last = { kind: "ol", start: Number(numbered[1]), items: [numbered[2]] }));
       } else if (last?.kind === "p") {
         last.text += `\n${line}`;
       } else if (line.trim()) {
@@ -122,13 +123,17 @@ export function RunMessage({ kind, text, clamp = false }: { kind: Held; text: st
                 {inline(block.text, `${at}`)}
               </p>
             );
-          const List = block.kind;
+          const items = block.items.map((item, i) => <li key={i}>{inline(item, `${at}.${i}`)}</li>);
+          if (block.kind === "ul")
+            return (
+              <ul key={at} className={`list-disc pl-4 ${gap}`}>
+                {items}
+              </ul>
+            );
           return (
-            <List key={at} className={`${List === "ul" ? "list-disc pl-4" : "list-decimal pl-5"} ${gap}`}>
-              {block.items.map((item, i) => (
-                <li key={i}>{inline(item, `${at}.${i}`)}</li>
-              ))}
-            </List>
+            <ol key={at} start={block.start} className={`list-decimal pl-5 ${gap}`}>
+              {items}
+            </ol>
           );
         })}
       </div>

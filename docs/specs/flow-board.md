@@ -268,7 +268,7 @@ A `run_stuck` or `run_needs_info` card shows its reason as a `RUN` block, which 
 - The box has the `flow-raised` fill, a 1 px `flow-border` border, radius 6, padding 8 px × 10 px and a 4 px gap.
 - The head line is in the mono face, 10 px, semibold, letter spacing 0.12em: `RUN · STUCK` in `flow-err` for a stuck run, `RUN · NEEDS INFO` in `flow-warn` for a needs-info run. It has no icon.
 - The reason is under it in Inter 12/17 in `flow-text`, not in the tone colour, with its first letter capitalised.
-- The session's own words after the first paragraph show with `**bold**`, `` `code` ``, `- ` and `1. ` list lines and links rendered, never as raw markdown or HTML.
+- The session's own words after the first paragraph show with `**bold**`, `` `code` ``, `- ` and `1. ` list lines and links rendered, never as raw markdown or HTML. A numbered list that a blank line, a `- ` line or a line of text splits goes on from the number its next item was written with.
 - On a card the text under the head is cut at 6 lines as `## Cards` item 3 cuts a reason, with `Whole reason` only when it is cut. The head line does not count toward the 6. Besides the 160-character rule, the button shows when the text's lines take more than 6 rows, each line counting one row per 32 characters, so a short reason of many paragraphs or list items is not cut without it.
 - The peek shows the whole text in the same block. It leaves the block out when the Director part shows `THE RUN ASKED` and the reason is the run's own (`card.run.item.reason`) or equals the draft's questions. A reason from a waiting session's message that differs from the questions keeps its block.
 
