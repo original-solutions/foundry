@@ -867,10 +867,7 @@ mod tests {
             let (link, _unread) = mpsc::channel(4);
             let _open = peers.inner.opened(old, FACTORY_RESUME_SINCE - 1, link);
             let path = "/api/factory/runs/rawphp__softfac__8__1/resume";
-            match peers
-                .call(old, path, Some("application/json"), b"{}")
-                .await
-            {
+            match peers.call(old, path, Some("application/json"), b"{}").await {
                 Err(CallError::Older(name)) => assert_eq!(name, "peer"),
                 other => panic!("not refused as older: {other:?}"),
             }
