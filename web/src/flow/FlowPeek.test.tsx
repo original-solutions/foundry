@@ -633,32 +633,52 @@ describe("flow peek need you and merge", () => {
     placed({ key: up.run, kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: up, held: up.kind }, items, workspaces: [onFleet()], terminals: [], lead: undefined, ...extra });
 
   const reasonIn = (drawer: HTMLElement) => drawer.querySelector("[data-reason]") as HTMLElement | null;
+  const runIn = (drawer: HTMLElement) => drawer.querySelector("[data-run-message]") as HTMLElement | null;
+  const runTextIn = (drawer: HTMLElement) => runIn(drawer)?.querySelector("[data-run-text]") as HTMLElement | null;
   const actionsIn = (drawer: HTMLElement) => [...drawer.querySelectorAll("[data-actions] > *")].map((e) => e.textContent);
   const above = (first: Element, second: Element) => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
   const workspaceHeading = (drawer: HTMLElement) => within(drawer).getByRole("heading", { name: "Workspace" });
 
-  it("shows a needs-info run's reason in warn, wrapping with no clamp, first in the body above Workspace", async () => {
+  it("shows a needs-info run's reason as a RUN · NEEDS INFO block, wrapping with no clamp, first in the body above Workspace", async () => {
     const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "Which base branch should this land on?" }), [item("run_needs_info")]));
-    const reason = reasonIn(drawer);
-    expect(reason?.textContent).toBe("Which base branch should this land on?");
-    expect(reason?.className).toContain("text-(--flow-warn)");
-    for (const clamp of ["truncate", "line-clamp", "whitespace-nowrap"]) expect(reason?.className).not.toContain(clamp);
-    expect(above(reason as HTMLElement, workspaceHeading(drawer))).toBe(true);
-    expect(above(within(drawer).getByRole("heading", { name: "Fix the login" }), reason as HTMLElement)).toBe(true);
+    expect(reasonIn(drawer)).toBeNull();
+    const box = runIn(drawer) as HTMLElement;
+    expect(box.getAttribute("data-run-message")).toBe("needs_info");
+    expect(box.firstElementChild?.textContent).toBe("RUN · NEEDS INFO");
+    expect(box.firstElementChild?.className).toContain("text-(--flow-warn)");
+    const text = runTextIn(drawer) as HTMLElement;
+    expect(text.textContent).toBe("Which base branch should this land on?");
+    expect(text.className).toContain("text-(--flow-text)");
+    for (const clamp of ["truncate", "line-clamp", "whitespace-nowrap"]) expect(text.className).not.toContain(clamp);
+    expect(above(box, workspaceHeading(drawer))).toBe(true);
+    expect(above(within(drawer).getByRole("heading", { name: "Fix the login" }), box)).toBe(true);
   });
 
-  it("shows a stuck run's reason in err", async () => {
+  it("shows a stuck run's reason as a RUN · STUCK block headed in err", async () => {
     const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: "gate red three times" }), [item("run_stuck")]));
-    expect(reasonIn(drawer)?.textContent).toBe("gate red three times");
-    expect(reasonIn(drawer)?.className).toContain("text-(--flow-err)");
+    expect(reasonIn(drawer)).toBeNull();
+    expect(runIn(drawer)?.getAttribute("data-run-message")).toBe("stuck");
+    expect(runIn(drawer)?.firstElementChild?.textContent).toBe("RUN · STUCK");
+    expect(runIn(drawer)?.firstElementChild?.className).toContain("text-(--flow-err)");
+    expect(runTextIn(drawer)?.textContent).toBe("Gate red three times");
+  });
+
+  it("shows a stuck run's whole markdown message rendered, not as raw markdown", async () => {
+    const said = "the session stopped and said it was stuck\n\nI didn't change anything.\n\n**What failed:** Growth checks flags two rows:\n- `bills -> conflicts`: `bills/staff/bill-review-parts.tsx:10`";
+    const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: said }), [item("run_stuck")]));
+    const text = runTextIn(drawer) as HTMLElement;
+    expect(text.querySelector("strong")?.textContent).toBe("What failed:");
+    expect([...text.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["bills -> conflicts", "bills/staff/bill-review-parts.tsx:10"]);
+    expect(text.querySelectorAll("li")).toHaveLength(1);
+    expect(text.textContent).not.toMatch(/\*\*|`/);
   });
 
   it("keeps the reason's line breaks and links each bare web address in it, opening in a new tab", async () => {
     const said = "the session stopped to wait for a person\nI found two ways to do this.\nSee https://github.com/o/r/issues/42.";
     const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: said }), [item("run_stuck")]));
-    const reason = reasonIn(drawer) as HTMLElement;
-    expect(reason.textContent).toBe(said);
-    expect(reason.className.split(" ")).toContain("whitespace-pre-line");
+    const reason = runTextIn(drawer) as HTMLElement;
+    expect(reason.textContent).toBe(said.charAt(0).toUpperCase() + said.slice(1));
+    expect(reason.querySelector("p")?.className.split(" ")).toContain("whitespace-pre-line");
     const link = within(reason).getByRole("link", { name: "https://github.com/o/r/issues/42" });
     expect(link.getAttribute("href")).toBe("https://github.com/o/r/issues/42");
     expect(link.getAttribute("target")).toBe("_blank");
@@ -670,7 +690,7 @@ describe("flow peek need you and merge", () => {
     const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck", reason: "gate red three times" }), [item("run_stuck", { id: "r1", retryable: true })]));
     expect(actionsIn(drawer)).toEqual(["Retry", "Changes"]);
     const retry = within(drawer).getByRole("button", { name: "Retry" });
-    expect(above(reasonIn(drawer) as HTMLElement, retry)).toBe(true);
+    expect(above(runIn(drawer) as HTMLElement, retry)).toBe(true);
     expect(above(retry, workspaceHeading(drawer))).toBe(true);
     fireEvent.click(retry);
     await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
@@ -694,8 +714,8 @@ describe("flow peek need you and merge", () => {
 
   it("shows a needs-info run with no workspace on the fleet its reason alone, then No workspace on this fleet", async () => {
     const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "needs_info", reason: "Which base branch?" }), [item("run_needs_info")], { workspaces: [] }));
-    const reason = reasonIn(drawer) as HTMLElement;
-    expect(reason.textContent).toBe("Which base branch?");
+    const reason = runIn(drawer) as HTMLElement;
+    expect(runTextIn(drawer)?.textContent).toBe("Which base branch?");
     expect(drawer.querySelector("[data-actions]")).toBeNull();
     for (const name of ["Retry", "Changes", "Dismiss", "Close terminal", "Merge"]) expect(within(drawer).queryByRole("button", { name })).toBeNull();
     expect(within(drawer).queryByRole("link", { name: "Open" })).toBeNull();
@@ -712,6 +732,7 @@ describe("flow peek need you and merge", () => {
     const { drawer } = await peek(placed({ column: "need", workspaces: [{ workspace, machine }], terminals: [lead], lead, items: [item("session_waiting", { terminal: "t1" })] }));
     expect(reasonIn(drawer)?.textContent).toBe("Which base branch?");
     expect(reasonIn(drawer)?.className).toContain("text-(--flow-warn)");
+    expect(runIn(drawer)).toBeNull();
     expect(actionsIn(drawer)).toEqual(["Open"]);
     expect(within(drawer).getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/terminals/t1");
     expect(within(drawer).getByRole("link", { name: "Open workspace" }).getAttribute("href")).toBe("/terminals/t1");
@@ -728,6 +749,7 @@ describe("flow peek need you and merge", () => {
     expect(open.getAttribute("target")).toBe("_blank");
     expect(above(merge, workspaceHeading(drawer))).toBe(true);
     expect(reasonIn(drawer)).toBeNull();
+    expect(runIn(drawer)).toBeNull();
   });
 
   it("asks Merge PR #<n>? before it merges, then posts the merge and reads Merged", async () => {
@@ -771,6 +793,7 @@ describe("flow peek need you and merge", () => {
   it("shows no reason and no card button on a Building run's peek", async () => {
     const { drawer } = await peek(runCard({ step: "building", pr_url: PR }, "building", { prUrl: PR }));
     expect(reasonIn(drawer)).toBeNull();
+    expect(runIn(drawer)).toBeNull();
     expect(drawer.querySelector("[data-actions]")).toBeNull();
     for (const name of ["Merge", "Retry", "Changes", "Dismiss", "Close terminal"]) expect(within(drawer).queryByRole("button", { name })).toBeNull();
     expect(within(drawer).queryByRole("link", { name: "Open PR" })).toBeNull();
@@ -1567,9 +1590,39 @@ describe("flow peek director", () => {
     expect(within(part).getByText(ANSWER, { normalizer: (t) => t }).className).toContain("whitespace-pre-wrap");
   });
 
-  it("puts the Director part under the need's reason", async () => {
+  const runOf = (drawer: HTMLElement) => drawer.querySelector("[data-run-message]") as HTMLElement | null;
+
+  it("shows the run's words once, under THE RUN ASKED, with no RUN block above when the draft asks and has the questions", async () => {
     const drawer = await peekAs(card(drafted()));
-    expect(before(drawer.querySelector("[data-reason]")!, partOf(drawer)!)).toBe(true);
+    expect(partOf(drawer)!.textContent).toContain("THE RUN ASKED");
+    expect(runOf(drawer)).toBeNull();
+    expect(drawer.querySelector("[data-reason]")).toBeNull();
+    expect(drawer.textContent).not.toContain("Run asked 2 questions before building");
+  });
+
+  it("shows no RUN block for a left-for-you draft that shows THE RUN ASKED", async () => {
+    fakeDaemon({});
+    const drawer = await peekAs(card({ kind: "needs_info", state: "left_for_person", reason: "A product call", questions: QUESTIONS }));
+    expect(partOf(drawer)!.textContent).toContain("THE RUN ASKED");
+    expect(runOf(drawer)).toBeNull();
+  });
+
+  it("puts the RUN · NEEDS INFO block above the Director part when the draft has no questions", async () => {
+    const drawer = await peekAs(card(drafted({ questions: undefined })));
+    expect(partOf(drawer)!.textContent).not.toContain("THE RUN ASKED");
+    const box = runOf(drawer)!;
+    expect(box.getAttribute("data-run-message")).toBe("needs_info");
+    expect(box.textContent).toContain("Run asked 2 questions before building");
+    expect(before(box, partOf(drawer)!)).toBe(true);
+  });
+
+  it("shows the RUN · NEEDS INFO block on a needs-info peek with no draft", async () => {
+    fakeDaemon({});
+    const drawer = await peekAs(card(undefined));
+    const box = runOf(drawer)!;
+    expect(box.getAttribute("data-run-message")).toBe("needs_info");
+    expect(box.querySelector("[data-run-text]")?.textContent).toBe("Run asked 2 questions before building");
+    expect(box.querySelector("[data-run-text]")?.className).not.toMatch(/line-clamp/);
   });
 
   it("still shows the drafted answer on a card whose run_needs_info item has not arrived", async () => {
@@ -2067,10 +2120,14 @@ describe("flow peek director", () => {
       expect(text).not.toContain("stray answer");
     });
 
-    it("puts the Director part under the stuck reason", async () => {
+    it("puts the Director part under the stuck run's RUN · STUCK block", async () => {
       fakeDaemon({});
       const drawer = await peekAs(stuckCard(retryDraft()));
-      expect(before(drawer.querySelector("[data-reason]")!, partOf(drawer)!)).toBe(true);
+      expect(drawer.querySelector("[data-reason]")).toBeNull();
+      const box = drawer.querySelector("[data-run-message]")!;
+      expect(box.getAttribute("data-run-message")).toBe("stuck");
+      expect(box.textContent).toContain("Stuck: CI check test (6) failed on a test this pull request does not touch");
+      expect(before(box, partOf(drawer)!)).toBe(true);
     });
 
     it("shows no check rows when the draft does not rest on failing checks", async () => {
