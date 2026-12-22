@@ -1509,11 +1509,26 @@ mod session_credentials {
         ),
     ];
 
-    const BASE_URL_NAMERS: &[(&str, &str)] =
-        &[("gateway.rs", "Gateway::env gives a child the gateway's URL")];
+    const BASE_URL_NAMERS: &[(&str, &str)] = &[
+        (
+            "gateway.rs",
+            "Gateway::env and issued_env give a child the gateway's URL",
+        ),
+        (
+            "sessions/claude.rs",
+            "the key route reads an issued-key session's URL back from the settings file",
+        ),
+    ];
 
     const AUTH_TOKEN_NAMERS: &[(&str, &str)] = &[
-        ("gateway.rs", "Gateway::env gives a child the gateway's key"),
+        (
+            "api/review_round.rs",
+            "MODEL_KEY_VAR hides the review round's key in the stderr tail",
+        ),
+        (
+            "gateway.rs",
+            "Gateway::env gives a child the gateway's key, and issued_env an issued key or none",
+        ),
         (
             "sessions/claude.rs",
             "the given file and the inherited credentials name the variable",

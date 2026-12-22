@@ -1325,3 +1325,45 @@ steps:
         assert!(got[0].get("transcript_path").is_none(), "{got:?}");
     }
 }
+
+mod key_helper {
+    use super::*;
+
+    fn helper_settings(dir: &Path, helper: &str) -> PathBuf {
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({ "hooks": {}, "apiKeyHelper": helper }).to_string(),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn key_helper_runs_the_settings_helper_and_prints_its_output_length_never_the_output() {
+        let dir = Scratch::new("helper");
+        let settings = helper_settings(dir.path(), "printf 'fsk_secret-key-text-9921'");
+
+        let output = run(&dir, "- key_helper\n", &settings, &[]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
+        assert!(stdout.contains("KEY_LENGTH=24"), "{stdout}");
+        assert!(!stdout.contains("fsk_secret-key-text-9921"), "{stdout}");
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("fsk_secret-key-text-9921"),
+            "the key reached stderr"
+        );
+    }
+
+    #[test]
+    fn key_helper_with_a_helper_that_prints_nothing_prints_a_zero_length() {
+        let dir = Scratch::new("helper-empty");
+        let settings = helper_settings(dir.path(), "exit 22");
+
+        let output = run(&dir, "- key_helper\n", &settings, &[]);
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("KEY_LENGTH=0"), "{stdout}");
+    }
+}
