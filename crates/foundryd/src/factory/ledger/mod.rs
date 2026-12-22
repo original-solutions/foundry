@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(test)]
 use foundry_proto::factory::FactoryRecord;
-use foundry_proto::factory::{FactoryBody, RunEvent, RunId};
+use foundry_proto::factory::{RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
