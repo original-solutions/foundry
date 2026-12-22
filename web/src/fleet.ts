@@ -1,7 +1,7 @@
 import type { AnyRecord, Capabilities, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import type { AccountRecord } from "./generated/wire";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
-import { atBuildingStep, gateWorkspace, inReview, issueUrl, runParts, runWorkspace } from "./factory";
+import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 
 export interface FleetState {
@@ -192,6 +192,7 @@ export interface SettledSession {
   since?: number;
   run?: string;
   project?: string;
+  replaced?: string;
   stuck?: true;
 }
 
@@ -203,6 +204,11 @@ export const RUN_ENDED = "Ended. It resumes through its run.";
 
 export const settledUntil = (session: Pick<SettledSession, "state" | "since">): number | undefined =>
   sessionEnded(session.state) && session.since !== undefined ? session.since + SETTLED_FOR : undefined;
+
+function replacedRun(body: { run?: string; resumed_from?: string }): string | undefined {
+  const parts = body.run && body.resumed_from ? parseRun(body.run) : undefined;
+  return parts && parts.attempt > 1 ? `${parts.owner}__${parts.repo}__${parts.issue}__${parts.attempt - 1}` : undefined;
+}
 
 const settledCache = new WeakMap<AnyRecord[], SettledRecord[]>();
 
@@ -220,6 +226,7 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
     if (r.kind !== "session" || r.deleted || !r.body.conversation || !closed.has(r.body.terminal)) continue;
     const place = workspaces.get(r.body.workspace);
     const workspace = place?.name ?? r.body.workspace;
+    const replaced = replacedRun(r.body);
     found.push({
       id: r.body.id,
       terminal: r.body.terminal,
@@ -230,7 +237,7 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
       ...(place?.deleted ? { archived: true as const } : {}),
       state: r.body.state,
       ...(r.body.since == null ? {} : { since: r.body.since }),
-      ...(r.body.run ? { run: r.body.run, ...(place ? { project: place.project } : {}) } : {}),
+      ...(r.body.run ? { run: r.body.run, ...(place ? { project: place.project } : {}), ...(replaced ? { replaced } : {}) } : {}),
       owner: r.owner,
       version: r.version,
     });
@@ -246,7 +253,7 @@ export function settledSessions(records: AnyRecord[], now: number): SettledRecor
   });
 }
 
-const settledView = ({ id, terminal, model, name, workspace, workspaceId, archived, state, since, run, project }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }) });
+const settledView = ({ id, terminal, model, name, workspace, workspaceId, archived, state, since, run, project, replaced }: SettledRecord): SettledSession => ({ id, terminal, model, name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }), ...(replaced ? { replaced } : {}) });
 
 export interface WorkspaceView {
   id: string;
@@ -556,16 +563,19 @@ export function buildSessionHeld(statuses: Record<string, FactoryStatus> | undef
   };
 }
 
-export function buildSessionLetGo(statuses: Record<string, FactoryStatus> | undefined): (s: Pick<SettledSession, "run" | "project">) => boolean {
+export function buildSessionLetGo(statuses: Record<string, FactoryStatus> | undefined): (s: Pick<SettledSession, "run" | "project" | "replaced">) => boolean {
   const held = buildSessionHeld(statuses);
-  return ({ run, project }) => run !== undefined && held(run, project) === "gone";
+  return ({ run, project, replaced }) => run !== undefined && held(run, project) === "gone" && (replaced === undefined || held(replaced, project) === "gone");
 }
 
 function listedSettled(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined): MachineView[] {
   if (!machines.some((m) => m.settled?.some((s) => s.run !== undefined))) return machines;
   const held = buildSessionHeld(statuses);
   const letGo = buildSessionLetGo(statuses);
-  const marked = (s: SettledSession): SettledSession => (s.run !== undefined && held(s.run, s.project) === "stuck" ? { ...s, stuck: true } : s);
+  const marked = ({ replaced, ...s }: SettledSession): SettledSession => {
+    const run = [s.run, replaced].find((of) => of !== undefined && held(of, s.project) === "stuck");
+    return run === undefined ? s : { ...s, run, stuck: true };
+  };
   return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => !letGo(s)).map(marked) } : machine));
 }
 

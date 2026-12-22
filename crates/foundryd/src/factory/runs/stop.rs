@@ -185,8 +185,8 @@ use foundry_proto::state::SessionState;
 use super::feedback;
 use super::gating;
 use super::progress::{
-    Live, Seen, UNREACHABLE_FOR, live_workspaces, pending_relaunch, read_progress, step_text,
-    watched_text_stop,
+    Live, Seen, UNREACHABLE_FOR, kept_workspace, live_workspaces, pending_relaunch, read_progress,
+    step_text, watched_text_stop,
 };
 use super::stuck::StuckCode;
 use super::{
@@ -1068,7 +1068,7 @@ fn sweep(
     seen: &Seen,
 ) -> Result<ReconcileStep, RunError> {
     let live = live_workspaces(ctx, run, events);
-    if live.is_empty() {
+    if live.is_empty() || a_later_attempt_holds(ctx, run, &live)? {
         return Ok(ReconcileStep::Unchanged);
     }
     if (seen.state == Some(State::Stuck) || begun(seen)) && !kept_long_enough(ctx, events, seen) {
@@ -1105,6 +1105,27 @@ fn sweep(
             workspaces: archived,
         }
     })
+}
+
+fn a_later_attempt_holds(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    live: &[Live],
+) -> Result<bool, RunError> {
+    if ctx.ledger.resume_starting(run)? {
+        return Ok(true);
+    }
+    let next = ctx.ledger.next_attempt(run.repo(), run.issue())?;
+    for attempt in run.attempt().saturating_add(1)..next {
+        let later = RunId::new(run.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
+        let seen = read_progress(&ctx.ledger.read(&later)?);
+        if kept_workspace(&later, &seen).is_some_and(|kept| live.iter().any(|w| w.id == kept))
+            && (!seen.finished || ctx.ledger.resume_starting(&later)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn end_kept_session(
@@ -3799,6 +3820,215 @@ mod tests {
                 let error = reconcile(&rig.ctx(), &run).unwrap_err();
                 assert!(matches!(error, RunError::LeaseLost(_)), "{error}");
                 assert!(!rig.finished(&run));
+                assert!(calls(&rig).is_empty());
+            }
+        }
+
+        mod sweeping_a_resumed_run {
+            use foundry_proto::factory::{ResumeAsk, ResumeAsker, ResumeState};
+            use foundry_proto::ids::SessionId;
+
+            use super::*;
+            use crate::factory::ledger::events::ResumedFrom;
+            use crate::factory::ledger::testing::put_resume_ask;
+
+            fn stuck_run() -> (Rig, RunId) {
+                let (rig, run) = building_run();
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(rig.finished(&run));
+                (rig, run)
+            }
+
+            fn archives(rig: &Rig) -> usize {
+                calls(rig)
+                    .iter()
+                    .filter(|call| matches!(call, Call::Archive { .. }))
+                    .count()
+            }
+
+            fn ask_for(rig: &Rig, run: &RunId, state: ResumeState) {
+                put_resume_ask(
+                    &rig.ledger,
+                    rig.machine,
+                    1,
+                    ResumeAsk {
+                        run: run.clone(),
+                        generation: 1,
+                        session: SessionId::random(),
+                        asked_by: ResumeAsker::Card {
+                            machine: rig.machine,
+                        },
+                        message: None,
+                        state,
+                    },
+                );
+            }
+
+            fn resume_in_place(rig: &Rig, from: &RunId, next: &RunId) {
+                rig.write(
+                    next,
+                    Event::Claimed {
+                        machine: rig.machine.to_string(),
+                        github_user: LOGIN.into(),
+                    },
+                );
+                rig.write(
+                    next,
+                    Event::SessionLaunched {
+                        thread_id: SESSION.into(),
+                        worktree: Some(WS.into()),
+                        branch: Some(BRANCH.into()),
+                        model_instance: None,
+                        model: Some("opus".into()),
+                        model_options: None,
+                        resumed_from: Some(ResumedFrom {
+                            run: from.to_string(),
+                            branch: BRANCH.into(),
+                        }),
+                        base: None,
+                        title: None,
+                    },
+                );
+            }
+
+            #[test]
+            fn sweep_keeps_n_workspace_while_ask_starting() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                ask_for(&rig, &run, ResumeState::Starting);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn sweep_archives_once_the_ask_is_deleted() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                ask_for(&rig, &run, ResumeState::Deleted);
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
+            }
+
+            #[test]
+            fn sweep_keeps_n_workspace_while_n_plus_one_unfinished() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                resume_in_place(&rig, &run, &run_id(2));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn sweep_keeps_the_workspace_a_later_attempt_of_the_chain_runs_in() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                resume_in_place(&rig, &run, &run_id(2));
+                finish(&rig, &run_id(2));
+                resume_in_place(&rig, &run_id(2), &run_id(3));
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(pass(&rig, &run_id(2)), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+                finish(&rig, &run_id(3));
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
+            }
+
+            #[test]
+            fn sweep_keeps_the_workspace_a_later_attempt_is_being_resumed_in() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                resume_in_place(&rig, &run, &run_id(2));
+                finish(&rig, &run_id(2));
+                ask_for(&rig, &run_id(2), ResumeState::Starting);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(pass(&rig, &run_id(2)), ReconcileStep::Unchanged);
+                assert_eq!(archives(&rig), 0);
+            }
+
+            #[test]
+            fn sweep_archives_once_n_plus_one_has_finished() {
+                let (rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:ready"]);
+                let next = run_id(2);
+                resume_in_place(&rig, &run, &next);
+                finish(&rig, &next);
+                assert!(matches!(pass(&rig, &run), ReconcileStep::Archived { .. }));
+            }
+
+            #[test]
+            fn sweep_archives_a_replacement_left_behind_when_a_retry_won_first() {
+                let (mut rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+                ask_for(
+                    &rig,
+                    &run,
+                    ResumeState::Failed {
+                        cause: foundry_proto::factory::ResumeFailure::Unreachable,
+                        reason: None,
+                    },
+                );
+                let next = run_id(2);
+                rig.write(
+                    &next,
+                    Event::Claimed {
+                        machine: rig.machine.to_string(),
+                        github_user: LOGIN.into(),
+                    },
+                );
+                rig.write(
+                    &next,
+                    Event::SessionLaunched {
+                        thread_id: SessionId::random().to_string(),
+                        worktree: Some(foundry_proto::ids::WorkspaceId::random().to_string()),
+                        branch: Some("fac/7-2".into()),
+                        model_instance: None,
+                        model: Some("opus".into()),
+                        model_options: None,
+                        resumed_from: None,
+                        base: None,
+                        title: None,
+                    },
+                );
+                let mut left = session_record(
+                    rig.machine,
+                    SessionId(uuid::Uuid::from_u128(0xc1)),
+                    ws(),
+                    foundry_proto::state::SessionState::Idle,
+                );
+                left.body.resumed_from = Some(SessionId(uuid::Uuid::parse_str(SESSION).unwrap()));
+                left.body.run = Some(next);
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(left)
+                    .build();
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Archived {
+                        workspaces: vec![ws()]
+                    }
+                );
+                assert_eq!(archives(&rig), 1);
+            }
+
+            #[test]
+            fn end_kept_session_spares_resumed_session() {
+                let (mut rig, run) = building_run();
+                rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
+                rig.write(&run, stop_line());
+                advance(&rig.ctx(), &run).unwrap();
+                assert!(calls(&rig).is_empty());
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(session_record(
+                        rig.machine,
+                        foundry_proto::ids::SessionId(uuid::Uuid::parse_str(SESSION).unwrap()),
+                        ws(),
+                        foundry_proto::state::SessionState::Working,
+                    ))
+                    .build();
+                ask_for(&rig, &run, ResumeState::Starting);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
                 assert!(calls(&rig).is_empty());
             }
         }

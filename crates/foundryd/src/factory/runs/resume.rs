@@ -287,6 +287,7 @@
 //! - `is not resumed once a relaunch is decided, and nothing is written`
 
 use std::collections::BTreeSet;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
@@ -296,10 +297,11 @@ use foundry_proto::state::SessionState;
 
 use super::gating::{self, Interrupted};
 use super::progress::{
-    self, Current, Seen, UNREACHABLE_FOR, build_name, feedback_name, highest_feedback_round,
-    highest_resumes, parse_machine, pending_relaunch, read_progress, resume_interrupted,
-    resume_name, step_text,
+    self, Current, Seen, UNREACHABLE_FOR, build_workspaces, feedback_name, highest_feedback_round,
+    highest_resumes, kept_workspace, parse_machine, pending_relaunch, read_progress,
+    resume_interrupted, resume_name, step_text, workspace_machine,
 };
+use super::resumed;
 use super::round::{
     self, NoApproval, Records, RoundLaunch, RoundStep, archive_old, decision_detail, note_step,
     run_base, stuck_step, unreachable_long,
@@ -362,6 +364,8 @@ pub const BRANCH_REFUSED: &str = "the pull request's branch is not a plain branc
 /// sleep-counting clock. An owner that runs an older Foundry, or answers with a body that is
 /// not JSON, fails the same way on every pass, and the run would otherwise never be decided.
 pub const TURN_FAILING_FOR: Duration = UNREACHABLE_FOR;
+
+pub const RESTORED_SHOWS_WITHIN: Duration = Duration::from_secs(60);
 
 /// What one pass of [`advance`] or [`placed`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -504,7 +508,7 @@ pub fn orphans(
         }
     }
     let scan = scan_of(events);
-    let named = named_workspaces(view, project, run, scan);
+    let named = named_workspaces(view, project, run, &seen, scan);
     let newest_feedback = named
         .iter()
         .filter_map(|(kind, _)| match kind {
@@ -545,11 +549,12 @@ fn named_workspaces<'a>(
     view: &'a dyn FleetView,
     project: ProjectId,
     run: &RunId,
+    seen: &Seen,
     scan: Scan,
 ) -> Vec<(Kind, &'a Record<Workspace>)> {
     let mut found = Vec::new();
     found.extend(
-        view.workspaces_named(project, &build_name(run))
+        build_workspaces(view, project, run, seen)
             .into_iter()
             .map(|record| (Kind::Build, record)),
     );
@@ -575,10 +580,11 @@ fn find_workspace<'a>(
     view: &'a dyn FleetView,
     project: ProjectId,
     run: &RunId,
+    seen: &Seen,
     scan: Scan,
     id: WorkspaceId,
 ) -> Option<&'a Record<Workspace>> {
-    named_workspaces(view, project, run, scan)
+    named_workspaces(view, project, run, seen, scan)
         .into_iter()
         .map(|(_, record)| record)
         .find(|record| record.body.id == id)
@@ -1341,7 +1347,7 @@ fn old_owner(
         .or(seen.workspace.as_deref())
         .and_then(|id| workspace_id(id).ok());
     workspace
-        .and_then(|id| find_workspace(ctx.view, ctx.project.id, run, scan_of(events), id))
+        .and_then(|id| find_workspace(ctx.view, ctx.project.id, run, seen, scan_of(events), id))
         .map(|record| record.owner)
         .or_else(|| match workspace {
             Some(workspace) => progress::workspace_machine(seen, workspace),
@@ -1473,6 +1479,27 @@ fn finish_own_stuck(
     )))
 }
 
+fn not_shown(ctx: &RunContext<'_>, run: &RunId, seen: &Seen) -> Option<Ended> {
+    let Some(workspace) = kept_workspace(run, seen) else {
+        return Some(Ended::Gone);
+    };
+    let machine = workspace_machine(seen, workspace).map(Target::Machine);
+    if machine.is_some_and(|machine| ctx.view.unreachable_for(machine) >= UNREACHABLE_FOR) {
+        return Some(Ended::Unreachable);
+    }
+    let online = machine.is_none_or(|machine| ctx.view.online(machine));
+    let waited = ctx
+        .reads
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .not_shown_for(run, online, ctx.clock.now());
+    if online {
+        (waited >= RESTORED_SHOWS_WITHIN).then_some(Ended::Gone)
+    } else {
+        (waited >= UNREACHABLE_FOR).then_some(Ended::Unreachable)
+    }
+}
+
 /// How the session ended, when it has: gone from the fleet, finished or failed with no result
 /// line to act on, or on a machine unreachable for 15 minutes. A session that finished with a
 /// `FACTORY-DONE` is `building`'s.
@@ -1486,6 +1513,12 @@ fn ended(
         return Ok(None);
     };
     let session = session_id(thread)?;
+    let shown_now = || {
+        ctx.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_shown(run);
+    };
     let Some(state) = ctx.view.session_state(session) else {
         // A session record syncs apart from its workspace's: one the view does not show while
         // its workspace still does is not gone, only not here yet. A machine that stays away
@@ -1494,12 +1527,18 @@ fn ended(
             .worktree
             .as_deref()
             .and_then(|id| workspace_id(id).ok())
-            .and_then(|id| find_workspace(ctx.view, ctx.project.id, run, scan_of(events), id));
+            .and_then(|id| {
+                find_workspace(ctx.view, ctx.project.id, run, seen, scan_of(events), id)
+            });
         return Ok(match shown {
-            None => Some(Ended::Gone),
-            Some(record) => unreachable_long(ctx, record.owner).then_some(Ended::Unreachable),
+            None => not_shown(ctx, run, seen),
+            Some(record) => {
+                shown_now();
+                unreachable_long(ctx, record.owner).then_some(Ended::Unreachable)
+            }
         });
     };
+    shown_now();
     match state {
         SessionState::Unreachable => {
             // The probe is not asked while the owner is away, which breaks its failures.
@@ -1605,7 +1644,8 @@ fn ended(
                     if matches!(
                         result_line::read(Some(&said.message), ctx.repo()),
                         SessionResult::Done { .. }
-                    ) {
+                    ) && !resumed::carried(ctx, run, events, seen, next)?.holds_the_turn()
+                    {
                         return Ok(None);
                     }
                     prepared(&said.message)
@@ -2127,7 +2167,7 @@ fn owed_resume(
     // is heard from, the archive is asked again: an answer of unreachable may have been a
     // timeout, and the archive is safe to repeat.
     if let Some(old) = old
-        && let Some(record) = find_workspace(ctx.view, ctx.project.id, run, scan, old)
+        && let Some(record) = find_workspace(ctx.view, ctx.project.id, run, seen, scan, old)
         && !unreachable_long(ctx, record.owner)
     {
         if placed.is_some() {

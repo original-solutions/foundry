@@ -505,6 +505,15 @@ impl Worker for Recording {
         sent
     }
 
+    fn resume_session(
+        &self,
+        session: SessionId,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<foundryd::factory::worker::Resumed, foundryd::factory::worker::ResumeRefused> {
+        self.inner.resume_session(session, start, first)
+    }
+
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
         self.inner.turn(session, n)
     }
