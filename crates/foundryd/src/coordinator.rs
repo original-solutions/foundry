@@ -4355,6 +4355,7 @@ mod tests {
                     version,
                     body: FactoryBody::Held(MachineHeld {
                         writes_lessons: false,
+                        sandbox: None,
                         vims: None,
                         logins: logins.iter().map(|l| (*l).to_owned()).collect(),
                         skill: false,

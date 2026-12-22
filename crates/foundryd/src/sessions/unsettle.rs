@@ -547,6 +547,7 @@ mod forget {
                 claude_json: data.path().join(".claude.json"),
                 hook_port: 9,
                 gateway_url: None,
+                sandbox: None,
             };
             let sessions = Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
                 .with_wall(Arc::new(Fixed));
@@ -880,6 +881,7 @@ mod forget {
                 claude_json: held.data.path().join(".claude.json"),
                 hook_port: 9,
                 gateway_url: None,
+                sandbox: None,
             };
             Sessions::new(
                 held.me,
