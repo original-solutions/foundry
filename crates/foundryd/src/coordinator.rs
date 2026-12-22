@@ -10532,6 +10532,431 @@ mod tests {
         }
     }
 
+    mod agent_providers {
+        use foundry_proto::factory::{
+            AccountKind, AccountRecord, AccountStatus, AgentModel, FactoryBody, FactoryRecord,
+            FactorySettings, IdentityKey, Plan, Provider,
+        };
+        use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, RELAY_TURNS_SINCE};
+
+        use foundry_proto::ids::AccountId;
+        use foundry_proto::settings::ProviderAccounts;
+
+        use super::*;
+
+        const BELOW: u16 = AGENT_PROVIDERS_SINCE - 1;
+        const OLDER: &str = "m1 runs an older Foundry, which cannot run Codex. Update it, or \
+                             remove it from the fleet, then try again.";
+        const NOT_KNOWN: &str = "Foundry cannot tell yet whether m1 can run Codex. Bring it \
+                                 online, or remove it from the fleet, then try again.";
+        const ADD_AGAIN: &str = "studio-mac runs an older Foundry. Update it, then add it again.";
+
+        fn chatgpt() -> IdentityKey {
+            IdentityKey::new("chatgpt", "tom")
+        }
+
+        fn key() -> IdentityKey {
+            IdentityKey::new("key", "ak-1")
+        }
+
+        fn claude() -> IdentityKey {
+            IdentityKey::new("acme", "dev1@acme.dev")
+        }
+
+        fn codex_accounts() -> [(Provider, IdentityKey); 3] {
+            [
+                (Provider::Codex, chatgpt()),
+                (Provider::Codex, key()),
+                (Provider::Claude, key()),
+            ]
+        }
+
+        fn disable(provider: Provider, identity: IdentityKey, disabled: bool) -> Edit {
+            Edit::DisableAccount {
+                provider,
+                identity,
+                disabled,
+            }
+        }
+
+        fn remove(provider: Provider, identity: IdentityKey, removed: bool) -> Edit {
+            Edit::RemoveAccount {
+                provider,
+                identity,
+                removed,
+                re_add: None,
+            }
+        }
+
+        fn disabled(provider: Provider, disabled: &[IdentityKey]) -> Edit {
+            Edit::SetDisabledAccounts {
+                provider,
+                disabled: disabled.iter().cloned().collect(),
+            }
+        }
+
+        fn removed(provider: Provider, removed: &[IdentityKey]) -> Edit {
+            Edit::SetRemovedAccounts {
+                provider,
+                removed: removed.iter().cloned().collect(),
+            }
+        }
+
+        fn adding() -> Vec<Edit> {
+            let mut edits = vec![
+                Edit::AppendAccount {
+                    provider: Provider::Codex,
+                    identity: IdentityKey::new("chatgpt", "ana"),
+                },
+                Edit::SetAccountOrder {
+                    provider: Provider::Codex,
+                    order: Vec::new(),
+                },
+            ];
+            for (provider, identity) in codex_accounts() {
+                edits.push(disable(provider, identity.clone(), false));
+                edits.push(remove(provider, identity, false));
+                edits.push(disabled(provider, &[]));
+                edits.push(removed(provider, &[]));
+            }
+            edits
+        }
+
+        fn taking_away() -> Vec<Edit> {
+            let mut edits = vec![Edit::SetFactory {
+                settings: FactorySettings::default(),
+            }];
+            for (provider, identity) in codex_accounts() {
+                edits.push(disable(provider, identity.clone(), true));
+                edits.push(remove(provider, identity, true));
+                edits.push(disabled(provider, &[chatgpt(), key(), claude()]));
+                edits.push(removed(provider, &[chatgpt(), key(), claude()]));
+            }
+            edits
+        }
+
+        fn claudes() -> Vec<Edit> {
+            vec![
+                Edit::AppendAccount {
+                    provider: Provider::Claude,
+                    identity: claude(),
+                },
+                Edit::SetAccountOrder {
+                    provider: Provider::Claude,
+                    order: vec![claude()],
+                },
+                disable(Provider::Claude, claude(), false),
+                remove(Provider::Claude, claude(), false),
+                disabled(Provider::Claude, &[key()]),
+                removed(Provider::Claude, &[key()]),
+            ]
+        }
+
+        fn fleet() -> SharedSettings {
+            let mut settings = base();
+            settings.factory = Some(FactorySettings {
+                codex: Some(AgentModel {
+                    model: "gpt-5.5".into(),
+                    effort: "high".into(),
+                }),
+                ..FactorySettings::default()
+            });
+            for provider in [Provider::Codex, Provider::Claude] {
+                let held = settings.accounts.providers.entry(provider).or_default();
+                held.disabled = [key(), claude()].into();
+                held.removed = [key(), claude()].into();
+            }
+            let codex = settings
+                .accounts
+                .providers
+                .get_mut(&Provider::Codex)
+                .unwrap();
+            codex.order = vec![chatgpt()];
+            codex.disabled.insert(chatgpt());
+            codex.removed.insert(chatgpt());
+            settings
+        }
+
+        fn acting_here(
+            settings: SharedSettings,
+            other: Option<u16>,
+        ) -> (tempfile::TempDir, Arc<Coordinator>) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+            store.apply_settings(settings).unwrap();
+            if let Some(protocol) = other {
+                store.note_factory_link(id(B), protocol).unwrap();
+            }
+            let store = Arc::new(Mutex::new(store));
+            let peers = Peers::new(id(A), store.clone(), Arc::new(NoDial));
+            (dir, Arc::new(Coordinator::new(id(A), store, peers)))
+        }
+
+        fn waited_long_enough() -> Instant {
+            Instant::now().checked_sub(OFFLINE_AFTER).unwrap()
+        }
+
+        async fn made(
+            coordinator: &Arc<Coordinator>,
+            from: Option<MachineId>,
+            edit: Edit,
+        ) -> Result<Stamp, CoordinatorError> {
+            coordinator
+                .edit_from(from, waited_long_enough(), EditId::random(), edit)
+                .await
+        }
+
+        fn said(made: Result<Stamp, CoordinatorError>) -> String {
+            let error = made.unwrap_err();
+            let shown = error.to_string();
+            match NotOrdered::from(error) {
+                NotOrdered::Refused(why) => assert_eq!(why, shown),
+                other => panic!("not a refusal: {other:?}"),
+            }
+            shown
+        }
+
+        #[tokio::test]
+        async fn while_a_machine_cannot_run_codex_each_edit_that_adds_it_is_refused_in_one_sentence()
+         {
+            for (other, sentence) in [(Some(BELOW), OLDER), (None, NOT_KNOWN)] {
+                let (_dir, coordinator) = acting_here(fleet(), other);
+                let before = coordinator.held().await.unwrap();
+                for edit in adding() {
+                    for from in [None, Some(id(B))] {
+                        let answer = said(made(&coordinator, from, edit.clone()).await);
+                        assert_eq!(answer, sentence, "{edit:?}");
+                    }
+                }
+                assert_eq!(coordinator.held().await.unwrap(), before);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_once_seen_at_the_constant_and_now_offline_refuses_nothing() {
+            for edit in adding() {
+                let (_dir, coordinator) = acting_here(fleet(), Some(AGENT_PROVIDERS_SINCE));
+                let made = made(&coordinator, None, edit.clone()).await;
+                assert!(made.is_ok(), "{edit:?}: {made:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn disable_remove_clearing_codex_and_every_claude_edit_are_taken_in_every_fleet() {
+            for other in [Some(BELOW), None, Some(AGENT_PROVIDERS_SINCE)] {
+                for edit in taking_away().into_iter().chain(claudes()) {
+                    let (_dir, coordinator) = acting_here(fleet(), other);
+                    let made = made(&coordinator, None, edit.clone()).await;
+                    assert!(made.is_ok(), "{edit:?}: {made:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn an_edit_that_adds_codex_is_held_back_from_an_acting_machine_below_the_constant() {
+            let settings = fleet();
+            let (_dir, coordinator) = acting_here(settings.clone(), None);
+            for edit in adding() {
+                let held = Held::of(&settings, &edit);
+                lock(&coordinator.speaks).insert(id(B), BELOW);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, held),
+                    Some(BELOW),
+                    "{edit:?}"
+                );
+                assert_eq!(passed_on_refusal_of(&edit, id(B), BELOW, held), OLDER);
+                for forwarded in [false, true] {
+                    let error = coordinator.held_back(&edit, id(B), BELOW, forwarded, held);
+                    assert_eq!(said(Err(error)), OLDER, "{edit:?}");
+                }
+                lock(&coordinator.speaks).insert(id(B), AGENT_PROVIDERS_SINCE);
+                assert_eq!(coordinator.uncarried(id(B), &edit, held), None);
+            }
+            lock(&coordinator.speaks).insert(id(B), BELOW);
+            for edit in taking_away().into_iter().chain(claudes()) {
+                let held = Held::of(&settings, &edit);
+                assert_eq!(coordinator.uncarried(id(B), &edit, held), None, "{edit:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sentence_another_acting_machine_refused_with_reaches_the_person_as_it_is() {
+            let (_dir, coordinator) = acting_here(fleet(), Some(BELOW));
+            let refused = coordinator
+                .edit_from(
+                    Some(id(B)),
+                    waited_long_enough(),
+                    EditId::random(),
+                    adding().remove(0),
+                )
+                .await;
+            let (reason, field) = match refused {
+                Err(CoordinatorError::Conflict { reason, field, .. }) => (reason, field),
+                other => panic!("not a rule refusal: {other:?}"),
+            };
+            let (_other_dir, asking) = alone();
+            for conflict in [true, false] {
+                let edit = EditId::random();
+                let _waiting = asking.wait_on(edit);
+                asking.sent_to(edit, id(A));
+                asking.take_answer(
+                    edit,
+                    Outcome::Refused {
+                        reason: reason.clone(),
+                        conflict,
+                        field: field.clone(),
+                        runs: Vec::new(),
+                    },
+                );
+                let made = asking
+                    .run_edit(None, waited_long_enough(), edit, adding().remove(0))
+                    .await;
+                assert_eq!(said(made), OLDER);
+            }
+        }
+
+        #[tokio::test]
+        async fn every_other_refusal_keeps_its_words() {
+            let (_dir, coordinator) = acting_here(fleet(), Some(BELOW));
+            let twice = Edit::SetAccountOrder {
+                provider: Provider::Claude,
+                order: vec![claude(), claude()],
+            };
+            assert_eq!(
+                said(made(&coordinator, None, twice).await),
+                format!(
+                    "the edit breaks a project rule: {} the order lists an account more than once",
+                    id(A)
+                )
+            );
+            assert_eq!(
+                coordinator.refused("could not store it").to_string(),
+                format!("the edit was refused: {} could not store it", id(A))
+            );
+        }
+
+        fn listing(protocol: Option<u16>) -> Edit {
+            Edit::SetMachine {
+                machine: Machine {
+                    id: id(0x77),
+                    name: "studio-mac".into(),
+                    address: "100.64.0.7".into(),
+                    key: Hex::default(),
+                },
+                protocol,
+            }
+        }
+
+        async fn lists(coordinator: &Arc<Coordinator>, protocol: Option<u16>) -> bool {
+            let before = coordinator.held().await.unwrap();
+            match made(coordinator, None, listing(protocol)).await {
+                Ok(_) => true,
+                refused => {
+                    assert_eq!(said(refused), ADD_AGAIN);
+                    assert_eq!(coordinator.held().await.unwrap(), before);
+                    false
+                }
+            }
+        }
+
+        fn holding(
+            provider: Provider,
+            change: impl FnOnce(&mut ProviderAccounts),
+        ) -> SharedSettings {
+            let mut settings = base();
+            change(settings.accounts.providers.entry(provider).or_default());
+            settings
+        }
+
+        fn account(coordinator: &Coordinator, kind: AccountKind, removed: bool) {
+            let owner = coordinator.me;
+            let mut store = lock(&coordinator.store);
+            let version = store.own_next_factory_version().unwrap();
+            let body = FactoryBody::Account(AccountRecord {
+                id: AccountId(uuid::Uuid::from_u128(9)),
+                owner,
+                provider: Provider::Claude,
+                kind,
+                identity: key(),
+                email: "tom".into(),
+                plan: Plan::default(),
+                directory: "/accounts/a".into(),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed,
+            });
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner,
+                        version,
+                        body,
+                    },
+                    owner,
+                )
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_listed_while_the_settings_hold_a_codex_account_or_a_key() {
+            let mut held = Vec::new();
+            for (provider, identity) in codex_accounts() {
+                let one = identity.clone();
+                held.push(holding(provider, |accounts| accounts.order.push(one)));
+                let one = identity.clone();
+                held.push(holding(provider, |accounts| {
+                    accounts.disabled.insert(one);
+                }));
+                held.push(holding(provider, |accounts| {
+                    accounts.removed.insert(identity);
+                }));
+            }
+            for settings in held {
+                for protocol in [Some(BELOW), None] {
+                    let (_dir, coordinator) = acting_here(settings.clone(), Some(BELOW));
+                    assert!(!lists(&coordinator, protocol).await, "{settings:?}");
+                }
+                let (_dir, coordinator) = acting_here(settings, Some(BELOW));
+                assert!(lists(&coordinator, Some(AGENT_PROVIDERS_SINCE)).await);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_listed_while_a_key_or_an_endpoint_is_not_removed() {
+            for (kind, removed, listed) in [
+                (AccountKind::ApiKey, false, false),
+                (AccountKind::Endpoint, false, false),
+                (AccountKind::ApiKey, true, true),
+                (AccountKind::Endpoint, true, true),
+                (AccountKind::Subscription, false, true),
+            ] {
+                for protocol in [Some(BELOW), None] {
+                    let (_dir, coordinator) = acting_here(base(), Some(BELOW));
+                    account(&coordinator, kind, removed);
+                    assert_eq!(
+                        lists(&coordinator, protocol).await,
+                        listed,
+                        "{kind:?}, removed {removed}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_listed_while_the_fleet_holds_only_claude_accounts() {
+            let settings = holding(Provider::Claude, |accounts| {
+                accounts.order.push(claude());
+                accounts.disabled.insert(claude());
+                accounts.removed.insert(claude());
+            });
+            for protocol in [Some(BELOW), Some(RELAY_TURNS_SINCE), None] {
+                let (_dir, coordinator) = acting_here(settings.clone(), Some(BELOW));
+                assert!(lists(&coordinator, protocol).await);
+            }
+        }
+    }
+
     mod relay_listing {
         use foundry_proto::factory::{
             FactoryBody, FactoryRecord, HostKind, HostSettings, RunEvent, RunId, VimsSettings,
