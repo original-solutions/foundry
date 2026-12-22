@@ -8909,3 +8909,39 @@ mod skill_placement {
         assert!(daemon.workspace_named("looped").is_none());
     }
 }
+
+mod scheduled_start {
+    use foundry_proto::ids::ScheduleId;
+    use foundry_proto::record::Origin;
+    use foundry_proto::units::EpochMs;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_start_with_an_origin_a_limit_and_an_action_stores_its_origin_on_the_session_record()
+    {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "nightly").await;
+        let origin = Origin::Scheduled {
+            schedule: ScheduleId(uuid::Uuid::from_u128(7)),
+            slot: EpochMs(1_766_400_000_000),
+        };
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(serde_json::json!({
+                    "model": MODEL,
+                    "prompt": "Tidy the backlog.",
+                    "origin": origin,
+                    "limit_minutes": 45,
+                    "on_limit": "notify",
+                })),
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let session: SessionId = reply.id();
+        assert_eq!(session_record(&daemon, session).body.origin, Some(origin));
+    }
+}
