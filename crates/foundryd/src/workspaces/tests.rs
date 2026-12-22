@@ -7895,6 +7895,98 @@ mod disk_measuring {
     }
 
     #[tokio::test]
+    async fn two_live_records_that_lead_to_one_folder_give_one_entry_and_this_machines_wins() {
+        let (setup, remote) = started();
+        let (mine, worktree) = setup.p1_workspace(&remote, "fix-login").await;
+        let mut record = setup.record(mine).unwrap();
+        record.owner = MachineId::random();
+        record.body.id = WorkspaceId(uuid::Uuid::nil());
+        record.version = 1;
+        let from = record.owner;
+        setup
+            .store
+            .lock()
+            .unwrap()
+            .apply(&AnyRecord::Workspace(record), from)
+            .unwrap();
+        assert_eq!(
+            setup.store.lock().unwrap().live_workspaces().unwrap().len(),
+            2
+        );
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        let live: Vec<_> = found.workspaces.iter().map(|w| (w.id, &w.folder)).collect();
+        assert_eq!(live, [(mine, &worktree)]);
+    }
+
+    #[tokio::test]
+    async fn a_clone_git_cannot_list_fails_the_plan_and_a_missing_one_does_not() {
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let clone = setup.clone_of(remote.project);
+        std::fs::remove_file(clone.join("HEAD")).unwrap();
+        let failed = setup.workspaces.on_disk().await;
+        assert!(
+            matches!(failed, Err(WorkspaceError::Git { .. })),
+            "{failed:?}"
+        );
+
+        std::fs::remove_dir_all(&clone).unwrap();
+        let found = setup.workspaces.on_disk().await.unwrap();
+        let live: Vec<_> = found.workspaces.iter().map(|w| w.id).collect();
+        assert_eq!(live, [id]);
+        assert_eq!(names(&found.unclaimed), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_folder_the_plan_cannot_list_fails_it() {
+        let setup = Setup::new();
+        let worktrees = setup.data.path().join("worktrees");
+        let looped = |path: &Path| std::os::unix::fs::symlink(path, path).unwrap();
+
+        let project = worktrees.join(ProjectId::random().to_string());
+        std::fs::create_dir_all(&worktrees).unwrap();
+        looped(&project);
+        let failed = setup.workspaces.on_disk().await;
+        assert!(matches!(failed, Err(WorkspaceError::Io(_))), "{failed:?}");
+
+        std::fs::remove_file(&project).unwrap();
+        std::fs::remove_dir(&worktrees).unwrap();
+        looped(&worktrees);
+        let failed = setup.workspaces.on_disk().await;
+        assert!(matches!(failed, Err(WorkspaceError::Io(_))), "{failed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_live_worktree_that_cannot_be_looked_at_fails_the_plan() {
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let project = setup.workspaces.worktree(id).await.unwrap();
+        let project = project.parent().unwrap();
+        std::fs::remove_dir_all(project).unwrap();
+        std::os::unix::fs::symlink(project, project).unwrap();
+        let failed = setup.workspaces.on_disk().await;
+        assert!(matches!(failed, Err(WorkspaceError::Io(_))), "{failed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_shut_folder_and_a_file_in_a_projects_place_do_not_fail_the_plan() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (setup, remote) = started();
+        setup.create(&remote, "main", "one").await;
+        let worktrees = setup.data.path().join("worktrees");
+        write(worktrees.join(ProjectId::random().to_string()), "a file");
+        let shut = worktrees.join(remote.project.to_string());
+        let mode = |mode| {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let found = setup.workspaces.on_disk().await;
+        mode(0o700);
+        assert_eq!(found.unwrap(), crate::workspaces::OnDisk::default());
+    }
+
+    #[tokio::test]
     async fn a_machine_with_no_worktrees_has_nothing_on_disk() {
         let setup = Setup::new();
         assert_eq!(
