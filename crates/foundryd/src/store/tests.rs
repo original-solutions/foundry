@@ -2884,8 +2884,15 @@ fn the_factory_migration_runs_on_a_p1_database_and_leaves_records_untouched() {
 fn the_factory_queries_order_only_by_a_generation_a_version_or_an_owner() {
     let source = include_str!("factory.rs").to_uppercase();
     assert!(!source.contains("$.BODY.TS"));
-    assert!(!source.contains("$.BODY.MS"));
+    let (before, rest) = source
+        .split_once("CONST RUNS_CHANGED: &STR = \"")
+        .expect("one query reads a run event's time");
+    let (runs_changed, after) = rest.split_once('"').unwrap();
+    assert!(runs_changed.contains("$.BODY.MS"));
+    assert!(!runs_changed.contains("ORDER BY"));
+    assert!(!before.contains("$.BODY.MS") && !after.contains("$.BODY.MS"));
     let mut found = 0;
+    let mut pages = 0;
     for (at, _) in source.match_indices("ORDER BY") {
         found += 1;
         let rest = &source[at + "ORDER BY".len()..];
@@ -2897,11 +2904,18 @@ fn the_factory_queries_order_only_by_a_generation_a_version_or_an_owner() {
         let clause = clause.replace("JSON_EXTRACT(RECORD, '$.BODY.GENERATION')", "GENERATION");
         for term in clause.split(',') {
             let term = term.trim();
+            if term == "ID" {
+                let query = source[..at].trim_end();
+                assert!(query.ends_with("WHERE KIND = 'SCHEDULE_EVENT' AND ID > ?1"));
+                pages += 1;
+                continue;
+            }
             let allowed = ["VERSION", "OWNER", "GENERATION"];
             assert!(allowed.contains(&term), "orders by {term:?}");
         }
     }
     assert!(found > 0, "run_events orders its result");
+    assert_eq!(pages, 1, "slots_changed pages by the key");
 }
 
 /// Every session's turn by the P1 owner rule, in one read; same answers as `session_turn`.
@@ -5037,6 +5051,25 @@ mod perf_indexes {
             live_sess.contains("records_by_owner_kind"),
             "live_session_count plan: {live_sess}"
         );
+    }
+
+    #[test]
+    fn the_changed_runs_are_found_by_seeking_their_index() {
+        let (_dir, store) = open();
+        let plan = plan(&store, factory::RUNS_CHANGED);
+        let of_table: Vec<&str> = plan
+            .lines()
+            .filter(|step| step.contains("factory_records"))
+            .collect();
+        assert_eq!(of_table.len(), 2, "RUNS_CHANGED plan: {plan}");
+        for (step, time) in of_table.iter().zip([">", "="]) {
+            let seek = format!(
+                "SEARCH factory_records USING INDEX factory_records_run_event_time \
+                 (<expr>=? AND <expr>{time}?)"
+            );
+            assert_eq!(*step, seek, "RUNS_CHANGED plan: {plan}");
+        }
+        assert!(!plan.contains("TEMP B-TREE"), "RUNS_CHANGED plan: {plan}");
     }
 
     fn assert_answers_as_the_rows(store: &Store, now: i64) {

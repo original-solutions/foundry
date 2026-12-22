@@ -3076,25 +3076,17 @@ mod run_read_tests {
         }
 
         #[test]
-        fn a_run_is_read_whole_only_once_a_named_event_is_newer() {
+        fn a_run_is_read_whole_in_the_order_of_its_generations() {
             let (_dir, mut store) = open();
             let eight = run("rawphp/softfac", 8, 1);
             put_at(&mut store, 1, 2, 100, "stuck");
             put_at(&mut store, 2, 1, 900, "gate_started");
-            let read = Store::run_rows_read();
-            for from in [100, 101, u64::MAX] {
-                let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(from));
-                assert!(held.unwrap().is_none(), "{from}");
-            }
-            assert_eq!(Store::run_rows_read(), read);
-            let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(99));
-            let held = held.unwrap().unwrap();
+            let held = store.run_events_unquoted(&eight).unwrap();
             assert_eq!(held, store.run_events(&eight).unwrap());
             assert_eq!(held[0].event, "gate_started");
             assert_eq!(held.len(), 2);
             let other = run("rawphp/softfac", 8, 11);
-            let held = store.run_events_if_newer(&other, &NAMED, EpochMs(0));
-            assert!(held.unwrap().is_none());
+            assert_eq!(store.run_events_unquoted(&other).unwrap(), []);
         }
 
         #[test]
@@ -3108,7 +3100,7 @@ mod run_read_tests {
                 let (dir, store) = open();
                 let eight = run("rawphp/softfac", 8, 1);
                 put_raw(&dir, &eight, record);
-                let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(5));
+                let held = store.run_events_unquoted(&eight);
                 let Err(StoreError::Json(error)) = held else {
                     panic!("{record}: {held:?}");
                 };
@@ -3135,8 +3127,126 @@ mod run_read_tests {
             put_at(&mut store, 1, 1, 9, "stuck");
             let eight = run("rawphp/softfac", 8, 1);
             put_raw(&dir, &eight, &serde_json::to_string(&record).unwrap());
-            let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(5));
+            let held = store.run_events_unquoted(&eight);
             assert!(matches!(held, Err(StoreError::Json(_))), "{held:?}");
+        }
+
+        mod changed_runs {
+            use super::*;
+
+            fn put_of(store: &mut Store, of: &RunId, version: u64, ms: u64, event: &str) {
+                let me = MachineId::random();
+                let body = RunEvent {
+                    run: of.clone(),
+                    generation: 1,
+                    ms,
+                    event: event.into(),
+                    ts: String::new(),
+                    data: json!({}),
+                    cause: None,
+                };
+                let record = FactoryRecord {
+                    owner: me,
+                    version,
+                    body: FactoryBody::RunEvent(body),
+                };
+                store.apply_factory(&record, me).unwrap();
+            }
+
+            fn changed(store: &Store, from: u64) -> Vec<RunId> {
+                let held = store.runs_changed(&NAMED, EpochMs(from)).unwrap();
+                held.into_iter().collect()
+            }
+
+            #[test]
+            fn a_run_is_named_once_and_only_for_a_named_event_after_from() {
+                let (_dir, mut store) = open();
+                let eight = run("rawphp/softfac", 8, 1);
+                let nine = run("o/other", 9, 2);
+                let quiet = run("rawphp/softfac", 10, 1);
+                put_of(&mut store, &eight, 1, 100, "stuck");
+                put_of(&mut store, &eight, 2, 101, "stuck");
+                put_of(&mut store, &eight, 3, 102, "finished");
+                put_of(&mut store, &nine, 4, 101, "finished");
+                put_of(&mut store, &quiet, 5, 100, "stuck");
+                put_of(&mut store, &quiet, 6, 900, "gate_started");
+                assert_eq!(changed(&store, 100), [nine.clone(), eight.clone()]);
+                assert_eq!(changed(&store, 101), [eight.clone()]);
+                assert_eq!(changed(&store, 0), [nine, eight, quiet]);
+                let read = Store::run_rows_read();
+                for from in [102, i64::MAX as u64, u64::MAX] {
+                    assert_eq!(changed(&store, from), [], "{from}");
+                }
+                assert_eq!(Store::run_rows_read(), read);
+                assert_eq!(store.runs_changed(&[], EpochMs(0)).unwrap().len(), 0);
+            }
+
+            #[test]
+            fn a_time_past_the_integers_of_the_database_is_still_after_from() {
+                let (_dir, mut store) = open();
+                let eight = run("rawphp/softfac", 8, 1);
+                put_of(&mut store, &eight, 1, u64::MAX, "stuck");
+                assert_eq!(changed(&store, 100), [eight]);
+            }
+
+            #[test]
+            fn a_row_that_cannot_be_read_counts_its_run_as_changed_whatever_from_is() {
+                for record in [
+                    "not json",
+                    "",
+                    "3",
+                    "{}",
+                    r#"{"body":{"event":"stuck"}}"#,
+                    r#"{"body":{"event":"stuck","ms":null}}"#,
+                    r#"{"body":{"event":"stuck","ms":"900"}}"#,
+                    r#"{"body":{"event":"finished","ms":-1}}"#,
+                    r#"{"body":{"event":"finished","ms":1.5}}"#,
+                    r#"{"body":{"event":"finished","ms":true}}"#,
+                    r#"{"body":{"event":"finished","ms":[900]}}"#,
+                ] {
+                    let (dir, mut store) = open();
+                    let nine = run("rawphp/softfac", 9, 1);
+                    put_of(&mut store, &nine, 1, 100, "stuck");
+                    let eight = run("rawphp/softfac", 8, 1);
+                    put_raw(&dir, &eight, record);
+                    for from in [100, u64::MAX] {
+                        assert_eq!(changed(&store, from), [eight.clone()], "{record} {from}");
+                    }
+                }
+            }
+
+            #[test]
+            fn a_row_whose_key_names_no_run_is_left_out() {
+                let (_dir, mut store) = open();
+                let eight = run("rawphp/softfac", 8, 1);
+                put_of(&mut store, &eight, 1, 101, "stuck");
+                let (kept, spoiled) = (eight.to_string(), "UPDATE factory_records SET id = ?1");
+                store.db.conn().execute(spoiled, ["nowhere/1"]).unwrap();
+                assert_eq!(changed(&store, 100), []);
+                store
+                    .db
+                    .conn()
+                    .execute(spoiled, [format!("{kept}/m/1")])
+                    .unwrap();
+                assert_eq!(changed(&store, 100), [eight]);
+            }
+
+            #[test]
+            fn the_index_is_built_over_rows_that_are_not_json() {
+                let (dir, mut store) = open();
+                let (seven, eight) = (run("rawphp/softfac", 7, 1), run("rawphp/softfac", 8, 1));
+                let index = "factory_records_run_event_time";
+                let drop = format!("DROP INDEX {index}");
+                store.db.conn().execute(&drop, []).unwrap();
+                put_raw(&dir, &eight, "not json");
+                put_of(&mut store, &seven, 1, 101, "stuck");
+                let steps = crate::store::MIGRATIONS.iter();
+                let mut adding = steps.filter(|step| step.contains(index));
+                let step = adding.next().unwrap();
+                assert!(adding.next().is_none() && !step.contains("UNIQUE"));
+                store.db.conn().execute_batch(step).unwrap();
+                assert_eq!(changed(&store, 100), [seven, eight]);
+            }
         }
     }
 }

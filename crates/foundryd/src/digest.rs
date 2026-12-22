@@ -1504,7 +1504,7 @@ mod digest {
         let (digest, with_new) = decoded();
         assert_eq!(issues(&digest.wedged_runs), [("alpha", 9, 1)]);
         assert_eq!(with_new - old, 3);
-        assert_eq!(old, 4);
+        assert_eq!(old, 0);
     }
 
     #[test]
@@ -1729,6 +1729,142 @@ mod digest {
                 matches!(answered, Err(StoreError::Sqlite(_))),
                 "read {refused} of {}",
                 whole.2.get()
+            );
+        }
+    }
+
+    mod changed_runs {
+        use super::*;
+
+        fn holds(night: &Night) -> usize {
+            let store = night.store.lock().unwrap();
+            let holds = Holds::new(&store);
+            since(&holds, &[], &night.status, FROM).unwrap();
+            holds.count.get()
+        }
+
+        fn stuck(night: &Night, repo: &str, issues: impl IntoIterator<Item = u64>, ms: u64) {
+            for issue in issues {
+                let run = run_of(repo, issue, 1);
+                night.run(&run, ms, "stuck", json!({ "reason": "why" }));
+            }
+        }
+
+        fn insert(night: &Night, id: &str, record: &str) {
+            let db = rusqlite::Connection::open(night._data.path().join("foundry.db")).unwrap();
+            db.execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('run_event', ?1, 'someone', 1, ?2)",
+                [id, record],
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn a_run_with_nothing_after_from_takes_no_hold() {
+            let night = Night::new();
+            for repo in ["alpha", "beta"] {
+                night.project(repo);
+            }
+            let empty = holds(&night);
+            stuck(&night, "alpha", 1..=2, AFTER);
+            assert_eq!(holds(&night), empty + 2);
+            stuck(&night, "alpha", 3..=9, BEFORE);
+            stuck(&night, "beta", 1..=9, BEFORE);
+            stuck(&night, "alpha", 10..=12, FROM.0);
+            assert_eq!(holds(&night), empty + 2);
+            let digest = night.digest(&[]);
+            assert_eq!(
+                issues(&digest.wedged_runs),
+                [("alpha", 1, 1), ("alpha", 2, 1)]
+            );
+        }
+
+        #[test]
+        fn a_run_with_a_row_that_cannot_be_read_is_left_out_with_a_warning_whatever_from_is() {
+            for record in [
+                "not json hunter2",
+                r#"{"kind":"run_event","body":{"event":"stuck","reason":"hunter2"}}"#,
+                r#"{"kind":"run_event","body":{"event":"finished","ms":"hunter2"}}"#,
+            ] {
+                let night = Night::new();
+                night.project("alpha");
+                stuck(&night, "alpha", [7, 8], AFTER);
+                let seven = run_of("alpha", 7, 1);
+                insert(&night, &format!("{seven}/someone/1"), record);
+                for (from, listed) in [(0, 1), (T0, 1), (AFTER, 0), (u64::MAX, 0)] {
+                    let logged = Logged::default();
+                    let digest = {
+                        let _capture = logged.capture();
+                        night.digest_from(&[], EpochMs(from))
+                    };
+                    let eight = [("alpha", 8, 1)];
+                    assert_eq!(issues(&digest.wedged_runs), eight[..listed], "{from}");
+                    let warnings = logged.warnings();
+                    assert_eq!(warnings.len(), 1, "{record} {from} {warnings:?}");
+                    assert!(warnings[0].contains(&seven.to_string()), "{warnings:?}");
+                    assert!(!warnings[0].contains("hunter2"), "{warnings:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_run_of_no_project_on_github_stays_out_and_is_never_read() {
+            let night = Night::new();
+            night.project("alpha");
+            night.project("removed");
+            let moved = night.project("moved");
+            let empty = holds(&night);
+            stuck(&night, "alpha", [1], AFTER);
+            stuck(&night, "removed", [2, 3], AFTER);
+            stuck(&night, "moved", [4], AFTER);
+            let damaged = run_of("removed", 5, 1);
+            insert(&night, &format!("{damaged}/someone/1"), "not json");
+            night.settings(|s| {
+                s.projects.retain(|p| p.name != "removed");
+                let project = s.projects.iter_mut().find(|p| p.id == moved).unwrap();
+                project.repo = "https://gitlab.com/o/moved.git".into();
+            });
+            assert_eq!(holds(&night), empty + 1);
+            let logged = Logged::default();
+            let digest = {
+                let _capture = logged.capture();
+                night.digest(&[])
+            };
+            assert_eq!(issues(&digest.wedged_runs), [("alpha", 1, 1)]);
+            assert_eq!(logged.warnings(), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_project_whose_repo_is_spelled_in_another_case_keeps_its_runs() {
+            let night = Night::new();
+            let project = night.project("alpha");
+            night.settings(|s| {
+                let held = s.projects.iter_mut().find(|p| p.id == project).unwrap();
+                held.repo = "https://github.com/O/Alpha.git".into();
+            });
+            stuck(&night, "alpha", [7], AFTER);
+            let digest = night.digest(&[]);
+            assert_eq!(issues(&digest.wedged_runs), [("alpha", 7, 1)]);
+        }
+
+        #[test]
+        fn a_row_whose_key_names_no_run_is_left_out_with_a_warning_and_all_else_is_listed() {
+            let night = Night::new();
+            night.project("alpha");
+            stuck(&night, "alpha", [7], AFTER);
+            insert(&night, "o__alpha__soon__1/someone/1", "not json");
+            let logged = Logged::default();
+            let digest = {
+                let _capture = logged.capture();
+                night.digest(&[])
+            };
+            assert_eq!(issues(&digest.wedged_runs), [("alpha", 7, 1)]);
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(
+                warnings[0].contains("o__alpha__soon__1/someone/1"),
+                "{warnings:?}"
             );
         }
     }
