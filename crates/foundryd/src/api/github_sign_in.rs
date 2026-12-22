@@ -89,7 +89,7 @@ async fn cancel(
         Cancelled::Ended => StatusCode::OK.into_response(),
         Cancelled::TooLate => error(
             StatusCode::CONFLICT,
-            "it is too late to cancel this sign-in: its account signed in, and this machine keeps the token".into(),
+            "it is too late to cancel this sign-in: its account signed in, and this machine is storing its token or has stored it".into(),
         ),
     }
 }
