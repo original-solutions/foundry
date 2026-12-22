@@ -2623,7 +2623,7 @@ mod hub_tar {
     }
 
     mod factory_build_install {
-        pub(super) const HINT: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
+        pub(super) const HINT: &str = "; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills; cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh";
 
         #[test]
         fn the_bare_reason_names_the_hub_and_ends_with_the_command_to_run_on_the_placing_machine() {
@@ -2639,6 +2639,20 @@ mod hub_tar {
                 )
             );
             assert_eq!(super::super::INSTALL_THERE, HINT);
+        }
+
+        #[test]
+        fn the_bare_reason_fits_under_the_cap_on_a_run_reason() {
+            let bare = format!(
+                "{}{}",
+                super::super::HUB_NOT_REACHED,
+                super::super::INSTALL_THERE
+            );
+            assert!(
+                bare.chars().count() <= crate::factory::ledger::list::REASON_MAX_CHARS,
+                "{} characters: {bare}",
+                bare.chars().count()
+            );
         }
 
         #[test]
