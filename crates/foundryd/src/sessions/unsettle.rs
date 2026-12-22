@@ -962,6 +962,8 @@ mod forget {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use foundry_proto::factory::RunId;
+        use foundry_proto::ids::ProjectId;
+        use foundry_proto::record::Workspace;
 
         use super::*;
 
@@ -1233,6 +1235,159 @@ mod forget {
                 .unwrap();
                 assert_eq!(answer, FactoryResumed::Unknown, "{id}");
             }
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+        }
+
+        fn archive(held: &Held, workspace: WorkspaceId) {
+            let me = held.me;
+            lock(&held.store)
+                .write_own(|version| {
+                    AnyRecord::Workspace(Record {
+                        owner: me,
+                        version,
+                        deleted: true,
+                        body: Workspace {
+                            id: workspace,
+                            project: ProjectId::random(),
+                            name: "2057-1".into(),
+                            branch: "fac/2057-1".into(),
+                            base: "main".into(),
+                            setup: None,
+                        },
+                    })
+                })
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn an_archived_workspace_is_restored_before_the_one_start() {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            archive(&held, old.workspace);
+            let new = replacement(&held, &old, attempt(2));
+            let order = Mutex::new(Vec::new());
+            let (restores, starts) = (&order, &order);
+
+            let answer: Result<FactoryResumed, SessionError> = held
+                .sessions
+                .resume_factory(
+                    id,
+                    attempt(2),
+                    |workspace, folder| async move {
+                        lock(restores).push(format!("restore {workspace} {folder:?}"));
+                        Ok(Ok(()))
+                    },
+                    |resume| async move {
+                        lock(starts).push(format!("start {}", resume.workspace));
+                        Ok((new.id, new.terminal))
+                    },
+                )
+                .await;
+
+            assert_eq!(
+                answer.unwrap(),
+                FactoryResumed::Started {
+                    session: new.id,
+                    terminal: new.terminal,
+                }
+            );
+            assert_eq!(
+                *lock(&order),
+                [
+                    format!("restore {} {:?}", old.workspace, old.folder),
+                    format!("start {}", old.workspace),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_workspace_that_cannot_be_restored_says_why_starts_nothing_and_keeps_the_record()
+        {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            archive(&held, old.workspace);
+            let before = held.stored(id);
+
+            let answer: Result<FactoryResumed, SessionError> = held
+                .sessions
+                .resume_factory(
+                    id,
+                    attempt(2),
+                    |_, _| async { Ok(Err("the branch is gone".to_owned())) },
+                    |_| async { panic!("nothing is started") },
+                )
+                .await;
+
+            assert_eq!(
+                answer.unwrap(),
+                FactoryResumed::Unrestored("the branch is gone".into())
+            );
+            assert_eq!(held.stored(id), before);
+        }
+
+        fn refuse_the_hand_over(held: &Held, old: SessionId) -> rusqlite::Connection {
+            let db = rusqlite::Connection::open(held.data.path().join("foundry.db")).unwrap();
+            db.execute_batch(&format!(
+                "CREATE TRIGGER refuse_hand_over BEFORE UPDATE ON records
+                 WHEN NEW.kind = 'session' AND NEW.id = '{old}'
+                 BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;"
+            ))
+            .unwrap();
+            db
+        }
+
+        #[tokio::test]
+        async fn a_session_that_started_is_answered_when_the_old_one_cannot_be_closed() {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            let new = replacement(&held, &old, attempt(2));
+            let started = FactoryResumed::Started {
+                session: new.id,
+                terminal: new.terminal,
+            };
+            let starts = AtomicUsize::new(0);
+            refuse_the_hand_over(&held, id);
+
+            for _ in 0..2 {
+                let answer = resumed(&held, id, attempt(2), &starts, new.clone()).await;
+                assert_eq!(answer.unwrap(), started);
+                assert!(!held.stored(id).deleted);
+            }
+
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_half_done_resume_is_answered_when_its_hand_over_fails_and_finished_by_a_later_ask()
+         {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            let new = Session {
+                state: SessionState::Finished,
+                ..replacement(&held, &old, attempt(2))
+            };
+            let started = FactoryResumed::Started {
+                session: new.id,
+                terminal: new.terminal,
+            };
+            let marker = resumed_file(&held.sessions.inner.dir, id);
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(&marker, serde_json::to_vec(&new).unwrap()).unwrap();
+            let starts = AtomicUsize::new(0);
+            let db = refuse_the_hand_over(&held, id);
+
+            let refused = resumed(&held, id, attempt(2), &starts, new.clone()).await;
+            assert_eq!(refused.unwrap(), started);
+            assert!(!held.stored(id).deleted);
+
+            db.execute_batch("DROP TRIGGER refuse_hand_over").unwrap();
+            let again = resumed(&held, id, attempt(2), &starts, new.clone()).await;
+            assert_eq!(again.unwrap(), started);
+            assert!(held.stored(id).deleted);
             assert_eq!(starts.load(Ordering::SeqCst), 0);
         }
     }

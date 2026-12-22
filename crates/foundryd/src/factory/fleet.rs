@@ -2441,6 +2441,22 @@ mod tests {
         }
 
         #[test]
+        fn an_answer_no_route_gave_is_unreachable_and_the_routes_own_503_is_failed() {
+            for status in [500, 502, 503, 504] {
+                let body = r#"{"error":"why","reason":"unanswered"}"#;
+                assert_eq!(
+                    resumed(Ok(answer(status, body))).unwrap_err(),
+                    ResumeRefused::Unreachable("why".into()),
+                    "{status}"
+                );
+            }
+            assert_eq!(
+                resumed(Ok(answer(503, r#"{"error":"why"}"#))).unwrap_err(),
+                ResumeRefused::Failed("why".into())
+            );
+        }
+
+        #[test]
         fn a_call_with_no_answer_is_unreachable_and_one_to_an_older_machine_is_refused() {
             for error in [
                 CallError::Offline("mac".into()),

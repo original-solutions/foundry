@@ -1275,6 +1275,59 @@ mod tests {
         }
     }
 
+    mod an_answer_no_route_gave {
+        use super::*;
+
+        async fn asked(owner: &Peers, caller: MachineId) -> (u16, serde_json::Value) {
+            let (mut near, far) = Conn::pair();
+            let accepting = owner.clone();
+            tokio::spawn(async move { accepting.accept(far).await });
+            let open = PeerMessage::Call {
+                protocol: PROTOCOL,
+                machine: caller,
+                call: Call {
+                    path: "/api/nothing".to_owned(),
+                    content_type: None,
+                    body: Hex::of(b""),
+                },
+            };
+            near.send
+                .send(serde_json::to_string(&open).unwrap())
+                .await
+                .unwrap();
+            loop {
+                let text = near.recv.recv().await.expect("an answer");
+                if let Ok(Frame::Answer { status, body, .. }) = serde_json::from_str(&text) {
+                    let json = serde_json::from_slice(&unhex(&body).unwrap()).unwrap();
+                    return (status, json);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_serves_no_calls_says_so_in_its_reason() {
+            let (me, caller) = (MachineId::random(), MachineId::random());
+            let (_dir, owner, _) = listing(me, caller);
+
+            let (status, json) = asked(&owner, caller).await;
+
+            assert_eq!(status, 503, "{json}");
+            assert_eq!(json["reason"], "unanswered", "{json}");
+        }
+
+        #[tokio::test]
+        async fn a_machine_whose_api_cannot_be_reached_says_so_in_its_reason() {
+            let (me, caller) = (MachineId::random(), MachineId::random());
+            let (_dir, owner, _) = listing(me, caller);
+            owner.serve_calls("127.0.0.1:9".parse().unwrap(), |_| true);
+
+            let (status, json) = asked(&owner, caller).await;
+
+            assert_eq!(status, 502, "{json}");
+            assert_eq!(json["reason"], "unanswered", "{json}");
+        }
+    }
+
     #[tokio::test]
     async fn a_carried_call_to_a_route_that_is_not_carried_is_400_with_the_sentence_and_a_reason() {
         let (me, caller) = (MachineId::random(), MachineId::random());
