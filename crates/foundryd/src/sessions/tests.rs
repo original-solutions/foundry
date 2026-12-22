@@ -8233,6 +8233,19 @@ pub(super) mod issued_keys {
     }
 
     #[tokio::test]
+    async fn a_static_key_session_adopted_in_static_mode_is_not_counted() {
+        let mut f = Fixture::new(HELPED).await;
+        in_mode(&mut f, KeysMode::Static).await;
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+
+        let after = adopted_on_a_new_port(&mut f, KeysMode::Static).await;
+
+        assert!(!after.keys.static_key_in_use());
+        assert_eq!(after.issuer.urls(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
     async fn the_static_key_stays_in_use_until_the_last_adopted_static_key_session_ends() {
         let mut f = Fixture::new(HELPED).await;
         in_mode(&mut f, KeysMode::Static).await;

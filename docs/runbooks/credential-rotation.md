@@ -1,6 +1,14 @@
 # Credential rotation
 
-Status: outline, drafted with [scoped-session-credentials.md](../specs/scoped-session-credentials.md) on 2026-12-05 and not drilled yet. Fill in each "Record" line on the first drill. Which part applies depends on the machine's `FOUNDRY_GATEWAY_KEYS`, which its daemon log names at start on the line `gateway key mode`. On `issued` and `issued-or-static`, each session and each review round takes a key the gateway issues, so [The drill](#the-drill-revoke-every-key) applies. On `static`, the default, sessions use the static key, so use [A machine on the static key](#a-machine-on-the-static-key). A machine on `issued-or-static` may hold sessions on both, so do both there. No machine page shows a **Session keys** line or the gateway's epoch yet: where a step reads one, read the mode from the daemon log, and judge the drill by the sessions and the gateway's refusal count. `foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
+Status: outline, drafted with [scoped-session-credentials.md](../specs/scoped-session-credentials.md) on 2026-12-05 and not drilled yet. Fill in each "Record" line on the first drill.
+
+What a machine's sessions hold decides which part applies, and a session keeps the kind of key it started with until it ends, whatever the machine is set to since:
+
+- Issued keys: [The drill](#the-drill-revoke-every-key). Sessions and review rounds take them on a machine whose `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static`. Its daemon log names the mode at start on the line `gateway key mode`.
+- The static key: [A machine on the static key](#a-machine-on-the-static-key). Sessions take it on `static`, the default. A machine on another mode that shows **Sessions use the static gateway key** has such sessions too.
+- Both, on `issued-or-static`, and on a machine whose mode changed while sessions ran, in either direction. If you are not sure, do both.
+
+No machine page shows a **Session keys** line, the gateway's epoch or a key row marked "not used" yet. Where a step reads one, read the mode from the daemon log, judge the drill by the sessions and the gateway's refusal count, and expect `Not set` on a cleared key's row. `foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
 
 Run the drill once a quarter, and at once after any suspected leak. The goal is to revoke every model key the fleet holds in minutes, without stopping a running session or needing a person at any machine.
 
