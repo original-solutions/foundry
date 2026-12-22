@@ -8640,6 +8640,26 @@ exec "$agent" "$@""#;
         }
 
         #[test]
+        fn a_token_of_another_account_gives_the_login_and_one_warning_until_it_is_corrected() {
+            let (http, identities) =
+                reading([ok(r#"{"id":7,"login":"alice","name":"Alice"}"#), ok(NAMED)]);
+            let logged = Logged::default();
+            let capture = logged.capture();
+
+            assert_eq!(injected(&identities), pair(LOGIN, FALLBACK_EMAIL));
+            let warnings = logged.warnings();
+            assert_eq!(warnings.len(), 1, "{}", logged.text());
+            assert!(warnings[0].contains(LOGIN), "{warnings:?}");
+            assert!(warnings[0].contains("alice"), "{warnings:?}");
+
+            assert_eq!(injected(&identities), pair(NAME, EMAIL));
+            drop(capture);
+            assert_eq!(http.calls(), 2);
+            assert_eq!(logged.warnings().len(), 1, "{}", logged.text());
+            assert!(!logged.text().contains(TOKEN), "{}", logged.text());
+        }
+
+        #[test]
         fn an_account_read_once_is_kept_for_its_login_alone() {
             let (http, identities) = reading([
                 ok(NAMED),
@@ -8747,9 +8767,47 @@ exec "$agent" "$@""#;
             assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
         }
 
+        const AUTHOR_AND_COMMITTER: &str = "[author]\n\tname = Owner Author\n\temail = author@owner\n\
+             [committer]\n\tname = Owner Committer\n\temail = committer@owner\n";
+
+        #[test]
+        fn a_commit_is_the_accounts_over_an_author_and_a_committer_in_the_config() {
+            let repo = Repo::new();
+            std::fs::write(repo.home.path().join(".gitconfig"), AUTHOR_AND_COMMITTER).unwrap();
+            repo.ran(repo.commit());
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+
+            for key in ["author", "committer"] {
+                let (name, email) = (format!("{key}.name"), format!("{key}.email"));
+                repo.ran(repo.git(&["config", "--local", &name, "Repo Name"]));
+                repo.ran(repo.git(&["config", "--local", &email, "repo@example.com"]));
+            }
+            repo.ran(repo.commit());
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+        }
+
+        #[test]
+        fn a_commit_and_a_tag_are_not_signed_by_the_owners_config() {
+            let repo = Repo::new();
+            std::fs::write(
+                repo.home.path().join(".gitconfig"),
+                "[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n\tforceSignAnnotated = true\n\
+                 [gpg]\n\tprogram = /nonexistent/gpg\n",
+            )
+            .unwrap();
+
+            repo.ran(repo.commit());
+            repo.ran(repo.git(&["tag", "-m", "a build's tag", "v1"]));
+            repo.ran(repo.git(&["tag", "-a", "-m", "a build's tag", "v2"]));
+
+            assert_eq!(repo.head(), both(&format!("{NAME} <{EMAIL}>")));
+            assert_eq!(repo.ran(repo.git(&["tag"])), "v1\nv2");
+        }
+
         #[test]
         fn an_identity_a_command_names_itself_still_wins() {
             let repo = Repo::new();
+            std::fs::write(repo.home.path().join(".gitconfig"), AUTHOR_AND_COMMITTER).unwrap();
             repo.ran(repo.git(&[
                 "-c",
                 "user.name=Test",
