@@ -165,7 +165,6 @@ pub(super) enum Worker {
     Message(SessionId),
     /// A read of a factory session's turn.
     Turn(SessionId),
-    /// A resume of a factory build session as a named attempt.
     Resume(SessionId),
     /// A read of a terminal's tail.
     Tail(TerminalId),
