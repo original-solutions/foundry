@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = FACTORY_RUN_SINCE;
+pub const PROTOCOL: u16 = COUNCIL_SETTLE_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -86,6 +86,7 @@ pub const MACHINE_PAUSE_SINCE: u16 = 37;
 pub const SCHEDULE_EFFORT_SINCE: u16 = 38;
 pub const COUNCIL_SETTINGS_SINCE: u16 = 39;
 pub const FACTORY_RUN_SINCE: u16 = 40;
+pub const COUNCIL_SETTLE_SINCE: u16 = 41;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -183,6 +184,9 @@ pub struct Capabilities {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub start_choices: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub council_settle: bool,
 }
 
 impl Capabilities {
@@ -191,6 +195,7 @@ impl Capabilities {
             machine_settings: protocol >= MACHINE_SETTINGS_SINCE,
             hosts: protocol >= HOSTS_SINCE,
             start_choices: protocol >= ACCOUNTS_SINCE,
+            council_settle: protocol >= COUNCIL_SETTLE_SINCE,
         }
     }
 }

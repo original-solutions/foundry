@@ -447,6 +447,8 @@ pub enum FactoryBody {
     Account(AccountRecord),
     #[serde(rename = "director")]
     Director(DirectorRecord),
+    #[serde(rename = "council_settle")]
+    CouncilSettle(CouncilSettleRecord),
 }
 
 impl FactoryBody {
@@ -461,6 +463,7 @@ impl FactoryBody {
             Self::ManualWorkspace(_) => "host_workspace",
             Self::Account(_) => "account",
             Self::Director(_) => "director",
+            Self::CouncilSettle(_) => "council_settle",
         }
     }
 
@@ -470,6 +473,7 @@ impl FactoryBody {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
+            Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -501,6 +505,9 @@ impl FactoryRecord {
             }
             FactoryBody::Account(account) => account.id.to_string(),
             FactoryBody::Director(director) => format!("{}/{}", director.run, director.generation),
+            FactoryBody::CouncilSettle(settle) => {
+                format!("{}/{}/{}", settle.run, settle.finding, self.owner)
+            }
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -541,6 +548,16 @@ impl HostRunBody {
             Self::Vims(_) => HostKind::Vims,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CouncilSettleRecord {
+    pub run: RunId,
+    pub repo: String,
+    pub pr: u64,
+    pub finding: String,
+    pub reason: String,
+    pub ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
