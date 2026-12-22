@@ -145,7 +145,7 @@ function Form({ saved, access, onSaved }: { saved: AwaySettings; access: Access;
           </div>
         </Row>
         <Row label="Send to the webhook" {...mark(kinds)}>
-          <div className="flex flex-col gap-2">
+          <div role="group" aria-label="Send to the webhook" className="flex flex-col gap-2">
             {kinds.map((kind) => (
               <div key={kind}>
                 <label className="flex items-center gap-2 text-[13px]">
