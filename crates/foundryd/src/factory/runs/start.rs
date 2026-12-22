@@ -33,7 +33,6 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
-use super::building::sandbox_waiting_since;
 use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
 };
@@ -45,7 +44,8 @@ use super::stuck::StuckCode;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
-    newest_own, orphaned, progress_from, session_id, stop_session, wind_up_orphaned, workspace_id,
+    newest_own, orphaned, progress_from, session_id, stop_session, stopped_for_sandbox,
+    wind_up_orphaned, workspace_id,
 };
 use crate::factory::config::director_refusal;
 use crate::factory::director::Sent;
@@ -1499,7 +1499,7 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
     }
     let launch_failed = stuck_under(StuckCode::LaunchFailed.as_str())
         || stuck_under(StuckCode::ResumeLaunchFailed.as_str());
-    if launch_failed && sandbox_waiting_since(events).is_some() {
+    if launch_failed && stopped_for_sandbox(&seen) {
         let branch = seen
             .last_branch
             .clone()

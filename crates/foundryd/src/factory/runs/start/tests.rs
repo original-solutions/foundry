@@ -5914,7 +5914,16 @@ mod the_launch {
             reason: &'a str,
             interrupted: Option<(bool, Option<&'a str>)>,
             sandbox_waiting: bool,
+            stop_reason: Option<&'a str>,
             questions: bool,
+        }
+
+        fn stuck_stop(code: &str, reason: &str) -> String {
+            let decision = crate::factory::runs::StuckStop {
+                code: code.into(),
+                stop: Stop::new(reason),
+            };
+            format!("stuck-stop {}", serde_json::to_string(&decision).unwrap())
         }
 
         fn earlier(rig: &Rig, attempt: u32, e: &Earlier<'_>) {
@@ -5958,6 +5967,9 @@ mod the_launch {
             }
             if e.sandbox_waiting {
                 rig.step(&run, "sandbox-waiting");
+            }
+            if let Some(reason) = e.stop_reason {
+                rig.step(&run, &stuck_stop(e.reason, reason));
             }
             if e.questions {
                 rig.write(
@@ -6101,13 +6113,17 @@ mod the_launch {
         }
 
         mod after_a_sandbox_wait {
+            use std::sync::atomic::Ordering;
+
             use super::*;
+            use crate::factory::held::SANDBOX_REASON;
 
             fn refused_resume() -> Earlier<'static> {
                 Earlier {
                     launched: Some("fac/8-1"),
                     interrupted: Some((false, Some("fac/8-1"))),
                     sandbox_waiting: true,
+                    stop_reason: Some(SANDBOX_REASON),
                     reason: StuckCode::ResumeLaunchFailed.as_str(),
                     ..Earlier::default()
                 }
@@ -6121,6 +6137,10 @@ mod the_launch {
                 for step in steps {
                     rig.step(&run, step);
                 }
+                rig.step(
+                    &run,
+                    &stuck_stop(StuckCode::LaunchFailed.as_str(), SANDBOX_REASON),
+                );
                 rig.ledger
                     .write(
                         &run,
@@ -6211,21 +6231,71 @@ mod the_launch {
             }
 
             #[test]
-            fn is_what_makes_a_failed_resume_launch_continue() {
-                let rig = rig_for_second_attempt();
-                earlier(
-                    &rig,
-                    1,
-                    &Earlier {
-                        sandbox_waiting: false,
-                        ..refused_resume()
-                    },
-                );
+            fn that_ended_before_a_resume_launch_failed_starts_from_base() {
+                for sandbox_waiting in [true, false] {
+                    let rig = rig_for_second_attempt();
+                    earlier(
+                        &rig,
+                        1,
+                        &Earlier {
+                            sandbox_waiting,
+                            stop_reason: Some(messages::LAUNCH_FAILED),
+                            ..refused_resume()
+                        },
+                    );
+                    rig.sim.add_branch("fac/8-1");
+                    let run = next(&rig);
+                    pass(&rig, &run);
+                    plain(&rig);
+                    assert!(lookups(&rig).is_empty());
+                }
+            }
+
+            fn retried_after_a_held_launch_ends_with(refusal: WorkerError) -> Checkout {
+                let mut rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                rig.worker.on_create(Ok(ws_id()));
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), Some("fac/8-1")));
                 rig.sim.add_branch("fac/8-1");
-                let run = next(&rig);
-                pass(&rig, &run);
-                plain(&rig);
-                assert!(lookups(&rig).is_empty());
+                let second = next(&rig);
+                pass(&rig, &second);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                show_second(&mut rig, "fac/8-2");
+                let cell = clocked(&mut rig);
+                rig.worker
+                    .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
+                assert!(advance(&rig.ctx(), &second).is_err());
+                cell.fetch_add(SANDBOX_LAST_WAIT, Ordering::SeqCst);
+                rig.worker.on_start_session(Err(refusal));
+                assert!(matches!(pass(&rig, &second), StartStep::Stuck { .. }));
+                let third = next(&rig);
+                assert_eq!(third, run_id(3));
+                pass(&rig, &third);
+                match &creates(&rig)[..] {
+                    [_, Call::Create { request, .. }] => request.checkout.clone(),
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            #[test]
+            fn that_lasted_until_the_run_was_stuck_continues_from_the_branch() {
+                assert_eq!(
+                    retried_after_a_held_launch_ends_with(WorkerError::Held(
+                        SANDBOX_REFUSAL.into()
+                    )),
+                    on_branch("fac/8-1")
+                );
+            }
+
+            #[test]
+            fn that_ended_before_the_launch_failed_for_another_cause_says_nothing_of_the_sandbox() {
+                let checkout = retried_after_a_held_launch_ends_with(WorkerError::Failed(
+                    "this machine's skills hub has no factory-build".into(),
+                ));
+                assert!(
+                    matches!(checkout, Checkout::NewBranch { .. }),
+                    "{checkout:?}"
+                );
             }
 
             #[test]
@@ -6235,7 +6305,7 @@ mod the_launch {
                     &rig,
                     1,
                     &Earlier {
-                        reason: "session-ended-badly",
+                        reason: StuckCode::FeedbackLaunchFailed.as_str(),
                         ..refused_resume()
                     },
                 );

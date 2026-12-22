@@ -70,6 +70,7 @@ use super::messages::{self, Message, WorkLeft};
 use super::text;
 use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
+use crate::factory::held::SANDBOX_REASON;
 use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -1484,6 +1485,13 @@ pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
         .as_deref()
         .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
         .map(|decision| decision.code)
+}
+
+pub fn stopped_for_sandbox(seen: &Seen) -> bool {
+    seen.stuck_stop
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
+        .is_some_and(|decision| decision.stop.reason == SANDBOX_REASON)
 }
 
 pub fn finish_decision(
