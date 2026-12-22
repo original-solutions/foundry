@@ -218,7 +218,7 @@ Today the daemon reads the gateway key once at start (`daemon.rs`). When the key
 
 Instead, the daemon keeps `FOUNDRY_GATEWAY_URL` whether or not the key is set. Each manual and factory session start reads the key from the secret store and decides there whether to refuse. A missing URL, with neither `FOUNDRY_GATEWAY_URL` nor the machine's `gateway-url` set, means each start runs on the account it chose (see [optional-gateway.md](optional-gateway.md), G1, and [ai-accounts.md](ai-accounts.md), A6). With a URL, a missing key refuses the start only while it is still missing. `api.sessions_refused` goes.
 
-A running session keeps the key it started with. After a replace, the page says: "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway."
+A running session keeps the key it started with. After a replace, the page says: "Sessions started from now on use the new key, unless the gateway issues theirs. Running sessions keep the old one until they end. Revoke the old key at the gateway."
 
 `foundryd secret set gateway` no longer says a restart is needed.
 
