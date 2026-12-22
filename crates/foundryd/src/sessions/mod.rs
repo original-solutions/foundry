@@ -614,7 +614,7 @@ impl Inner {
                     (Some(chosen.account), chosen.config_dir)
                 }),
         };
-        let id = SessionId::random();
+        let id = factory.map_or_else(SessionId::random, |f| f.id);
         let (prompt, prompt_body) = match prompt {
             Some(text) if factory.is_none() => {
                 let (line, body) = self.typed_first(id, text).await?;
@@ -624,6 +624,17 @@ impl Inner {
         };
         let shared = match self.on_store(|store| store.settings_shared()).await {
             Ok(shared) => shared,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        let accounts = match factory {
+            Some(_) => self.login.config_dirs().await,
+            None => Ok(Vec::new()),
+        };
+        let accounts = match accounts {
+            Ok(accounts) => accounts,
             Err(error) => {
                 self.discard(id).await;
                 return Err(error);
@@ -653,6 +664,9 @@ impl Inner {
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
             let council = factory.is_some_and(|f| f.args == factory::FactoryArgs::Council);
+            let sandboxed = factory
+                .filter(|f| f.args == factory::FactoryArgs::Local)
+                .map(|f| self.data.join("clones").join(format!("{}.git", f.project)));
             let refusals = factory::seat_refusals(&factory::folder(&self.dir, id));
             let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
@@ -667,22 +681,48 @@ impl Inner {
             });
             blocking(move || {
                 claude::write_curl_config(&curl, &url, &token)?;
-                let mut json = if council {
-                    claude::council_settings_json(&curl, &refusals)
-                } else if marked.is_some() {
-                    claude::factory_settings_json(&curl)
-                } else {
-                    claude::settings_json(&curl)
+                let credentials = match &marked {
+                    Some(_) => {
+                        let home = crate::skills::hub::service_home(hub_home.clone()).ok_or_else(|| {
+                            SessionError::Refused(
+                                "this user has no home folder, so the credentials a factory session must not read cannot be told.".into(),
+                            )
+                        })?;
+                        claude::credential_paths(&home, &accounts)
+                    }
+                    None => Vec::new(),
                 };
-                if let Some((path, _)) = &prompt_body {
-                    claude::allow_read(&mut json, path);
-                }
                 let seen = if sees_hub {
                     let listed = listed.or_else(|| crate::skills::hub::find(hub_home));
                     claude::hub_seen(&data, listed)?
                 } else {
                     None
                 };
+                let sandbox = match (&sandboxed, &marked) {
+                    (Some(clone), Some((folder, ..))) => Some(claude::sandbox(&claude::Bounds {
+                        worktree: &worktree,
+                        folder,
+                        data: &data,
+                        clone,
+                        credentials: &credentials,
+                        seen: seen.as_ref(),
+                        machines: &shared.machines,
+                    })?),
+                    _ => None,
+                };
+                let mut json = if council {
+                    claude::council_settings_json(&curl, &refusals)
+                } else if marked.is_some() {
+                    claude::factory_settings_json(&curl, sandbox.as_ref())
+                } else {
+                    claude::settings_json(&curl)
+                };
+                for path in &credentials {
+                    claude::deny_read(&mut json, path);
+                }
+                if let Some((path, _)) = &prompt_body {
+                    claude::allow_read(&mut json, path);
+                }
                 let mut lessons_prompt = None;
                 if let Some(seen) = &seen {
                     claude::hub_permissions(&mut json, seen, &worktree);
@@ -1366,6 +1406,9 @@ impl Inner {
         }
         if let Some(stage) = skill_stage {
             argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
+        }
+        if factory.is_some_and(|f| f.args == factory::FactoryArgs::Local) {
+            argv = claude::without_agents(argv);
         }
         let terminal = self
             .terminals

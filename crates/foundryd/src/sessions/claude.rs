@@ -17,7 +17,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::record::SessionAccount;
-use foundry_proto::settings::SharedSettings;
+use foundry_proto::settings::{Machine, SharedSettings};
 use serde_json::{Map, Value, json};
 
 use crate::accounts::{live_here, removed_claude};
@@ -194,6 +194,17 @@ pub fn deny_edit(settings: &mut Value, path: &Path) {
     add_permission(settings, "deny", deny_rule(path));
 }
 
+pub fn deny_read(settings: &mut Value, path: &Path) {
+    for path in [path.to_path_buf(), resolved(path)] {
+        for end in [")", "/**)"] {
+            let mut rule = String::from("Read(/");
+            push_escaped(&mut rule, &path.to_string_lossy());
+            rule.push_str(end);
+            add_permission(settings, "deny", rule);
+        }
+    }
+}
+
 fn deny_rule(path: &Path) -> String {
     let mut rule = String::from("Edit(/");
     push_escaped(&mut rule, &path.to_string_lossy());
@@ -324,13 +335,13 @@ pub const PERMISSION_REFUSED: &str = "Foundry runs this session with nobody to a
 /// down. Refusing is safe where allowing is not: the calls bypass mode still asks about are the
 /// removals Claude Code cannot check, and a refused call has not run. Seen with Claude Code
 /// 2.1.332, also for a call made by a background subagent.
-pub fn factory_settings_json(curl_config: &Path) -> Value {
-    factory_settings_around(&post_command(curl_config))
+pub fn factory_settings_json(curl_config: &Path, sandbox: Option<&Sandbox>) -> Value {
+    factory_settings_around(&post_command(curl_config), sandbox)
 }
 
 pub const FACTORY_AUTOCOMPACT: &str = "150000";
 
-pub fn factory_settings_around(command: &str) -> Value {
+pub fn factory_settings_around(command: &str, sandbox: Option<&Sandbox>) -> Value {
     let mut settings = settings_around(command);
     settings["enableAllProjectMcpServers"] = json!(false);
     settings["skipDangerousModePermissionPrompt"] = json!(true);
@@ -344,6 +355,9 @@ pub fn factory_settings_around(command: &str) -> Value {
     );
     settings["hooks"][event_name(Hook::PermissionRequest)] =
         json!([{"matcher": "*", "hooks": [{"type": "command", "command": command}]}]);
+    if let Some(sandbox) = sandbox {
+        settings["sandbox"] = sandbox.block();
+    }
     settings
 }
 
@@ -362,6 +376,20 @@ pub fn factory_context_args() -> Vec<String> {
     ["--strict-mcp-config", "--autocompact", FACTORY_AUTOCOMPACT]
         .map(str::to_owned)
         .into()
+}
+
+pub(super) fn without_agents(argv: Vec<String>) -> Vec<String> {
+    [
+        "/usr/bin/env",
+        "-u",
+        "SSH_AUTH_SOCK",
+        "-u",
+        "GPG_AGENT_INFO",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(argv)
+    .collect()
 }
 
 pub fn local_factory_args(effort: &str) -> Vec<String> {
@@ -402,19 +430,326 @@ pub(super) fn hub_permissions(
     seen: &crate::skills::hub::Seen,
     worktree: &Path,
 ) {
+    for path in seen.folders.iter().chain(&seen.sources) {
+        allow_read_folder(settings, path);
+    }
+    for path in hub_closed(seen, worktree) {
+        deny_edit(settings, path);
+    }
+}
+
+fn hub_closed<'a>(
+    seen: &'a crate::skills::hub::Seen,
+    worktree: &Path,
+) -> impl Iterator<Item = &'a PathBuf> + use<'a> {
     let tree = std::fs::canonicalize(worktree)
         .unwrap_or_else(|_| worktree.to_path_buf())
         .ancestors()
         .find(|dir| dir.join(".git").exists())
         .map(Path::to_path_buf);
-    for path in seen.folders.iter().chain(&seen.sources) {
-        allow_read_folder(settings, path);
-        let drained = seen.sources.contains(path)
-            && tree.as_deref().is_some_and(|tree| path.starts_with(tree));
-        if !drained {
-            deny_edit(settings, path);
+    seen.folders
+        .iter()
+        .chain(&seen.sources)
+        .filter(move |path| {
+            !(seen.sources.contains(path)
+                && tree.as_deref().is_some_and(|tree| path.starts_with(tree)))
+        })
+}
+
+#[derive(Debug)]
+pub struct Sandbox {
+    allow_write: Vec<PathBuf>,
+    deny_write: Vec<PathBuf>,
+    deny_read: Vec<PathBuf>,
+    allow_read: Vec<PathBuf>,
+    denied_domains: Vec<String>,
+}
+
+impl Sandbox {
+    fn block(&self) -> Value {
+        let texts = |paths: &[PathBuf]| -> Vec<String> {
+            paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect()
+        };
+        json!({
+            "enabled": true,
+            "failIfUnavailable": true,
+            "allowUnsandboxedCommands": false,
+            "excludedCommands": [],
+            "filesystem": {
+                "allowWrite": texts(&self.allow_write),
+                "denyWrite": texts(&self.deny_write),
+                "denyRead": texts(&self.deny_read),
+                "allowRead": texts(&self.allow_read),
+            },
+            "network": {
+                "deniedDomains": self.denied_domains,
+                "allowLocalBinding": true,
+            },
+        })
+    }
+}
+
+pub(super) struct Bounds<'a> {
+    pub worktree: &'a Path,
+    pub folder: &'a Path,
+    pub data: &'a Path,
+    pub clone: &'a Path,
+    pub credentials: &'a [PathBuf],
+    pub seen: Option<&'a crate::skills::hub::Seen>,
+    pub machines: &'a [Machine],
+}
+
+pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
+    let Bounds {
+        worktree,
+        folder,
+        data,
+        clone,
+        ..
+    } = *bounds;
+    let own = own_git_folder(worktree, clone)?;
+    let cache = data.join(CACHE);
+    let mut writes = vec![resolved(worktree)];
+    for made in [folder.join(GH), folder.join(TMP)] {
+        writes.push(private_dir(&made)?);
+    }
+    let mut shared = vec![cache.clone()];
+    if own.is_some() {
+        shared.extend(["objects", "refs", "logs"].map(|part| clone.join(part)));
+    }
+    for root in &shared {
+        writes.push(shared_root(root)?);
+    }
+
+    let mut closed = vec![
+        (worktree.join(".claude"), Some(Missing::Folder)),
+        (worktree.join(".git"), None),
+    ];
+    for part in [crate::lessons::LESSONS, crate::lessons::DELIVERED] {
+        closed.push((folder.join("skills").join(part), Some(Missing::Folder)));
+    }
+    if let Some(own) = own {
+        closed.extend([
+            (clone.join("objects/info"), Some(Missing::Folder)),
+            (clone.join("refs/replace"), Some(Missing::Folder)),
+            (own.join("commondir"), None),
+            (own.join("gitdir"), None),
+            (own.join("config.worktree"), Some(Missing::File)),
+        ]);
+        writes.push(own);
+    }
+    for (path, missing) in &closed {
+        if let Some(missing) = missing {
+            make_missing(path, missing)?;
         }
     }
+    let mut deny_write: Vec<PathBuf> = Vec::new();
+    let hub = bounds
+        .seen
+        .into_iter()
+        .flat_map(|seen| hub_closed(seen, worktree));
+    for path in closed.iter().map(|(path, _)| path).chain(hub) {
+        for path in [in_resolved_parent(path), resolved(path)] {
+            if !deny_write.contains(&path) {
+                deny_write.push(path);
+            }
+        }
+    }
+
+    let hub = bounds
+        .seen
+        .into_iter()
+        .flat_map(|seen| seen.folders.iter().chain(&seen.sources));
+    let askpass = data.join(crate::git_auth::ASKPASS);
+    let mut allow_read: Vec<PathBuf> = Vec::new();
+    for path in [worktree, folder, clone, &cache, &askpass]
+        .into_iter()
+        .chain(hub.map(PathBuf::as_path))
+        .map(resolved)
+    {
+        if !allow_read.contains(&path) {
+            allow_read.push(path);
+        }
+    }
+
+    let mut denied_domains: Vec<String> = Vec::new();
+    for host in bounds
+        .machines
+        .iter()
+        .flat_map(|machine| [&machine.address, &machine.name])
+    {
+        if !host.is_empty() && host != "localhost" && !denied_domains.contains(host) {
+            denied_domains.push(host.clone());
+        }
+    }
+
+    Ok(Sandbox {
+        allow_write: writes,
+        deny_write,
+        deny_read: bounds
+            .credentials
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([data])
+            .map(resolved)
+            .collect(),
+        allow_read,
+        denied_domains,
+    })
+}
+
+enum Missing {
+    Folder,
+    File,
+}
+
+fn make_missing(path: &Path, missing: &Missing) -> Result<(), SessionError> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Ok(());
+    }
+    let made = match missing {
+        Missing::Folder => create_private_dir(path),
+        Missing::File => std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map(drop),
+    };
+    match made {
+        Err(source) if source.kind() != io::ErrorKind::AlreadyExists => Err(SessionError::Io {
+            what: format!("{}: make the path the sandbox closes", path.display()),
+            source,
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn shared_root(path: &Path) -> Result<PathBuf, SessionError> {
+    make_missing(path, &Missing::Folder)?;
+    let real = std::fs::symlink_metadata(path).is_ok_and(|held| held.is_dir());
+    if !real {
+        return Err(SessionError::Refused(format!(
+            "{} is not a folder. Every factory session may write there, so a link in its place \
+             would let this one write elsewhere. Remove it and start again.",
+            path.display()
+        )));
+    }
+    Ok(resolved(path))
+}
+
+fn own_git_folder(worktree: &Path, clone: &Path) -> Result<Option<PathBuf>, SessionError> {
+    let file = worktree.join(".git");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::IsADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(source) => {
+            return Err(SessionError::Io {
+                what: format!("{}: read the worktree's git file", file.display()),
+                source,
+            });
+        }
+    };
+    let worktrees = resolved(&clone.join("worktrees"));
+    text.strip_prefix("gitdir:")
+        .and_then(|path| std::fs::canonicalize(worktree.join(path.trim())).ok())
+        .filter(|own| own.parent() == Some(worktrees.as_path()))
+        .map(Some)
+        .ok_or_else(|| {
+            SessionError::Refused(format!(
+                "{} does not lead to a worktree of the project's clone, {}, so what the session \
+                 may write cannot be told.",
+                file.display(),
+                clone.display()
+            ))
+        })
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| in_resolved_parent(path))
+}
+
+fn in_resolved_parent(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolved(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+pub(super) const CACHE: &str = "cache";
+pub(super) const GH: &str = "gh";
+pub(super) const TMP: &str = "tmp";
+
+const HOME_CREDENTIALS: [&str; 23] = [
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".config/gcloud",
+    ".config/gh",
+    ".netrc",
+    ".docker/config.json",
+    ".kube",
+    ".git-credentials",
+    ".npmrc",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".pypirc",
+    ".gem/credentials",
+    ".bash_history",
+    ".zsh_history",
+    ".zsh_sessions",
+    ".sh_history",
+    ".local/share/fish/fish_history",
+    ".claude/.credentials.json",
+    ".claude/projects",
+    ".claude.json",
+];
+
+const MAC_CREDENTIALS: [&str; 10] = [
+    "Library/Keychains",
+    "Library/Cookies",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Vivaldi",
+    "Library/Application Support/com.operasoftware.Opera",
+];
+
+const ACCOUNT_CREDENTIALS: [&str; 3] = [".credentials.json", ".claude.json", "projects"];
+
+pub(super) fn credential_paths(home: &Path, accounts: &[PathBuf]) -> Vec<PathBuf> {
+    let mac = if cfg!(target_os = "macos") {
+        MAC_CREDENTIALS.as_slice()
+    } else {
+        &[]
+    };
+    let mut paths: Vec<PathBuf> = HOME_CREDENTIALS
+        .iter()
+        .chain(mac)
+        .map(|path| home.join(path))
+        .collect();
+    for path in accounts
+        .iter()
+        .flat_map(|account| ACCOUNT_CREDENTIALS.map(|path| account.join(path)))
+    {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
 pub fn watching_factory_args(effort: &str) -> Vec<String> {
@@ -487,7 +822,7 @@ fn seat_check_command(curl_config: &Path, refusals: &Path) -> String {
 }
 
 pub fn council_settings_json(curl_config: &Path, refusals: &Path) -> Value {
-    let mut settings = factory_settings_json(curl_config);
+    let mut settings = factory_settings_json(curl_config, None);
     settings["hooks"][event_name(Hook::PreToolUse)] = json!([{
         "matcher": "*",
         "hooks": [{"type": "command", "command": seat_check_command(curl_config, refusals)}],
@@ -1046,6 +1381,19 @@ impl Login {
             store,
             default_dir,
         });
+    }
+
+    pub(super) async fn config_dirs(&self) -> Result<Vec<PathBuf>, SessionError> {
+        let Some(held) = self.held.get() else {
+            return Ok(Vec::new());
+        };
+        let (records, _) = held.read().await?;
+        Ok(records
+            .into_iter()
+            .filter(live_here(held.me))
+            .map(|record| PathBuf::from(record.directory))
+            .chain(held.default_dir.clone())
+            .collect())
     }
 
     #[cfg(test)]

@@ -446,7 +446,7 @@ fn regate_paragraph(branch: &str, pr_url: &str) -> String {
 
 /// Keeps the session on the branch its worktree was launched on. A resume's own
 /// `git push origin HEAD:<branch>` below it wins.
-const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push -u origin HEAD`, unless told below to push to a named branch.";
+const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push origin HEAD`, unless told below to push to a named branch.";
 
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 

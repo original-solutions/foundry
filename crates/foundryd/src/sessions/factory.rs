@@ -160,6 +160,7 @@ impl FactoryState {
 
 /// What [`Inner::start`] adds for a factory session. It holds the token, so it has no `Debug`.
 pub(super) struct FactoryLaunch {
+    pub id: SessionId,
     pub project: ProjectId,
     pub effort: String,
     /// The child's extra environment: the token and the askpass.
@@ -349,6 +350,7 @@ fn factory_env(
     secrets: &dyn crate::secrets::Secrets,
     login: &str,
     data: &Path,
+    folder: &Path,
 ) -> Result<Vec<(String, String)>, SessionError> {
     let auth = GitAuth::for_login(secrets, login, data)?;
     let mut git = Command::new("git");
@@ -384,7 +386,32 @@ fn factory_env(
                 key.ends_with("_TOKEN") && key != git_auth::GH_TOKEN_VAR && value.is_empty()
             }),
     );
+    env.push((
+        "GH_CONFIG_DIR".into(),
+        folder.join(claude::GH).to_string_lossy().into_owned(),
+    ));
+    env.extend(local_env(data, folder));
     Ok(env)
+}
+
+fn local_env(data: &Path, folder: &Path) -> Vec<(String, String)> {
+    let cache = data.join(claude::CACHE);
+    let mut env = vec![("TMPDIR", folder.join(claude::TMP))];
+    env.extend(
+        [
+            ("CARGO_HOME", "cargo"),
+            ("npm_config_cache", "npm"),
+            ("GOMODCACHE", "go-mod"),
+            ("GOCACHE", "go-build"),
+            ("PIP_CACHE_DIR", "pip"),
+            ("POETRY_CACHE_DIR", "poetry"),
+            ("XDG_CACHE_HOME", "xdg"),
+        ]
+        .map(|(name, part)| (name, cache.join(part))),
+    );
+    env.into_iter()
+        .map(|(name, path)| (name.to_owned(), path.to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// The netrc the check reads: `<home>/.netrc`, where home is `test_home` (tests) or else the
@@ -836,6 +863,8 @@ impl Sessions {
             let (login, data) = (start.login.clone(), inner.data.clone());
             let (home, checked) = (inner.git_home(), worktree.clone());
             let hub_home = inner.hub_home();
+            let id = SessionId::random();
+            let own = folder(&inner.dir, id);
             let (env, hub) = blocking(move || {
                 // First, before the token is read or anything is written.
                 owner_setup_refusal(home.as_deref(), &checked)?;
@@ -849,12 +878,13 @@ impl Sessions {
                     )));
                 };
                 match secrets {
-                    Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data)?, hub)),
+                    Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data, &own)?, hub)),
                     None => Err(crate::git_auth::NoToken::Unset { login }.into()),
                 }
             })
             .await??;
             let launch = FactoryLaunch {
+                id,
                 project: start.project,
                 effort: start.effort,
                 env,
@@ -994,10 +1024,16 @@ impl Sessions {
         tokio::spawn(async move {
             let (home, checked) = (inner.git_home(), worktree.clone());
             blocking(move || owner_setup_refusal(home.as_deref(), &checked)).await??;
+            let id = SessionId::random();
+            let mut env = git_auth::helpers_off_env();
+            if args == FactoryArgs::Local {
+                env.extend(local_env(&inner.data, &folder(&inner.dir, id)));
+            }
             let launch = FactoryLaunch {
+                id,
                 project: start.project,
                 effort: start.effort,
-                env: git_auth::helpers_off_env(),
+                env,
                 generation,
                 first_body,
                 args,
