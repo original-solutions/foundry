@@ -26,15 +26,19 @@ export type Capabilities = { machine_settings: boolean, hosts: boolean, start_ch
 
 export type ClaudeCode = { version?: string, };
 
+export type CompactAt = number;
+
 export type CouncilSeat = { model?: string, effort?: string, };
 
 export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, };
 
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
+export type DaysKept = number;
+
 export type DirectorLearning = { number: number, text: string, };
 
-export type DirectorSettings = { needs_info: NeedsInfoMode, stuck_retry: StuckRetryMode, answers_per_issue: AnswersPerIssue, paused: boolean, disputed_finding?: DisputedFindingMode, };
+export type DirectorSettings = { needs_info: NeedsInfoMode, stuck_retry: StuckRetryMode, answers_per_issue: AnswersPerIssue, paused: boolean, disputed_finding?: DisputedFindingMode, compact_at?: CompactAt, days_kept?: DaysKept, };
 
 export type DisputedFindingMode = "rule" | "off";
 

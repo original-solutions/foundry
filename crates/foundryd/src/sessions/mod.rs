@@ -220,6 +220,7 @@ struct Inner {
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
+    identities: factory::Identities,
     config: Config,
     login: Arc<claude::Login>,
     /// Held while a worktree is marked trusted, so two starts never overwrite each other.
@@ -296,6 +297,7 @@ impl Sessions {
                 folders: OnceLock::new(),
                 wall: OnceLock::new(),
                 factory: Mutex::default(),
+                identities: factory::Identities::default(),
                 login: Arc::new(claude::Login::new(
                     config.claude.clone(),
                     config.gateway_url.clone(),
