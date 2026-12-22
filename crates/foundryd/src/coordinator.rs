@@ -10846,9 +10846,46 @@ mod tests {
             }
             lock(&coordinator.speaks).insert(id(B), BELOW);
             for edit in taking_away().into_iter().chain(claudes()) {
+                if CODEX_KEYS.contains(edit.key().setting()) {
+                    continue;
+                }
                 let held = Held::of(&settings, &edit);
                 assert_eq!(coordinator.uncarried(id(B), &edit, held), None, "{edit:?}");
             }
+        }
+
+        #[tokio::test]
+        async fn an_edit_of_a_codex_setting_is_held_back_from_an_acting_machine_that_cannot_read_it()
+         {
+            let settings = fleet();
+            let (_dir, coordinator) = acting_here(settings.clone(), None);
+            let of_codex: Vec<Edit> = taking_away()
+                .into_iter()
+                .filter(|edit| CODEX_KEYS.contains(edit.key().setting()))
+                .chain(CODEX_KEYS.map(|setting| Edit::Dismiss { setting }))
+                .collect();
+            assert_eq!(of_codex.len(), 11);
+            for edit in of_codex {
+                let held = Held::of(&settings, &edit);
+                lock(&coordinator.speaks).insert(id(B), BELOW);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, held),
+                    Some(BELOW),
+                    "{edit:?}"
+                );
+                for forwarded in [false, true] {
+                    let error = coordinator.held_back(&edit, id(B), BELOW, forwarded, held);
+                    assert_eq!(said(Err(error)), OLDER, "{edit:?}");
+                }
+                lock(&coordinator.speaks).insert(id(B), AGENT_PROVIDERS_SINCE);
+                assert_eq!(coordinator.uncarried(id(B), &edit, held), None);
+            }
+            lock(&coordinator.speaks).insert(id(B), BELOW);
+            let claudes = Edit::Dismiss {
+                setting: SettingKey::AccountDisabled(Provider::Claude),
+            };
+            let held = Held::of(&settings, &claudes);
+            assert_eq!(coordinator.uncarried(id(B), &claudes, held), None);
         }
 
         #[tokio::test]
@@ -10895,6 +10932,31 @@ mod tests {
                 );
                 assert_eq!(said(made), OLDER);
             }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_edit_refused_once_stays_refused_when_it_is_sent_again() {
+            async fn taken(coordinator: &Arc<Coordinator>, id: EditId) -> Option<Outcome> {
+                let edit = adding().remove(0);
+                Arc::clone(coordinator).take_edit(super::id(B), Some(id), edit);
+                while !lock(&coordinator.queue).edits.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                coordinator.refusal(id)
+            }
+            let (_dir, coordinator) = acting_here(fleet(), Some(BELOW));
+            let refused = Outcome::RefusedInFull {
+                sentence: OLDER.into(),
+                conflict: true,
+            };
+            let again = EditId::random();
+            assert_eq!(taken(&coordinator, again).await, Some(refused.clone()));
+            lock(&coordinator.speaks).insert(id(B), AGENT_PROVIDERS_SINCE);
+            assert_eq!(taken(&coordinator, again).await, Some(refused));
+            let held = || lock(&coordinator.store).settings().unwrap();
+            assert_eq!(held(), fleet());
+            assert_eq!(taken(&coordinator, EditId::random()).await, None);
+            assert_ne!(held(), fleet());
         }
 
         #[tokio::test]

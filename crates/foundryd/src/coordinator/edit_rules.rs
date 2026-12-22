@@ -11,8 +11,8 @@ use foundry_proto::messages::{
     SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
-    Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts, Schedule,
-    SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
+    CODEX_KEYS, Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts,
+    Schedule, SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
@@ -331,7 +331,8 @@ impl<'a> Held<'a> {
             pool: held_pool(settings),
             director,
             schedule_effort,
-            codex: adds_codex(settings, edit).then_some(settings),
+            codex: (adds_codex(settings, edit) || CODEX_KEYS.contains(edit.key().setting()))
+                .then_some(settings),
         }
     }
 }
