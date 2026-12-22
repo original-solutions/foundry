@@ -183,7 +183,7 @@ git clone https://github.com/rawphp/skills ~/rawphp-skills
 cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh
 ```
 
-`install.sh` links the clone's `factory-build` folder into `~/.claude/skills`, the machine's skills hub. A `factory-build` folder already there is moved to `~/.claude/skills/.backups/` first. Keep the clone in place, because the hub links to it: move or remove it and the machine has no `factory-build`. `git -C ~/rawphp-skills pull` updates the skill. Foundry keeps no copy of it ([machine-skills.md](specs/machine-skills.md), MS3).
+`install.sh` links the clone's `factory-build` folder into `~/.claude/skills`, the machine's skills hub. A `factory-build` folder already there is moved to `~/.claude/skills/.backups/` first. Keep the clone in place, because the hub links to it: move or remove it and the machine has no `factory-build`. `git -C ~/rawphp-skills pull` updates the skill. The command a "no `factory-build`" stuck reason ends with is these two lines joined, the clone by `;`, so it is safe to run again when `~/rawphp-skills` already exists: the clone fails and `install.sh` links the existing clone into the hub again. Foundry keeps no copy of it ([machine-skills.md](specs/machine-skills.md), MS3).
 
 The daemon checks the hub, `~/.claude/skills` under the service user's home, every 5 seconds, following its links, and places no run on a machine whose hub has no `factory-build` folder holding a `SKILL.md`. It checks only that the file is there, so it cannot tell an older copy of the skill from this one. One check that misses it still counts the skill as there; two in a row take it away. A factory build also checks the hub again just before it starts, and goes stuck when `factory-build` is gone.
 
