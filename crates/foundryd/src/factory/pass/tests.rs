@@ -11988,7 +11988,7 @@ mod director {
                 let mut rig = Rig::new();
                 let run = started(&mut rig);
                 show(&mut rig, &run, None);
-                script(&mut rig, done(answered(Some(TRANSCRIPT))));
+                script(&rig, done(answered(Some(TRANSCRIPT))));
                 rig.store
                     .lock()
                     .unwrap()
@@ -11997,7 +11997,7 @@ mod director {
                 assert!(thread_events(&rig).is_empty());
                 assert_ne!(record(&rig, &run).unwrap().state, DirectorState::Drafted);
 
-                script(&mut rig, done(answered(Some(TRANSCRIPT))));
+                script(&rig, done(answered(Some(TRANSCRIPT))));
                 directed(&mut rig, DIRECTOR);
                 directed(&mut rig, DIRECTOR);
                 assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Drafted);
