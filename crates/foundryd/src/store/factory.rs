@@ -346,12 +346,12 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
-pub(super) const OVER_LIMIT_SLOTS: &str = "SELECT DISTINCT \
+pub(super) const OVER_LIMIT_SLOTS: &str = "SELECT id, version, \
      CASE WHEN NOT json_valid(record) THEN NULL \
      WHEN json_type(record, '$.body.schedule') = 'text' \
      THEN json_extract(record, '$.body.schedule') END, \
      CASE WHEN NOT json_valid(record) THEN NULL \
-     WHEN json_type(record, '$.body.slot') = 'integer' \
+     WHEN typeof(json_extract(record, '$.body.slot')) = 'integer' \
      THEN json_extract(record, '$.body.slot') END \
      FROM factory_records INDEXED BY factory_records_schedule_event_name \
      WHERE kind = 'schedule_event' \
@@ -1167,13 +1167,16 @@ impl Store {
         let mut query = self.db.read(OVER_LIMIT_SLOTS)?;
         let rows = query.query_map(params![to_sql("from", from.0)?], |row| {
             Ok((
-                row.get::<_, Option<String>>(0)?,
-                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
             ))
         })?;
         let mut slots = BTreeSet::new();
         for row in rows {
-            let read = match row? {
+            let (id, version, schedule, slot) = row?;
+            let read = match (schedule, slot) {
                 (Some(schedule), Some(slot)) => uuid::Uuid::parse_str(&schedule)
                     .ok()
                     .zip(u64::try_from(slot).ok()),
@@ -1184,9 +1187,12 @@ impl Store {
                     slots.insert((ScheduleId(schedule), EpochMs(slot)));
                 }
                 None => {
-                    tracing::warn!(
-                        "an over_limit schedule event this build cannot place is left out"
-                    );
+                    if first_warning(&self.db, "over_limit_slot", &id, version) {
+                        tracing::warn!(
+                            %id,
+                            "an over_limit schedule event this build cannot place is left out"
+                        );
+                    }
                 }
             }
         }
@@ -1221,13 +1227,14 @@ impl Store {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                from_sql(row.get::<_, i64>(2)?),
+                row.get::<_, i64>(2)?,
                 row.get::<_, String>(3)?,
             ))
         })?;
         let mut held = Vec::new();
         for row in rows {
-            let (id, owner, version, json) = row?;
+            let (id, owner, raw_version, json) = row?;
+            let version = from_sql(raw_version);
             let read = parse_machine(1, &owner)
                 .map_err(StoreError::from)
                 .and_then(|owner| match decode_row("schedule_event", &id, &json)? {
@@ -1238,7 +1245,9 @@ impl Store {
                 (Ok(read), _) => read,
                 (Err(error), Unreadable::Fail) => return Err(error),
                 (Err(error), Unreadable::Skip) => {
-                    tracing::warn!(version, %error, "a schedule event this build cannot read is left out");
+                    if first_warning(&self.db, "schedule_event", &id, raw_version) {
+                        tracing::warn!(%id, version, %error, "a schedule event this build cannot read is left out");
+                    }
                     continue;
                 }
             };

@@ -307,10 +307,11 @@ impl Inner {
         if lock(&self.limit.given_up).contains(&id) {
             return;
         }
+        let body = live.body.lock().await;
         let Some((_, trail)) = self.read_again(one).await else {
             return;
         };
-        if prompted(&trail) || limit_done(&trail) || live.body.lock().await.state.is_ended() {
+        if prompted(&trail) || limit_done(&trail) || body.state.is_ended() {
             return;
         }
         let tries = lock(&self.limit.tries).get(&id).copied().unwrap_or(0);
@@ -325,6 +326,7 @@ impl Inner {
             return;
         }
         lock(&self.limit.tries).insert(id, tries + 1);
+        drop(body);
         self.limit_stop(live, one.body.terminal).await;
     }
 
