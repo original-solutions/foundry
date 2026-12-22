@@ -11,8 +11,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostWorkspace, MachineHeld, OnHost, Power, ResumeFailure, RunId, SessionTurn,
-    TurnMode,
+    HostKind, HostWorkspace, MachineHeld, OnHost, Power, Provider, ResumeFailure, RunId,
+    SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
@@ -282,6 +282,8 @@ pub struct RulingStopRead {
 #[serde(deny_unknown_fields)]
 pub struct CouncilSeatStart {
     pub lens: foundry_proto::settings::CouncilLens,
+    #[serde(default, skip_serializing_if = "Provider::is_claude")]
+    pub provider: Provider,
     pub model: String,
     pub effort: String,
 }
@@ -5592,6 +5594,7 @@ mod tests {
                 seats: CouncilLens::ALL
                     .into_iter()
                     .map(|lens| CouncilSeatStart {
+                        provider: foundry_proto::factory::Provider::Claude,
                         lens,
                         model: "opus".to_owned(),
                         effort: "high".to_owned(),

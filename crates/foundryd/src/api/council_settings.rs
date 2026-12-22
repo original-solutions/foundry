@@ -4,11 +4,12 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use foundry_proto::factory::CODEX_OPEN;
 use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, Edit, is_effort};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::factory::{known_efforts, one_word};
+use super::factory::{codex_sent, known_efforts, one_word};
 use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
@@ -42,6 +43,7 @@ fn read_seat(
     lens: CouncilLens,
     sent: &Value,
     stored: &CouncilSeat,
+    codex_open: bool,
 ) -> Result<CouncilSeat, ApiError> {
     let name = lens.as_str();
     let Value::Object(seat) = sent else {
@@ -51,7 +53,7 @@ fn read_seat(
     };
     if let Some(key) = seat
         .keys()
-        .find(|key| !matches!(key.as_str(), "model" | "effort"))
+        .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex"))
     {
         return Err(unprocessable(format!(
             "a council seat takes model and effort only; {name} sends \"{key}\""
@@ -77,8 +79,15 @@ fn read_seat(
     {
         return Err(unprocessable_field(known_efforts(), &effort_field));
     }
+    let codex = codex_sent(
+        seat.get("codex"),
+        stored.codex.as_ref(),
+        "Choose a Codex model and an effort for this seat.",
+        &format!("{name}_codex"),
+        codex_open,
+    )?;
     Ok(CouncilSeat {
-        codex: None,
+        codex,
         model,
         effort,
     })
@@ -113,7 +122,9 @@ async fn save(
     let stored = on_store(&held.store, |store| store.settings())
         .await?
         .council;
-    let seat = |lens: CouncilLens| read_seat(lens, &sent[lens.as_str()], stored.seat(lens));
+    let codex_open = CODEX_OPEN.seats;
+    let seat =
+        |lens: CouncilLens| read_seat(lens, &sent[lens.as_str()], stored.seat(lens), codex_open);
     let settings = CouncilSettings {
         correctness: seat(CouncilLens::Correctness)?,
         shipping_risk: seat(CouncilLens::ShippingRisk)?,

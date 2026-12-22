@@ -8,12 +8,12 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use foundry_proto::factory::{IdentityKey, Provider};
+use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
 
-use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id};
+use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id, unprocessable};
 use crate::accounts::SignIns;
 use crate::coordinator::Coordinator;
 use crate::store::Store;
@@ -51,11 +51,22 @@ fn bad(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::BAD_REQUEST, message)
 }
 
+const NO_KNOWN_PROVIDER: &str = "no provider this build knows is named";
+
 fn known(provider: Provider) -> Result<Provider, ApiError> {
     if provider == Provider::Unknown {
-        return Err(bad("no provider this build knows is named".to_owned()));
+        return Err(bad(NO_KNOWN_PROVIDER.to_owned()));
     }
     Ok(provider)
+}
+
+pub(super) fn can_run(provider: Provider, codex_open: bool) -> Result<(), ApiError> {
+    match provider {
+        Provider::Claude => Ok(()),
+        Provider::Codex if codex_open => Ok(()),
+        Provider::Codex => Err(unprocessable("This build cannot run Codex yet.".to_owned())),
+        Provider::Unknown => Err(unprocessable(NO_KNOWN_PROVIDER.to_owned())),
+    }
 }
 
 fn done() -> Response {
@@ -138,7 +149,11 @@ async fn defaults(
     State(accounts): State<Arc<Accounts>>,
     Body(wanted): Body<SessionDefaults>,
 ) -> Result<Response, ApiError> {
-    known(wanted.known_provider().unwrap_or(Provider::Unknown))?;
+    if known(wanted.known_provider().unwrap_or(Provider::Unknown))? == Provider::Codex {
+        return Err(bad(
+            "The defaults are for Claude. Choose Codex when you start a session.".to_owned(),
+        ));
+    }
     if wanted.model.trim().is_empty() {
         return Err(bad("the model is empty".to_owned()));
     }
@@ -175,6 +190,35 @@ pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
 #[serde(deny_unknown_fields)]
 struct Start {
     provider: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    device_auth: bool,
+}
+
+const MOST_LABEL: usize = 64;
+
+fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<(), ApiError> {
+    let start = serde_json::from_slice::<Start>(body).ok();
+    match start {
+        Some(start) if start.provider == Provider::Codex.as_str() => {
+            let label = start.label.as_deref().map(str::trim).unwrap_or_default();
+            if label.is_empty() || label.chars().count() > MOST_LABEL {
+                return Err(bad(format!(
+                    "a Codex sign-in needs a label of 1 to {MOST_LABEL} characters"
+                )));
+            }
+            can_run(Provider::Codex, codex_open)
+        }
+        Some(Start {
+            provider,
+            label: None,
+            device_auth: false,
+        }) if provider == CLAUDE => Ok(()),
+        _ => Err(bad(format!(
+            r#"the body must be exactly {{"provider": "{CLAUDE}"}}"#
+        ))),
+    }
 }
 
 pub(super) fn refused(me: MachineId, id: &str) -> Option<Response> {
@@ -199,12 +243,8 @@ async fn start(
     if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
-    let claude = serde_json::from_slice::<Start>(&body).is_ok_and(|start| start.provider == CLAUDE);
-    if !claude {
-        return error(
-            StatusCode::BAD_REQUEST,
-            format!(r#"the body must be exactly {{"provider": "{CLAUDE}"}}"#),
-        );
+    if let Err(refused) = sign_in_asked(&body, CODEX_OPEN.sessions) {
+        return refused.into_response();
     }
     match sign_ins.start().await {
         Ok((sign_in, terminal)) => Json(serde_json::json!({

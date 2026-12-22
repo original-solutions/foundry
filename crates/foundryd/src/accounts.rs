@@ -29,7 +29,12 @@ pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey>
 }
 
 pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
-    move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
+    move |record| {
+        record.owner == me
+            && record.provider == Provider::Claude
+            && record.kind.is_subscription()
+            && !record.removed
+    }
 }
 
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";

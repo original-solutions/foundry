@@ -1538,6 +1538,7 @@ mod tests {
             seats: CouncilLens::ALL
                 .into_iter()
                 .map(|lens| CouncilSeatStart {
+                    provider: foundry_proto::factory::Provider::Claude,
                     lens,
                     model: format!("model-{}", lens.as_str()),
                     effort: "high".to_owned(),

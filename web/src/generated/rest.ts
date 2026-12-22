@@ -1,4 +1,4 @@
-import type { CouncilSettings, Day, DirectorLearning, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, SessionId, TerminalId } from "./wire";
+import type { CouncilSettings, Day, DirectorLearning, DirectorSettings, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, Provider, SessionId, TerminalId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -98,7 +98,7 @@ export type ScheduleAsk = { project: ProjectId, base?: string, name: string, mod
 
 export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, effort?: string, };
 
-export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
+export type SessionStartAsk = { model: string, provider?: Provider, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
 

@@ -141,9 +141,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::ResumeAsker;
 use foundry_proto::factory::{
-    FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, POLL_SECONDS_MAX,
-    POLL_SECONDS_MIN, PoolMode, Priority, ProjectFactory, ProjectHost, RunId, VimsOptions,
-    VimsSettings,
+    AgentModel, CODEX_OPEN, FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings,
+    POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority, ProjectFactory, ProjectHost, Provider,
+    RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{
@@ -153,6 +153,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::accounts::can_run;
 use super::carry::{self, Owner, Worker};
 use super::{
     Api, ApiError, created, edit_status, error, no_route, on_store, parse_id, unprocessable,
@@ -178,9 +179,9 @@ use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::{
-    CouncilReviewRead, CouncilReviewStart, DirectorRead, DirectorStart, DirectorState, FactoryFile,
-    FileRead, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState, RulingStop,
-    RulingStopRead,
+    CouncilReviewRead, CouncilReviewStart, CouncilSeatStart, DirectorRead, DirectorStart,
+    DirectorState, FactoryFile, FileRead, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart,
+    RulingState, RulingStop, RulingStopRead,
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -559,12 +560,20 @@ struct Start {
     message: Sent,
     #[serde(default)]
     run: Option<RunId>,
+    #[serde(default)]
+    provider: Provider,
+}
+
+fn read_start(body: &Bytes, codex_open: bool) -> Result<Start, ApiError> {
+    let start: Start = read(body)?;
+    can_run(start.provider, codex_open)?;
+    one_word("a model", &start.model)?;
+    one_word("an effort", &start.effort)?;
+    Ok(start)
 }
 
 async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
-    let start: Start = read(body)?;
-    one_word("a model", &start.model)?;
-    one_word("an effort", &start.effort)?;
+    let start = read_start(body, CODEX_OPEN.builds)?;
     let first = start.message.checked()?;
     let (Some(login), Some(run)) = (start.login, start.run) else {
         return Err(ApiError::Rejected(
@@ -637,9 +646,7 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
 }
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
-    let start: Start = read(body)?;
-    one_word("a model", &start.model)?;
-    one_word("an effort", &start.effort)?;
+    let start = read_start(body, CODEX_OPEN.builds)?;
     let first = start.message.checked()?;
     let project = start.project;
     let factory = match start.login {
@@ -1006,6 +1013,12 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn check_seat(seat: &CouncilSeatStart, codex_open: bool) -> Result<(), ApiError> {
+    can_run(seat.provider, codex_open)?;
+    one_word("a model", &seat.model)?;
+    one_word("an effort", &seat.effort)
+}
+
 async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let ask: CouncilReviewStart = read_fields(body, COUNCIL_FIELDS)?;
     if !is_commit_id(&ask.head) {
@@ -1028,9 +1041,9 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
             "seats is not one seat for each lens".to_owned(),
         ));
     }
+    let codex_open = CODEX_OPEN.seats;
     for seat in &ask.seats {
-        one_word("a model", &seat.model)?;
-        one_word("an effort", &seat.effort)?;
+        check_seat(seat, codex_open)?;
     }
     if ask.next_free == 0 {
         return Err(unprocessable("next_free is not above 0".to_owned()));
@@ -2447,8 +2460,49 @@ fn fleet_field_takes(key: &str) -> Option<String> {
                 .map(|mode| format!("{:?}", mode.name()))
                 .join(" or ")
         )),
+        "codex" => Some(CODEX_FOR_BUILDS.to_owned()),
         _ => None,
     }
+}
+
+const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
+
+pub(super) fn codex_sent(
+    sent: Option<&Value>,
+    stored: Option<&AgentModel>,
+    needs: &str,
+    field: &str,
+    codex_open: bool,
+) -> Result<Option<AgentModel>, ApiError> {
+    let sent = match sent {
+        None => return Ok(stored.cloned()),
+        Some(Value::Null) => return Ok(None),
+        Some(sent) => sent,
+    };
+    let word = |key: &str| {
+        sent[key]
+            .as_str()
+            .filter(|word| !word.trim().is_empty())
+            .map(str::to_owned)
+    };
+    let (Some(model), Some(effort)) = (word("model"), word("effort")) else {
+        return Err(unprocessable_field(needs.to_owned(), field));
+    };
+    let codex = AgentModel { model, effort };
+    if stored == Some(&codex) {
+        return Ok(Some(codex));
+    }
+    if one_word("model", &codex.model).is_err() {
+        return Err(unprocessable_field(
+            "a model is one word that does not start with \"-\"".to_owned(),
+            field,
+        ));
+    }
+    if !is_effort(&codex.effort) {
+        return Err(unprocessable_field(known_efforts(), field));
+    }
+    can_run(Provider::Codex, codex_open)?;
+    Ok(Some(codex))
 }
 
 pub(super) fn known_efforts() -> String {
@@ -2482,6 +2536,15 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
     })
     .await?;
     let held_pool = held.pool;
+    fields.insert("codex".to_owned(), Value::Null);
+    let codex = codex_sent(
+        sent.get("codex"),
+        held.codex.as_ref(),
+        CODEX_FOR_BUILDS,
+        "codex",
+        CODEX_OPEN.builds,
+    )?;
+    sent.insert("codex".to_owned(), to_json(&codex)?);
     sent.entry("pool")
         .or_insert_with(|| to_json(&held_pool).unwrap_or(Value::Null));
     if let Some(name) = sent.keys().find(|name| !fields.contains_key(*name)) {
@@ -4610,7 +4673,7 @@ mod arbiter {
                         "effort": "high",
                         "message": { "line": "Read the brief" },
                         "login": "octocat",
-                        "run": "9-1",
+                        "run": "octocat__spoon-knife__9__1",
                         "provider": provider,
                     })
                     .to_string(),
@@ -5109,14 +5172,14 @@ mod view_tests {
         ProjectFactory, RunId,
     };
     use foundry_proto::ids::{MachineId, ProjectId};
-    use foundry_proto::settings::{Machine, Project, SharedSettings};
+    use foundry_proto::settings::{Edit, Machine, Project, SharedSettings};
     use futures::future::BoxFuture;
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::task::JoinHandle;
 
-    use super::{Github, View, view_router};
+    use super::{ApiError, CODEX_FOR_BUILDS, Github, View, codex_sent, view_router};
     use crate::coordinator::Coordinator;
     use crate::factory::github::{FakeGitHub, Tracker};
     use crate::factory::lease::LeaseState;

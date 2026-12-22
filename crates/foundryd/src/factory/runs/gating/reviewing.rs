@@ -1907,6 +1907,7 @@ impl RunContext<'_> {
             .map(|lens| {
                 let seat = CouncilStart::for_seat(self.project.id, lens, shared);
                 CouncilSeatStart {
+                    provider: foundry_proto::factory::Provider::Claude,
                     lens,
                     model: seat.model,
                     effort: seat.effort,

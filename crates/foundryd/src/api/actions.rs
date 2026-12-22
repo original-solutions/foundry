@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use foundry_proto::factory::IdentityKey;
+use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
+use super::accounts::can_run;
 use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -686,6 +687,9 @@ async fn answer_ending(
 pub(crate) struct Start {
     model: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<Provider>"))]
+    provider: Provider,
+    #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     prompt: Option<String>,
     #[serde(default)]
@@ -712,7 +716,8 @@ pub(super) fn check_effort(effort: Option<&str>) -> Result<(), ApiError> {
 }
 
 impl Start {
-    fn choice(&self) -> Result<StartChoice, ApiError> {
+    fn choice(&self, codex_open: bool) -> Result<StartChoice, ApiError> {
+        can_run(self.provider, codex_open)?;
         check_effort(self.effort.as_deref())?;
         Ok(StartChoice {
             account: self.account.clone(),
@@ -742,7 +747,7 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let choice = start.choice()?;
+    let choice = start.choice(CODEX_OPEN.sessions)?;
     let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }

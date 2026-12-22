@@ -1969,6 +1969,7 @@ mod tests {
                 seats: CouncilLens::ALL
                     .into_iter()
                     .map(|lens| CouncilSeatStart {
+                        provider: foundry_proto::factory::Provider::Claude,
                         lens,
                         model: "opus".into(),
                         effort: "high".into(),
