@@ -14,6 +14,7 @@ Each card holds:
 - **Version, limits and order.** The version the machine runs, with any release waiting on it, such as `Version 0.9.0 · v0.9.1 waiting`. Its limits, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**. With two or more machines, its place in the coordinator order, such as `Coordinator order 1 of 2`.
 - **Load per core.** The big number is the machine's load divided by its cores. It turns amber from 0.70 and red at 1.00 or more. The graph under it covers the last ten minutes, or the time since you opened the page if that is shorter, and the dashed line is 1.00. The page draws what it has seen since it opened, so a fresh page starts with a short line.
 - **Memory free**, **Disk free** and **Sessions.** Free memory has its own small graph. **Sessions** counts the sessions running on the machine.
+- **What fills the disk.** A bar in six parts: **Worktrees**, **Build files**, **Project clones**, **Foundry**, **Other** and **Free**, each named with its size under the bar. Under that is how old the numbers are, such as `Measured 24 min ago`, and **Storage**, which opens the machine's [Storage page](#storage). Foundry measures a disk five minutes after it starts and then about once an hour, and this page asks each online machine for its newest numbers when you open it and every ten minutes after. Before the first measurement the card reads `Not measured yet`. When the newest read fails, the card says why and keeps the numbers it had. When the parts do not add up to the disk, **Other** reads `not known`, and the card shows the sizes with no bar. An offline machine has no bar. A machine on an older Foundry reads `Update this machine to see its storage.`
 - **Terminals by state.** A bar and a count for each state: needs you, working, ready and so on, most urgent first.
 - **Room for the next task.** **Foundry's pick** if a task Foundry places would go to this machine now (shown with two or more machines), **Has room** if it is online and under its limits, or **Full** with the limits it is at or over, such as `load 1.8 over limit 1.5`. **New task here** opens the New task box set to this machine.
 - **Workspaces.** A line such as `2 workspaces · 3 sessions`, and under it **Open the Flow board**, which opens the Flow board.
@@ -23,6 +24,30 @@ The cards follow the coordinator order, then any machine not in it yet.
 A machine that goes offline keeps its card, greyed, with the numbers it last reported. Its terminals count as unreachable until the machine is heard from again. A red box on the card says why, such as `Last try, 2 s ago:` and the error the last attempt met. **Check now** tries the machine at once. The box says `Reached studio just now. It shows online once it sends its records.` or `Still not reached.` The page asks again every five seconds. A machine that has sent no numbers yet shows **No sample yet**.
 
 If your browser loses its link to the daemon, a notice at the top says the numbers are the last this page saw.
+
+## Storage
+
+**Storage** on a card opens that machine's own page, at `/machines/<id>/storage`. It shows what takes the space on its disk, why each workspace is still there, and which workspaces' worktrees and build files Foundry deleted. You delete nothing from this page. To remove a workspace, archive it on the Flow board.
+
+- **Disk.** The same bar, sizes and age as the card. When Foundry could not open some folders, it says how many, such as `3 folders could not be read.`
+- **Workspaces.** The workspaces on this machine, largest first, each with its project, the size of its worktree, of its build files, and both together. A name opens the workspace's newest open terminal, and is plain text when it has none. **Large build files** marks a workspace in use with 20 GB or more of build files. A workspace made since the last measurement reads `Not measured yet`. **Why it is here** says why Foundry has not removed it:
+  - `Factory workspace: the factory archives it`
+  - `In use`: a terminal in it is busy.
+  - `Kept:` and a reason, such as `Kept: pull request open` or `Kept: no merged pull request`: why the last cleanup left it.
+  - `Quiet`: nothing is running in it, and no cleanup has looked at it yet.
+- **Unclaimed in worktrees.** What is in Foundry's worktrees folder that no workspace uses. Foundry removes a git worktree here only at a start, and only when it holds no work. That removal gets no row in the cleanup log. It never deletes anything else here. The section is hidden when there is nothing in it.
+- **Outside Foundry.** On Linux, the folders over 1 GB in the home of the user Foundry runs as. Foundry never deletes these. The section is hidden when there are none.
+- **Cleanup log.** How much space was freed in the last 7 days, then one row for each workspace's worktree or build files that Foundry deleted or is deleting. Rows still being deleted, or that failed, come first. The rest follow, newest first, and **Show older** brings the next 100. A row stays for 90 days after its deletion ends.
+
+A log row gives the time, the project and workspace, what was deleted, why, and how it went. A row from another day has its date too:
+
+- `14:20 · foundry / fix-login · worktree · merged, quiet for 1 hour · freed about 11.3 GB`
+- `14:20 · foundry / fix-login · build files · quiet for 12 hours · deleting`
+- `14:20 · foundry / fix-login · worktree · archived by hand · failed 3 times: Permission denied · trying again`
+
+Foundry tries a failed folder again by itself. After three failed tries, **Cleanup failed** shows in [Need you](board.md), and its **Open Storage** opens this page. `size not known` means the folder is gone, but Foundry could not size it first or did not see its deletion end, as after a restart.
+
+While the page is open it reads both the disk and the log again every 30 seconds, and keeps the older rows you have shown. An offline machine's page reads `studio is offline. Its storage shows when it is back.` One on an older Foundry reads `studio runs an older Foundry. Update it to see its storage.`
 
 ## Vims pool
 

@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SANDBOX_SINCE;
+pub const PROTOCOL: u16 = SCHEDULED_STARTS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -94,6 +94,7 @@ pub const DIRECTOR_THREAD_SINCE: u16 = 45;
 pub const RESUME_COMMENTS_SINCE: u16 = 46;
 pub const STORAGE_SINCE: u16 = 47;
 pub const SANDBOX_SINCE: u16 = 48;
+pub const SCHEDULED_STARTS_SINCE: u16 = 49;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -886,7 +887,17 @@ mod tests {
         #[test]
         fn a_factory_session_needs_the_protocol_after_the_storage_calls_and_this_build_speaks_it() {
             assert_eq!(SANDBOX_SINCE, STORAGE_SINCE + 1);
-            assert_eq!(PROTOCOL, SANDBOX_SINCE);
+            const { assert!(PROTOCOL >= SANDBOX_SINCE) };
+        }
+    }
+
+    mod scheduled_starts {
+        use super::super::*;
+
+        #[test]
+        fn a_scheduled_start_needs_the_protocol_after_the_sandbox_and_this_build_speaks_it() {
+            assert_eq!(SCHEDULED_STARTS_SINCE, SANDBOX_SINCE + 1);
+            assert_eq!(PROTOCOL, SCHEDULED_STARTS_SINCE);
         }
     }
 

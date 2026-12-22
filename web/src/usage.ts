@@ -11,7 +11,7 @@ export const USAGE_WAIT_MS = 30_000;
 
 export const NO_ANSWER = `no answer in ${USAGE_WAIT_MS / 1000} s`;
 
-export async function fetchUsage(machine: string, days: Days, signal?: AbortSignal): Promise<UsageAnswer> {
+export async function carriedPost(path: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
   signal?.throwIfAborted();
   const stop = new AbortController();
   let late = false;
@@ -23,7 +23,7 @@ export async function fetchUsage(machine: string, days: Days, signal?: AbortSign
   signal?.addEventListener("abort", follow, { once: true });
   let answer: { status: number; json: Record<string, unknown> };
   try {
-    answer = await post(`/api/machines/${encodeURIComponent(machine)}/usage`, { days }, { signal: stop.signal });
+    answer = await post(path, body, { signal: stop.signal });
   } catch (error) {
     if (late && !signal?.aborted) throw new Error(NO_ANSWER, { cause: error });
     throw error;
@@ -33,6 +33,11 @@ export async function fetchUsage(machine: string, days: Days, signal?: AbortSign
   }
   const { status, json } = answer;
   if (status < 200 || status >= 300) throw refused(status, json);
+  return json;
+}
+
+export async function fetchUsage(machine: string, days: Days, signal?: AbortSignal): Promise<UsageAnswer> {
+  const json = await carriedPost(`/api/machines/${encodeURIComponent(machine)}/usage`, { days }, signal);
   const points = Array.isArray(json.points) ? json.points.filter(isPoint) : [];
   return { ...json, points } as UsageAnswer;
 }

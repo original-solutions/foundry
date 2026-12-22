@@ -1192,9 +1192,12 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .to_owned()
 }
 
+const TASK_NOTICE: &str = "<task-notification>";
+
 struct Prompted {
     conversation: String,
     transcript: Option<String>,
+    notice: bool,
 }
 
 struct Said {
@@ -1222,6 +1225,10 @@ fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
     Some(Prompted {
         conversation: conversation.to_owned(),
         transcript: transcript_of(payload).map(str::to_owned),
+        notice: payload
+            .get("prompt")
+            .and_then(|prompt| prompt.as_str())
+            .is_some_and(|prompt| prompt.starts_with(TASK_NOTICE)),
     })
 }
 
@@ -1354,6 +1361,7 @@ async fn apply(
                     live,
                     &prompted.conversation,
                     prompted.transcript.as_deref(),
+                    prompted.notice,
                     at,
                 )
                 .await
