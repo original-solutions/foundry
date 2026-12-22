@@ -27300,4 +27300,229 @@ mod a_starting_ask {
         assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
         assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
     }
+
+    mod an_attempt_written_at_once {
+        use super::*;
+
+        const WHOLE: [&str; 6] = [
+            "claimed",
+            "step_changed",
+            "pr_opened",
+            "session_launched",
+            "comment_floor",
+            "state_changed",
+        ];
+
+        fn resumed_events(run: &RunId, resumed_from: Option<&RunId>) -> Vec<Event> {
+            vec![
+                Event::Claimed {
+                    machine: Target::Machine(builder_machine()).to_string(),
+                    github_user: LOGIN.into(),
+                },
+                Event::StepChanged {
+                    step: format!("approved {LABELED_AT}"),
+                },
+                Event::PrOpened {
+                    pr: 12,
+                    url: format!("https://github.com/{REPO}/pull/12"),
+                },
+                Event::SessionLaunched {
+                    thread_id: replacement().to_string(),
+                    worktree: Some(WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)).to_string()),
+                    branch: Some(format!("fac/{}-1", run.issue())),
+                    model_instance: None,
+                    model: Some("sonnet".into()),
+                    model_options: None,
+                    resumed_from: resumed_from.map(|from| {
+                        crate::factory::ledger::events::ResumedFrom {
+                            run: from.to_string(),
+                            branch: format!("fac/{}-1", run.issue()),
+                        }
+                    }),
+                    base: Some("main".into()),
+                    title: Some("Fix it".into()),
+                },
+                Event::CommentFloor {
+                    at: "2026-01-01T00:00:00Z".into(),
+                },
+                Event::StateChanged {
+                    from: State::Stuck,
+                    to: State::Building,
+                },
+            ]
+        }
+
+        fn written(rig: &Rig, run: &RunId, events: &[Event]) {
+            let cause = Cause::new(CauseStep::Start, "resumed");
+            for event in events {
+                rig.ledger.write(run, event, &cause).unwrap();
+            }
+        }
+
+        #[test]
+        fn a_failed_read_of_the_comments_writes_none_of_run_n_plus_one() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            rig.worker.inner.on_resume_session(resumed());
+            rig.hub.fail("issues/7/comments", 1);
+            rig.pass();
+            assert_eq!(resume_calls(&rig).len(), 1);
+            assert_eq!(names(&rig, &next_run(&run)), Vec::<String>::new());
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            assert_eq!(rig.hub.labels(7), vec!["factory:stuck".to_string()]);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(names(&rig, &next_run(&run)), WHOLE);
+            assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+        }
+
+        #[test]
+        fn a_launched_attempt_gets_only_its_missing_events_and_no_second_call() {
+            for held in 4..=6 {
+                let mut rig = Rig::new();
+                let run = started(&mut rig, None);
+                let next = next_run(&run);
+                written(&rig, &next, &resumed_events(&next, Some(&run))[..held]);
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{held}: {report:?}");
+                assert_eq!(names(&rig, &next), WHOLE, "{held}");
+                assert_eq!(resume_calls(&rig), vec![], "{held}");
+                assert_eq!(
+                    rig.hub.labels(7),
+                    vec!["factory:building".to_string()],
+                    "{held}"
+                );
+                assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted), "{held}");
+                let said = rig.hub.lock().comments.clone();
+                assert_eq!(
+                    said.iter()
+                        .filter(|(_, issue, _, body)| *issue == 7
+                            && body.contains("- Resumed by: "))
+                        .count(),
+                    1,
+                    "{held}: {said:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_attempt_cut_before_its_launch_asks_the_worker_and_is_completed() {
+            for held in 1..=3 {
+                let mut rig = Rig::new();
+                let run = started(&mut rig, None);
+                let next = next_run(&run);
+                written(&rig, &next, &resumed_events(&next, Some(&run))[..held]);
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{held}: {report:?}");
+                assert_eq!(names(&rig, &next), WHOLE, "{held}");
+                assert_eq!(resume_calls(&rig).len(), 1, "{held}");
+            }
+        }
+
+        #[test]
+        fn an_attempt_that_is_not_the_asks_is_left_alone() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            let next = next_run(&run);
+            written(&rig, &next, &resumed_events(&next, None)[..4]);
+            rig.pass();
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+            assert_eq!(resume_calls(&rig), vec![]);
+            assert!(!names(&rig, &next).contains(&"comment_floor".to_string()));
+            let said = rig.hub.lock().comments.clone();
+            assert!(
+                !said
+                    .iter()
+                    .any(|(_, _, _, body)| body.contains("- Resumed by: ")),
+                "{said:?}"
+            );
+        }
+
+        #[test]
+        fn an_attempt_that_has_finished_gets_nothing_more() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            let next = next_run(&run);
+            written(&rig, &next, &resumed_events(&next, Some(&run))[..4]);
+            rig.ledger
+                .finish(
+                    &next,
+                    Outcome::Stuck,
+                    None,
+                    None,
+                    &Cause::new(CauseStep::Start, "test"),
+                    None,
+                )
+                .unwrap();
+            let before = names(&rig, &next);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(names(&rig, &next), before);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+            assert_eq!(rig.hub.labels(7), vec!["factory:stuck".to_string()]);
+        }
+    }
+
+    #[test]
+    fn a_reply_lost_until_the_ask_failed_is_asked_again_and_its_session_becomes_n_plus_one() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request(&rig, 7);
+        ask_with(&rig, &run, None);
+        unreachable_for_a_while(&mut rig, 15);
+        rig.worker.inner.on_resume_session(Err(silent()));
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(matches!(
+            ask_state(&rig, &run),
+            Some(ResumeState::Failed {
+                cause: ResumeFailure::Unreachable,
+                ..
+            })
+        ));
+        let workspace = WorkspaceId(uuid::Uuid::from_u128(WORKSPACE));
+        let mut left = session_record(
+            builder_machine(),
+            replacement(),
+            workspace,
+            SessionState::Working,
+        );
+        left.body.resumed_from = Some(build_session());
+        left.body.run = Some(next_run(&run));
+        left.body.conversation = Some("conversation-1".into());
+        {
+            let mut store = rig.store.lock().unwrap();
+            store
+                .apply(
+                    &foundry_proto::record::AnyRecord::Session(left),
+                    builder_machine(),
+                )
+                .unwrap();
+            assert_eq!(
+                crate::factory::runs::resumed::build_session(
+                    &store,
+                    &run,
+                    workspace,
+                    build_session(),
+                    0
+                )
+                .unwrap(),
+                Ok(builder_machine())
+            );
+        }
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(resumed());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let launched = launched_of(&rig, &next_run(&run));
+        assert_eq!(launched.len(), 1, "{launched:?}");
+        assert!(matches!(
+            &launched[0],
+            Event::SessionLaunched { thread_id, .. } if *thread_id == replacement().to_string()
+        ));
+        assert_eq!(resume_calls(&rig).len(), 2);
+        assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+        assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    }
 }

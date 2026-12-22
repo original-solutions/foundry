@@ -577,6 +577,17 @@ impl Store {
         })
     }
 
+    pub fn write_own_run_events(
+        &mut self,
+        owner: MachineId,
+        events: Vec<RunEvent>,
+    ) -> Result<Vec<(u64, Applied)>, StoreError> {
+        events
+            .into_iter()
+            .map(|event| self.write_own_factory(owner, FactoryBody::RunEvent(event)))
+            .collect()
+    }
+
     pub fn runs_with_event(&self, repo: &str, event: &str) -> Result<BTreeSet<RunId>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(BTreeSet::new());
@@ -2609,8 +2620,8 @@ mod tests {
 #[cfg(test)]
 mod host_sessions {
     use foundry_proto::factory::{
-        FactoryBody, FactoryRecord, HostSession, Keyboard, ManualWorkspace, Power, SessionSteps,
-        SessionTask,
+        FactoryBody, FactoryRecord, HostSession, Keyboard, ManualWorkspace, Power, RunEvent, RunId,
+        SessionSteps, SessionTask,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
     use foundry_proto::state::SessionState;
@@ -2674,6 +2685,37 @@ mod host_sessions {
                 removed: false,
             }),
         }
+    }
+
+    #[test]
+    fn several_run_events_are_stored_together_or_not_at_all() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let run = RunId::new("o/r", 7, 2).unwrap();
+        let event = |generation: u64, name: &str| RunEvent {
+            run: run.clone(),
+            generation,
+            ts: "1970-01-01T00:00:00.000Z".into(),
+            ms: 0,
+            event: name.into(),
+            data: serde_json::json!({}),
+            cause: None,
+        };
+        assert!(matches!(
+            store.write_own_run_events(owner, vec![event(1, "claimed"), event(1u64 << 63, "late")]),
+            Err(StoreError::TooLarge { .. })
+        ));
+        assert_eq!(store.run_events(&run).unwrap(), Vec::new());
+
+        let both = vec![event(1, "claimed"), event(1, "pr_opened")];
+        let stored = store.write_own_run_events(owner, both.clone()).unwrap();
+        assert!(
+            stored
+                .iter()
+                .all(|(_, applied)| *applied == Applied::Stored)
+        );
+        assert!(stored[0].0 < stored[1].0, "{stored:?}");
+        assert_eq!(store.run_events(&run).unwrap(), both);
     }
 
     #[test]

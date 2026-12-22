@@ -314,6 +314,17 @@ impl Ledger {
         Ok(written)
     }
 
+    pub fn write_all(
+        &self,
+        run: &RunId,
+        events: &[(Event, Cause)],
+    ) -> Result<Vec<RunEvent>, LedgerError> {
+        events
+            .iter()
+            .map(|(event, cause)| self.write(run, event, cause))
+            .collect()
+    }
+
     /// Writes the `finished` event that ends `run`. The ledger fills in the total time since
     /// the run's first event and the number of distinct gate attempts. `pr_end` is how the
     /// pull request ended, for a run that ended because it did.
@@ -3126,5 +3137,77 @@ mod tests {
         let runs = ledger.runs(repo).unwrap();
         assert_eq!(runs, fresh_runs());
         assert!(runs.iter().all(|info| info.id != run(9)));
+    }
+
+    mod several_events_in_one_write {
+        use super::*;
+        use crate::store::Op;
+
+        fn resumed() -> Vec<(Event, Cause)> {
+            ["one", "two", "three"]
+                .into_iter()
+                .map(|name| (step(name), test_cause()))
+                .collect()
+        }
+
+        #[test]
+        fn are_stored_in_order_in_one_transaction() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            let mut changes = store.lock().unwrap().changes();
+            let before = *changes.borrow_and_update();
+            let written = ledger.write_all(&run(8), &resumed()).unwrap();
+            assert_eq!(*changes.borrow_and_update(), before + 1);
+            assert_eq!(held(&store, &run(8)), written);
+            let steps: Vec<_> = written
+                .iter()
+                .map(|event| event.data["step"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(steps, ["one", "two", "three"]);
+        }
+
+        #[test]
+        fn are_read_back_after_the_ledger_had_cached_the_run() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            ledger.write(&run(8), &step("zero"), &test_cause()).unwrap();
+            assert_eq!(ledger.read(&run(8)).unwrap().len(), 1);
+            ledger.write_all(&run(8), &resumed()).unwrap();
+            assert_eq!(ledger.read(&run(8)).unwrap(), held(&store, &run(8)));
+            assert_eq!(ledger.read(&run(8)).unwrap().len(), 4);
+        }
+
+        #[test]
+        fn store_nothing_when_the_store_refuses() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            store.lock().unwrap().fail(Op::ApplyFactory, 1);
+            assert!(ledger.write_all(&run(8), &resumed()).is_err());
+            assert_eq!(held(&store, &run(8)), Vec::new());
+            ledger.write_all(&run(8), &resumed()).unwrap();
+            assert_eq!(held(&store, &run(8)).len(), 3);
+        }
+
+        #[test]
+        fn are_refused_on_a_run_that_has_finished() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            ledger
+                .finish(&run(8), Outcome::Stuck, None, None, &test_cause(), None)
+                .unwrap();
+            assert!(matches!(
+                ledger.write_all(&run(8), &resumed()),
+                Err(LedgerError::AlreadyFinished { .. })
+            ));
+            assert_eq!(held(&store, &run(8)).len(), 1);
+        }
+
+        #[test]
+        fn of_none_change_nothing() {
+            let (_dir, store) = open_store();
+            let ledger = ledger(&store, MachineId::random(), 1, std::sync::Arc::new(|| 5));
+            assert_eq!(ledger.write_all(&run(8), &[]).unwrap(), Vec::new());
+            assert_eq!(held(&store, &run(8)), Vec::new());
+        }
     }
 }

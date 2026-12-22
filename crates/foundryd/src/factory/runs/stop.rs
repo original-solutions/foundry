@@ -3928,6 +3928,62 @@ mod tests {
             }
 
             #[test]
+            fn sweep_archives_a_replacement_left_behind_when_a_retry_won_first() {
+                let (mut rig, run) = stuck_run();
+                rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+                ask_for(
+                    &rig,
+                    &run,
+                    ResumeState::Failed {
+                        cause: foundry_proto::factory::ResumeFailure::Unreachable,
+                        reason: None,
+                    },
+                );
+                let next = run_id(2);
+                rig.write(
+                    &next,
+                    Event::Claimed {
+                        machine: rig.machine.to_string(),
+                        github_user: LOGIN.into(),
+                    },
+                );
+                rig.write(
+                    &next,
+                    Event::SessionLaunched {
+                        thread_id: SessionId::random().to_string(),
+                        worktree: Some(foundry_proto::ids::WorkspaceId::random().to_string()),
+                        branch: Some("fac/7-2".into()),
+                        model_instance: None,
+                        model: Some("opus".into()),
+                        model_options: None,
+                        resumed_from: None,
+                        base: None,
+                        title: None,
+                    },
+                );
+                let mut left = session_record(
+                    rig.machine,
+                    SessionId(uuid::Uuid::from_u128(0xc1)),
+                    ws(),
+                    foundry_proto::state::SessionState::Idle,
+                );
+                left.body.resumed_from = Some(SessionId(uuid::Uuid::parse_str(SESSION).unwrap()));
+                left.body.run = Some(next);
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws(), BRANCH))
+                    .session(left)
+                    .build();
+                assert_eq!(
+                    pass(&rig, &run),
+                    ReconcileStep::Archived {
+                        workspaces: vec![ws()]
+                    }
+                );
+                assert_eq!(archives(&rig), 1);
+            }
+
+            #[test]
             fn end_kept_session_spares_resumed_session() {
                 let (mut rig, run) = building_run();
                 rig.view = cut_off(&rig, crate::factory::runs::progress::UNREACHABLE_FOR);
