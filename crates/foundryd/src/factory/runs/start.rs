@@ -33,7 +33,7 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
-use super::progress::{Seen, own_build_name, read_progress, step_text};
+use super::progress::{Seen, own_build_name, read_progress, resumed_in_place, step_text};
 use super::round::{
     FirstSend, SetupEnd, create_workspace, factory_session, model_of, send_first, setup_end,
     start_first, stuck_step, untouched,
@@ -819,6 +819,11 @@ pub fn advance(ctx: &RunContext<'_>, run: &RunId) -> Result<StartStep, RunError>
             }
         };
     }
+    if detail.state != Some(State::Building) && resumed_in_place(run, &seen).is_some() {
+        return skipped(format!(
+            "run {run} was resumed and issue #{issue} is not building yet"
+        ));
+    }
     if detail.state == Some(State::Ready) {
         let begun = seen.stuck.is_some()
             || seen.withdrawn
@@ -933,6 +938,17 @@ fn claim_refusal(
                 "issue #{issue} is already assigned to {}",
                 detail.assignees.join(", ")
             ),
+        }));
+    }
+    let newest = ctx.ledger.next_attempt(repo, issue)?.saturating_sub(1);
+    if let Ok(newest) = RunId::new(repo, issue, newest)
+        && ctx
+            .ledger
+            .live_resume_ask(&newest)?
+            .is_some_and(|ask| ask.starting())
+    {
+        return Ok(Some(ClaimOutcome::Skipped {
+            reason: format!("run {newest} is being resumed"),
         }));
     }
     // The live body's `## Depends on`, not the pass's snapshot's, which can be older: an edit
