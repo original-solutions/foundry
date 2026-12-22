@@ -7694,6 +7694,58 @@ pub(super) mod issued_keys {
         );
     }
 
+    fn capturing_holder(scripts: &Path, kept: &Path) -> PathBuf {
+        let path = scripts.join("capturing-holder");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nprev=\nfor arg in \"$@\"; do\n  if [ \"$prev\" = --env-file ]; then cp \"$arg\" '{}'/\"$(basename \"$arg\")\"; fi\n  prev=$arg\ndone\nexec '{}' \"$@\"\n",
+                kept.display(),
+                holder().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn the_launch_env_file_names_the_gateway_and_holds_no_key() {
+        let mut f = Fixture::new(HELPED).await;
+        let scripts = tempfile::tempdir().unwrap();
+        let kept = tempfile::tempdir().unwrap();
+        f.terminals = Arc::new(Terminals::new(
+            f.me,
+            f.store.clone(),
+            f.data.path(),
+            capturing_holder(scripts.path(), kept.path()),
+        ));
+        let keyed = in_mode(&mut f, KeysMode::Issued).await;
+        f.sessions
+            .set_inherited(&[("ANTHROPIC_AUTH_TOKEN", AUTH), ("ANTHROPIC_API_KEY", API)]);
+        let id = f.start().await;
+        seen(&f, id, |seen| seen.contains("STARTED")).await;
+
+        let minted = keyed.issuer.minted();
+        assert_eq!(minted.len(), 1);
+        let launched: Vec<(PathBuf, String)> = files_under(kept.path())
+            .into_iter()
+            .map(|path| {
+                let held = std::fs::read_to_string(&path).unwrap();
+                (path, held)
+            })
+            .collect();
+        assert!(!launched.is_empty());
+        for (path, held) in &launched {
+            assert!(path.extension().is_some_and(|ext| ext == "env"), "{path:?}");
+            assert!(held.contains("ANTHROPIC_BASE_URL"), "{path:?}");
+            assert!(held.contains(GATEWAY_AT), "{path:?}");
+            for key in [minted[0].as_str(), f.key.as_str(), AUTH, API] {
+                assert!(!held.contains(key), "{path:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_key_route_answers_only_the_sessions_own_token() {
         let mut f = Fixture::new(HELPED).await;
@@ -7868,8 +7920,26 @@ pub(super) mod issued_keys {
             (403, r#"{"error":"not-enrolled"}"#, NOT_ENROLLED),
             (403, r#"{"error":"revoked"}"#, REVOKED),
             (401, r#"{"error":"stale-request"}"#, STALE),
-            (500, r#"{"error":"body-sentinel-5150"}"#, NOT_ISSUED),
-            (429, r#"{"error":"rate-limited"}"#, NOT_ISSUED),
+            (
+                500,
+                r#"{"error":"upstream-broke","detail":"body-sentinel-5150"}"#,
+                NOT_ISSUED,
+            ),
+            (
+                403,
+                r#"{"error":"suspended","detail":"body-sentinel-5150"}"#,
+                NOT_ISSUED,
+            ),
+            (
+                429,
+                r#"{"error":"rate-limited","detail":"body-sentinel-5150"}"#,
+                NOT_ISSUED,
+            ),
+            (
+                503,
+                r#"{"error":"draining","detail":"body-sentinel-5150"}"#,
+                NOT_ISSUED,
+            ),
         ];
         for (status, body, sentence) in cases {
             keyed.issuer.queue(status, body);
@@ -7881,7 +7951,10 @@ pub(super) mod issued_keys {
             assert_eq!(files_left(&f), 0, "{status} {body}");
             if sentence == NOT_ISSUED {
                 let now = logged.text()[before..].to_owned();
-                assert!(now.contains(&status.to_string()), "{now}");
+                let code: serde_json::Value = serde_json::from_str(body).unwrap();
+                let code = code["error"].as_str().unwrap();
+                assert!(now.contains(&format!("status {status}")), "{now}");
+                assert!(now.contains(&format!("error code {code}")), "{now}");
             }
             keyed.clock.advance(Duration::from_secs(31));
         }
@@ -8002,6 +8075,28 @@ pub(super) mod issued_keys {
         })
         .await;
         assert_eq!(after.issuer.urls(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn the_static_key_stays_in_use_until_the_last_adopted_static_key_session_ends() {
+        let mut f = Fixture::new(HELPED).await;
+        in_mode(&mut f, KeysMode::Static).await;
+        let first = f.start().await;
+        seen(&f, first, |seen| seen.contains("STARTED")).await;
+        let second = f.start().await;
+        seen(&f, second, |seen| seen.contains("STARTED")).await;
+
+        let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+
+        assert!(after.keys.static_key_in_use());
+        to_the_end(&f, first).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(after.keys.static_key_in_use());
+        to_the_end(&f, second).await;
+        until("the last static key to be let go", || {
+            !after.keys.static_key_in_use()
+        })
+        .await;
     }
 
     fn a_gateway() -> Result<Gateway, String> {

@@ -1465,6 +1465,8 @@ mod tests {
             let refused = Refused {
                 why: why.clone(),
                 retry_after: Some(secs(3)),
+                status: Some(500),
+                code: Some("upstream-broke".into()),
             };
             shown.push_str(&format!("{why} {why:?} {refused} {refused:?}\n"));
         }
@@ -1493,16 +1495,112 @@ mod tests {
         let refused = Refused {
             why: Refusal::BadSignature,
             retry_after: None,
+            status: Some(401),
+            code: Some("bad-signature".into()),
         };
         assert_eq!(
             refused.to_string(),
-            "the issuer refused the signature (bad-signature)"
+            "the issuer refused the signature (bad-signature) (status 401, error code bad-signature)"
         );
         let refused = Refused {
             why: Refusal::Failed { status: Some(500) },
             retry_after: None,
+            status: Some(500),
+            code: None,
         };
-        assert_eq!(refused.to_string(), "the issuer answered 500");
+        assert_eq!(
+            refused.to_string(),
+            "the issuer answered 500 (status 500, no error code)"
+        );
+    }
+
+    mod static_key_use {
+        use super::*;
+
+        #[test]
+        fn the_static_key_is_in_use_until_the_last_session_counted_ends() {
+            let (keys, _) = cache(&Stub::answering(vec![]));
+            assert!(!keys.static_key_in_use());
+
+            keys.static_key_began("a");
+            keys.static_key_began("b");
+            keys.static_key_began("b");
+            assert!(keys.static_key_in_use());
+
+            keys.static_key_ended("a");
+            assert!(keys.static_key_in_use());
+            keys.static_key_ended("b");
+            assert!(!keys.static_key_in_use());
+            keys.static_key_ended("b");
+            assert!(!keys.static_key_in_use());
+        }
+    }
+
+    mod refusal_log_line {
+        use super::*;
+
+        fn refused_by(status: u16, body: &str) -> Refused {
+            complaint(&Answer {
+                status,
+                body: body.as_bytes().to_vec(),
+                retry_after: None,
+            })
+        }
+
+        #[test]
+        fn an_unlisted_refusal_names_its_status_and_error_code_and_never_the_body() {
+            for (status, body, code) in [
+                (
+                    403,
+                    r#"{"error":"suspended","detail":"body-sentinel-77"}"#,
+                    "suspended",
+                ),
+                (
+                    500,
+                    r#"{"error":"upstream-broke","detail":"body-sentinel-77"}"#,
+                    "upstream-broke",
+                ),
+                (
+                    429,
+                    r#"{"error":"rate-limited","detail":"body-sentinel-77"}"#,
+                    "rate-limited",
+                ),
+                (
+                    503,
+                    r#"{"error":"draining","detail":"body-sentinel-77"}"#,
+                    "draining",
+                ),
+            ] {
+                let shown = refused_by(status, body).to_string();
+
+                assert!(shown.contains(&format!("status {status}")), "{shown}");
+                assert!(shown.contains(&format!("error code {code}")), "{shown}");
+                assert!(!shown.contains("body-sentinel-77"), "{shown}");
+            }
+        }
+
+        #[test]
+        fn a_body_with_no_plain_error_code_is_named_as_having_none() {
+            for body in [
+                "body-sentinel-77",
+                r#"{"detail":"body-sentinel-77"}"#,
+                r#"{"error":"body sentinel-77 with spaces"}"#,
+                &format!(r#"{{"error":"{}"}}"#, "x".repeat(65)),
+            ] {
+                let shown = refused_by(418, body).to_string();
+
+                assert_eq!(shown, "the issuer answered 418 (status 418, no error code)");
+            }
+        }
+
+        #[test]
+        fn no_answer_names_no_status() {
+            let refused = Refused::of(Refusal::TimedOut, None);
+
+            assert_eq!(refused.status, None);
+            assert_eq!(refused.code, None);
+            assert_eq!(refused.to_string(), Refusal::TimedOut.to_string());
+        }
     }
 
     #[test]
