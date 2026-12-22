@@ -44,7 +44,6 @@ use super::{
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
     newest_own, orphaned, progress_from, session_id, stop_session, wind_up_orphaned, workspace_id,
 };
-use crate::factory::config::director_refusal;
 use crate::factory::director::Sent;
 use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
 use crate::factory::github::read::{
@@ -169,11 +168,13 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     )?;
     let (labeled_at, labeled_by, readied_by, directed) =
         match director_label(ctx, issue, &approval)? {
-            Some((by, at)) => match director_approval(ctx, &detail, &by, &at)? {
+            Some(label) => match director_approval(ctx, &detail, label)? {
                 Err(outcome) => return Ok(outcome),
-                Ok((stopped, record)) => {
-                    (record.approved_at, record.approved_by, by, Some(stopped))
-                }
+                Ok(DirectorLabel {
+                    by,
+                    stopped,
+                    record,
+                }) => (record.approved_at, record.approved_by, by, Some(stopped)),
             },
             None => match approval {
                 Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
@@ -249,93 +250,107 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     Ok(ClaimOutcome::Claimed { run })
 }
 
+struct DirectorLabel {
+    by: String,
+    stopped: RunId,
+    record: DirectorRecord,
+}
+
 fn director_label(
     ctx: &RunContext<'_>,
     issue: u64,
     approval: &Approval,
-) -> Result<Option<(String, String)>, RunError> {
-    let director = ctx.settings.project.director.as_str();
-    if director.is_empty() {
-        return Ok(None);
-    }
-    let labelled = |by: &str, at: &str| {
-        by.eq_ignore_ascii_case(director)
-            .then(|| (by.to_owned(), at.to_owned()))
-    };
-    Ok(match approval {
-        Approval::Refused(Refusal::LabeledByNonInstructor {
-            by: Some(by),
-            labeled_at,
-        }) => labelled(by, labeled_at),
-        Approval::Approved {
-            labeled_at,
-            labeled_by,
-        } => labelled(labeled_by, labeled_at),
+) -> Result<Option<DirectorLabel>, RunError> {
+    let named = match approval {
+        Approval::Approved { labeled_by: by, .. }
+        | Approval::Refused(Refusal::LabeledByNonInstructor { by: Some(by), .. }) => {
+            if !ctx.project.identity().is_factory(by, None) {
+                return Ok(None);
+            }
+            Some(by.clone())
+        }
         Approval::Refused(
             Refusal::EditedAfterLabel { .. }
             | Refusal::EditHistoryIncomplete { .. }
             | Refusal::TimelineShortOfLabel { .. },
-        ) if is_instructor(Some(director), &ctx.config.instructors) => {
-            let others: Vec<String> = ctx
-                .config
-                .instructors
-                .iter()
-                .filter(|login| !login.eq_ignore_ascii_case(director))
-                .cloned()
-                .collect();
-            match ctx
-                .tracker()?
-                .approval(ctx.repo(), issue, &others, ctx.project.bot.as_deref())?
-            {
-                Approval::Refused(Refusal::LabeledByNonInstructor {
-                    by: Some(by),
-                    labeled_at,
-                }) => labelled(&by, &labeled_at),
-                _ => None,
+        ) => None,
+        Approval::Refused(_) => return Ok(None),
+    };
+    let Some((stopped, record)) = readied_record(ctx, issue)? else {
+        return Ok(None);
+    };
+    let by = match named {
+        Some(by) => Some(by),
+        None => project_labeller(ctx, issue)?,
+    };
+    Ok(by.map(|by| DirectorLabel {
+        by,
+        stopped,
+        record,
+    }))
+}
+
+fn readied_record(
+    ctx: &RunContext<'_>,
+    issue: u64,
+) -> Result<Option<(RunId, DirectorRecord)>, RunError> {
+    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
+    let Some(stopped) = stopped_run(ctx, issue, next)? else {
+        return Ok(None);
+    };
+    Ok(ctx
+        .director
+        .read(&stopped)?
+        .map(|stored| stored.record)
+        .filter(|record| readied_for(record, stopped.attempt(), next))
+        .map(|record| (stopped, record)))
+}
+
+fn project_labeller(ctx: &RunContext<'_>, issue: u64) -> Result<Option<String>, RunError> {
+    let identity = ctx.project.identity();
+    let others: Vec<String> = ctx
+        .config
+        .instructors
+        .iter()
+        .filter(|login| !identity.is_own_login(login))
+        .cloned()
+        .collect();
+    Ok(
+        match ctx.tracker()?.approval(ctx.repo(), issue, &others, None)? {
+            Approval::Refused(Refusal::LabeledByNonInstructor { by: Some(by), .. }) => {
+                if identity.is_own_login(&by) {
+                    Some(by)
+                } else if identity.is_factory(&by, Some("Bot")) {
+                    identity.bot
+                } else {
+                    None
+                }
             }
-        }
-        Approval::Refused(_) => None,
-    })
+            _ => None,
+        },
+    )
 }
 
 fn director_approval(
     ctx: &RunContext<'_>,
     detail: &IssueDetail,
-    by: &str,
-    labeled_at: &str,
-) -> Result<Result<(RunId, DirectorRecord), ClaimOutcome>, RunError> {
-    let (repo, issue) = (ctx.repo(), detail.number);
-    let next = ctx.ledger.next_attempt(repo, issue)?;
-    let readied = match stopped_run(ctx, issue, next)? {
-        Some(stopped) => ctx
-            .director
-            .read(&stopped)?
-            .map(|stored| stored.record)
-            .filter(|record| readied_for(record, stopped.attempt(), next))
-            .map(|record| (stopped, record)),
-        None => None,
-    };
-    let Some((stopped, record)) = readied else {
-        let refusal = Refusal::LabeledByNonInstructor {
-            by: Some(by.to_owned()),
-            labeled_at: labeled_at.to_owned(),
-        };
-        return refuse_start(ctx, issue, &refusal).map(Err);
-    };
-    let Some(why) = director_check(ctx, detail, &record)? else {
-        return Ok(Ok((stopped, record)));
+    label: DirectorLabel,
+) -> Result<Result<DirectorLabel, ClaimOutcome>, RunError> {
+    let issue = detail.number;
+    let Some(why) = director_check(ctx, detail, &label.record)? else {
+        return Ok(Ok(label));
     };
     ctx.held()?;
     ctx.set_state(
         issue,
-        match record.stop {
+        match label.record.stop {
             DirectorStop::NeedsInfo { .. } => State::NeedsInfo,
             DirectorStop::StuckRetry { .. } => State::Stuck,
         },
     )?;
     ctx.director
         .move_to(
-            &stopped,
+            &label.stopped,
             DirectorStateName::Readied,
             DirectorMove {
                 reason: Some(why.clone()),
@@ -386,13 +401,6 @@ fn director_check(
     detail: &IssueDetail,
     record: &DirectorRecord,
 ) -> Result<Option<String>, RunError> {
-    if let Some(refusal) = director_refusal(
-        &ctx.settings.project.director,
-        &ctx.project.identity().logins,
-        &ctx.config.instructors,
-    ) {
-        return Ok(Some(refusal.to_string()));
-    }
     let approves = ctx
         .project
         .bot

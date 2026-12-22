@@ -383,12 +383,20 @@ impl Trackers {
         Arc::new(move || trackers.arbiter_poster(&login))
     }
 
-    pub(crate) fn director_posting(&self, login: &str) -> github::DirectorPosting {
-        let (asked, asked_login) = (self.clone(), login.to_owned());
-        let (trackers, login) = (self.clone(), login.to_owned());
+    pub(crate) fn director_posting(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> github::DirectorPosting {
+        let (asked, asked_repo, asked_logins) = (self.clone(), repo.to_owned(), logins.to_vec());
+        let (trackers, repo, logins) = (self.clone(), repo.to_owned(), logins.to_vec());
         github::DirectorPosting::new(
-            move || asked.director_could_post(&asked_login),
-            move || trackers.director_poster(&login),
+            move || {
+                asked
+                    .director_credential(&asked_repo, &asked_logins)
+                    .map(|_| ())
+            },
+            move || trackers.director_poster(&repo, &logins),
         )
     }
 
@@ -421,31 +429,52 @@ impl Trackers {
         (gh, hider)
     }
 
-    fn director_could_post(&self, login: &str) -> Result<(), github::NoPoster> {
-        if login.is_empty() {
-            return Err(no_director_login());
+    fn director_credential(
+        &self,
+        repo: &str,
+        logins: &[String],
+    ) -> Result<Credential, github::NoPoster> {
+        if let Some(credential) = self.credential(repo, logins) {
+            return Ok(credential);
         }
-        match crate::secrets::github_logins(&*self.secrets) {
-            Ok(held) if held.iter().any(|held| held == login) => Ok(()),
-            Ok(_) => Err(no_director_secret(login)),
-            Err(_) => Err(unreadable_store()),
+        let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
+        if self.mint_backs_off(owner, self.clock.now()) {
+            return Err(github::NoPoster::Later(github::TrackerError::Other {
+                kind: github::OtherKind::NoAnswer,
+                message: format!(
+                    "the GitHub App of {owner} could not mint a token a moment ago, so the \
+                     Director's post waits for it"
+                ),
+            }));
+        }
+        match first_login_with_token(&*self.secrets, logins) {
+            Ok(None) => Err(github::NoPoster::Never(format!(
+                "no GitHub App or login can post on {repo}"
+            ))),
+            Ok(Some(_)) | Err(_) => Err(github::NoPoster::Later(github::TrackerError::Other {
+                kind: github::OtherKind::NoAnswer,
+                message: "the secret store could not be read".into(),
+            })),
         }
     }
 
     fn director_poster(
         &self,
-        login: &str,
+        repo: &str,
+        logins: &[String],
     ) -> Result<Arc<dyn github::DirectorPoster>, github::NoPoster> {
-        if login.is_empty() {
-            return Err(no_director_login());
-        }
-        let token = match usable_token(&*self.secrets, login) {
-            Ok(Some(token)) => token,
-            Ok(None) => return Err(no_director_secret(login)),
-            Err(_) => return Err(unreadable_store()),
+        let credential = self.director_credential(repo, logins)?;
+        let login = match &credential {
+            Credential::App { slug, .. } => format!("{slug}[bot]"),
+            Credential::Login { login, .. } => login.clone(),
         };
-        let (gh, hider) = self.posting_as(login, &token);
-        Ok(Arc::new(github::GhDirector::new(login, token, hider, gh)))
+        let (gh, hider) = self.posting_as(&credential.label(), credential.token());
+        Ok(Arc::new(github::GhDirector::new(
+            &login,
+            credential.token().to_owned(),
+            hider,
+            gh,
+        )))
     }
 
     fn arbiter_poster(&self, login: &str) -> Result<github::Poster, github::NoPoster> {
@@ -492,23 +521,6 @@ impl Trackers {
             self.budgets.of(login),
         ))
     }
-}
-
-fn no_director_login() -> github::NoPoster {
-    github::NoPoster::Never("the project names no director login in Settings → Projects".into())
-}
-
-fn no_director_secret(login: &str) -> github::NoPoster {
-    github::NoPoster::Never(format!(
-        "the fleet holds no secret github:{login} for the director"
-    ))
-}
-
-fn unreadable_store() -> github::NoPoster {
-    github::NoPoster::Later(github::TrackerError::Other {
-        kind: github::OtherKind::NoAnswer,
-        message: "the secret store could not be read".into(),
-    })
 }
 
 fn given(credential: Credential) -> (String, String) {
@@ -806,7 +818,8 @@ mod director {
         let read = read.lock().unwrap().clone();
         assert!(!read.is_empty());
         assert!(
-            read.iter().all(|name| name == "github:softfac-bot"),
+            read.iter()
+                .all(|name| ["github-app:o", "github:softfac-bot"].contains(&name.as_str())),
             "{read:?}"
         );
     }
@@ -1064,10 +1077,10 @@ mod project_connection {
     fn a_project_none_of_whose_logins_holds_a_token_never_posts_and_names_the_repo() {
         for logins in [named(&[]), named(&["first", "bad login"])] {
             let posting = holding(&["foundry-director"]).director_posting(REPO, &logins);
-            assert_eq!(
-                posting.could_post(),
-                Err(NoPoster::Never(NO_CONNECTION.into()))
-            );
+            match posting.could_post() {
+                Err(NoPoster::Never(why)) => assert_eq!(why, NO_CONNECTION),
+                other => panic!("{other:?}"),
+            }
             match posting.poster() {
                 Err(NoPoster::Never(why)) => assert_eq!(why, NO_CONNECTION),
                 other => panic!("{other:?}"),

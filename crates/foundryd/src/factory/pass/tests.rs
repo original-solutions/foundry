@@ -14620,14 +14620,24 @@ mod director {
             }
 
             fn left_sending(rig: &mut Rig, run: &RunId, author: &str, attempt: u32) {
-                put(
-                    rig,
-                    me(),
-                    DirectorRecord {
-                        draft: Some(answer()),
-                        ..held(run, 1, DirectorState::Sending)
-                    },
-                );
+                let drafted = record(rig, run).unwrap();
+                let applied = rig
+                    .store
+                    .lock()
+                    .unwrap()
+                    .apply_factory(
+                        &FactoryRecord {
+                            owner: me(),
+                            version: 2,
+                            body: FactoryBody::Director(DirectorRecord {
+                                state: DirectorState::Sending,
+                                ..drafted
+                            }),
+                        },
+                        me(),
+                    )
+                    .unwrap();
+                assert_eq!(applied, crate::store::Applied::Stored);
                 rig.hub.comment_as(
                     5,
                     author,

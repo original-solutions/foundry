@@ -967,7 +967,9 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
             .into_iter()
             .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
         {
-            Some(watched) => self.trackers.director_posting(&watched.director),
+            Some(watched) => self
+                .trackers
+                .director_posting(&watched.repo, &watched.logins),
             None => crate::factory::github::DirectorPosting::never(format!(
                 "no project whose factory is on works {repo}"
             )),

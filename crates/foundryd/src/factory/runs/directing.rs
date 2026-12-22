@@ -20,8 +20,8 @@ use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Mov
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{
-    CheckState, CheckStatus, Commenting, DirectorPoster, Hider, Hiding, IssueComment,
-    IssueSnapshot, NoPoster, PullRequest, Tracker, TrackerError,
+    CheckState, CheckStatus, Commenting, DirectorPoster, FactoryIdentity, Hider, Hiding,
+    IssueComment, IssueSnapshot, NoPoster, PullRequest, Tracker, TrackerError,
 };
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Event, names};
@@ -261,15 +261,11 @@ pub fn answered(records: &[StoredDirector]) -> usize {
         .count()
 }
 
-pub fn waiting_reason(
-    paused: bool,
-    refusal: Option<String>,
-    never: impl FnOnce() -> Option<String>,
-) -> Option<String> {
+pub fn waiting_reason(paused: bool, never: impl FnOnce() -> Option<String>) -> Option<String> {
     if paused {
         return Some(PAUSED.into());
     }
-    refusal.or_else(never)
+    never()
 }
 
 pub struct First<'a> {
@@ -353,7 +349,6 @@ pub struct Director<'a> {
     pub ledger: &'a Ledger,
     pub tracker: &'a dyn Commenting,
     pub settings: &'a DirectorSettings,
-    pub refusal: Option<String>,
     pub snapshot: Option<&'a IssueSnapshot>,
     pub endings: Vec<(u64, Option<Ending>)>,
     pub rounds: Rounds,
@@ -401,7 +396,7 @@ impl Director<'_> {
             Some(reason) => (DirectorState::LeftForPerson, Some(reason)),
             None => (
                 DirectorState::Waiting,
-                waiting_reason(self.settings.paused, self.refusal.clone(), || self.never()),
+                waiting_reason(self.settings.paused, || self.never()),
             ),
         };
         let ready = state == DirectorState::Waiting && reason.is_none();
@@ -714,7 +709,7 @@ impl Director<'_> {
     }
 
     fn holding(&self) -> Option<String> {
-        waiting_reason(self.settings.paused, self.refusal.clone(), || self.never())
+        waiting_reason(self.settings.paused, || self.never())
     }
 
     fn records(&self) -> Result<DirectorRecords, LeaseLost> {
@@ -1669,9 +1664,15 @@ pub struct Desk<'a> {
     pub tracker: &'a dyn Commenting,
     pub records: &'a DirectorRecords,
     pub settings: &'a DirectorSettings,
-    pub refusal: Option<String>,
     pub instructors: &'a [String],
-    pub bot: Option<&'a str>,
+    pub authors: FactoryIdentity,
+}
+
+pub fn authors(mut identity: FactoryIdentity, director: &str) -> FactoryIdentity {
+    if !director.is_empty() && !identity.is_own_login(director) {
+        identity.logins.push(director.to_owned());
+    }
+    identity
 }
 
 enum Read {
@@ -2165,14 +2166,10 @@ impl Desk<'_> {
                 return Ok(None);
             }
         };
-        let login = poster.login();
-        let found = comments.iter().rev().find(|comment| {
-            comment
-                .author
-                .as_deref()
-                .is_some_and(|author| author.eq_ignore_ascii_case(login))
-                && director::read_comment(&comment.body, run.issue(), run.attempt())
-        });
+        let found = comments
+            .iter()
+            .rev()
+            .find(|comment| self.posted_for(comment, run, poster.login()));
         match found {
             Some(comment) => {
                 let url = format!(
@@ -2278,9 +2275,6 @@ impl Desk<'_> {
         if off {
             return Err(KIND_OFF.into());
         }
-        if let Some(refusal) = &self.refusal {
-            return Err(refusal.clone());
-        }
         self.tracker
             .director_poster()
             .map_err(|no| self.no_poster(no))
@@ -2291,6 +2285,13 @@ impl Desk<'_> {
             NoPoster::Never(reason) | NoPoster::Missing(reason) => self.tracker.hide(&reason),
             NoPoster::Later(error) => self.tracker.hide(&error.to_string()),
         }
+    }
+
+    fn posted_for(&self, comment: &IssueComment, run: &RunId, poster: &str) -> bool {
+        let author = comment.author.as_deref();
+        (self.authors.is_own_comment(author)
+            || author.is_some_and(|author| author.eq_ignore_ascii_case(poster)))
+            && director::read_comment(&comment.body, run.issue(), run.attempt())
     }
 
     fn read(
@@ -2323,15 +2324,8 @@ impl Desk<'_> {
         else {
             return Ok(Read::Dead(NO_STOP_COMMENT));
         };
-        let own_comment = |comment: &IssueComment| {
-            own.is_some_and(|login| {
-                comment
-                    .author
-                    .as_deref()
-                    .is_some_and(|author| author.eq_ignore_ascii_case(login))
-                    && director::read_comment(&comment.body, issue, run.attempt())
-            })
-        };
+        let own_comment =
+            |comment: &IssueComment| own.is_some_and(|login| self.posted_for(comment, run, login));
         if comments
             .iter()
             .any(|comment| comment.id > stop && !own_comment(comment))
@@ -2350,7 +2344,7 @@ impl Desk<'_> {
                 issue,
                 &record.approved_at,
                 self.instructors,
-                self.bot,
+                self.authors.bot.as_deref(),
             )
             .map_err(hidden)?;
         match check {
@@ -2438,7 +2432,7 @@ impl Reach for crate::factory::Trackers {
         let (gh, _) = crate::factory::Trackers::tracker(self, &watched.repo, &watched.logins)?;
         Some(
             Hiding::new(Arc::new(gh), hide)
-                .with_director_poster(self.director_posting(&watched.director)),
+                .with_director_poster(self.director_posting(&watched.repo, &watched.logins)),
         )
     }
 
@@ -2517,7 +2511,6 @@ impl Counter<'_> {
             }
         };
         let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
-        let bot = self.reach.bot(owner);
         let ledger = crate::factory::ledger::Ledger::new(
             self.store.clone(),
             self.me,
@@ -2533,9 +2526,14 @@ impl Counter<'_> {
             tracker: &tracker,
             records: &records,
             settings: &settings.director,
-            refusal: refusal(&watched.director, &watched.logins, &instructors),
             instructors: &instructors,
-            bot: bot.as_deref(),
+            authors: authors(
+                FactoryIdentity {
+                    logins: watched.logins.clone(),
+                    bot: self.reach.bot(owner),
+                },
+                &watched.director,
+            ),
         };
         let decided = match asked {
             Asked::Leave => desk.leave(run, machine),
