@@ -1,7 +1,9 @@
 use std::ffi::{CString, OsStr, OsString};
+use std::fmt;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,6 +14,7 @@ use nix::sys::stat::{FchmodatFlags, FileStat, Mode, SFlag, fchmod, fchmodat, fst
 
 pub(super) type MountsIn = Arc<dyn Fn(&Path) -> io::Result<Option<PathBuf>> + Send + Sync>;
 
+const BLOCK: u64 = 512;
 const MOUNT_TABLE: &str = "/proc/self/mountinfo";
 
 pub(super) fn system_mounts() -> MountsIn {
@@ -57,18 +60,15 @@ fn unescaped(field: &[u8]) -> PathBuf {
     PathBuf::from(OsString::from_vec(path))
 }
 
-pub(super) fn make_deletable(top: &Path, mounts: &MountsIn) -> io::Result<()> {
+pub(super) fn make_deletable(top: &Path, mounts: &MountsIn) -> io::Result<Option<u64>> {
     match std::fs::symlink_metadata(top) {
         Ok(meta) if meta.is_dir() => {}
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) => return Ok(Some(freed(meta.nlink(), meta.blocks()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }
     if let Some(mounted) = mounts(top)? {
-        return Err(io::Error::other(format!(
-            "{} is a mount point",
-            mounted.display()
-        )));
+        return Err(is_a_mount(&mounted));
     }
     let (Some(parent), Some(name)) = (top.parent(), top.file_name()) else {
         return Err(io::Error::other(format!("{} has no parent", top.display())));
@@ -76,7 +76,7 @@ pub(super) fn make_deletable(top: &Path, mounts: &MountsIn) -> io::Result<()> {
     let parent = open(parent, folder_flags() - OFlag::O_NOFOLLOW, Mode::empty())
         .map_err(|e| at(parent, e))?;
     let device = fstat(&parent).map_err(|e| at(top, e))?.st_dev;
-    open_up(parent.as_fd(), name, top, device)
+    open_up(parent.as_fd(), name, top, device).map(Some)
 }
 
 fn open_up(
@@ -84,14 +84,11 @@ fn open_up(
     name: &OsStr,
     path: &Path,
     device: nix::libc::dev_t,
-) -> io::Result<()> {
+) -> io::Result<u64> {
     let folder = opened(parent, name).map_err(|e| at(path, e))?;
     let stat = fstat(&folder).map_err(|e| at(path, e))?;
     if cfg!(not(target_os = "linux")) && stat.st_dev != device {
-        return Err(io::Error::other(format!(
-            "{} is a mount point",
-            path.display()
-        )));
+        return Err(is_a_mount(path));
     }
     if let Some(mode) = widened(&stat) {
         fchmod(&folder, mode).map_err(|e| at(path, e))?;
@@ -102,21 +99,28 @@ fn open_up(
         let entry = entry.map_err(|e| at(path, e))?;
         entries.push((entry.file_name().to_owned(), entry.file_type()));
     }
+    let mut bytes = 0;
     for (name, kind) in entries {
         let name = OsStr::from_bytes(name.as_bytes());
         if name == "." || name == ".." {
             continue;
         }
         let path = path.join(name);
-        let is_folder = match kind {
-            Some(kind) => kind == Type::Directory,
-            None => is_folder(&stat_of(folder.as_fd(), name).map_err(|e| at(&path, e))?),
-        };
-        if is_folder {
-            open_up(folder.as_fd(), name, &path, device)?;
+        if kind == Some(Type::Directory) {
+            bytes += open_up(folder.as_fd(), name, &path, device)?;
+            continue;
         }
+        let stat = match stat_of(folder.as_fd(), name) {
+            Err(Errno::ENOENT) => continue,
+            stat => stat.map_err(|e| at(&path, e))?,
+        };
+        bytes += if is_folder(&stat) {
+            open_up(folder.as_fd(), name, &path, device)?
+        } else {
+            freed(stat.st_nlink, stat.st_blocks.unsigned_abs())
+        };
     }
-    Ok(())
+    Ok(bytes)
 }
 
 fn opened(parent: BorrowedFd<'_>, name: &OsStr) -> nix::Result<OwnedFd> {
@@ -148,6 +152,45 @@ fn widened(stat: &FileStat) -> Option<Mode> {
 }
 
 fn at(path: &Path, error: Errno) -> io::Error {
-    let error = io::Error::from(error);
-    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+    let why = error.desc();
+    let path = path.to_owned();
+    io::Error::new(io::Error::from(error).kind(), At { path, why })
+}
+
+fn is_a_mount(path: &Path) -> io::Error {
+    io::Error::other(At {
+        path: path.to_owned(),
+        why: "is a mount point",
+    })
+}
+
+fn freed(links: impl Into<u64>, blocks: u64) -> u64 {
+    if links.into() == 1 { blocks * BLOCK } else { 0 }
+}
+
+#[derive(Debug)]
+struct At {
+    path: PathBuf,
+    why: &'static str,
+}
+
+impl fmt::Display for At {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.why)
+    }
+}
+
+impl std::error::Error for At {}
+
+pub(super) fn why(error: &io::Error) -> String {
+    let at = error.get_ref().and_then(|inner| inner.downcast_ref::<At>());
+    let why = match (error.raw_os_error(), at) {
+        (Some(code), _) => Errno::from_raw(code).desc().to_owned(),
+        (None, Some(at)) => at.why.to_owned(),
+        (None, None) => error.kind().to_string(),
+    };
+    let mut letters = why.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }

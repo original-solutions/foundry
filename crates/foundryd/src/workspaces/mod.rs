@@ -124,6 +124,7 @@ use crate::terminals::{TerminalError, Terminals};
 
 mod archive;
 mod changes;
+mod cleanups;
 mod create;
 mod git;
 mod pr;

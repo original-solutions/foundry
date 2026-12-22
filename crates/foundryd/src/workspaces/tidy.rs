@@ -7,6 +7,7 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::{ArchiveRefused, Record, Terminal};
 use foundry_proto::state::{SessionState, TerminalState};
 
+use super::cleanups::Cause;
 use super::{Inner, PrState, WorkspaceError, Workspaces};
 use crate::clock::Clock;
 use crate::secrets::redact;
@@ -108,6 +109,7 @@ impl Tidy {
     pub async fn pass(&mut self) {
         self.running.expire_settled().await;
         self.workspaces.settle_removing(None).await;
+        self.workspaces.settle_cleanups().await;
         let found = match self.quiet_workspaces().await {
             Ok(found) => found,
             Err(error) => {
@@ -381,7 +383,9 @@ impl Workspaces {
                             folder = %folder.display(),
                             "deleting a build cache of a workspace quiet for 12 hours"
                         );
-                        inner.delete_aside(deleting);
+                        inner
+                            .delete_aside(deleting, Cause::Cache.cleans(&body))
+                            .await;
                     }
                     Err(error) => kept.push(format!("{ignored} ({error})")),
                 }
