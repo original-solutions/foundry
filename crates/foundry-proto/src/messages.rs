@@ -843,8 +843,9 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn the_away_settings_need_the_protocol_after_factory_resume() {
+        fn the_away_settings_need_the_protocol_after_factory_resume_and_this_build_speaks_it() {
             assert_eq!(AWAY_SINCE, FACTORY_RESUME_SINCE + 1);
+            const { assert!(PROTOCOL >= AWAY_SINCE) };
         }
     }
 
