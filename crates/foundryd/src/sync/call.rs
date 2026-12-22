@@ -43,7 +43,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE,
     FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
-    MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE, UPDATES_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PeerMessage, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -115,6 +115,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
             .map(HostKind::since)
             .fold(MACHINE_SETTINGS_SINCE, u16::max),
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
+        ["", "api", "machines", _, "storage" | "cleanups"] => STORAGE_SINCE,
         ["", "api", "machines", _, "accounts", "sign-in"]
         | ["", "api", "machines", _, "accounts", "sign-in", _]
         | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,

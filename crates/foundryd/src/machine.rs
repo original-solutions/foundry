@@ -190,6 +190,7 @@ fn read_with(
         version: None,
         update_ready: None,
         archive_refused: Vec::new(),
+        cleanup_failed: 0,
     })
 }
 
@@ -280,6 +281,7 @@ fn store_sample(
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         update_ready,
         archive_refused: kept,
+        cleanup_failed: store.stuck_cleanups()?,
         ..machine
     };
     let mut record = Record {

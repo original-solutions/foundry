@@ -138,6 +138,13 @@ pub struct MachineSample {
         ts(optional, as = "Option<Vec<ArchiveRefused>>")
     )]
     pub archive_refused: Vec<ArchiveRefused>,
+    #[serde(default, skip_serializing_if = "none_failed")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<u32>"))]
+    pub cleanup_failed: u32,
+}
+
+fn none_failed(cleanups: &u32) -> bool {
+    *cleanups == 0
 }
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -152,6 +159,7 @@ impl MachineSample {
             version: None,
             update_ready: None,
             archive_refused: vec![],
+            cleanup_failed: 0,
         }
     }
 }
