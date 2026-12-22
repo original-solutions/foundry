@@ -198,9 +198,11 @@ export interface SettledSession {
 
 export type SettledRecord = SettledSession & { owner: string; version: number };
 
-export const canResume = (held: HeldUp): boolean => held.kind === "stuck" && held.sessions.length > 0 && (held.retryable || held.code === undefined);
+const approved = (held: HeldUp): boolean => held.approved_at != null;
 
-const canRetry = (held: HeldUp): boolean => held.retryable && held.approved_at !== null;
+export const canResume = (held: HeldUp): boolean => held.kind === "stuck" && held.sessions.length > 0 && approved(held) && (held.retryable || held.code === undefined);
+
+const canRetry = (held: HeldUp): boolean => held.retryable && approved(held);
 
 export function stuckBuildText(held: HeldUp): string {
   if (canResume(held)) return canRetry(held) ? "Stuck. Resume it, or retry for a fresh run." : "Stuck. Resume it.";
