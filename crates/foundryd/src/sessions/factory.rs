@@ -9172,7 +9172,7 @@ exec "$agent" "$@""#;
         async fn in_mode(f: &mut Fx, mode: KeysMode, secrets: Arc<dyn Secrets>) -> Keyed {
             f.server.abort();
             let _ = (&mut f.server).await;
-            let keyed = keyed();
+            let keyed = keyed(mode, f.data.path());
             let sessions = f
                 .again_using(Some(secrets))
                 .with_session_keys(mode, keyed.keys.clone());
@@ -9184,7 +9184,7 @@ exec "$agent" "$@""#;
         async fn adopted(f: &mut Fx, mode: KeysMode, secrets: Arc<dyn Secrets>) -> Keyed {
             f.server.abort();
             let _ = (&mut f.server).await;
-            let keyed = keyed();
+            let keyed = keyed(mode, f.data.path());
             let sessions = f
                 .again_using(Some(secrets))
                 .with_session_keys(mode, keyed.keys.clone());

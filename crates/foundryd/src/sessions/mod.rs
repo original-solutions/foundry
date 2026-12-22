@@ -1495,8 +1495,8 @@ impl Inner {
         };
         tracing::warn!(session = %id, %refused, "the gateway did not issue a session key");
         tokio::spawn(blocking({
-            let (keys, session, why) = (keys.clone(), id.to_string(), refused.why.clone());
-            move || keys.start_failed(&session, &why)
+            let (keys, session, refused) = (keys.clone(), id.to_string(), refused.clone());
+            move || keys.start_failed(&session, &refused)
         }));
         let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
         let install = self.config.gateway_url.clone();

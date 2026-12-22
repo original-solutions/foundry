@@ -192,7 +192,7 @@ fn issue_round(found: RoundKeys, round: String) -> Result<Option<RoundKey>, Stri
         Err(refused) => refused,
     };
     tracing::warn!(%refused, "the gateway did not issue a review round's key");
-    keys.start_failed(&round, &refused.why);
+    keys.start_failed(&round, &refused);
     let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
     let gateway = round_choice(&refused.why, allowed, || {
         stored_gateway(install, secrets.as_deref())
@@ -2670,6 +2670,7 @@ mod tests {
             env_without_url: bool,
             keys: Arc<SessionKeys>,
             secrets: Arc<MemorySecrets>,
+            _data: tempfile::TempDir,
         }
 
         impl Live {
@@ -2700,11 +2701,15 @@ mod tests {
 
         fn live(mode: KeysMode, url: Option<&str>) -> (Live, Arc<Issuer>) {
             let issuer = Arc::new(Issuer::default());
-            let keys = Arc::new(SessionKeys::new(
-                Arc::new(crate::clock::FakeClock::new()),
-                issuer.clone(),
-                crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
-            ));
+            let data = tempfile::tempdir().unwrap();
+            let keys = Arc::new(
+                SessionKeys::new(
+                    Arc::new(crate::clock::FakeClock::new()),
+                    issuer.clone(),
+                    crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
+                )
+                .with_mode(mode, data.path()),
+            );
             let secrets = Arc::new(MemorySecrets::default());
             secrets.set(GATEWAY, GATEWAY_SECRET).unwrap();
             let live = Live {
@@ -2714,6 +2719,7 @@ mod tests {
                 env_without_url: false,
                 keys,
                 secrets,
+                _data: data,
             };
             (live, issuer)
         }
@@ -3042,9 +3048,38 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn under_the_opt_in_a_503_refuses_the_round_while_the_static_key_is_not_allowed() {
+        async fn under_the_opt_in_a_503_runs_the_round_on_the_static_key_in_use_until_it_ends() {
             let (rig, issuer, keys) = rigged(KeysMode::IssuedOrStatic);
             issuer.queue(503, UNAVAILABLE);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            assert!(keys.static_key_in_use());
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            for _ in 0..1_000 {
+                if !keys.static_key_in_use() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+
+            assert!(!keys.static_key_in_use());
+            assert_eq!(
+                keys_seen(&rig),
+                [
+                    "prepare=".to_owned(),
+                    format!("review={GATEWAY_SECRET}"),
+                    "post=".to_owned(),
+                ]
+            );
+            assert!(issuer.minted().is_empty());
+            assert!(issuer.revokes().is_empty());
+        }
+
+        #[tokio::test]
+        async fn under_the_opt_in_a_revoked_machine_runs_no_round_and_uses_no_static_key() {
+            let (rig, issuer, keys) = rigged(KeysMode::IssuedOrStatic);
+            issuer.queue(403, REVOKED);
             rig.begin(HEAD, 1);
             rig.until(HEAD, ReviewState::Lost).await;
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -3052,7 +3087,7 @@ mod tests {
             assert_eq!(keys_seen(&rig), ["prepare=".to_owned()]);
             assert_eq!(
                 rig.rounds.read(rig.workspace, HEAD).why.as_deref(),
-                Some(refusal_sentence(&Refusal::Unavailable))
+                Some(REVOKED_SENTENCE)
             );
             assert!(!keys.static_key_in_use());
             assert!(issuer.revokes().is_empty());

@@ -7407,14 +7407,17 @@ pub(super) mod issued_keys {
         pub(in crate::sessions) keys: Arc<SessionKeys>,
     }
 
-    pub(in crate::sessions) fn keyed() -> Keyed {
+    pub(in crate::sessions) fn keyed(mode: KeysMode, data: &Path) -> Keyed {
         let issuer = Arc::new(Issuer::default());
         let clock = Arc::new(FakeClock::new());
-        let keys = Arc::new(SessionKeys::new(
-            clock.clone(),
-            issuer.clone(),
-            crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
-        ));
+        let keys = Arc::new(
+            SessionKeys::new(
+                clock.clone(),
+                issuer.clone(),
+                crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
+            )
+            .with_mode(mode, data),
+        );
         Keyed {
             issuer,
             clock,
@@ -7442,7 +7445,7 @@ pub(super) mod issued_keys {
     ) -> Keyed {
         f.server.abort();
         let _ = (&mut f.server).await;
-        let keyed = keyed();
+        let keyed = keyed(mode, f.data.path());
         f.sessions = Sessions::new(
             f.me,
             f.store.clone(),
@@ -7478,7 +7481,7 @@ pub(super) mod issued_keys {
             hook_port: port,
             ..f.sessions.inner.config.clone()
         };
-        let keyed = keyed();
+        let keyed = keyed(mode, f.data.path());
         let new = Sessions::new(
             f.me,
             f.store.clone(),
@@ -7996,17 +7999,44 @@ pub(super) mod issued_keys {
     }
 
     #[tokio::test]
-    async fn issued_or_static_refuses_as_issued_while_the_static_key_is_not_allowed() {
+    async fn under_the_opt_in_a_refused_start_runs_on_the_static_key_in_use_until_it_ends() {
         let mut f = Fixture::new(HELPED).await;
         let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
         keyed.issuer.queue(403, r#"{"error":"not-enrolled"}"#);
 
-        assert_eq!(refused(&f).await, NOT_ENROLLED);
-        assert!(!keyed.keys.static_key_in_use());
-        keyed.clock.advance(Duration::from_secs(31));
+        let id = f.start().await;
 
+        assert!(keyed.keys.static_key_in_use());
+        let started = seen(&f, id, |seen| seen.contains("STARTED")).await;
+        assert_eq!(
+            line_of(&started, "ANTHROPIC_AUTH_TOKEN"),
+            format!("ANTHROPIC_AUTH_TOKEN={}", f.key)
+        );
+        assert!(settings(&f, id).get("apiKeyHelper").is_none());
+        assert!(!keycurl_file(&f, id).exists());
+        to_the_end(&f, id).await;
+        until("the static key to be let go", || {
+            !keyed.keys.static_key_in_use()
+        })
+        .await;
+        assert_eq!(keyed.issuer.minted(), Vec::<String>::new());
+
+        keyed.clock.advance(Duration::from_secs(31));
         let id = f.start().await;
         assert!(settings(&f, id).get("apiKeyHelper").is_some());
+        assert!(!keyed.keys.static_key_in_use());
+    }
+
+    #[tokio::test]
+    async fn under_the_opt_in_a_revoked_start_is_refused_and_uses_no_static_key() {
+        let mut f = Fixture::new(HELPED).await;
+        let keyed = in_mode(&mut f, KeysMode::IssuedOrStatic).await;
+        keyed.issuer.queue(403, r#"{"error":"revoked"}"#);
+
+        assert_eq!(refused(&f).await, REVOKED);
+
+        assert!(!keyed.keys.static_key_in_use());
+        assert_eq!(session_records(&f.store, f.me), 0);
     }
 
     #[tokio::test]

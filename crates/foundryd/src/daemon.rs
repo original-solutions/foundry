@@ -520,19 +520,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .await?
     };
     let me = keys.me();
-    let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
-        clock.clone(),
-        Arc::new(crate::session_keys::Http),
-        keys.clone(),
-    ));
-    if gateway_keys == KeysMode::IssuedOrStatic
-        && !session_keys.static_key_allowed(&crate::session_keys::Refusal::Unavailable)
-    {
-        tracing::warn!(
-            "gateway key mode {} falls back to the static key on no refusal yet, so it acts as issued ({KEYS_VAR})",
-            keys_spelling(gateway_keys)
-        );
-    }
+    let session_keys = Arc::new(
+        crate::session_keys::SessionKeys::new(
+            clock.clone(),
+            Arc::new(crate::session_keys::Http),
+            keys.clone(),
+        )
+        .with_mode(gateway_keys, &home),
+    );
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
@@ -718,6 +713,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         trackers.clone(),
         secrets.clone(),
         leases.clone(),
+        session_keys.clone(),
     );
     let placing = api.clone();
     let attention_routes = api::attention::router(attention, peers.clone());
@@ -827,7 +823,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 secrets.clone(),
                 gateway_url,
-                gateway_keys,
+                session_keys,
                 gateway_reader.clone(),
                 claude,
                 home.clone(),
@@ -958,6 +954,7 @@ fn attention(
     trackers: crate::factory::Trackers,
     secrets: Arc<dyn secrets::Secrets>,
     leases: Arc<crate::factory::Leases>,
+    session_keys: Arc<crate::session_keys::SessionKeys>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
         me,
@@ -971,9 +968,13 @@ fn attention(
             .with_factory(clock, freshness, marks)
             .with_retrier(Arc::new(FactoryRetrier { trackers, secrets }))
             .with_desk(Arc::new(desk))
-            .with_source(gateway)
+            .with_source(gateway.clone())
             .with_source(login)
-            .with_source(placements.clone()),
+            .with_source(placements.clone())
+            .with_source(Arc::new(gateway::SessionKeyItems::new(
+                session_keys,
+                gateway,
+            ))),
     )
 }
 
@@ -1396,6 +1397,11 @@ mod tests {
             ),
             Arc::new(crate::secrets::MemorySecrets::default()),
             Arc::new(crate::factory::Leases::default()),
+            Arc::new(crate::session_keys::SessionKeys::new(
+                Arc::new(crate::clock::FakeClock::new()),
+                Arc::new(crate::session_keys::Http),
+                Keys::open(Arc::new(crate::secrets::MemorySecrets::default())).unwrap(),
+            )),
         );
         placements.wait(
             Want {
@@ -2043,6 +2049,84 @@ mod tests {
             }
         }
 
+        struct Revokes;
+
+        impl crate::session_keys::Transport for Revokes {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<crate::session_keys::Answer, crate::session_keys::Unreached> {
+                Ok(crate::session_keys::Answer {
+                    status: 403,
+                    retry_after: None,
+                    body: br#"{"error":"revoked"}"#.to_vec(),
+                })
+            }
+        }
+
+        fn revoke_in(data: &Path) {
+            make_home(data).unwrap();
+            let keys = crate::session_keys::SessionKeys::new(
+                clock::system(),
+                Arc::new(Revokes),
+                Keys::open(Arc::new(secrets::MemorySecrets::default())).unwrap(),
+            )
+            .with_mode(KeysMode::IssuedOrStatic, data);
+            let refused = keys.start(URL, "s-1", None).unwrap_err();
+            assert_eq!(refused.why, crate::session_keys::Refusal::Revoked);
+        }
+
+        async fn raised(node: &Node) -> Vec<String> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let app = node.app.clone();
+            let served = tokio::spawn(async move { axum::serve(listener, app).await });
+            let body = tokio::task::spawn_blocking(move || {
+                ureq::get(format!("http://{at}/api/attention"))
+                    .call()
+                    .unwrap()
+                    .body_mut()
+                    .read_to_string()
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            served.abort();
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let items = body["items"].as_array().unwrap();
+            items
+                .iter()
+                .map(|item| item["kind"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_revoke_kept_before_the_start_is_raised_and_reported_under_the_opt_in_alone() {
+            for (keys, stands) in [(KeysMode::IssuedOrStatic, true), (KeysMode::Issued, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                revoke_in(&dir.path().join("data"));
+                let (node, _, _) = started_in(dir.path(), keys).await;
+                let mut node = node.unwrap();
+                let raised = raised(&node).await;
+                assert_eq!(
+                    raised.iter().any(|kind| kind == "gateway_refuses_keys"),
+                    stands,
+                    "{raised:?}"
+                );
+                assert_eq!(
+                    held_reported(&mut node)
+                        .await
+                        .and_then(|held| held.session_keys)
+                        .unwrap()
+                        .refused
+                        .as_deref(),
+                    stands.then_some("revoked")
+                );
+            }
+        }
+
         #[test]
         fn absent_and_empty_are_static() {
             assert_eq!(keys_mode(None).unwrap(), KeysMode::Static);
@@ -2124,34 +2208,6 @@ mod tests {
                 start_said(Ok(None), None).map(|(level, _)| level),
                 Some(tracing::Level::INFO)
             );
-        }
-
-        mod issued_or_static_with_no_fallback_yet {
-            use super::*;
-
-            const SAID: &str =
-                "falls back to the static key on no refusal yet, so it acts as issued";
-
-            fn warned(text: &str) -> bool {
-                text.lines()
-                    .any(|line| line.contains("WARN") && line.contains(SAID))
-            }
-
-            #[tokio::test]
-            async fn an_issued_or_static_start_warns_that_it_acts_as_issued() {
-                let (_, _, text) = started(KeysMode::IssuedOrStatic).await;
-                assert!(warned(&text), "{text}");
-                assert!(text.contains("issued-or-static"), "{text}");
-                assert!(text.contains(KEYS_VAR), "{text}");
-            }
-
-            #[tokio::test]
-            async fn an_issued_or_a_static_start_gives_no_such_warning() {
-                for keys in [KeysMode::Issued, KeysMode::Static] {
-                    let (_, _, text) = started(keys).await;
-                    assert!(!text.contains(SAID), "{keys:?}: {text}");
-                }
-            }
         }
     }
 
