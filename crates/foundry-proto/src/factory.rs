@@ -1844,6 +1844,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub writes_lessons: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub sandbox: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3511,6 +3514,28 @@ pub(crate) mod tests {
             };
             assert_round_trip(&held);
             assert_eq!(serde_json::to_value(&held).unwrap()["writes_lessons"], true);
+        }
+    }
+
+    mod held_sandbox {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_sandbox_parses_as_false() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert!(!held.sandbox);
+        }
+
+        #[test]
+        fn sandbox_false_is_left_out_of_the_wire_form_and_true_round_trips() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("sandbox").is_none(), "{json}");
+            let held = MachineHeld {
+                sandbox: true,
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            assert_eq!(serde_json::to_value(&held).unwrap()["sandbox"], true);
         }
     }
 

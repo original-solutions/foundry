@@ -1401,6 +1401,7 @@ fn write_held(daemon: &Daemon, token: bool, builds: bool) {
                 Vec::new()
             },
             skill: builds,
+            sandbox: true,
             ..Default::default()
         }),
     };
@@ -1501,7 +1502,8 @@ impl Machine {
                     },
                 },
             )
-            .with_secrets(held),
+            .with_secrets(held)
+            .with_sandbox(None),
         );
         if let Some(persona) = persona {
             sessions.login().hold(

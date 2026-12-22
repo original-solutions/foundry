@@ -910,6 +910,7 @@ fn write_held(daemon: &Daemon, held: &foundry_proto::factory::MachineHeld) {
 fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
         writes_lessons: false,
+        sandbox: true,
         vims: None,
         logins: vec![login.into()],
         skill: true,

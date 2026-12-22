@@ -284,6 +284,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             logins: vec![LOGIN.into()],
             skill: true,
             review: true,
+            sandbox: true,
             ..Default::default()
         }
     }
@@ -1113,6 +1114,49 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 1);
         assert!(archived(&rig).contains(&gate_ws(1)));
         assert!(!has_step(&rig, &run, "gate-receipt-failed"));
+    }
+
+    mod sandbox {
+        use super::*;
+
+        #[test]
+        fn a_gate_session_the_worker_refuses_for_the_sandbox_backs_off_and_spends_no_retry() {
+            let (rig, run, _hub) = on();
+            let refused = crate::sessions::SessionError::Refused(
+                crate::factory::held::SANDBOX_REASON.to_owned(),
+            )
+            .to_string();
+            let mut passes = vec![];
+            for pass in 1..=30 {
+                let before = starts(&rig).len();
+                rig.worker.on_create(Ok(gate_ws(1)));
+                rig.worker
+                    .on_start_session(Err(WorkerError::Failed(refused.clone())));
+                let step = go(&rig, &run);
+                if starts(&rig).len() > before {
+                    passes.push(pass);
+                }
+                if let GateStep::Stuck { reason } = step {
+                    assert!(reason.contains(&refused), "{reason}");
+                    break;
+                }
+                assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+            }
+            assert_eq!(passes, [1, 3, 6, 11, 20]);
+            assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 5);
+            assert!(!has_step(&rig, &run, "gate-session-retried"));
+            assert_eq!(Log::read(&rig.events(&run)).tally(2).gate_retries, 0);
+        }
+
+        #[test]
+        fn a_gate_session_is_not_placed_on_a_machine_that_cannot_start_the_sandbox() {
+            let held = MachineHeld {
+                sandbox: false,
+                ..gate_machine()
+            };
+            let (rig, run, _hub) = on_with(held, foundry_proto::messages::PROTOCOL);
+            no_machine_takes_the_session(&rig, &run);
+        }
     }
 
     fn no_machine_takes_the_session(rig: &Rig, run: &RunId) {

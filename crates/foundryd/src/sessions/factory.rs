@@ -6568,6 +6568,138 @@ exec "$agent" "$@""#;
         }
     }
 
+    mod sandbox {
+        use super::*;
+        use crate::factory::held::{SANDBOX_REASON, SandboxCheck};
+
+        fn script(path: &Path, text: &str) -> PathBuf {
+            std::fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_path_buf()
+        }
+
+        fn sandboxed(f: &Fx, bwrap: &str) -> Sessions {
+            let check = SandboxCheck {
+                bwrap: script(&f.data.path().join("bwrap"), bwrap),
+                socat: script(&f.data.path().join("socat"), "exit 0"),
+            };
+            f.again(true).with_sandbox(Some(check))
+        }
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn refused_for_the_sandbox(error: &SessionError) {
+            assert!(matches!(error, SessionError::Refused(_)), "{error:?}");
+            assert!(error.to_string().starts_with(SANDBOX_REASON), "{error}");
+        }
+
+        #[tokio::test]
+        async fn a_build_start_is_refused_with_the_reason_and_leaves_nothing() {
+            let f = Fx::new("- wait_input\n").await;
+            let sessions = sandboxed(&f, "echo no namespaces >&2; exit 1");
+            let project = ProjectId::random();
+            let error = sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+            refused_for_the_sandbox(&error);
+            assert!(error.to_string().contains("no namespaces"), "{error}");
+            f.assert_nothing_left(&sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_gate_session_start_is_refused_with_the_reason_and_leaves_nothing() {
+            let f = Fx::new("- wait_input\n").await;
+            let sessions = sandboxed(&f, "exit 1");
+            let project = ProjectId::random();
+            let error = sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap_err();
+            refused_for_the_sandbox(&error);
+            f.assert_nothing_left(&sessions, project);
+        }
+
+        #[tokio::test]
+        async fn a_review_an_arbiter_and_a_director_start_without_it() {
+            let f = Fx::new("- wait_input\n").await;
+            let sessions = sandboxed(&f, "exit 1");
+            let project = ProjectId::random();
+            let arbiter = || ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            };
+            sessions
+                .start_review_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            sessions
+                .start_arbiter_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    arbiter(),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    arbiter(),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_build_and_a_gate_session_start_where_the_check_passes() {
+            let f = Fx::new("- wait_input\n").await;
+            let sessions = sandboxed(&f, "exit 0");
+            let project = ProjectId::random();
+            sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+            sessions
+                .start_gate_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    gate(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+
     mod gate_session {
         use super::*;
 

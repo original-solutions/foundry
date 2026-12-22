@@ -39,6 +39,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::factory::held::SandboxCheck;
 use crate::gateway::{Gateway, gateway_key, stored_gateway};
 use crate::lock::lock;
 use crate::secrets::{GATEWAY, Secrets};
@@ -216,6 +217,7 @@ struct Inner {
     #[cfg(test)]
     inherited: OnceLock<Vec<(String, String)>>,
     folders: OnceLock<FolderOf>,
+    sandbox: OnceLock<Option<SandboxCheck>>,
     wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
@@ -294,6 +296,7 @@ impl Sessions {
                 #[cfg(test)]
                 inherited: OnceLock::new(),
                 folders: OnceLock::new(),
+                sandbox: OnceLock::new(),
                 wall: OnceLock::new(),
                 factory: Mutex::default(),
                 login: Arc::new(claude::Login::new(
@@ -336,6 +339,11 @@ impl Sessions {
 
     pub fn with_folders(self, folder_of: FolderOf) -> Self {
         let _ = self.inner.folders.set(folder_of);
+        self
+    }
+
+    pub fn with_sandbox(self, check: Option<SandboxCheck>) -> Self {
+        let _ = self.inner.sandbox.set(check);
         self
     }
 
