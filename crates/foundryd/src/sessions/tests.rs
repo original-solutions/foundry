@@ -8949,7 +8949,7 @@ mod limit {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use foundry_proto::away::{ScheduleEvent, TrailEvent};
-    use foundry_proto::factory::FactoryBody;
+    use foundry_proto::factory::{FactoryBody, FactoryRecord};
     use foundry_proto::ids::{ProjectId, ScheduleId};
     use foundry_proto::record::{Origin, Workspace};
     use foundry_proto::settings::{Hour, Minute, OnLimit, Schedule, SharedSettings, Stamp, When};
@@ -9677,6 +9677,74 @@ mod limit {
         prune_the_trail(&run, T0 + 1);
         pass(&run).await;
         assert_eq!(trail(&run), []);
+    }
+
+    #[tokio::test]
+    async fn another_machines_scheduled_session_is_left_to_that_machine() {
+        let run = scheduled().await;
+        let (peer, schedule) = (MachineId::random(), ScheduleId::random());
+        let mut body = run.f.record(run.id).unwrap().body;
+        body.id = SessionId::random();
+        body.terminal = TerminalId::random();
+        body.workspace = WorkspaceId::random();
+        body.state = SessionState::Finished;
+        body.origin = Some(Origin::Scheduled {
+            schedule,
+            slot: run.slot,
+        });
+        let events = [
+            TrailEvent::Started {
+                session: body.id,
+                limit_minutes: 120,
+                on_limit: OnLimit::Stop,
+            },
+            TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 120,
+            },
+        ];
+        {
+            let mut store = run.f.store.lock().unwrap();
+            let gone = Record {
+                owner: peer,
+                version: 1,
+                deleted: true,
+                body: Workspace {
+                    id: body.workspace,
+                    project: ProjectId::random(),
+                    name: "w".into(),
+                    branch: "feature".into(),
+                    base: "main".into(),
+                    setup: None,
+                },
+            };
+            store.apply(&AnyRecord::Workspace(gone), peer).unwrap();
+            let session = Record {
+                owner: peer,
+                version: 2,
+                deleted: false,
+                body,
+            };
+            store.apply(&AnyRecord::Session(session), peer).unwrap();
+            for (version, event) in (1..).zip(events.clone()) {
+                let record = FactoryRecord {
+                    owner: peer,
+                    version,
+                    body: FactoryBody::ScheduleEvent(ScheduleEvent {
+                        schedule,
+                        slot: run.slot,
+                        at: EpochMs(T0),
+                        event,
+                    }),
+                };
+                store.apply_factory(&record, peer).unwrap();
+            }
+        }
+        pass_time(&run, 240 * MINUTE);
+        pass(&run).await;
+        pass(&run).await;
+        assert_eq!(trail_of(&run.f, schedule, run.slot), events);
+        assert_eq!(tried(&run), 0);
     }
 
     fn prune_the_trail(run: &Run, before: u64) {
