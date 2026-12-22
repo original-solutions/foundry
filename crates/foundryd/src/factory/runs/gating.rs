@@ -339,7 +339,7 @@ use std::time::Duration;
 use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::messages::CREATE_LOGIN_SINCE;
-use foundry_proto::settings::SharedSettings;
+use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::{SessionState, TerminalState};
 
 use super::binding;
@@ -354,9 +354,10 @@ use super::stuck::StuckCode;
 use super::{
     ActionPayload, Closing, Ending, Issue, Progress, RunContext, RunError, Stop, abandon,
     apply_actions, closed_issue, end_own_merge, end_run, go_stuck_after, issue_detail, post_once,
-    progress_from, recorded_decision, recorded_reason, ruling, session_id, without_session,
-    workspace_id,
+    progress_from, recorded_code, recorded_decision, recorded_reason, ruling, session_id,
+    without_session, workspace_id,
 };
+use crate::factory::config;
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
 use crate::factory::github::{
@@ -364,7 +365,7 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
-use crate::factory::ledger::steps::{SessionStuck, Step};
+use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, QueuedKind, SessionStuck, Step};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
 use crate::factory::placing::{self, Slots};
@@ -379,6 +380,8 @@ pub const ARCHIVE_TRIES: u32 = 3;
 /// How many such passes in all, the one that records it included, make a created gate one
 /// that could not run.
 pub const UNSEEN_PASSES: u32 = 6;
+
+pub const COUNCIL_START_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// The public reason of a run whose pull request head kept moving until no retry was left.
 pub const HEAD_KEPT_MOVING: &str = "the pull request's head kept moving, so the gate could not settle on a commit within gate_retries";
@@ -544,7 +547,7 @@ fn cleaned_up(log: &Log) -> bool {
         && log.all_reqs().all(|(_, req)| !req.held())
 }
 
-pub fn queued(events: &[RunEvent]) -> Option<(u32, bool, u64)> {
+pub fn queued(events: &[RunEvent]) -> Option<(u32, QueuedKind, u64)> {
     Log::read(events).queued_now
 }
 
@@ -650,6 +653,16 @@ fn session_wrote(read: &FileRead, req: &Req) -> bool {
         })
         .collect();
     receipt::gate_session_wrote(committed, &status)
+}
+
+fn stop_council_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
+    let (Some(created), true) = (req.created.as_deref(), req.council.is_some()) else {
+        return Ok(());
+    };
+    if let Err(error) = ctx.worker()?.stop_council(workspace_id(created)?) {
+        tracing::debug!(k = req.k, %error, "the council review could not be stopped");
+    }
+    Ok(())
 }
 
 fn end_session_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
@@ -885,6 +898,32 @@ struct Req {
     retired: Vec<String>,
     receipt: Option<bool>,
     criteria: Vec<String>,
+    council: Option<CouncilReq>,
+}
+
+#[derive(Clone, Debug)]
+struct CouncilReq {
+    review: u32,
+    base: String,
+    end: Option<CouncilEnd>,
+    saved: Option<Vec<String>>,
+    posted: Option<u64>,
+}
+
+impl CouncilReq {
+    fn passed(&self) -> bool {
+        self.posted.is_some() && self.clean()
+    }
+
+    fn clean(&self) -> bool {
+        self.saved.as_ref().is_some_and(Vec::is_empty)
+            && self.end.as_ref().is_some_and(|end| {
+                end.seats.iter().all(|seat| seat.ready)
+                    && CouncilLens::ALL
+                        .iter()
+                        .all(|lens| end.seats.iter().any(|seat| seat.lens == *lens))
+            })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -965,8 +1004,8 @@ struct Log {
     reviews: Lane,
     /// Attempts whose head moved.
     moved: BTreeSet<u32>,
-    queued: BTreeMap<(u32, bool), u64>,
-    queued_now: Option<(u32, bool, u64)>,
+    queued: BTreeMap<(u32, QueuedKind), u64>,
+    queued_now: Option<(u32, QueuedKind, u64)>,
     free_moves: BTreeSet<u32>,
     session_stuck: BTreeMap<u32, SessionStuck>,
     /// What each failed attempt is, as `gate-failing` says.
@@ -1328,6 +1367,32 @@ impl Log {
             })
     }
 
+    fn council_passed(&self, attempt: u32, sha: &str) -> bool {
+        self.reviews.reqs.iter().any(|req| {
+            req.attempt == attempt
+                && !req.cnr
+                && !req.dropped
+                && req.sha.eq_ignore_ascii_case(sha)
+                && req.council.as_ref().is_some_and(CouncilReq::passed)
+        })
+    }
+
+    fn council_with_findings(&self, attempt: u32, sha: &str) -> Option<&Req> {
+        self.reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| req.attempt == attempt && req.council.is_some() && !req.cnr && !req.dropped)
+            .filter(|req| {
+                req.sha.eq_ignore_ascii_case(sha)
+                    && req
+                        .council
+                        .as_ref()
+                        .and_then(|council| council.saved.as_ref())
+                        .is_some_and(|open| !open.is_empty())
+            })
+    }
+
     fn in_flight(&self) -> impl Iterator<Item = (ReqKind, &Req)> {
         let gate = self.gates.reqs.last().map(|req| (ReqKind::Gate, req));
         let review = self.reviews.reqs.last().map(|req| (ReqKind::Review, req));
@@ -1348,6 +1413,11 @@ impl Log {
         self.max_k = self.max_k.max(k);
     }
 
+    fn left_queue(&mut self, attempt: u32) {
+        self.queued.remove(&(attempt, QueuedKind::Review));
+        self.queued.remove(&(attempt, QueuedKind::Council));
+    }
+
     fn step(&mut self, step: &str) {
         match Step::parse(step) {
             Step::GateRequested {
@@ -1360,7 +1430,7 @@ impl Log {
                 self.note(attempt, k);
                 self.lines.clear();
                 self.queued_now = None;
-                self.queued.remove(&(attempt, false));
+                self.queued.remove(&(attempt, QueuedKind::Gate));
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1381,7 +1451,7 @@ impl Log {
                 self.note(attempt, k);
                 self.lines.clear();
                 self.queued_now = None;
-                self.queued.remove(&(attempt, true));
+                self.left_queue(attempt);
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1445,13 +1515,9 @@ impl Log {
                 self.gates.could_not_run(attempt, failures, reason);
             }
             Step::GateWaiting { .. } => self.gates.waited += 1,
-            Step::GateQueued {
-                attempt,
-                review,
-                ms,
-            } => {
-                self.queued.insert((attempt, review), ms);
-                self.queued_now = Some((attempt, review, ms));
+            Step::GateQueued { attempt, kind, ms } => {
+                self.queued.insert((attempt, kind), ms);
+                self.queued_now = Some((attempt, kind, ms));
             }
             ci @ Step::CiWaiting { .. } => {
                 if let Some(wait) = ci_waiting_of(&ci) {
@@ -1628,7 +1694,7 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.queued_now = None;
-                self.queued.remove(&(attempt, true));
+                self.left_queue(attempt);
                 self.reviews.reqs.push(Req {
                     attempt,
                     k,
@@ -1646,7 +1712,7 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.queued_now = None;
-                self.queued.remove(&(attempt, true));
+                self.left_queue(attempt);
                 self.reviews.reqs.push(Req {
                     attempt,
                     k,
@@ -1657,9 +1723,84 @@ impl Log {
                     ..Req::default()
                 });
             }
+            Step::CouncilRequested {
+                attempt,
+                k,
+                head,
+                target,
+                workspace,
+                review,
+            } => {
+                self.note(attempt, k);
+                self.queued_now = None;
+                self.left_queue(attempt);
+                self.reviews.reqs.push(Req {
+                    attempt,
+                    k,
+                    sha: head,
+                    machine: target,
+                    created: Some(workspace),
+                    session: true,
+                    council: Some(CouncilReq {
+                        review,
+                        base: String::new(),
+                        end: None,
+                        saved: None,
+                        posted: None,
+                    }),
+                    ..Req::default()
+                });
+            }
+            Step::CouncilEnded { k, end } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.ended = Some((0, String::new()));
+                    if let Some(council) = &mut req.council {
+                        council.end = Some(end);
+                    }
+                }
+            }
+            Step::CouncilPosted { k, comment } => {
+                let passed = self.req(Some(k)).and_then(|req| {
+                    let council = req.council.as_mut()?;
+                    council.posted = Some(comment);
+                    council.passed().then(|| (req.attempt, req.sha.clone()))
+                });
+                if passed.is_some() {
+                    self.posted = passed;
+                }
+            }
             Step::ReviewSessionStarted { k } => {
                 if let Some(req) = self.req(Some(k)) {
                     req.review_started = true;
+                }
+            }
+            Step::CouncilBase { k, base } => {
+                if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
+                    council.base = base;
+                }
+            }
+            Step::CouncilStarted { k } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.review_started = true;
+                }
+            }
+            Step::CouncilSaved {
+                kind: CouncilKind::Review,
+                review,
+                head,
+                open,
+                ..
+            } => {
+                if let Some(council) = self
+                    .reviews
+                    .reqs
+                    .iter_mut()
+                    .rev()
+                    .filter(|req| req.sha.eq_ignore_ascii_case(&head))
+                    .filter_map(|req| req.council.as_mut())
+                    .find(|council| council.review == review && council.end.is_some())
+                {
+                    council.saved = Some(open);
                 }
             }
             Step::ReviewCouldNotRun {
@@ -1748,7 +1889,7 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.queued_now = None;
-                self.queued.remove(&(attempt, true));
+                self.left_queue(attempt);
                 self.ruled_from.insert(attempt, from);
                 self.gates.reqs.push(Req {
                     attempt,
@@ -2071,29 +2212,60 @@ fn owed(events: &[RunEvent]) -> Option<(usize, u32, Owed)> {
         .iter()
         .rposition(|event| event.event == names::SESSION_LAUNCHED)
         .map_or(0, |at| at + 1);
-    let sent: BTreeSet<u32> = events[from..interrupted]
+    owed_between(events, from, interrupted).map(|(attempt, owed)| (interrupted, attempt, owed))
+}
+
+fn owed_between(events: &[RunEvent], from: usize, until: usize) -> Option<(u32, Owed)> {
+    let sent: BTreeSet<u32> = events[from..until]
         .iter()
         .filter_map(sent_back_of)
         .collect();
-    (from..interrupted).rev().find_map(|at| {
+    (from..until).rev().find_map(|at| {
         let event = &events[at];
         if let Some((attempt, kind)) = failing_of(event) {
-            return (!sent.contains(&attempt)).then_some((
-                interrupted,
-                attempt,
-                Owed::Failure(kind),
-            ));
+            return (!sent.contains(&attempt)).then_some((attempt, Owed::Failure(kind)));
         }
         let (k, true) = ruling::saved_of(events, at)? else {
             return None;
         };
         let attempt = events[..at].iter().rev().find_map(sending_of)?;
-        let sent = events[at..interrupted]
+        let sent = events[at..until]
             .iter()
             .filter_map(sent_back_of)
             .any(|sent| sent == attempt);
-        (!sent).then_some((interrupted, attempt, Owed::Ruling(k)))
+        (!sent).then_some((attempt, Owed::Ruling(k)))
     })
+}
+
+fn unsent(events: &[RunEvent]) -> Option<(u32, Owed)> {
+    if recorded_code(&read_progress(events)) != Some(StuckCode::GateFailureUnsent) {
+        return None;
+    }
+    let from = events
+        .iter()
+        .rposition(|event| event.event == names::SESSION_LAUNCHED)
+        .map_or(0, |at| at + 1);
+    owed_between(events, from, events.len())
+}
+
+pub(super) fn went_unsent(events: &[RunEvent]) -> bool {
+    unsent(events).is_some()
+}
+
+pub(super) fn unsent_failure(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<Message>, RunError> {
+    let Some((attempt, owed)) = unsent(events) else {
+        return Ok(None);
+    };
+    if let Some(last) = read_progress(events).last_pr
+        && ctx.tracker()?.pull_request(ctx.repo(), last.pr)?.is_none()
+    {
+        return Ok(None);
+    }
+    owed_message(ctx, run, events, attempt, owed, None)
 }
 
 pub(super) fn owed_failure(
@@ -2105,6 +2277,17 @@ pub(super) fn owed_failure(
     let Some((_, attempt, owed)) = owed(events) else {
         return Ok(None);
     };
+    owed_message(ctx, run, events, attempt, owed, Some(room))
+}
+
+fn owed_message(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    attempt: u32,
+    owed: Owed,
+    room: Option<usize>,
+) -> Result<Option<Message>, RunError> {
     let kind = match owed {
         Owed::Failure(kind) => kind,
         Owed::Ruling(k) => return ruling::ruled_message(ctx, run, events, k),
@@ -2119,7 +2302,7 @@ pub(super) fn owed_failure(
         .tracker()?
         .pull_request(ctx.repo(), gate.pr)?
         .ok_or_else(gone)?;
-    gate.failure_message(&seen, &log, attempt, kind, &pull, Some(room))
+    gate.failure_message(&seen, &log, attempt, kind, &pull, room)
         .map(Some)
 }
 
@@ -2214,6 +2397,15 @@ impl Gate<'_, '_> {
             .record(self.run, event, &self.cause(reason).attempt(attempt))
     }
 
+    fn session_need(&self) -> placing::Need {
+        match self.ctx.config.review {
+            config::Review::Council => placing::Need::Council,
+            config::Review::Off | config::Review::ReviewGate | config::Review::Shadow => {
+                placing::Need::GateSession
+            }
+        }
+    }
+
     fn queue(
         &self,
         log: &Log,
@@ -2221,8 +2413,12 @@ impl Gate<'_, '_> {
         need: placing::Need,
         room: bool,
     ) -> Result<placing::InLine, RunError> {
-        let review = need != placing::Need::Gate;
-        let since = log.queued.get(&(attempt, review)).copied();
+        let kind = match need {
+            placing::Need::Gate => QueuedKind::Gate,
+            placing::Need::Council => QueuedKind::Council,
+            _ => QueuedKind::Review,
+        };
+        let since = log.queued.get(&(attempt, kind)).copied();
         let line = self.room.wait(placing::GateWait {
             run: self.run,
             attempt,
@@ -2236,7 +2432,7 @@ impl Gate<'_, '_> {
             self.write(
                 &Step::GateQueued {
                     attempt,
-                    review,
+                    kind,
                     ms: line.since,
                 },
                 "gate-queued",
@@ -2853,15 +3049,15 @@ impl Gate<'_, '_> {
             return Ok(Some(step));
         }
         if slots.gates_free == 0 {
-            self.queue(log, attempt, placing::Need::GateSession, false)?;
+            self.queue(log, attempt, self.session_need(), false)?;
             return Ok(Some(GateStep::Queued));
         }
         let k = log.max_k + 1;
-        let target = match self.place_on(placing::Need::GateSession, &gate::name(self.run, k)) {
+        let target = match self.place_on(self.session_need(), &gate::name(self.run, k)) {
             Ok(target) => target,
             Err(refused) if refused.busy || refused.paused => {
                 return self
-                    .waiting_for_room(log, attempt, placing::Need::GateSession, &refused)
+                    .waiting_for_room(log, attempt, self.session_need(), &refused)
                     .map(Some);
             }
             Err(refused) => {
@@ -3903,7 +4099,7 @@ impl Gate<'_, '_> {
                 .get(&pass.attempt)
                 .is_some_and(|&from| log.passed_root(from).is_some())
             && log.session_req(pass.attempt).is_some()
-            && log.passed_review(pass.attempt, &pass.sha).is_some()
+            && self.review_passed(log, pass.attempt, &pass.sha)
             && !log.reread.contains(&pass.attempt)
             && !log.ready_marked.contains(&pass.attempt)
     }

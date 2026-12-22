@@ -8,6 +8,7 @@ Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonne
 
 - the failed turn (`StopFailure`, "A failed turn") and `claude_resume_reopens` ("Resuming a conversation") ran only on 2.1.332;
 - `a_delivered_skills_lessons_file` ("Field lessons") ran on 2.1.336 and 2.1.332;
+- `a_resumed_factory_session_reopens_its_conversation_and_reads_the_first_prompt` ("Resuming a conversation") ran only on 2.1.354;
 - `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` ("The permission prompt") and the account tests ("Account directories") have not run against a model.
 
 So on a 2.1.322 machine, `sessions`' handling of a failed turn, a resume, the lessons edit rule and a refused permission request is unproven.
@@ -29,7 +30,7 @@ A machine takes no factory run, gate or gate session, and shows as held with the
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture
 ```
 
-It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, except the tests of `mod optional_gateway` and the `claude auth status` tests of `mod account_directories`, which remove both from their child (see "No gateway"). Every test but the first session test, the failed turn test and the resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
+It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, except the tests of `mod optional_gateway` and the `claude auth status` tests of `mod account_directories`, which remove both from their child (see "No gateway"). Every test but the first session test, the failed turn test and the person-session resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the person-session resume test and two turns for the factory resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
 
 Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), as `sessions` does for a worktree. The entries stay.
 
@@ -108,6 +109,14 @@ Run on 2026-12-12 on Linux, with **Claude Code 2.1.332** and the `sonnet` model 
 - The resumed session's `SessionStart` had `source` `resume`, and the same `session_id` and `transcript_path` as the first session.
 - The resumed turn's `UserPromptSubmit` carried that same `session_id`, so a resumed conversation keeps its id.
 - The resumed turn replied with the codeword.
+
+`factory_resume::a_resumed_factory_session_reopens_its_conversation_and_reads_the_first_prompt` does the same for a factory build session, through `Sessions::start_factory_resumed` with a factory session's flags and settings. One turn gives a codeword, the session ends, and the resumed attempt gets a first prompt that names a message file.
+
+Run on 2026-12-22 on Linux, with **Claude Code 2.1.354** and the `sonnet` model through the gateway, with `FOUNDRY_CONTRACT=1 cargo test --locked -p foundryd --test claude_contract factory_resume -- --ignored --nocapture`. It passed in 11.45 s. An earlier run the same day failed on the test's own order: it looked for the transcript file before the first turn's `Stop`, when Claude Code had not written it yet. In the resumed session:
+
+- `SessionStart` had `source` `resume` and the first session's `session_id`.
+- The first prompt, typed by Foundry, fired `UserPromptSubmit` with the same `session_id` and `transcript_path`.
+- The reply held the codeword and ended in the result line.
 
 ## Gaps this leaves in `sessions`
 

@@ -58,6 +58,10 @@ pub fn arbiter_name(run: &RunId, k: u32) -> String {
     format!("{}-a{k}", build_name(run))
 }
 
+pub fn worker_run(run: &RunId, k: u32) -> String {
+    format!("{}-{}-a{k}", run.issue(), run.attempt())
+}
+
 pub fn director_name(run: &RunId) -> String {
     format!("{}-d1", build_name(run))
 }

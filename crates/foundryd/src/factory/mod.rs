@@ -74,6 +74,7 @@ pub mod messages;
 pub mod pass;
 pub mod placing;
 pub mod pressure;
+pub mod resume_asks;
 pub mod runs;
 pub mod status;
 pub mod stuck_rounds;
@@ -162,6 +163,10 @@ pub fn pull_url(repo: &str, number: u64) -> String {
 
 pub fn issue_url(repo: &str, issue: u64) -> String {
     format!("{GITHUB_WEB}{repo}/issues/{issue}")
+}
+
+pub(crate) fn commit_url(repo: &str, sha: &str) -> String {
+    format!("{GITHUB_WEB}{repo}/commit/{sha}")
 }
 
 /// The `owner/name` of a GitHub repo's clone URL: `https://github.com/o/r(.git)`,
@@ -388,9 +393,14 @@ impl Leased {
 #[derive(Default)]
 pub struct Leases {
     held: Mutex<BTreeMap<ProjectId, Leased>>,
+    book: Arc<pass::Book>,
 }
 
 impl Leases {
+    pub fn book(&self) -> Arc<pass::Book> {
+        self.book.clone()
+    }
+
     /// The lease of `project`, while this machine runs it.
     #[cfg(test)]
     pub(crate) fn of(&self, project: ProjectId) -> Option<Leased> {
@@ -514,14 +524,15 @@ impl<H: Host> Factory<H> {
         freshness: Arc<Freshness>,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        let leases = Arc::<Leases>::default();
         Self {
             store,
             me,
             host,
             freshness,
             clock,
-            book: Arc::default(),
-            leases: Arc::default(),
+            book: leases.book(),
+            leases,
             vims: Arc::default(),
             skills: None,
             pool: Arc::new(Pool::NoGateway),
@@ -538,6 +549,7 @@ impl<H: Host> Factory<H> {
 
     /// The same service, keeping each project it runs in `leases`.
     pub fn with_leases(mut self, leases: Arc<Leases>) -> Self {
+        self.book = leases.book();
         self.leases = leases;
         self
     }
@@ -1563,6 +1575,16 @@ impl Worker for NoWorker {
     ) -> Result<worker::DirectorRead, worker::WorkerError> {
         Err(Self::refused())
     }
+    fn resume_session(
+        &self,
+        _: foundry_proto::ids::SessionId,
+        _: crate::sessions::factory::FactoryStart,
+        _: messages::Message,
+    ) -> Result<worker::Resumed, worker::ResumeRefused> {
+        Err(worker::ResumeRefused::Failed(
+            "the pass did not begin".into(),
+        ))
+    }
     fn send(
         &self,
         _: foundry_proto::ids::SessionId,
@@ -1682,7 +1704,8 @@ impl Host for Daemon {
                 github::Hiding::new(Arc::new(gh), self.hide())
                     .with_poster(poster)
                     .with_arbiter_poster(arbiter)
-                    .with_director_poster(director),
+                    .with_director_poster(director)
+                    .with_council_poster(self.trackers.council_posting()),
             ),
             acting,
         ))
@@ -7886,6 +7909,23 @@ mod tests {
                     assert_eq!(poster.login(), "foundry-director");
                     let shown = format!("{poster:?}");
                     assert!(!shown.contains("ghp_directorTokenValue01234567"), "{shown}");
+                })
+                .await
+                .unwrap();
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn the_daemons_tracker_posts_a_council_record_as_the_review_poster() {
+                let dir = tempfile::tempdir().unwrap();
+                let host = holding_three_logins(dir.path());
+                tokio::task::spawn_blocking(move || {
+                    let (tracker, _) = host
+                        .tracker(&director_watched(""))
+                        .expect("a tracker for the held login");
+                    let poster = tracker.council_poster().unwrap();
+                    assert_eq!(poster.login(), tracker.review_poster().unwrap().login);
+                    let shown = format!("{poster:?}");
+                    assert!(!shown.contains("ghp_loginTokenValue0123456789"), "{shown}");
                 })
                 .await
                 .unwrap();

@@ -189,6 +189,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             self.inner.send(session, message, only_if_prompts)
         }
 
+        fn resume_session(
+            &self,
+            session: SessionId,
+            start: FactoryStart,
+            first: messages::Message,
+        ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused>
+        {
+            self.inner.resume_session(session, start, first)
+        }
+
         fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
             self.inner.turn(session, n)
         }
@@ -6747,7 +6757,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(arbiter_calls(&flow), 0);
                         let events = flow.rig.ledger.read(&flow.run).unwrap();
                         let queued = ruling::queued(&events, None).expect("the ruling waits");
-                        assert_eq!((queued.0, queued.1), (1, true));
+                        assert_eq!(
+                            (queued.0, queued.1),
+                            (1, crate::factory::ledger::steps::QueuedKind::Review)
+                        );
                     }
 
                     #[test]

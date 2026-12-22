@@ -1445,7 +1445,7 @@ mod review_session_queue_line {
         let queued_review = event_of("gate-queued 1 review 5000");
         assert_eq!(
             queued(std::slice::from_ref(&queued_review)),
-            Some((1, true, 5000))
+            Some((1, crate::factory::ledger::steps::QueuedKind::Review, 5000))
         );
         let started = event_of(&format!(
             "review-session-requested 1 2 {HEAD} {MACHINE} {WORKSPACE}"

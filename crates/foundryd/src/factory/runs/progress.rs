@@ -27,7 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use foundry_proto::factory::{RunEvent, RunId};
-use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::record::{Record, Workspace};
 use serde_json::Value;
 
 use super::{RunContext, RunError, StuckCode, TextAnswer};
@@ -40,7 +41,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
 use crate::factory::text::elapsed_ms;
-use crate::factory::worker::Target;
+use crate::factory::worker::{FleetView, Target};
 
 /// The cause reason of a re-gate's `gate-passed` step with nothing cut short before it to repair.
 pub const GATE_PASSED_CLEAN: &str = "gate-passed-clean";
@@ -1957,6 +1958,36 @@ pub(crate) fn build_name(run: &RunId) -> String {
     format!("fac/{}-{}", run.issue(), run.attempt())
 }
 
+pub(crate) fn resumed_in_place(run: &RunId, seen: &Seen) -> Option<RunId> {
+    if seen.worktree.is_none() || seen.workspace.is_some() || seen.workspace_requested.is_some() {
+        return None;
+    }
+    let from = seen.resumed_from_run.as_deref()?.parse::<RunId>().ok()?;
+    (from.repo() == run.repo() && from.issue() == run.issue() && from.attempt() < run.attempt())
+        .then_some(from)
+}
+
+pub(super) fn kept_workspace(run: &RunId, seen: &Seen) -> Option<WorkspaceId> {
+    resumed_in_place(run, seen)?;
+    launched_workspace(seen)
+}
+
+pub(super) fn launched_workspace(seen: &Seen) -> Option<WorkspaceId> {
+    seen.worktree.as_deref()?.parse().ok().map(WorkspaceId)
+}
+
+pub(super) fn build_workspaces<'a>(
+    view: &'a dyn FleetView,
+    project: ProjectId,
+    run: &RunId,
+    seen: &Seen,
+) -> Vec<&'a Record<Workspace>> {
+    match kept_workspace(run, seen) {
+        Some(kept) => view.workspace(kept).into_iter().collect(),
+        None => view.workspaces_named(project, &build_name(run)),
+    }
+}
+
 /// The k-th resume workspace's name: `fac/<N>-<attempt>-r<k>`.
 pub(crate) fn resume_name(run: &RunId, k: u32) -> String {
     format!("{}-r{k}", build_name(run))
@@ -2016,10 +2047,9 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
         })
         .max()
         .unwrap_or(0);
-    let mut named = vec![(build_name(run), false)];
-    named.extend(
-        (1..=highest_resumes(events).saturating_add(1)).map(|k| (resume_name(run, k), false)),
-    );
+    let mut named: Vec<(String, bool)> = (1..=highest_resumes(events).saturating_add(1))
+        .map(|k| (resume_name(run, k), false))
+        .collect();
     named.extend(
         (1..=highest_feedback_round(events).saturating_add(1))
             .map(|k| (feedback_name(run, k), false)),
@@ -2027,16 +2057,25 @@ pub(super) fn live_workspaces(ctx: &RunContext<'_>, run: &RunId, events: &[RunEv
     named.extend((1..=gates.saturating_add(1)).map(|k| (gate::name(run, k), true)));
     named.extend((1..=gates.saturating_add(1)).map(|k| (gate::review_name(run, k), true)));
     named.extend((1..=rulings).map(|k| (gate::arbiter_name(run, k), true)));
+    let build = build_workspaces(ctx.view, ctx.project.id, run, &read_progress(events));
+    let others = named.iter().flat_map(|(name, is_gate)| {
+        ctx.view
+            .workspaces_named(ctx.project.id, name)
+            .into_iter()
+            .map(|record| (record, *is_gate))
+    });
     let mut found: Vec<Live> = Vec::new();
-    for (name, is_gate) in named {
-        for record in ctx.view.workspaces_named(ctx.project.id, &name) {
-            if found.iter().all(|live| live.id != record.body.id) {
-                found.push(Live {
-                    id: record.body.id,
-                    machine: record.owner,
-                    gate: is_gate,
-                });
-            }
+    for (record, gate) in build
+        .into_iter()
+        .map(|record| (record, false))
+        .chain(others)
+    {
+        if found.iter().all(|live| live.id != record.body.id) {
+            found.push(Live {
+                id: record.body.id,
+                machine: record.owner,
+                gate,
+            });
         }
     }
     found
@@ -4073,6 +4112,164 @@ mod tests {
         }
     }
 
+    mod the_build_workspace {
+        use foundry_proto::ids::WorkspaceId;
+
+        use super::*;
+        use crate::factory::ledger::events::ResumedFrom;
+        use crate::factory::runs::testing::{Rig, run_id, workspace_record};
+        use crate::factory::worker::StoreView;
+
+        const OLD_WS: &str = "00000000-0000-0000-0000-000000000a11";
+        const NEW_WS: &str = "00000000-0000-0000-0000-000000000a22";
+
+        fn resumed_launch(worktree: &str) -> Line {
+            line(
+                3,
+                "session_launched",
+                json!({
+                    "thread_id": "thread-2",
+                    "worktree": worktree,
+                    "branch": "fac/8-1",
+                    "model_instance": null,
+                    "model": null,
+                    "resumed_from": {"run": "rawphp__softfac__8__1", "branch": "fac/8-1"},
+                }),
+            )
+        }
+
+        fn in_place() -> Vec<Line> {
+            vec![line(1, "claimed", json!({})), resumed_launch(OLD_WS)]
+        }
+
+        fn branch_resume() -> Vec<Line> {
+            vec![
+                line(1, "claimed", json!({})),
+                step(2, "workspace-requested fac/8-2"),
+                step(2, &format!("workspace-created {NEW_WS}")),
+                resumed_launch(NEW_WS),
+            ]
+        }
+
+        fn rig_holding(names: &[(&str, u128)]) -> Rig {
+            let mut rig = Rig::new();
+            let mut view = StoreView::builder().online(rig.machine);
+            for (name, id) in names {
+                view = view.workspace(workspace_record(
+                    rig.machine,
+                    WorkspaceId(uuid::Uuid::from_u128(*id)),
+                    name,
+                ));
+            }
+            rig.view = view.build();
+            rig
+        }
+
+        fn launch_event(worktree: &str) -> Event {
+            Event::SessionLaunched {
+                thread_id: "thread-2".into(),
+                worktree: Some(worktree.into()),
+                branch: Some("fac/8-1".into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: Some(ResumedFrom {
+                    run: run_id(1).to_string(),
+                    branch: "fac/8-1".into(),
+                }),
+                base: None,
+                title: None,
+            }
+        }
+
+        #[test]
+        fn a_run_resumed_in_place_keeps_the_workspace_its_launch_names() {
+            let seen = seen_of(&in_place());
+            assert_eq!(
+                kept_workspace(&run_id(2), &seen),
+                Some(WorkspaceId(uuid::Uuid::from_u128(0xa11)))
+            );
+        }
+
+        #[test]
+        fn a_plain_run_keeps_none() {
+            let seen = seen_of(&[line(1, "claimed", json!({})), launched(2)]);
+            assert_eq!(kept_workspace(&run_id(2), &seen), None);
+        }
+
+        #[test]
+        fn a_branch_resume_keeps_none() {
+            let seen = seen_of(&branch_resume());
+            assert_eq!(kept_workspace(&run_id(2), &seen), None);
+        }
+
+        #[test]
+        fn live_workspaces_finds_n_workspace_for_n_plus_one() {
+            let rig = rig_holding(&[("fac/8-1", 0xa11)]);
+            let run = run_id(2);
+            rig.write(&run, launch_event(OLD_WS));
+            let live = live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+            let ids: Vec<WorkspaceId> = live.iter().map(|live| live.id).collect();
+            assert_eq!(ids, [WorkspaceId(uuid::Uuid::from_u128(0xa11))]);
+        }
+
+        #[test]
+        fn live_workspaces_finds_the_resume_workspace_n_was_stuck_in() {
+            let rig = rig_holding(&[("fac/8-1-r1", 0xa11)]);
+            let run = run_id(2);
+            rig.write(&run, launch_event(OLD_WS));
+            let live = live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+            let ids: Vec<WorkspaceId> = live.iter().map(|live| live.id).collect();
+            assert_eq!(ids, [WorkspaceId(uuid::Uuid::from_u128(0xa11))]);
+        }
+
+        #[test]
+        fn live_workspaces_finds_the_first_workspace_after_a_second_resume_in_a_row() {
+            let rig = rig_holding(&[("fac/8-1", 0xa11)]);
+            let run = run_id(3);
+            let Event::SessionLaunched {
+                thread_id,
+                worktree,
+                branch,
+                ..
+            } = launch_event(OLD_WS)
+            else {
+                unreachable!()
+            };
+            rig.write(
+                &run,
+                Event::SessionLaunched {
+                    thread_id,
+                    worktree,
+                    branch,
+                    model_instance: None,
+                    model: None,
+                    model_options: None,
+                    resumed_from: Some(ResumedFrom {
+                        run: run_id(2).to_string(),
+                        branch: "fac/8-1".into(),
+                    }),
+                    base: None,
+                    title: None,
+                },
+            );
+            let live = live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+            let ids: Vec<WorkspaceId> = live.iter().map(|live| live.id).collect();
+            assert_eq!(ids, [WorkspaceId(uuid::Uuid::from_u128(0xa11))]);
+        }
+
+        #[test]
+        fn live_workspaces_of_a_branch_resume_hold_its_own_and_not_the_older_ones() {
+            let rig = rig_holding(&[("fac/8-1", 0xa11), ("fac/8-2", 0xa22)]);
+            let run = run_id(2);
+            rig.step(&run, "workspace-requested fac/8-2");
+            rig.step(&run, &format!("workspace-created {NEW_WS}"));
+            rig.write(&run, launch_event(NEW_WS));
+            let live = live_workspaces(&rig.ctx(), &run, &rig.events(&run));
+            let ids: Vec<WorkspaceId> = live.iter().map(|live| live.id).collect();
+            assert_eq!(ids, [WorkspaceId(uuid::Uuid::from_u128(0xa22))]);
+        }
+    }
     mod the_branch_a_launch_resumed_from {
         use super::*;
 

@@ -350,6 +350,15 @@ pub enum Need {
     Council,
 }
 
+pub fn paused(settings: &SharedSettings) -> BTreeSet<MachineId> {
+    let no_sessions = settings
+        .limits
+        .iter()
+        .filter(|(_, limits)| limits.max_sessions == 0)
+        .map(|(machine, _)| *machine);
+    settings.paused.iter().copied().chain(no_sessions).collect()
+}
+
 pub fn could_take(
     view: &dyn FleetView,
     paused: &BTreeSet<MachineId>,

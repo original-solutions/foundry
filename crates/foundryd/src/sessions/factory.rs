@@ -836,6 +836,50 @@ fn netrc_findings(path: &Path) -> Vec<Finding> {
     found
 }
 
+async fn local_launch(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    start: FactoryStart,
+    generation: u64,
+    first_body: Option<String>,
+) -> Result<FactoryLaunch, SessionError> {
+    let secrets = inner.secrets.get().cloned();
+    let (login, data) = (start.login.clone(), inner.data.clone());
+    let (home, checked) = (inner.git_home(), worktree.to_path_buf());
+    let hub_home = inner.hub_home();
+    let id = SessionId::random();
+    let own = folder(&inner.dir, id);
+    let (env, hub) = blocking(move || {
+        // First, before the token is read or anything is written.
+        owner_setup_refusal(home.as_deref(), &checked)?;
+        let hub = crate::skills::hub::find(hub_home)
+            .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
+        let Some(hub) = hub else {
+            return Err(SessionError::Refused(format!(
+                "this machine's skills hub has no {}; to install it, run this as the user foundryd runs as: {}",
+                crate::skills::hub::FACTORY_BUILD,
+                crate::skills::hub::FACTORY_BUILD_INSTALL
+            )));
+        };
+        match secrets {
+            Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data, &own)?, hub)),
+            None => Err(crate::git_auth::NoToken::Unset { login }.into()),
+        }
+    })
+    .await??;
+    Ok(FactoryLaunch {
+        id,
+        project: start.project,
+        effort: start.effort,
+        env,
+        generation,
+        first_body,
+        args: FactoryArgs::Local,
+        hub: Some(hub),
+        run: start.run,
+    })
+}
+
 impl Sessions {
     /// Starts Claude Code for a factory session in a new terminal in `worktree`, the worktree
     /// of `workspace`, as [`Sessions::start`] does, with the flags, settings key, environment
@@ -870,48 +914,49 @@ impl Sessions {
         let prompt = super::first_prompt(&first.line);
         let first_body = first.body;
         tokio::spawn(async move {
-            let secrets = inner.secrets.get().cloned();
-            let (login, data) = (start.login.clone(), inner.data.clone());
-            let (home, checked) = (inner.git_home(), worktree.clone());
-            let hub_home = inner.hub_home();
-            let id = SessionId::random();
-            let own = folder(&inner.dir, id);
-            let (env, hub) = blocking(move || {
-                // First, before the token is read or anything is written.
-                owner_setup_refusal(home.as_deref(), &checked)?;
-                let hub = crate::skills::hub::find(hub_home)
-                    .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
-                let Some(hub) = hub else {
-                    return Err(SessionError::Refused(format!(
-                        "this machine's skills hub has no {}; to install it, run this as the user foundryd runs as: {}",
-                        crate::skills::hub::FACTORY_BUILD,
-                        crate::skills::hub::FACTORY_BUILD_INSTALL
-                    )));
-                };
-                match secrets {
-                    Some(secrets) => Ok((factory_env(secrets.as_ref(), &login, &data, &own)?, hub)),
-                    None => Err(crate::git_auth::NoToken::Unset { login }.into()),
-                }
-            })
-            .await??;
-            let launch = FactoryLaunch {
-                id,
-                project: start.project,
-                effort: start.effort,
-                env,
-                generation,
-                first_body,
-                args: FactoryArgs::Local,
-                hub: Some(hub),
-                run: start.run,
-            };
+            let model = start.model.clone();
+            let launch = local_launch(&inner, &worktree, start, generation, first_body).await?;
             inner
                 .start(
                     workspace,
                     &worktree,
-                    &start.model,
+                    &model,
                     prompt.as_deref(),
                     Some(&launch),
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub async fn start_factory_resumed(
+        &self,
+        worktree: &Path,
+        resume: &super::Resume,
+        start: FactoryStart,
+        first: Message,
+    ) -> Result<(SessionId, TerminalId), SessionError> {
+        check_body(&first)?;
+        let workspace = resume.workspace;
+        let generation = lock(&self.inner.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0);
+        let inner = self.inner.clone();
+        let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
+        let prompt = super::first_prompt(&first.line);
+        let first_body = first.body;
+        tokio::spawn(async move {
+            let launch = local_launch(&inner, &worktree, start, generation, first_body).await?;
+            let model = resume.model.clone();
+            inner
+                .start_kind_with_terminal(
+                    workspace,
+                    &worktree,
+                    &model,
+                    prompt.as_deref(),
+                    super::Kind::FactoryResume(&launch, &resume),
                 )
                 .await
         })
@@ -7758,6 +7803,7 @@ exec "$agent" "$@""#;
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum Start {
             Build,
+            Resumed,
             Gate,
             Review,
             Arbiter,
@@ -7793,6 +7839,13 @@ exec "$agent" "$@""#;
                     sessions
                         .start_factory(workspace, tree, f.start_for(project), line)
                         .await
+                }
+                Start::Resumed => {
+                    let resume = factory_resume::resume_of(workspace, SessionId::random());
+                    sessions
+                        .start_factory_resumed(tree, &resume, f.start_for(project), line)
+                        .await
+                        .map(|(id, _)| id)
                 }
                 Start::Gate => {
                     sessions
@@ -7864,6 +7917,7 @@ exec "$agent" "$@""#;
             let f = Fx::new(HELD).await;
             for kind in [
                 Start::Build,
+                Start::Resumed,
                 Start::Gate,
                 Start::Review,
                 Start::Arbiter,
@@ -7873,7 +7927,7 @@ exec "$agent" "$@""#;
             ] {
                 let id = start(&f, kind).await.unwrap();
                 let settings = settings(&f, id);
-                let held = matches!(kind, Start::Build | Start::Gate);
+                let held = matches!(kind, Start::Build | Start::Resumed | Start::Gate);
                 assert_eq!(settings["sandbox"].is_object(), held, "{kind:?} {settings}");
                 if held {
                     assert_eq!(settings["sandbox"]["enabled"], json!(true), "{kind:?}");
@@ -7899,6 +7953,7 @@ exec "$agent" "$@""#;
             );
             for kind in [
                 Start::Build,
+                Start::Resumed,
                 Start::Gate,
                 Start::Review,
                 Start::Arbiter,
@@ -7930,6 +7985,7 @@ exec "$agent" "$@""#;
             ];
             for kind in [
                 Start::Build,
+                Start::Resumed,
                 Start::Gate,
                 Start::Review,
                 Start::Arbiter,
@@ -7962,7 +8018,13 @@ exec "$agent" "$@""#;
                 std::fs::create_dir_all(projects.join(name)).unwrap();
             }
             let start_of = format!("Read(/{}/", real(&projects));
-            for kind in [Start::Build, Start::Gate, Start::Review, Start::Arbiter] {
+            for kind in [
+                Start::Build,
+                Start::Resumed,
+                Start::Gate,
+                Start::Review,
+                Start::Arbiter,
+            ] {
                 let id = start(&f, kind).await.unwrap();
                 let settings = settings(&f, id);
                 let ends: Vec<&str> = denies(&settings)
@@ -7976,7 +8038,7 @@ exec "$agent" "$@""#;
         #[tokio::test]
         async fn a_sandboxed_session_may_write_its_own_folders_and_read_what_pushing_needs() {
             let f = Fx::new(HELD).await;
-            for kind in [Start::Build, Start::Gate] {
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
                 let id = start(&f, kind).await.unwrap();
                 let settings = settings(&f, id);
                 let own = folder(&f.sessions_dir(), id);
@@ -8016,7 +8078,7 @@ exec "$agent" "$@""#;
                 .login()
                 .hold(f.me, f.store.clone(), Some(account.clone()));
             let hub = real(&home.join(".claude/skills"));
-            for kind in [Start::Build, Start::Gate] {
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
                 let id = start(&f, kind).await.unwrap();
                 let settings = settings(&f, id);
                 let refused = paths(&settings, "denyRead");
@@ -8040,7 +8102,7 @@ exec "$agent" "$@""#;
         #[tokio::test]
         async fn a_long_temporary_folder_is_the_sessions_own_under_a_short_name() {
             let f = Fx::with_prefix(&script(), &"f".repeat(24)).await;
-            for kind in [Start::Build, Start::Gate] {
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
                 let id = start(&f, kind).await.unwrap();
                 let seen = f.shown(id, |t| t.contains("env-done")).await;
                 let short = format!("/tmp/foundry-{id}");
@@ -8080,13 +8142,13 @@ exec "$agent" "$@""#;
         #[tokio::test]
         async fn a_sandboxed_session_s_environment_is_its_own_folders_and_the_shared_cache() {
             let f = Fx::new(&script()).await;
-            for kind in [Start::Build, Start::Gate] {
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
                 let id = start(&f, kind).await.unwrap();
                 let seen = f.shown(id, |t| t.contains("env-done")).await;
                 let own = folder(&f.sessions_dir(), id);
                 let text = |path: PathBuf| path.to_str().unwrap().to_owned();
                 let gh = match kind {
-                    Start::Build => text(own.join("gh")),
+                    Start::Build | Start::Resumed => text(own.join("gh")),
                     _ => "/dev/null".to_owned(),
                 };
                 assert_eq!(value(&seen, "GH_CONFIG_DIR="), Some(gh), "{kind:?} {seen}");
@@ -8112,7 +8174,11 @@ exec "$agent" "$@""#;
                 for name in ["SSH_AUTH_SOCK", "GPG_AGENT_INFO"] {
                     assert!(seen.contains(&format!("{name} unset")), "{name} {seen}");
                 }
-                assert_eq!(seen.contains(TOKEN), kind == Start::Build, "{kind:?}");
+                assert_eq!(
+                    seen.contains(TOKEN),
+                    matches!(kind, Start::Build | Start::Resumed),
+                    "{kind:?}"
+                );
             }
         }
 
@@ -8236,6 +8302,103 @@ exec "$agent" "$@""#;
                 settings(&f, id)["sandbox"]["network"],
                 json!({"deniedDomains": ["100.64.0.9", "worker-one"], "allowLocalBinding": true})
             );
+        }
+    }
+
+    mod factory_resume {
+        use foundry_proto::factory::RunId;
+
+        use super::*;
+        use crate::sessions::Resume;
+
+        pub(super) fn resume_of(workspace: WorkspaceId, from: SessionId) -> Resume {
+            Resume {
+                workspace,
+                model: "old-model".into(),
+                from,
+                name: Some("kept".into()),
+                folder: Some("/work/folder".into()),
+                conversation: "conv-a".into(),
+                transcript: None,
+                account: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_resumed_build_session_reopens_its_conversation_with_the_factory_flags_as_the_named_attempt()
+         {
+            let f = Fx::new(ENV_SCRIPT).await;
+            let project = ProjectId::random();
+            let workspace = WorkspaceId::random();
+            let from = SessionId::random();
+            let attempt = RunId::new("acme/widgets", 2057, 2).unwrap();
+
+            let (id, terminal) = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume_of(workspace, from),
+                    FactoryStart {
+                        run: Some(attempt.clone()),
+                        ..f.start_for(project)
+                    },
+                    Fx::message("You were stopped as stuck. A person has resumed you."),
+                )
+                .await
+                .unwrap();
+
+            let seen = f
+                .shown(id, |t| value(t, "FOUNDRY_GIT_TOKEN=").is_some())
+                .await;
+            let args = args(&seen);
+            let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+            assert_eq!(args[at("--resume") + 1], "conv-a", "{args:?}");
+            assert_eq!(args[at("--model") + 1], "old-model", "{args:?}");
+            assert_eq!(args[at("--effort") + 1], EFFORT, "{args:?}");
+            assert!(
+                args.contains(&"--dangerously-skip-permissions".to_string()),
+                "{args:?}"
+            );
+            assert!(args.contains(&"--add-dir".to_string()), "{args:?}");
+            assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(TOKEN));
+            assert_eq!(value(&seen, "ASKPASS=").as_deref(), Some(TOKEN), "{seen}");
+
+            assert_eq!(
+                std::fs::read_to_string(f.mark_file(id)).unwrap(),
+                project.to_string()
+            );
+            assert_eq!(f.sessions.is_factory(id), Some(project));
+            let record = f.store.lock().unwrap().session(id).unwrap().unwrap();
+            assert_eq!(record.body.terminal, terminal);
+            assert_eq!(record.body.workspace, workspace);
+            assert_eq!(record.body.run, Some(attempt));
+            assert_eq!(record.body.resumed_from, Some(from));
+            assert_eq!(record.body.conversation.as_deref(), Some("conv-a"));
+            assert_eq!(record.body.model, "old-model");
+        }
+
+        #[tokio::test]
+        async fn a_resumed_build_session_is_refused_without_the_token_and_leaves_nothing() {
+            let f = Fx::new(ENV_SCRIPT).await;
+            let project = ProjectId::random();
+
+            let refused = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume_of(WorkspaceId::random(), SessionId::random()),
+                    FactoryStart {
+                        login: "nobody".into(),
+                        run: Some(RunId::new("acme/widgets", 2057, 2).unwrap()),
+                        ..f.start_for(project)
+                    },
+                    Fx::message("You were stopped as stuck."),
+                )
+                .await
+                .unwrap_err();
+
+            assert!(!format!("{refused} {refused:?}").contains(TOKEN));
+            f.assert_nothing_left(&f.sessions, project);
         }
     }
 
