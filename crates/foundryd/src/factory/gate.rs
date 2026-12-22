@@ -58,6 +58,15 @@ pub fn arbiter_name(run: &RunId, k: u32) -> String {
     format!("{}-a{k}", build_name(run))
 }
 
+pub fn shadow_name(run: &RunId, k: u32) -> String {
+    format!("{}-s{k}", build_name(run))
+}
+
+pub fn is_shadow(run: &RunId, name: &str) -> bool {
+    name.strip_prefix(&format!("{}-s", build_name(run)))
+        .is_some_and(|k| k.parse::<u32>().is_ok())
+}
+
 pub fn worker_run(run: &RunId, k: u32) -> String {
     format!("{}-{}-a{k}", run.issue(), run.attempt())
 }
@@ -1423,6 +1432,24 @@ mod tests {
             );
             assert_ne!(arbiter_name(&run, 2), name(&run, 2));
             assert_ne!(arbiter_name(&run, 2), review_name(&run, 2));
+        }
+    }
+
+    mod shadow {
+        use super::*;
+
+        #[test]
+        fn a_shadow_workspace_is_named_s_k_beside_the_runs_other_workspaces() {
+            let run = RunId::new("rawphp/softfac", 8, 1).unwrap();
+            assert_eq!(shadow_name(&run, 2), "fac/8-1-s2");
+            assert_eq!(
+                shadow_name(&RunId::new("rawphp/softfac", 1304, 3).unwrap(), 12),
+                "fac/1304-3-s12"
+            );
+            assert_ne!(shadow_name(&run, 2), name(&run, 2));
+            assert_ne!(shadow_name(&run, 2), review_name(&run, 2));
+            assert_ne!(shadow_name(&run, 2), arbiter_name(&run, 2));
+            assert_ne!(shadow_name(&run, 1), director_name(&run));
         }
     }
 
