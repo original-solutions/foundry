@@ -1869,6 +1869,21 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_hello_below_away_since_names_the_newest_record_before_either_kind() {
+            for newest in [schedule_event(2), away_post(2)] {
+                let (_data, peers) = mine(vec![event(1, 10), newest]);
+                let me = peers.inner.me;
+                for (speak, own) in [(AWAY_SINCE - 1, 1), (AWAY_SINCE, 2)] {
+                    assert_eq!(
+                        versions(&peers.inner, speak, None).await,
+                        BTreeMap::from([(me, own)]),
+                        "protocol {speak}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn either_kind_that_arrives_on_a_link_below_away_since_is_dropped() {
             let (_data, peers) = mine(vec![]);
             let peer = MachineId::random();

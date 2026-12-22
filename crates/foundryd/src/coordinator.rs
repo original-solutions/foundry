@@ -14619,6 +14619,25 @@ mod tests {
         }
 
         #[test]
+        fn a_copy_from_below_away_since_with_another_overwritten_item_takes_the_schedules_held_limit()
+         {
+            let already = item((Some(60), None), (None, Some(OnLimit::Notify)));
+            let held = with_item(holding(&[sched(1, HELD)]), A, already);
+            let another = Overwritten {
+                lost_stamp: Stamp { seq: 1, by: id(B) },
+                ..item(NONE, NONE)
+            };
+            let mut copy = with_item(copy_changed(&held, NONE), B, another.clone());
+            copy.schedule_seen
+                .extend([(id(A), held.seq), (id(B), copy.seq)]);
+            let out = with_copy(&held, BEFORE_AWAY, copy);
+            let merged = &out.overwritten[&SettingKey::Schedule(sid(1))];
+            assert_eq!(merged.lost_stamp, another.lost_stamp);
+            assert_eq!(limit_in(&merged.kept), HELD);
+            assert_eq!(limit_in(&merged.lost), HELD);
+        }
+
+        #[test]
         fn two_sides_that_differ_only_in_a_limit_field_raise_an_overwritten_item() {
             let start = holding(&[sched(1, NONE)]);
             for (one, other) in [
