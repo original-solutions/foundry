@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use foundry_proto::away::{AwayPost, Posted, ScheduleEvent};
 use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
-    DirectorReply, DirectorSaved, DirectorSummary, in_thread_order,
+    DirectorReply, DirectorSaved, DirectorSummary, in_thread_order, place_key,
 };
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
@@ -701,8 +701,13 @@ impl Store {
         Ok(thread.into_iter().map(|(_, body)| body).collect())
     }
 
-    pub fn proposal_saved(&self, _: &Stamp, _: u32) -> Result<bool, StoreError> {
-        Ok(false)
+    pub fn proposal_saved(&self, summary: &Stamp, proposal: u32) -> Result<bool, StoreError> {
+        let of = format!("{}/{proposal}", place_key(summary));
+        let mut query = self.db.read(
+            "SELECT 1 FROM factory_records
+             WHERE kind = 'director_saved' AND id > ?1 AND id < ?2",
+        )?;
+        Ok(query.exists(params![format!("{of}/"), format!("{of}0")])?)
     }
 
     pub fn write_own_council_settles(

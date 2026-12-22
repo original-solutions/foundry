@@ -40,6 +40,8 @@ export type DirectorLearningSaved = Record<symbol, never>;
 
 export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
+export type DirectorProposalSaved = { saved: boolean, };
+
 export type DirectorSaved = { settings: DirectorSettings, };
 
 export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, };

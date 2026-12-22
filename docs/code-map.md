@@ -33,6 +33,10 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/api/council_review.rs` | The worker's council review job: its own hardened copy of the repository, the patch and the diff facts taken from it, the council notes at the base commit, the three seats and their two turns with their time limits, the result file the state route reads back, and the sweep of copies left behind. |
 | `crates/foundryd/src/factory/director_records.rs` | The Director's record of each stopped run, one per run and generation beside the ledger: write, move from a named state, the one decision it keeps, and the reads by run, issue and project. Its texts pass through `secrets::hide_known`. |
 | `crates/foundryd/src/factory/director_thread.rs` | The Director thread's writer: gives each event, message, reply and summary its place (a count one past both the last count this machine used and any thread stamp it holds, and this machine's id), hides secrets in its text and stores it as this machine's own record. The records are in `crates/foundry-proto/src/director_thread.rs`. |
+| `crates/foundryd/src/factory/director_thread/hand_off.rs` | The Director thread's hand-off: once Days kept has passed since the newest summary, a session of its own reads the events past Days kept, in parts of 100,000 tokens, and one summary is stored with the stamps it covers and up to three proposed learnings a project. `tick` runs it and `stop` ends the part under way. |
+| `crates/foundryd/src/factory/director_thread/sessions.rs` | The port the thread's sessions are placed, started, read and ended through, `ThreadSessions`, and what a read of one gives. |
+| `crates/foundryd/src/factory/director_thread/tokens.rs` | An estimate of the tokens a text costs a session. |
+| `crates/foundryd/src/api/director_save.rs` | Saves a learning a summary proposed, once: carried to the acting coordinator, which adds it to the project's numbered learnings and writes its record that the proposal was saved. |
 | `crates/foundryd/src/factory/gate_spend.rs` | What one gate event spends, `gate_retries` or `review_rounds`, and the stuck reason it ends with, such as `review-rounds-spent`, `review-no-progress` or `gate-no-change`. |
 | `crates/foundryd/src/factory/pressure.rs` | Whether a ready issue waits for the model pool. |
 | `crates/foundryd/src/factory/runs/directing.rs` | Which needs-info stop the Director may answer: each pass's verdict on a finished stop (left for a person, or waiting with the first reason it cannot go on yet), the first `waiting` or `left_for_person` record with the issue's digests and approval, the `dead` record once the issue leaves `factory:needs-info` or a newer run of it starts, and the draft a held-up run shows. |
@@ -93,6 +97,7 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Waiting placements | `web/src/placement/` |
 | Schedules | `web/src/SettingsSchedules.tsx`, `web/src/ScheduleEdit.tsx`, `web/src/ScheduleFields.tsx`, `web/src/ScheduleWeek.tsx`, `web/src/scheduleApi.ts` |
 | Skills and lessons | `web/src/SettingsSkills.tsx`, `web/src/lessonsApi.ts` |
+| The Director's proposed learnings | `web/src/DirectorProposals.tsx`, `web/src/directorApi.ts` |
 | Settings pages | `web/src/SettingsPage.tsx`, `web/src/settingsNav.ts`, and one `Settings<Category>.tsx` per category |
 | Generated types | `web/src/generated/`: `wire.ts`, `rest.ts` and `limits.ts`, written by Rust tests, never by hand |
 | End-to-end | `web/e2e/`, Playwright against a real daemon |

@@ -1,17 +1,23 @@
 use std::sync::{Arc, Mutex};
 
-use axum::Router;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
-use foundry_proto::settings::{EditId, Stamp};
+use axum::{Json, Router};
+use foundry_proto::director_thread::{DirectorSaved, ProposedLearning};
+use foundry_proto::factory::FactoryBody;
+use foundry_proto::ids::MachineId;
+use foundry_proto::settings::{Edit, EditId, LEARNING_TEXT_RULE, Stamp};
 use serde::Serialize;
+use uuid::Uuid;
 
-use super::ApiError;
-use crate::coordinator::Coordinator;
-use crate::store::Store;
+use super::{ApiError, answered, edit_status, not_carried, on_store, unprocessable_field};
+use crate::attention::{Acting, acting_for};
+use crate::coordinator::{Coordinator, CoordinatorError};
+use crate::store::{Store, StoreError};
 use crate::sync::Peers;
+use crate::sync::call::CARRIED;
 
 struct Held {
     coordinator: Arc<Coordinator>,
@@ -38,16 +44,114 @@ pub(crate) struct DirectorProposalSaved {
     saved: bool,
 }
 
-fn edit_of(_: Stamp, _: u32) -> EditId {
-    EditId::random()
+fn edit_of(summary: Stamp, proposal: u32) -> EditId {
+    let place = (u128::from(summary.seq) << 32) | u128::from(proposal);
+    EditId(Uuid::from_u128(summary.by.0.as_u128() ^ place))
+}
+
+fn named(seq: &str, by: &str, index: &str) -> Option<(Stamp, u32)> {
+    let summary = Stamp {
+        seq: seq.parse().ok()?,
+        by: MachineId(by.parse().ok()?),
+    };
+    Some((summary, index.parse().ok()?))
+}
+
+fn proposed(
+    store: &Store,
+    summary: &Stamp,
+    proposal: u32,
+) -> Result<Option<ProposedLearning>, StoreError> {
+    let thread = store.director_thread()?;
+    Ok(thread.into_iter().find_map(|entry| match entry {
+        FactoryBody::DirectorSummary(held) if held.place == *summary => {
+            held.learnings.into_iter().nth(proposal as usize)
+        }
+        _ => None,
+    }))
+}
+
+fn learning_refusal(error: CoordinatorError) -> ApiError {
+    if let CoordinatorError::Refused {
+        reason,
+        field: Some(field),
+    }
+    | CoordinatorError::Conflict {
+        reason,
+        field: Some(field),
+        ..
+    } = &error
+    {
+        match field.as_str() {
+            "text" => return unprocessable_field(LEARNING_TEXT_RULE.to_owned(), "text"),
+            "project" => return ApiError::NotFound(reason.clone()),
+            _ => {}
+        }
+    }
+    ApiError::Rejected(edit_status(&error), error.to_string())
 }
 
 async fn save(
-    State(_held): State<Arc<Held>>,
+    State(held): State<Arc<Held>>,
     Path((seq, by, index)): Path<(String, String, String)>,
-    _headers: HeaderMap,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    Err(ApiError::NotFound(format!("{seq} {by} {index}")))
+    let gone = || ApiError::NotFound("no such proposed learning here".to_owned());
+    let (summary, proposal) = named(&seq, &by, &index).ok_or_else(gone)?;
+    match acting_for(
+        held.coordinator.acting().await?,
+        held.peers.me(),
+        headers.contains_key(CARRIED),
+    ) {
+        Acting::Here => {}
+        Acting::NoLonger => {
+            return Err(ApiError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this machine no longer acts as coordinator, so nothing was saved; press Save \
+                 again"
+                    .to_owned(),
+            ));
+        }
+        Acting::Carry(acting) => {
+            let path = format!(
+                "/api/director/summaries/{}/{}/learnings/{proposal}/save",
+                summary.seq, summary.by
+            );
+            return Ok(match held.peers.call(acting, &path, None, &[]).await {
+                Ok(answer) => answered(answer),
+                Err(refused) => not_carried(&refused),
+            });
+        }
+    }
+    let (learning, saved) = on_store(&held.store, move |store| {
+        Ok((
+            proposed(store, &summary, proposal)?,
+            store.proposal_saved(&summary, proposal)?,
+        ))
+    })
+    .await?;
+    let learning = learning.ok_or_else(gone)?;
+    if !saved {
+        held.coordinator
+            .edit_as(
+                edit_of(summary, proposal),
+                Edit::AddLearning {
+                    project: learning.project,
+                    text: learning.text,
+                },
+            )
+            .await
+            .map_err(learning_refusal)?;
+        let me = held.peers.me();
+        on_store(&held.store, move |store| {
+            store.write_own_factory(
+                me,
+                FactoryBody::DirectorSaved(DirectorSaved { summary, proposal }),
+            )
+        })
+        .await?;
+    }
+    Ok(Json(DirectorProposalSaved { saved: true }).into_response())
 }
 
 #[cfg(test)]
