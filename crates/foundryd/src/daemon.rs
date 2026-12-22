@@ -522,13 +522,16 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
+    let user_home: Option<PathBuf> = match &seams.user_home {
+        Some(home) => Some(home.clone()),
+        None => std::env::var_os("HOME").map(PathBuf::from),
+    };
     let workspaces = Workspaces::new(me, store.clone(), &home, terminals.clone())
         .with_secrets(secrets.clone())
         .with_gateway_url(gateway_url.clone())
-        .with_review_link(crate::factory::held::review_link(match &seams.user_home {
-            Some(home) => Some(home.clone().into()),
-            None => std::env::var_os("HOME"),
-        }))
+        .with_review_link(crate::factory::held::review_link(
+            user_home.clone().map(Into::into),
+        ))
         .with_clock(clock.clone());
     #[cfg(test)]
     let workspaces = match &seams.gh {
@@ -545,15 +548,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         Some((_, said)) => tracing::warn!("{said}"),
         None => {}
     }
-    let user_home: Option<PathBuf> = match &seams.user_home {
-        Some(home) => Some(home.clone()),
-        None => std::env::var_os("HOME").map(PathBuf::from),
-    };
     let lessons = crate::lessons::Queue::new();
-    let lessons_hub = crate::skills::hub::path(match &seams.user_home {
-        Some(home) => Some(home.clone().into()),
-        None => std::env::var_os("HOME"),
-    });
+    let lessons_hub = crate::skills::hub::path(user_home.clone().map(Into::into));
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let sessions = Sessions::new(
