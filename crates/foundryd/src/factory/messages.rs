@@ -1359,20 +1359,50 @@ pub fn check_failed(sha: &str, failed: &[FailedCheck], body_path: &str) -> Messa
 
 pub const RECEIPT_PATH: &str = ".factory/ac-receipt.txt";
 
-pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateRuns {
+    Checks(Vec<String>),
+    Commands(Vec<String>),
+}
+
+fn gate_runs_text(runs: &GateRuns) -> String {
+    let (head, prefix, items) = match runs {
+        GateRuns::Checks(names) => (
+            "The factory's list, the checks it reads on this commit itself, each by its name:",
+            "check",
+            names,
+        ),
+        GateRuns::Commands(commands) => (
+            "The factory's list, the commands it runs on this commit itself, in order:",
+            "command",
+            commands,
+        ),
+    };
+    if items.is_empty() {
+        return "The factory runs no check and no command on this commit itself, so the factory's list is empty and every result you cannot see needs a person.\n\n".to_owned();
+    }
+    let lines: String = items
+        .iter()
+        .map(|item| format!("{prefix}: {}\n", item.replace(['\r', '\n'], " ")))
+        .collect();
+    format!("{head}\n\n{lines}\n")
+}
+
+pub fn gate_session_first(body_path: &str, criteria: &[String], runs: &GateRuns) -> Message {
     let listed: String = criteria
         .iter()
         .map(|criterion| format!("criterion: {criterion}\n"))
         .collect();
+    let runs = gate_runs_text(runs);
     Message::new(
         format!("Read {}", on_the_line(body_path)),
         format!(
             "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write {RECEIPT_PATH} before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run.\n\n\
-             The acceptance criteria of the issue, each as the line its block starts with:\n\n{listed}\nWrite the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
+             The acceptance criteria of the issue, each as the line its block starts with:\n\n{listed}\n{runs}Write the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\
-             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the project's configured checks for this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here` or `needs a person`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one `reason:` line. Write `reason: not seen here: <what you could not see>` for a result the project's configured checks give on this commit: the checks `factory.required_checks` names in `.dw/config.yml` when `factory.gate_in_ci` is on there, else the commands under `factory.gate`. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a command those checks do not run. When you cannot tell which it is, write `reason: needs a person: <what you could not see>`. When one criterion has both kinds, the line is `reason: needs a person:` and names only the part those checks do not give. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory gets the results of the factory's list on this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here` or `needs a person`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one `reason:` line. Write `reason: not seen here: <what you could not see>` only for a result something on the factory's list gives on this commit. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a check or command that is not on the factory's list, whatever the project's files say. When you cannot tell which it is, write `reason: needs a person: <what you could not see>`. When one criterion has both kinds, the line is `reason: needs a person:` and names only the part the factory's list does not give. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
         ),
     )
 }
@@ -4273,6 +4303,7 @@ mod tests {
             gate_session_first(
                 ".factory/issue.md",
                 &["Tests first.".to_owned(), "The page says hello.".to_owned()],
+                &GateRuns::Checks(vec!["lint".to_owned(), "test (1)".to_owned()]),
             )
         }
 
@@ -4324,11 +4355,14 @@ mod tests {
                      The acceptance criteria of the issue, each as the line its block starts with:\n\n\
                      criterion: Tests first.\n\
                      criterion: The page says hello.\n\n\
+                     The factory's list, the checks it reads on this commit itself, each by its name:\n\n\
+                     check: lint\n\
+                     check: test (1)\n\n\
                      Write the acceptance receipt to .factory/ac-receipt.txt, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
                      test: <path in the git tree at this commit>\n\
                      implementation: <path in the git tree at this commit>\n\
                      result: pass\n\n\
-                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the project's configured checks for this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here` or `needs a person`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one `reason:` line. Write `reason: not seen here: <what you could not see>` for a result the project's configured checks give on this commit: the checks `factory.required_checks` names in `.dw/config.yml` when `factory.gate_in_ci` is on there, else the commands under `factory.gate`. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a command those checks do not run. When you cannot tell which it is, write `reason: needs a person: <what you could not see>`. When one criterion has both kinds, the line is `reason: needs a person:` and names only the part those checks do not give. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
+                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory gets the results of the factory's list on this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here` or `needs a person`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one `reason:` line. Write `reason: not seen here: <what you could not see>` only for a result something on the factory's list gives on this commit. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a check or command that is not on the factory's list, whatever the project's files say. When you cannot tell which it is, write `reason: needs a person: <what you could not see>`. When one criterion has both kinds, the line is `reason: needs a person:` and names only the part the factory's list does not give. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
                 )
             );
         }
@@ -4351,6 +4385,93 @@ mod tests {
             assert!(
                 body.contains(
                     "The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed."
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    mod gate_session_names_what_the_attempt_is_gated_on {
+        use super::*;
+
+        fn body_for(runs: &GateRuns) -> String {
+            gate_session_first(".factory/issue.md", &["Tests first.".to_owned()], runs)
+                .body
+                .expect("the first message has a body")
+        }
+
+        #[test]
+        fn a_ci_attempt_lists_the_checks_the_factory_reads_by_name() {
+            let body = body_for(&GateRuns::Checks(vec!["lint".into(), "web".into()]));
+            assert!(
+                body.contains(
+                    "criterion: Tests first.\n\nThe factory's list, the checks it reads on this commit itself, each by its name:\n\ncheck: lint\ncheck: web\n\nWrite the acceptance receipt"
+                ),
+                "{body}"
+            );
+            assert!(!body.contains("command: "), "{body}");
+        }
+
+        #[test]
+        fn a_local_attempt_lists_the_commands_the_factory_runs_in_order() {
+            let body = body_for(&GateRuns::Commands(vec![
+                "cargo fmt --check".into(),
+                "cargo test".into(),
+            ]));
+            assert!(
+                body.contains(
+                    "criterion: Tests first.\n\nThe factory's list, the commands it runs on this commit itself, in order:\n\ncommand: cargo fmt --check\ncommand: cargo test\n\nWrite the acceptance receipt"
+                ),
+                "{body}"
+            );
+            assert!(!body.contains("check: "), "{body}");
+        }
+
+        #[test]
+        fn neither_kind_points_the_session_at_the_config_in_its_worktree() {
+            for runs in [
+                GateRuns::Checks(vec!["lint".into()]),
+                GateRuns::Commands(vec!["cargo test".into()]),
+            ] {
+                let body = body_for(&runs);
+                assert!(!body.contains(".dw/config.yml"), "{body}");
+                assert!(!body.contains("factory.required_checks"), "{body}");
+                assert!(!body.contains("factory.gate"), "{body}");
+            }
+        }
+
+        #[test]
+        fn anything_not_on_the_list_needs_a_person() {
+            let body = body_for(&GateRuns::Checks(vec!["lint".into()]));
+            assert!(
+                body.contains(
+                    "Write `reason: not seen here: <what you could not see>` only for a result something on the factory's list gives on this commit. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a check or command that is not on the factory's list, whatever the project's files say."
+                ),
+                "{body}"
+            );
+            assert!(
+                body.contains("Name a result there, never something missing from the tree."),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn a_command_written_over_several_lines_is_listed_on_one() {
+            let body = body_for(&GateRuns::Commands(vec![
+                "cargo test \\\n  --locked".into(),
+            ]));
+            assert!(
+                body.contains("\ncommand: cargo test \\   --locked\n\n"),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn an_empty_list_says_nothing_gives_a_result_so_every_unseen_one_needs_a_person() {
+            let body = body_for(&GateRuns::Commands(Vec::new()));
+            assert!(
+                body.contains(
+                    "criterion: Tests first.\n\nThe factory runs no check and no command on this commit itself, so the factory's list is empty and every result you cannot see needs a person.\n\nWrite the acceptance receipt"
                 ),
                 "{body}"
             );
@@ -4420,9 +4541,13 @@ mod tests {
 
         #[test]
         fn the_first_message_says_it_is_one_the_suite_does_not_run_so_it_uses_test_verified() {
-            let body = gate_session_first(".factory/issue.md", &["Tests first.".to_owned()])
-                .body
-                .expect("the first message has a body");
+            let body = gate_session_first(
+                ".factory/issue.md",
+                &["Tests first.".to_owned()],
+                &GateRuns::Commands(vec!["cargo test".to_owned()]),
+            )
+            .body
+            .expect("the first message has a body");
             assert!(
                 body.contains(
                     "A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected."
