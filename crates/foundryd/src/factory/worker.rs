@@ -298,8 +298,8 @@ pub struct CouncilFindingGiven {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CouncilVerdict {
     pub ready: bool,
-    pub win: String,
-    pub risk: String,
+    pub win: crate::factory::council::Win,
+    pub risk: crate::factory::council::Risk,
     #[serde(default)]
     pub findings: Vec<CouncilFindingGiven>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,8 +376,8 @@ impl CouncilReviewRead {
                             .into_iter()
                             .map(|verdict| CouncilVerdict {
                                 ready: verdict.ready,
-                                win: redact(&verdict.win),
-                                risk: redact(&verdict.risk),
+                                win: verdict.win,
+                                risk: verdict.risk,
                                 findings: verdict
                                     .findings
                                     .into_iter()
@@ -645,6 +645,7 @@ pub trait Worker: Send + Sync {
     fn council_state(
         &self,
         _workspace: WorkspaceId,
+        _run: &str,
         _head: &str,
     ) -> Result<CouncilReviewRead, WorkerError> {
         Err(WorkerError::Failed(NO_COUNCIL.to_owned()))
@@ -1293,9 +1294,11 @@ impl Worker for Routed<'_> {
     fn council_state(
         &self,
         workspace: WorkspaceId,
+        run: &str,
         head: &str,
     ) -> Result<CouncilReviewRead, WorkerError> {
-        self.of_workspace(workspace).council_state(workspace, head)
+        self.of_workspace(workspace)
+            .council_state(workspace, run, head)
     }
 
     fn stop_council(&self, workspace: WorkspaceId) -> Result<(), WorkerError> {
@@ -1566,6 +1569,7 @@ pub enum Call {
     },
     CouncilState {
         workspace: WorkspaceId,
+        run: String,
         head: String,
     },
     StopCouncil {
@@ -2079,11 +2083,13 @@ impl Worker for FakeWorker {
     fn council_state(
         &self,
         workspace: WorkspaceId,
+        run: &str,
         head: &str,
     ) -> Result<CouncilReviewRead, WorkerError> {
         let mut state = self.lock();
         state.calls.push(Call::CouncilState {
             workspace,
+            run: run.to_owned(),
             head: head.to_owned(),
         });
         state
@@ -5275,6 +5281,7 @@ mod tests {
         use foundry_proto::settings::CouncilLens;
 
         use super::*;
+        use crate::factory::council::{Risk, Win};
         use crate::factory::ledger::steps::CouncilSite;
 
         const REFUSED: &str = "this worker runs no council seats";
@@ -5324,7 +5331,7 @@ mod tests {
             let host = HostFake::default();
             let ws = WorkspaceId(id(10));
             refused(host.start_council(ws, start()));
-            refused(host.council_state(ws, &"b".repeat(40)));
+            refused(host.council_state(ws, "8-1-a1", &"b".repeat(40)));
             refused(host.stop_council(ws));
             assert!(host.worker.calls().is_empty());
         }
@@ -5389,6 +5396,39 @@ mod tests {
         }
 
         #[test]
+        fn a_verdicts_win_and_risk_are_words_and_an_unknown_word_is_unknown() {
+            for (win, word) in [
+                (Win::High, "high"),
+                (Win::Medium, "medium"),
+                (Win::Low, "low"),
+            ] {
+                assert_eq!(serde_json::to_value(win).unwrap(), word);
+                assert_eq!(serde_json::from_value::<Win>(word.into()).unwrap(), win);
+            }
+            for (risk, word) in [
+                (Risk::Low, "low"),
+                (Risk::Medium, "medium"),
+                (Risk::High, "high"),
+            ] {
+                assert_eq!(serde_json::to_value(risk).unwrap(), word);
+                assert_eq!(serde_json::from_value::<Risk>(word.into()).unwrap(), risk);
+            }
+            assert_eq!(
+                serde_json::from_value::<Win>("HIGH".into()).unwrap(),
+                Win::Unknown
+            );
+            assert_eq!(
+                serde_json::from_value::<Risk>("".into()).unwrap(),
+                Risk::Unknown
+            );
+            let verdict = serde_json::json!({
+                "ready": true, "win": "low", "risk": "high", "findings": []
+            });
+            let read: CouncilVerdict = serde_json::from_value(verdict).unwrap();
+            assert_eq!((read.win, read.risk), (Win::Low, Risk::High));
+        }
+
+        #[test]
         fn a_done_review_reads_back_whole_with_its_seats_and_facts() {
             let done = CouncilReviewRead::Done(CouncilDone {
                 seats: vec![CouncilSeatDone {
@@ -5399,8 +5439,8 @@ mod tests {
                     turn_two: None,
                     verdicts: vec![CouncilVerdict {
                         ready: false,
-                        win: "high".to_owned(),
-                        risk: "low".to_owned(),
+                        win: Win::High,
+                        risk: Risk::Medium,
                         findings: vec![CouncilFindingGiven {
                             id: "c3".to_owned(),
                             site: None,
@@ -5431,11 +5471,11 @@ mod tests {
             fake.on_council_state(Ok(CouncilReviewRead::Lost));
             fake.start_council(ws, start()).unwrap();
             assert_eq!(
-                fake.council_state(ws, "bb").unwrap(),
+                fake.council_state(ws, "8-1-a1", "bb").unwrap(),
                 CouncilReviewRead::Lost
             );
             assert_eq!(
-                fake.council_state(ws, "bb").unwrap(),
+                fake.council_state(ws, "8-1-a1", "bb").unwrap(),
                 CouncilReviewRead::Running
             );
             fake.stop_council(ws).unwrap();
@@ -5449,10 +5489,12 @@ mod tests {
                     },
                     Call::CouncilState {
                         workspace: ws,
+                        run: "8-1-a1".to_owned(),
                         head: "bb".to_owned(),
                     },
                     Call::CouncilState {
                         workspace: ws,
+                        run: "8-1-a1".to_owned(),
                         head: "bb".to_owned(),
                     },
                     Call::StopCouncil { workspace: ws },
@@ -5469,7 +5511,7 @@ mod tests {
             };
             let other = WorkspaceId(id(20));
             routed.start_council(other, start()).unwrap();
-            routed.council_state(other, "bb").unwrap();
+            routed.council_state(other, "8-1-a1", "bb").unwrap();
             routed.stop_council(other).unwrap();
             assert_eq!(fleet.calls().len(), 3);
             refused(routed.start_council(WorkspaceId(id(10)), start()));

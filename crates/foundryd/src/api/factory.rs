@@ -959,21 +959,29 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
     Ok(StatusCode::ACCEPTED.into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CouncilStateAsk {
+    run: String,
+    commit: String,
+}
+
 async fn council_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
-    let ask: ReviewStateAsk = read_fields(body, "commit")?;
+    let ask: CouncilStateAsk = read_fields(body, "run and commit")?;
+    one_word("a run", &ask.run)?;
     if !is_commit_id(&ask.commit) {
         return Err(unprocessable("commit is not a commit sha".to_owned()));
     }
     owned_here(api, id).await?;
-    let read = if api.councils.running(id, &ask.commit) {
+    let read = if api.councils.running(id, &ask.run, &ask.commit) {
         CouncilReviewRead::Running
-    } else if let Some(read) = api.councils.remembered(id, &ask.commit) {
+    } else if let Some(read) = api.councils.remembered(id, &ask.run, &ask.commit) {
         read
     } else {
         result_in_worktree(api, id, FactoryFile::CouncilResult, &ask.commit)
             .await?
             .and_then(|found| found.text)
-            .and_then(|text| super::council_review::read_result(&text, &ask.commit))
+            .and_then(|text| super::council_review::read_result(&text, &ask.run, &ask.commit))
             .unwrap_or(CouncilReviewRead::Lost)
     };
     hidden_state(api, read.redacted(), "the council review").await
@@ -9683,11 +9691,33 @@ mod refusal_log {
 mod council_review_routes {
     use axum::http::StatusCode;
 
-    use super::arbiter::{HEAD, a_repo_in, answer, owned, state};
+    use super::super::council_review::Councils;
+    use super::super::council_review::test_hosts::{Parked, Unfound};
+    use super::arbiter::{HEAD, a_repo_in, answer, owned};
     use super::*;
 
     const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const RESULT: &str = ".factory/council-result.json";
+
+    fn state(run: &str, commit: &str) -> Bytes {
+        Bytes::from(serde_json::json!({ "run": run, "commit": commit }).to_string())
+    }
+
+    fn parked(dir: &std::path::Path) -> (Api, WorkspaceId) {
+        let (mut api, id) = owned(dir);
+        api.councils = Councils::new(Arc::new(Parked));
+        (api, id)
+    }
+
+    async fn settled(api: &Api, id: WorkspaceId, head: &str) {
+        for _ in 0..500 {
+            if !api.councils.has(id, "9-1-a1", head) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the council review did not end");
+    }
 
     fn council(change: impl FnOnce(&mut Value)) -> Bytes {
         let mut body = serde_json::json!({
@@ -9716,7 +9746,7 @@ mod council_review_routes {
     #[tokio::test]
     async fn a_start_on_an_owned_workspace_is_202_and_begins_one_review_per_run_and_head() {
         let dir = tempfile::tempdir().unwrap();
-        let (api, id) = owned(dir.path());
+        let (api, id) = parked(dir.path());
 
         let (status, said) = answer(&api, Worker::Council(id), council(|_| {})).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
@@ -9749,7 +9779,7 @@ mod council_review_routes {
         assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
         let (status, said) = answer(&api, Worker::CouncilStop(other), Bytes::new()).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
-        let (status, said) = answer(&api, Worker::CouncilState(other), state(HEAD)).await;
+        let (status, said) = answer(&api, Worker::CouncilState(other), state("9-1-a1", HEAD)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{said}");
     }
 
@@ -9792,15 +9822,24 @@ mod council_review_routes {
         let (api, id) = owned(dir.path());
         let (_, head) = a_repo_in(&api, id).await;
 
-        let (status, said) = answer(&api, Worker::CouncilState(id), state(&head)).await;
+        let (status, said) = answer(&api, Worker::CouncilState(id), state("9-1-a1", &head)).await;
 
         assert_eq!(status, StatusCode::OK, "{said}");
         assert_eq!(
             serde_json::from_str::<Value>(&said).unwrap(),
             serde_json::json!({"state": "lost"})
         );
-        let (status, _) = answer(&api, Worker::CouncilState(id), state("HEAD")).await;
+        let (status, _) = answer(&api, Worker::CouncilState(id), state("9-1-a1", "HEAD")).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = answer(&api, Worker::CouncilState(id), state("two words", &head)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, _) = answer(
+            &api,
+            Worker::CouncilState(id),
+            Bytes::from(serde_json::json!({ "commit": head }).to_string()),
+        )
+        .await;
+        assert!(status.is_client_error());
     }
 
     #[tokio::test]
@@ -9818,17 +9857,22 @@ mod council_review_routes {
         )
         .unwrap();
 
-        let (status, said) = answer(&api, Worker::CouncilState(id), state(&head)).await;
+        let (status, said) = answer(&api, Worker::CouncilState(id), state("9-1-a1", &head)).await;
 
         assert_eq!(status, StatusCode::OK, "{said}");
         assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), outcome);
+        let (_, said) = answer(&api, Worker::CouncilState(id), state("9-1-a2", &head)).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&said).unwrap()["state"],
+            "lost"
+        );
 
         std::fs::write(
             worktree.join(RESULT),
             format!("head {BASE}\nrun 9-1-a1\n{outcome}\n"),
         )
         .unwrap();
-        let (_, said) = answer(&api, Worker::CouncilState(id), state(&head)).await;
+        let (_, said) = answer(&api, Worker::CouncilState(id), state("9-1-a1", &head)).await;
         assert_eq!(
             serde_json::from_str::<Value>(&said).unwrap()["state"],
             "lost"
@@ -9850,7 +9894,7 @@ mod council_review_routes {
         )
         .unwrap();
 
-        let (status, said) = answer(&api, Worker::CouncilState(id), state(&head)).await;
+        let (status, said) = answer(&api, Worker::CouncilState(id), state("9-1-a1", &head)).await;
 
         assert_eq!(status, StatusCode::OK, "{said}");
         assert!(!said.contains("pw0123"), "{said}");
@@ -9859,7 +9903,7 @@ mod council_review_routes {
     #[tokio::test]
     async fn stopping_a_review_forgets_it_and_ends_no_factory_session_of_the_workspace() {
         let dir = tempfile::tempdir().unwrap();
-        let (api, id) = owned(dir.path());
+        let (api, id) = parked(dir.path());
         answer(&api, Worker::Council(id), council(|_| {})).await;
         let ended = api.sessions.factory_ends(id);
 
@@ -9873,7 +9917,7 @@ mod council_review_routes {
     #[tokio::test]
     async fn ending_the_workspace_stops_its_review() {
         let dir = tempfile::tempdir().unwrap();
-        let (api, id) = owned(dir.path());
+        let (api, id) = parked(dir.path());
         answer(&api, Worker::Council(id), council(|_| {})).await;
         assert!(api.councils.has(id, "9-1-a1", HEAD));
 
@@ -9881,5 +9925,64 @@ mod council_review_routes {
 
         assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
         assert!(!api.councils.has(id, "9-1-a1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_review_still_running_answers_running_only_for_its_run_and_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = parked(dir.path());
+        let (_, head) = a_repo_in(&api, id).await;
+        let (status, said) = answer(
+            &api,
+            Worker::Council(id),
+            council(|body| body["head"] = head.clone().into()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+
+        let (status, said) = answer(&api, Worker::CouncilState(id), state("9-1-a1", &head)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&said).unwrap(),
+            serde_json::json!({"state": "running"})
+        );
+
+        for (run, commit) in [("9-1-a2", head.as_str()), ("9-1-a1", BASE)] {
+            let (_, said) = answer(&api, Worker::CouncilState(id), state(run, commit)).await;
+            assert_eq!(
+                serde_json::from_str::<Value>(&said).unwrap()["state"],
+                "lost",
+                "{run} {commit}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_review_the_workspace_could_not_hold_answers_could_not_run_for_its_run_and_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut api, id) = owned(dir.path());
+        api.councils = Councils::new(Arc::new(Unfound));
+        let (_, head) = a_repo_in(&api, id).await;
+        let (status, said) = answer(
+            &api,
+            Worker::Council(id),
+            council(|body| body["head"] = head.clone().into()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        settled(&api, id, &head).await;
+
+        let (status, said) = answer(&api, Worker::CouncilState(id), state("9-1-a1", &head)).await;
+
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let read = serde_json::from_str::<Value>(&said).unwrap();
+        assert_eq!(read["state"], "could_not_run", "{said}");
+        assert_eq!(read["kind"], "unprepared", "{said}");
+        assert_eq!(read["reason"], "no workspace", "{said}");
+        let (_, said) = answer(&api, Worker::CouncilState(id), state("9-1-a2", &head)).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&said).unwrap()["state"],
+            "lost"
+        );
     }
 }

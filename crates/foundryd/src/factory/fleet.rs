@@ -440,10 +440,10 @@ fn council_start_request(workspace: WorkspaceId, start: &CouncilReviewStart) -> 
     }
 }
 
-fn council_state_request(workspace: WorkspaceId, head: &str) -> Request {
+fn council_state_request(workspace: WorkspaceId, run: &str, head: &str) -> Request {
     Request {
         path: format!("/api/workspaces/{workspace}/factory/council/state"),
-        body: Some(serde_json::json!({ "commit": head })),
+        body: Some(serde_json::json!({ "run": run, "commit": head })),
     }
 }
 
@@ -692,9 +692,10 @@ impl Worker for FleetWorker {
     fn council_state(
         &self,
         workspace: WorkspaceId,
+        run: &str,
         head: &str,
     ) -> Result<CouncilReviewRead, WorkerError> {
-        let answer = self.answered(council_state_request(workspace, head))?;
+        let answer = self.answered(council_state_request(workspace, run, head))?;
         council_state_read(&answer)
     }
 
@@ -1878,6 +1879,7 @@ mod tests {
 
     mod council {
         use super::*;
+        use crate::factory::council::{Risk, Win};
         use crate::factory::worker::{
             CouncilDone, CouncilFindingGiven, CouncilNoRun, CouncilReviewRead, CouncilReviewStart,
             CouncilSeatDone, CouncilSeatStart, CouncilVerdict,
@@ -1931,14 +1933,14 @@ mod tests {
         }
 
         #[test]
-        fn a_council_state_read_is_the_state_route_with_the_commit() {
+        fn a_council_state_read_is_the_state_route_with_the_run_and_commit() {
             let id = uuid::Uuid::from_u128(0x57);
 
             assert_eq!(
-                council_state_request(WorkspaceId(id), HEAD),
+                council_state_request(WorkspaceId(id), "9-1-a1", HEAD),
                 Request {
                     path: format!("/api/workspaces/{id}/factory/council/state"),
-                    body: Some(serde_json::json!({ "commit": HEAD })),
+                    body: Some(serde_json::json!({ "run": "9-1-a1", "commit": HEAD })),
                 }
             );
         }
@@ -2014,8 +2016,8 @@ mod tests {
                     turn_two: Some(secret.into()),
                     verdicts: vec![CouncilVerdict {
                         ready: false,
-                        win: "high".into(),
-                        risk: "low".into(),
+                        win: Win::High,
+                        risk: Risk::Low,
                         findings: vec![CouncilFindingGiven {
                             id: "c1".into(),
                             site: None,

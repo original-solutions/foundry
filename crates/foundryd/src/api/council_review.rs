@@ -13,8 +13,7 @@ use tokio::time::Instant;
 
 use super::session_job::{self, Look, Running, Unprepared, plain_factory, remove_stale, write_new};
 use crate::factory::council::{
-    self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, FindingId, Ids, Next, NoVerdict, Risk,
-    Site, Verdict, Win,
+    self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
 };
 use crate::factory::ledger::steps::CouncilSite;
 use crate::factory::messages::Message;
@@ -117,6 +116,17 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn end(&self, session: SessionId) -> BoxFuture<'static, ()>;
 }
 
+fn refused(failed: Failed) -> Refused {
+    match failed {
+        Failed::Session(SessionError::Account { reason, .. }) => {
+            Refused::Account(reason.to_owned())
+        }
+        Failed::Session(error) => Refused::Other(redact(&error.to_string())),
+        Failed::Workspace(error) => Refused::Other(redact(&error.to_string())),
+        Failed::Unwritten(_, why) => Refused::Other(why),
+    }
+}
+
 pub(crate) struct LiveCouncil {
     workspaces: Arc<Workspaces>,
     sessions: Arc<Sessions>,
@@ -206,14 +216,7 @@ impl CouncilHost for LiveCouncil {
                         .map_err(Failed::Session)
                 })
                 .await
-                .map_err(|failed: Failed| match failed {
-                    Failed::Session(SessionError::Account { reason, .. }) => {
-                        Refused::Account(reason.to_owned())
-                    }
-                    Failed::Session(error) => Refused::Other(redact(&error.to_string())),
-                    Failed::Workspace(error) => Refused::Other(redact(&error.to_string())),
-                    Failed::Unwritten(_, why) => Refused::Other(why),
-                })
+                .map_err(refused)
         })
     }
 
@@ -458,7 +461,13 @@ async fn facts(copy: &Path, range: &str, limit: usize) -> Result<String, String>
     if out.len() > limit {
         return Err(format!("the diff facts are over {} KiB", limit / 1024));
     }
-    Ok(out.iter().map(|byte| format!("{byte:02x}")).collect())
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(out.len() * 2);
+    for byte in &out {
+        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    Ok(hex)
 }
 
 async fn held(worktree: &Path, head: &str, run: &str) -> bool {
@@ -468,18 +477,22 @@ async fn held(worktree: &Path, head: &str, run: &str) -> bool {
         .is_ok_and(|found| found.file_type().is_file());
     plain
         && tokio::fs::read_to_string(&path).await.is_ok_and(|text| {
-            text.lines().nth(1) == Some(format!("run {run}").as_str())
-                && matches!(read_result(&text, head), Some(CouncilReviewRead::Done(_)))
+            matches!(
+                read_result(&text, run, head),
+                Some(CouncilReviewRead::Done(_))
+            )
         })
 }
 
-pub(crate) fn read_result(text: &str, head: &str) -> Option<CouncilReviewRead> {
+pub(crate) fn read_result(text: &str, run: &str, head: &str) -> Option<CouncilReviewRead> {
     if !super::arbiter::names_head(text, head) {
         return None;
     }
     let mut lines = text.splitn(3, '\n');
     lines.next()?;
-    lines.next()?.strip_prefix("run ")?;
+    if lines.next()?.strip_prefix("run ")? != run {
+        return None;
+    }
     serde_json::from_str(lines.next()?).ok()
 }
 
@@ -510,7 +523,7 @@ async fn snapshot(worktree: &Path) -> Result<Vec<u8>, String> {
     Ok(seen)
 }
 
-type Remembered = Arc<Mutex<HashMap<WorkspaceId, (String, CouncilReviewRead)>>>;
+type Remembered = Arc<Mutex<HashMap<WorkspaceId, (String, String, CouncilReviewRead)>>>;
 
 #[derive(Clone)]
 pub(crate) struct Councils {
@@ -551,10 +564,12 @@ impl Councils {
         self.jobs.has(workspace, &(run.to_owned(), head.to_owned()))
     }
 
-    pub(crate) fn running(&self, workspace: WorkspaceId, head: &str) -> bool {
+    pub(crate) fn running(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
         self.jobs
-            .with(workspace, |(_, held), done| {
-                held.eq_ignore_ascii_case(head) && !done.load(Ordering::SeqCst)
+            .with(workspace, |(held_run, held_head), done| {
+                held_run == run
+                    && held_head.eq_ignore_ascii_case(head)
+                    && !done.load(Ordering::SeqCst)
             })
             .unwrap_or(false)
     }
@@ -562,12 +577,15 @@ impl Councils {
     pub(crate) fn remembered(
         &self,
         workspace: WorkspaceId,
+        run: &str,
         head: &str,
     ) -> Option<CouncilReviewRead> {
         lock(&self.remembered)
             .get(&workspace)
-            .filter(|(held, _)| held.eq_ignore_ascii_case(head))
-            .map(|(_, read)| read.clone())
+            .filter(|(held_run, held_head, _)| {
+                held_run == run && held_head.eq_ignore_ascii_case(head)
+            })
+            .map(|(_, _, read)| read.clone())
     }
 
     pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
@@ -710,26 +728,13 @@ fn no_verdict(parsed: &[Result<Verdict, NoVerdict>], turn: u64) -> Option<Counci
 fn given(verdict: &Verdict) -> CouncilVerdict {
     CouncilVerdict {
         ready: verdict.ready,
-        win: match verdict.win {
-            Win::High => "high",
-            Win::Medium => "medium",
-            Win::Low => "low",
-        }
-        .to_owned(),
-        risk: match verdict.risk {
-            Risk::Low => "low",
-            Risk::Medium => "medium",
-            Risk::High => "high",
-        }
-        .to_owned(),
+        win: verdict.win,
+        risk: verdict.risk,
         findings: verdict
             .findings
             .iter()
             .map(|finding| CouncilFindingGiven {
-                id: match &finding.id {
-                    FindingId::New => "new".to_owned(),
-                    FindingId::Known(id) => id.clone(),
-                },
+                id: finding.id.as_str().to_owned(),
                 site: match &finding.site {
                     Site::None => None,
                     Site::At { path, line } => Some(CouncilSite {
@@ -774,7 +779,10 @@ impl Job {
     }
 
     fn remember(&self, read: CouncilReviewRead) {
-        lock(&self.remembered).insert(self.workspace, (self.start.head.clone(), read));
+        lock(&self.remembered).insert(
+            self.workspace,
+            (self.start.run.clone(), self.start.head.clone(), read),
+        );
     }
 
     async fn record(&self, worktree: &Path, read: CouncilReviewRead) -> bool {
@@ -1062,12 +1070,106 @@ fn done(
 }
 
 #[cfg(test)]
+pub(crate) mod test_hosts {
+    use super::*;
+
+    pub(crate) struct Unfound;
+
+    impl CouncilHost for Unfound {
+        fn prepare(
+            &self,
+            _workspace: WorkspaceId,
+            _files: Files,
+        ) -> BoxFuture<'static, Result<(PathBuf, Prepared), Unprepared>> {
+            Box::pin(async {
+                Err(Unprepared {
+                    worktree: None,
+                    why: "no workspace".to_owned(),
+                })
+            })
+        }
+
+        fn start(
+            &self,
+            _workspace: WorkspaceId,
+            _start: CouncilStart,
+            _first: Message,
+        ) -> BoxFuture<'static, Result<SessionId, Refused>> {
+            Box::pin(async { Err(Refused::Other("no workspace".to_owned())) })
+        }
+
+        fn look(&self, _session: SessionId, _turn: u64) -> BoxFuture<'static, Look> {
+            Box::pin(async { Look::Gone })
+        }
+
+        fn send(
+            &self,
+            _session: SessionId,
+            _message: Message,
+        ) -> BoxFuture<'static, Result<(), Unsent>> {
+            Box::pin(async { Err(Unsent::Gone) })
+        }
+
+        fn reads_refused(&self, _session: SessionId) -> u32 {
+            0
+        }
+
+        fn end(&self, _session: SessionId) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    pub(crate) struct Parked;
+
+    impl CouncilHost for Parked {
+        fn prepare(
+            &self,
+            _workspace: WorkspaceId,
+            _files: Files,
+        ) -> BoxFuture<'static, Result<(PathBuf, Prepared), Unprepared>> {
+            Box::pin(futures::future::pending())
+        }
+
+        fn start(
+            &self,
+            workspace: WorkspaceId,
+            start: CouncilStart,
+            first: Message,
+        ) -> BoxFuture<'static, Result<SessionId, Refused>> {
+            Unfound.start(workspace, start, first)
+        }
+
+        fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
+            Unfound.look(session, turn)
+        }
+
+        fn send(
+            &self,
+            session: SessionId,
+            message: Message,
+        ) -> BoxFuture<'static, Result<(), Unsent>> {
+            Unfound.send(session, message)
+        }
+
+        fn reads_refused(&self, session: SessionId) -> u32 {
+            Unfound.reads_refused(session)
+        }
+
+        fn end(&self, session: SessionId) -> BoxFuture<'static, ()> {
+            Unfound.end(session)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_hosts::Unfound;
     use std::collections::HashSet;
 
     use foundry_proto::ids::ProjectId;
 
     use super::*;
+    use crate::factory::council::{Risk, Win};
 
     const RUN: &str = "9-1-a1";
     const BASE_NOTES: &str = "Base notes: keep the widget small.\n";
@@ -1177,6 +1279,8 @@ mod tests {
         start: Option<Refused>,
         busy_sends: u32,
         writes: bool,
+        commits: bool,
+        hold: Option<Arc<tokio::sync::Notify>>,
     }
 
     fn answers(one: String, two: Option<String>) -> Script {
@@ -1193,6 +1297,7 @@ mod tests {
         sent: Vec<(SessionId, Message)>,
         ended: Vec<SessionId>,
         busy: HashMap<SessionId, u32>,
+        starting: usize,
     }
 
     struct Inner {
@@ -1270,6 +1375,15 @@ mod tests {
         ) -> BoxFuture<'static, Result<SessionId, Refused>> {
             let inner = self.0.clone();
             Box::pin(async move {
+                let hold = {
+                    let mut seen = lock(&inner.seen);
+                    seen.starting += 1;
+                    let at = seen.started.len();
+                    inner.scripts.get(at).and_then(|s| s.hold.clone())
+                };
+                if let Some(hold) = hold {
+                    hold.notified().await;
+                }
                 let mut seen = lock(&inner.seen);
                 let at = seen.started.len();
                 if let Some(refused) = inner.scripts.get(at).and_then(|s| s.start.clone()) {
@@ -1288,6 +1402,9 @@ mod tests {
             Box::pin(async move {
                 if script.writes {
                     std::fs::write(worktree.join("written.rs"), "fn w() {}\n").unwrap();
+                }
+                if script.commits && turn == 1 {
+                    git(&worktree, &["commit", "-q", "--allow-empty", "-m", "seat"]);
                 }
                 if script.gone == Some(turn) {
                     return Look::Gone;
@@ -1378,7 +1495,7 @@ mod tests {
         let mut lines = text.lines();
         assert_eq!(lines.next(), Some(format!("head {}", repo.head).as_str()));
         assert_eq!(lines.next(), Some(format!("run {RUN}").as_str()));
-        read_result(&text, &repo.head).unwrap()
+        read_result(&text, RUN, &repo.head).unwrap()
     }
 
     fn could_not_run(read: &CouncilReviewRead) -> (CouncilNoRun, String, Option<u64>) {
@@ -1435,8 +1552,8 @@ mod tests {
                 assert_eq!(seat.turn_two, None);
                 assert_eq!(seat.verdicts.len(), 1);
                 assert!(seat.verdicts[0].ready);
-                assert_eq!(seat.verdicts[0].win, "high");
-                assert_eq!(seat.verdicts[0].risk, "low");
+                assert_eq!(seat.verdicts[0].win, Win::High);
+                assert_eq!(seat.verdicts[0].risk, Risk::Low);
             }
             assert!(host.sent().is_empty());
             all_started_are_ended(&host);
@@ -1834,6 +1951,32 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_seat_that_moves_the_worktrees_head_is_wrote() {
+            let repo = repo();
+            let host = Scripted::new(
+                &repo,
+                vec![
+                    Script {
+                        commits: true,
+                        ..answers(yes(), None)
+                    },
+                    answers(yes(), None),
+                    answers(yes(), None),
+                ],
+            );
+
+            let (kept, read) = review(&host, &repo).await;
+
+            assert!(!kept);
+            assert_ne!(git(&repo.path, &["rev-parse", "HEAD"]), repo.head);
+            assert!(git(&repo.path, &["status", "--porcelain"]).is_empty());
+            let (kind, _, turn) = could_not_run(&read);
+            assert_eq!(kind, CouncilNoRun::Wrote);
+            assert_eq!(turn, Some(1));
+            all_started_are_ended(&host);
+        }
+
+        #[tokio::test]
         async fn a_seat_refused_for_its_account_waits_and_ends_the_seats_already_started() {
             let repo = repo();
             let host = Scripted::new(
@@ -1878,7 +2021,7 @@ mod tests {
 
             let (kept, read) = review(&host, &repo).await;
 
-            assert!(kept);
+            assert!(!kept);
             let (kind, reason, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::StartFailed);
             assert!(
@@ -2180,7 +2323,7 @@ mod tests {
             .await;
 
             assert!(failed.is_err());
-            assert!(kept);
+            assert!(!kept);
             assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
             assert!(host.started().is_empty());
         }
@@ -2237,22 +2380,30 @@ mod tests {
         }
 
         #[test]
-        fn a_result_for_another_head_or_with_no_run_line_is_not_read() {
+        fn a_result_for_another_head_or_run_or_with_no_run_line_is_not_read() {
             let head = "0123456789abcdef0123456789abcdef01234567";
             let json = serde_json::to_string(&CouncilReviewRead::Lost).unwrap();
 
             assert_eq!(
-                read_result(&format!("head {head}\nrun {RUN}\n{json}\n"), head),
+                read_result(&format!("head {head}\nrun {RUN}\n{json}\n"), RUN, head),
                 Some(CouncilReviewRead::Lost)
             );
             assert_eq!(
                 read_result(
                     &format!("head {head}\nrun {RUN}\n{json}\n"),
+                    RUN,
                     &"f".repeat(40)
                 ),
                 None
             );
-            assert_eq!(read_result(&format!("head {head}\n{json}\n"), head), None);
+            assert_eq!(
+                read_result(&format!("head {head}\nrun {RUN}\n{json}\n"), "9-1-a2", head),
+                None
+            );
+            assert_eq!(
+                read_result(&format!("head {head}\n{json}\n"), RUN, head),
+                None
+            );
         }
     }
 
@@ -2285,14 +2436,16 @@ mod tests {
             councils.begin(ws, start(&repo));
             until("three seats start", || host.started().len() == 3).await;
             assert!(councils.has(ws, RUN, &repo.head));
-            assert!(councils.running(ws, &repo.head));
+            assert!(councils.running(ws, RUN, &repo.head));
+            assert!(!councils.running(ws, "9-1-a2", &repo.head));
+            assert!(!councils.running(ws, RUN, &"f".repeat(40)));
 
             assert!(councils.stop(ws));
             until("three seats end", || host.ended().len() == 3).await;
 
             all_started_are_ended(&host);
             assert!(!councils.has(ws, RUN, &repo.head));
-            assert!(!councils.running(ws, &repo.head));
+            assert!(!councils.running(ws, RUN, &repo.head));
         }
 
         #[tokio::test]
@@ -2324,7 +2477,7 @@ mod tests {
                 repo.path.join(RESULT_PATH).exists()
             })
             .await;
-            until("the job is done", || !councils.running(ws, &repo.head)).await;
+            until("the job is done", || !councils.running(ws, RUN, &repo.head)).await;
 
             assert!(councils.has(ws, RUN, &repo.head));
             assert!(matches!(written(&repo), CouncilReviewRead::Done(_)));
@@ -2355,6 +2508,125 @@ mod tests {
                     reason: "limit".to_owned()
                 }
             );
+        }
+
+        #[tokio::test]
+        async fn a_review_that_could_not_run_is_forgotten_so_a_repeat_start_runs_again() {
+            let repo = repo();
+            let gone = Script {
+                gone: Some(1),
+                ..Script::default()
+            };
+            let host = Scripted::new(&repo, vec![gone; 6]);
+            let councils = councils(&host);
+            let ws = WorkspaceId(uuid::Uuid::from_u128(7));
+
+            councils.begin(ws, start(&repo));
+            until("the job forgets the start", || {
+                !councils.has(ws, RUN, &repo.head)
+            })
+            .await;
+            assert_eq!(could_not_run(&written(&repo)).0, CouncilNoRun::Ended);
+            assert_eq!(host.started().len(), 3);
+
+            councils.begin(ws, start(&repo));
+            until("three more seats start", || host.started().len() == 6).await;
+            until("the second job forgets the start", || {
+                !councils.has(ws, RUN, &repo.head)
+            })
+            .await;
+
+            all_started_are_ended(&host);
+        }
+
+        #[tokio::test]
+        async fn a_review_the_workspace_cannot_hold_is_remembered_for_its_run_and_head() {
+            let repo = repo();
+            let host = Scripted::new(&repo, vec![Script::default(); 3]);
+            let councils = Councils::new(Arc::new(Unfound)).with_limits(
+                QUICK,
+                Duration::from_secs(60),
+                Duration::from_secs(120),
+            );
+            let ws = WorkspaceId(uuid::Uuid::from_u128(7));
+
+            councils.begin(ws, start(&repo));
+            until("the job forgets the start", || {
+                !councils.has(ws, RUN, &repo.head)
+            })
+            .await;
+
+            let read = councils.remembered(ws, RUN, &repo.head).unwrap();
+            assert_eq!(
+                could_not_run(&read),
+                (CouncilNoRun::Unprepared, "no workspace".to_owned(), None)
+            );
+            assert_eq!(councils.remembered(ws, "9-1-a2", &repo.head), None);
+            assert_eq!(councils.remembered(ws, RUN, &"f".repeat(40)), None);
+            assert!(host.started().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_stop_while_a_seat_is_starting_ends_that_seat_and_starts_no_more() {
+            let repo = repo();
+            let hold = Arc::new(tokio::sync::Notify::new());
+            let host = Scripted::new(
+                &repo,
+                vec![
+                    Script::default(),
+                    Script {
+                        hold: Some(hold.clone()),
+                        ..Script::default()
+                    },
+                    Script::default(),
+                ],
+            );
+            let councils = councils(&host);
+            let ws = WorkspaceId(uuid::Uuid::from_u128(7));
+
+            councils.begin(ws, start(&repo));
+            until("the second seat is starting", || {
+                lock(&host.0.seen).starting == 2
+            })
+            .await;
+            assert!(councils.stop(ws));
+            hold.notify_one();
+            until("both seats end", || host.ended().len() == 2).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            assert_eq!(host.started().len(), 2);
+            assert_eq!(lock(&host.0.seen).starting, 2);
+            all_started_are_ended(&host);
+        }
+    }
+
+    mod refusals {
+        use super::*;
+        use crate::sessions::claude::Refusal;
+
+        #[test]
+        fn an_account_refusal_waits_and_every_other_failure_is_another_refusal() {
+            for refusal in [Refusal::AtLimit, Refusal::SignedOut] {
+                let failed = Failed::Session(refusal.refused("a@example.com", "box"));
+
+                assert_eq!(
+                    refused(failed),
+                    Refused::Account(refusal.reason().to_owned())
+                );
+            }
+            let other = refused(Failed::Session(SessionError::Refused(format!(
+                "no room at {SECRET}"
+            ))));
+            let unwritten = refused(Failed::Unwritten(
+                PathBuf::from("/tree"),
+                "not written".to_owned(),
+            ));
+
+            assert!(
+                matches!(&other, Refused::Other(why) if why.contains("no room") && !why.contains("pw0123")),
+                "{other:?}"
+            );
+            assert_eq!(unwritten, Refused::Other("not written".to_owned()));
         }
     }
 }

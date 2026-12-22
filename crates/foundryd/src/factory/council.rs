@@ -24,18 +24,46 @@ const FINDING: &str = "FINDING: ";
 const STILL_OPEN: &str = "STILL-OPEN: ";
 const SETTLE: &str = "settle ";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Win {
     High,
     Medium,
     Low,
+    #[serde(other)]
+    Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Win {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Win::High => "high",
+            Win::Medium => "medium",
+            Win::Low => "low",
+            Win::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Risk {
     Low,
     Medium,
     High,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Risk {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Risk::Low => "low",
+            Risk::Medium => "medium",
+            Risk::High => "high",
+            Risk::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +76,15 @@ pub enum Site {
 pub enum FindingId {
     New,
     Known(String),
+}
+
+impl FindingId {
+    pub fn as_str(&self) -> &str {
+        match self {
+            FindingId::New => "new",
+            FindingId::Known(id) => id,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,28 +464,11 @@ pub fn turn_two(turn_one: &[Result<Verdict, NoVerdict>]) -> Next {
 pub fn block(verdict: &Verdict) -> String {
     let mut lines = vec![
         format!("{READY}{}", if verdict.ready { "yes" } else { "no" }),
-        format!(
-            "{WIN}{}",
-            match verdict.win {
-                Win::High => "high",
-                Win::Medium => "medium",
-                Win::Low => "low",
-            }
-        ),
-        format!(
-            "{RISK}{}",
-            match verdict.risk {
-                Risk::Low => "low",
-                Risk::Medium => "medium",
-                Risk::High => "high",
-            }
-        ),
+        format!("{WIN}{}", verdict.win.as_str()),
+        format!("{RISK}{}", verdict.risk.as_str()),
     ];
     for finding in &verdict.findings {
-        let id = match &finding.id {
-            FindingId::New => "new".to_owned(),
-            FindingId::Known(id) => id.clone(),
-        };
+        let id = finding.id.as_str();
         let site = match &finding.site {
             Site::None => "-".to_owned(),
             Site::At { path, line } => format!("{path}:{line}"),
@@ -1666,6 +1686,39 @@ mod tests {
             risk: Risk::Low,
             findings,
             still_open: still_open.map(owned),
+        }
+    }
+
+    mod verdict_words {
+        use super::*;
+
+        #[test]
+        fn each_win_risk_and_id_has_one_word_the_block_writes() {
+            assert_eq!(
+                [Win::High, Win::Medium, Win::Low, Win::Unknown].map(Win::as_str),
+                ["high", "medium", "low", "unknown"]
+            );
+            assert_eq!(
+                [Risk::Low, Risk::Medium, Risk::High, Risk::Unknown].map(Risk::as_str),
+                ["low", "medium", "high", "unknown"]
+            );
+            assert_eq!(FindingId::New.as_str(), "new");
+            assert_eq!(FindingId::Known("c4".to_owned()).as_str(), "c4");
+            let written = super::super::block(&Verdict {
+                ready: false,
+                win: Win::Medium,
+                risk: Risk::High,
+                findings: vec![Finding {
+                    id: FindingId::Known("c4".to_owned()),
+                    site: Site::None,
+                    text: "gap".to_owned(),
+                }],
+                still_open: None,
+            });
+            assert!(
+                written.contains("WIN: medium\nRISK: high\nFINDING: c4 | - | gap"),
+                "{written}"
+            );
         }
     }
 
