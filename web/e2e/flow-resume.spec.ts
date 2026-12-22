@@ -224,3 +224,45 @@ test("a stuck build session's page offers Retry and Resume, and shows a refusal"
   expect(fleet.posts).toEqual([{ path: `/api/factory/runs/${RUN}/resume`, body: null }]);
   await picture(page, "2-refused");
 });
+
+for (const { offers, approval, line, resumes } of [
+  { offers: "both", approval: "2026-11-11T00:00:00Z", line: "Stuck. Resume it, or retry for a fresh run.", resumes: 1 },
+  { offers: "neither, as its approval is not recorded", approval: null, line: "Stuck. Set factory:ready to start a fresh run.", resumes: 0 },
+]) {
+  test(`a stuck run's session says what the run offers on the card, in the peek and in the jump list: ${offers}`, async ({ page }) => {
+    const { board, held, session } = stuckBoard();
+    Object.assign(held, { approved_at: approval });
+    for (const record of board.snapshot.records) if (record.kind === "terminal" && record.body.id === session.body.terminal) record.deleted = true;
+    if (approval === null) {
+      const attention = board.api["GET /api/attention"] as { items: { id: string; retryable?: boolean }[] };
+      for (const item of attention.items) if (item.id === `run_stuck:${RUN}`) item.retryable = false;
+    }
+    await serve(page, board);
+    await page.setViewportSize({ width: 1440, height: 1420 });
+    await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
+    const card = page.getByRole("region", { name: "Need you", exact: true }).getByRole("article", { name: held.title, exact: true });
+    await expect(card).toBeVisible();
+    await expect(card.getByTestId("resume-run")).toHaveCount(resumes);
+    await expect(card.getByRole("button", { name: "Retry", exact: true })).toHaveCount(resumes);
+    const row = card.getByRole("listitem").filter({ hasText: line });
+    await expect(row).toContainText("1h 00m");
+    expect(await row.evaluate((item) => item.scrollWidth - item.clientWidth)).toBe(0);
+    await picture(card, "1-card");
+
+    await card.getByText(held.title).click();
+    const peek = page.getByRole("complementary").filter({ has: page.getByRole("list", { name: "Terminals" }) });
+    await expect(peek.getByRole("list", { name: "Terminals" })).toContainText(line);
+    await expect(peek.getByTestId("resume-run")).toHaveCount(resumes);
+    await picture(page, "2-peek");
+
+    await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
+    await page.keyboard.press("ControlOrMeta+k");
+    const jump = page.getByRole("dialog", { name: "Jump to" });
+    await jump.getByRole("combobox").fill("fac/2405-1");
+    await expect(jump.getByRole("option").nth(1)).toContainText("ago");
+    await page.keyboard.press("ArrowDown");
+    await expect(jump.getByRole("option", { selected: true })).toContainText("ago");
+    await expect(jump).toContainText(line);
+    await picture(page, "3-jump");
+  });
+}

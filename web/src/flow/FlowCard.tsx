@@ -49,9 +49,9 @@ function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, mod
       <span data-dot aria-hidden className={`size-1.5 shrink-0 rounded-full ${dot}`} />
       <span className={nameLook}>{name}</span>
       {model && <span className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim) @max-[200px]:hidden">{model}</span>}
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        <span className={`text-[11px] ${labelLook}`}>{label}</span>
-        {age && <span className="font-flow-mono text-[11px] text-(--flow-muted)">{age}</span>}
+      <span className="ml-auto flex max-w-full items-center gap-1.5">
+        <span className={`min-w-0 text-[11px] ${labelLook}`}>{label}</span>
+        {age && <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">{age}</span>}
       </span>
     </li>
   );
