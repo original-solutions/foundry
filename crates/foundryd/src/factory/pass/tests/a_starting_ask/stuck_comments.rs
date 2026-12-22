@@ -1212,7 +1212,8 @@ mod an_instructors_comment {
 
         #[test]
         fn one_no_longer_allowed_whose_machine_says_it_started_nothing_is_refused_once() {
-            let never: [fn() -> Result<Option<Resumed>, ResumeRefused>; 2] = [
+            type Answer = fn() -> Result<Option<Resumed>, ResumeRefused>;
+            let never: [Answer; 2] = [
                 || Ok(None),
                 || Err(ResumeRefused::Refused("an older build".into())),
             ];
