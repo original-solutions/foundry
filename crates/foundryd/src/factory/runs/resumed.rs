@@ -135,10 +135,11 @@ where
     let settings = asking.ledger.lock().settings()?;
     let (tracker, bot) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
     issue_allows(&*tracker, run, &found.approved_at, bot.as_deref())?;
+    let online = (asking.online)();
     machine_allows(
         &asking.ledger.lock(),
         &settings,
-        &(asking.online)(),
+        &online,
         asking.ledger.me(),
         found.owner,
         run,
