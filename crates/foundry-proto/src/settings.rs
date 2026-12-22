@@ -1893,6 +1893,8 @@ pub(crate) mod tests {
                     minute: Minute::new(0).unwrap(),
                 },
                 effort: Some("max".into()),
+                limit_minutes: None,
+                on_limit: None,
             };
             let written = serde_json::to_value(&change).unwrap();
             assert_eq!(written["effort"], "max", "{written}");
@@ -1922,6 +1924,8 @@ pub(crate) mod tests {
                 prompt,
                 when,
                 effort: None,
+                limit_minutes: None,
+                on_limit: None,
             };
             let written = serde_json::to_value(&none).unwrap();
             assert!(written.get("effort").is_none(), "{written}");
@@ -2078,6 +2082,7 @@ pub(crate) mod tests {
             SettingKey::Learning(ProjectId::random(), 1),
             SettingKey::Paused(MachineId::random()),
             SettingKey::Council,
+            SettingKey::Away,
         ];
         assert!(plain.iter().all(SettingKey::is_plain));
         assert!(not_plain.iter().all(|key| !key.is_plain()));
@@ -2088,9 +2093,9 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE,
-            LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL,
-            SCHEDULES_SINCE, SKILLS_SINCE,
+            ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE,
+            HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL,
+            PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -2114,10 +2119,11 @@ pub(crate) mod tests {
                 SettingKey::Learning(..) => ("learning", Some(Family::Learning)),
                 SettingKey::Paused(_) => ("paused", Some(Family::Pause)),
                 SettingKey::Council => ("council", Some(Family::Council)),
+                SettingKey::Away => ("away", Some(Family::Away)),
             }
         }
 
-        const VARIANTS: usize = 19;
+        const VARIANTS: usize = 20;
 
         fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId, u64>) {
             let (values, seen) = match family {
@@ -2159,12 +2165,13 @@ pub(crate) mod tests {
                     usize::from(!settings.council.is_default()),
                     &settings.council_seen,
                 ),
+                Family::Away => (usize::from(settings.away.is_some()), &settings.away_seen),
             };
             (values, (**seen).clone())
         }
 
         fn every_key_and_family() -> SharedSettings {
-            let mut settings = super::council::settings_with_council();
+            let mut settings = super::away::settings_with_away();
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -2243,6 +2250,7 @@ pub(crate) mod tests {
                 assert_eq!(key.is_learning(), family == Some(Family::Learning), "{key}");
                 assert_eq!(key.is_pause(), family == Some(Family::Pause), "{key}");
                 assert_eq!(key.is_council(), family == Some(Family::Council), "{key}");
+                assert_eq!(key.is_away(), family == Some(Family::Away), "{key}");
                 assert_eq!(
                     key.since(),
                     family.map_or(MIN_PROTOCOL, Family::since),
@@ -2266,6 +2274,7 @@ pub(crate) mod tests {
                     Family::Learning,
                     Family::Pause,
                     Family::Council,
+                    Family::Away,
                 ]
             );
             assert_eq!(
@@ -2281,6 +2290,7 @@ pub(crate) mod tests {
                     LEARNINGS_SINCE,
                     MACHINE_PAUSE_SINCE,
                     COUNCIL_SETTINGS_SINCE,
+                    AWAY_SINCE,
                 ]
             );
             assert_eq!(
@@ -3762,6 +3772,8 @@ pub(crate) mod tests {
             armed: EpochMs(1_700_000_000_000),
             fired: Some(EpochMs(1_700_086_400_000)),
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
         }
     }
 
@@ -3972,6 +3984,8 @@ pub(crate) mod tests {
                 minute: Minute::new(0).unwrap(),
             },
             effort: None,
+            limit_minutes: None,
+            on_limit: None,
         }
         .value();
         assert_eq!(pause, EditValue::AdjustsHeld);
@@ -4018,6 +4032,8 @@ pub(crate) mod tests {
                         minute: Minute::new(0).unwrap(),
                     },
                     effort: None,
+                    limit_minutes: None,
+                    on_limit: None,
                 },
                 EditValue::AdjustsHeld,
             ),
@@ -4063,6 +4079,8 @@ pub(crate) mod tests {
                     minute: Minute::new(0).unwrap(),
                 },
                 effort: None,
+                limit_minutes: None,
+                on_limit: None,
             }
         );
         assert_eq!(
@@ -7215,7 +7233,7 @@ pub(crate) mod tests {
         #[test]
         fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
             assert_eq!(Family::ALL[8], Family::Pause);
-            assert_eq!(Family::ALL.len(), 10);
+            assert_eq!(Family::ALL.len(), 11);
             assert_eq!(Family::Pause.name(), "machine pause");
             assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
             assert!(Family::Learning.since() < Family::Pause.since());
@@ -7492,7 +7510,7 @@ pub(crate) mod tests {
             assert_eq!(key.since(), COUNCIL_SETTINGS_SINCE);
             assert_eq!(Family::Council.since(), COUNCIL_SETTINGS_SINCE);
             assert_eq!(Family::Council.name(), "council");
-            assert_eq!(Family::ALL.last(), Some(&Family::Council));
+            assert_eq!(Family::ALL[9], Family::Council);
             assert_eq!(
                 "overwritten:council".parse::<StampKey>().unwrap(),
                 StampKey::Overwritten(key)
@@ -7582,6 +7600,257 @@ pub(crate) mod tests {
                 both.model_and_effort(CouncilLens::Intent, &base),
                 ("haiku".to_owned(), "low".to_owned())
             );
+        }
+    }
+
+    pub(crate) mod away {
+        use super::*;
+        use crate::messages::{AWAY_SINCE, PROTOCOL};
+
+        pub(crate) fn away_set() -> AwaySettings {
+            AwaySettings {
+                digest_at: "07:30".into(),
+                zone: "Australia/Brisbane".into(),
+                notify: [AwayKind::RunStuck, AwayKind::SessionWaiting].into(),
+            }
+        }
+
+        pub(crate) fn settings_with_away() -> SharedSettings {
+            let mut settings = super::council::settings_with_council();
+            let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
+            settings.away = Some(away_set());
+            settings.stamps.insert(
+                StampKey::Setting(SettingKey::Away),
+                Stamp { seq: 74, by: mac },
+            );
+            settings.stamps.insert(
+                StampKey::Overwritten(SettingKey::Away),
+                Stamp { seq: 75, by: mac },
+            );
+            settings.overwritten.insert(
+                SettingKey::Away,
+                Overwritten {
+                    kept: Some(SettingValue::Away(away_set())),
+                    lost: None,
+                    lost_stamp: Stamp { seq: 73, by: vps },
+                },
+            );
+            *settings.away_seen = [(mac, 75), (vps, 73)].into();
+            settings.seq = 75;
+            settings
+        }
+
+        fn change(limit_minutes: Option<u32>, on_limit: Option<OnLimit>) -> Edit {
+            Edit::ChangeSchedule {
+                id: ScheduleId::random(),
+                model: "sonnet".into(),
+                prompt: "Triage the old issues.".into(),
+                when: When::Day {
+                    hour: Hour::new(15).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                effort: None,
+                limit_minutes,
+                on_limit,
+            }
+        }
+
+        #[test]
+        fn a_schedule_without_the_limit_fields_reads_120_minutes_and_stop_and_writes_neither_key() {
+            let held = schedule(ProjectId::random());
+            assert_eq!((held.limit_minutes, held.on_limit), (None, None));
+            let written = serde_json::to_value(&held).unwrap();
+            for field in ["limit_minutes", "on_limit"] {
+                assert!(written.get(field).is_none(), "{field}: {written}");
+            }
+            let read: Schedule = serde_json::from_value(written).unwrap();
+            assert_eq!(read, held);
+            assert_eq!(read.limit_minutes(), 120);
+            assert_eq!(read.on_limit(), OnLimit::Stop);
+        }
+
+        #[test]
+        fn a_schedule_with_a_limit_writes_both_fields_and_reads_them_back() {
+            let held = Schedule {
+                limit_minutes: Some(45),
+                on_limit: Some(OnLimit::Notify),
+                ..schedule(ProjectId::random())
+            };
+            let written = serde_json::to_value(&held).unwrap();
+            assert_eq!(written["limit_minutes"], 45, "{written}");
+            assert_eq!(written["on_limit"], "notify", "{written}");
+            assert_eq!(serde_json::to_value(OnLimit::Stop).unwrap(), "stop");
+            assert_round_trip(&held);
+            assert_eq!(held.limit_minutes(), 45);
+            assert_eq!(held.on_limit(), OnLimit::Notify);
+        }
+
+        #[test]
+        fn an_unknown_on_limit_reads_stop() {
+            for (text, reads) in [
+                ("stop", OnLimit::Stop),
+                ("notify", OnLimit::Notify),
+                ("suspend", OnLimit::Stop),
+                ("Notify", OnLimit::Stop),
+                ("", OnLimit::Stop),
+            ] {
+                let mut written = serde_json::to_value(schedule(ProjectId::random())).unwrap();
+                written["on_limit"] = text.into();
+                let read: Schedule = serde_json::from_value(written).unwrap();
+                assert_eq!(read.on_limit, Some(reads), "{text}");
+            }
+        }
+
+        #[test]
+        fn a_schedule_change_carries_its_limit_and_one_without_writes_neither_key() {
+            let carries = change(Some(1440), Some(OnLimit::Stop));
+            let written = serde_json::to_value(&carries).unwrap();
+            assert_eq!(written["limit_minutes"], 1440, "{written}");
+            assert_eq!(written["on_limit"], "stop", "{written}");
+            assert_round_trip(&carries);
+            let plain = change(None, None);
+            let written = serde_json::to_value(&plain).unwrap();
+            for field in ["limit_minutes", "on_limit"] {
+                assert!(written.get(field).is_none(), "{field}: {written}");
+            }
+            assert_eq!(serde_json::from_value::<Edit>(written).unwrap(), plain);
+        }
+
+        #[test]
+        fn the_kinds_are_listed_in_order_and_named_in_snake_case() {
+            assert_eq!(
+                serde_json::to_value(AwayKind::ALL).unwrap(),
+                serde_json::json!([
+                    "session_waiting",
+                    "session_stuck",
+                    "session_failed",
+                    "run_stuck",
+                    "run_needs_info",
+                    "scheduled_over_limit",
+                ])
+            );
+            for kind in AwayKind::ALL {
+                assert_round_trip(&kind);
+            }
+        }
+
+        #[test]
+        fn a_fleet_that_never_saved_away_reads_none_and_writes_no_away_or_away_seen_key() {
+            let settings = super::council::settings_with_council();
+            assert_eq!(settings.away, None);
+            let json = serde_json::to_value(&settings).unwrap();
+            for field in ["away", "away_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+            assert_eq!(read.away, None);
+            assert!(read.away_seen.is_empty());
+        }
+
+        #[test]
+        fn shared_settings_hold_the_away_value_and_read_it_back() {
+            let settings = settings_with_away();
+            let mac = settings.machines[0].id;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["away"],
+                serde_json::json!({
+                    "digest_at": "07:30",
+                    "zone": "Australia/Brisbane",
+                    "notify": ["session_waiting", "run_stuck"],
+                }),
+                "{json}"
+            );
+            assert_eq!(json["stamps"]["away"]["seq"], 74);
+            assert_eq!(json["away_seen"][mac.to_string()], 75, "{json}");
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(read, settings);
+        }
+
+        #[test]
+        fn an_unknown_kind_in_a_stored_notify_is_skipped_and_not_written_back() {
+            let mut json = serde_json::to_value(settings_with_away()).unwrap();
+            json["away"]["notify"] =
+                serde_json::json!(["pull_request_open", "session_failed", { "later": 1 }]);
+            let read: SharedSettings = serde_json::from_value(json).unwrap();
+            let away = read.away.unwrap();
+            assert_eq!(away.notify, [AwayKind::SessionFailed].into());
+            assert_eq!(
+                (away.digest_at.as_str(), away.zone.as_str()),
+                ("07:30", "Australia/Brisbane")
+            );
+            assert_eq!(
+                serde_json::to_value(&away).unwrap()["notify"],
+                serde_json::json!(["session_failed"])
+            );
+        }
+
+        #[test]
+        fn the_away_key_is_written_as_text_and_belongs_to_the_away_family() {
+            let key = SettingKey::Away;
+            assert_eq!(key.to_string(), "away");
+            assert_eq!("away".parse::<SettingKey>().unwrap(), key);
+            assert_round_trip(&key);
+            assert_eq!(key.family(), Some(Family::Away));
+            assert_eq!(key.since(), AWAY_SINCE);
+            assert_eq!(Family::Away.since(), AWAY_SINCE);
+            assert_eq!(Family::Away.name(), "away");
+            assert_eq!(Family::ALL.last(), Some(&Family::Away));
+            assert_eq!(
+                "overwritten:away".parse::<StampKey>().unwrap(),
+                StampKey::Overwritten(key)
+            );
+            for bad in ["away:", "away:x", "aways", "Away"] {
+                assert!(bad.parse::<SettingKey>().is_err(), "{bad}");
+            }
+        }
+
+        #[test]
+        fn the_away_edit_sets_the_whole_value() {
+            let edit = Edit::SetAway {
+                settings: away_set(),
+            };
+            assert_eq!(edit.key(), StampKey::Setting(SettingKey::Away));
+            assert_eq!(
+                edit.value(),
+                EditValue::Sets(SettingValue::Away(away_set()))
+            );
+            assert_round_trip(&edit);
+            assert_eq!(
+                serde_json::to_value(&edit).unwrap(),
+                serde_json::json!({
+                    "kind": "set_away",
+                    "settings": {
+                        "digest_at": "07:30",
+                        "zone": "Australia/Brisbane",
+                        "notify": ["session_waiting", "run_stuck"],
+                    },
+                })
+            );
+            let value = SettingValue::Away(away_set());
+            assert_eq!(serde_json::to_value(&value).unwrap()["setting"], "away");
+            assert_round_trip(&value);
+        }
+
+        #[test]
+        fn a_copy_below_the_constant_holds_nothing_of_away_and_leaves_the_rest_whole() {
+            let settings = settings_with_away();
+            let mut bare = settings.clone();
+            bare.away = None;
+            bare.away_seen.clear();
+            bare.stamps
+                .retain(|key, _| *key.setting() != SettingKey::Away);
+            bare.overwritten.remove(&SettingKey::Away);
+            let copy = settings.for_protocol(AWAY_SINCE - 1);
+            assert_eq!(copy, bare);
+            let json = serde_json::to_value(copy).unwrap();
+            for field in ["away", "away_seen"] {
+                assert!(json.get(field).is_none(), "{field}: {json}");
+            }
+            assert!(json["stamps"].get("away").is_none(), "{json}");
+            assert!(json["overwritten"].get("away").is_none(), "{json}");
+            assert_eq!(settings.for_protocol(PROTOCOL), settings);
         }
     }
 

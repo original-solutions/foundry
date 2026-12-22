@@ -2919,7 +2919,220 @@ pub(crate) mod tests {
                 version: 9,
                 body: FactoryBody::Director(director_records::record()),
             },
+            FactoryRecord {
+                owner,
+                version: 10,
+                body: FactoryBody::ScheduleEvent(away::schedule_event()),
+            },
+            FactoryRecord {
+                owner,
+                version: 11,
+                body: FactoryBody::AwayPost(away::away_post()),
+            },
         ]
+    }
+
+    pub(crate) mod away {
+        use super::*;
+        use crate::away::{AwayPost, Posted, ScheduleEvent, TrailEvent, TrailState};
+        use crate::ids::ScheduleId;
+        use crate::messages::AWAY_SINCE;
+        use crate::settings::OnLimit;
+        use crate::units::EpochMs;
+
+        pub(crate) fn schedule_event() -> ScheduleEvent {
+            ScheduleEvent {
+                schedule: ScheduleId::random(),
+                slot: EpochMs(1_700_172_800_000),
+                at: EpochMs(1_700_172_801_000),
+                event: TrailEvent::Fired {
+                    name: "morning-triage".into(),
+                },
+            }
+        }
+
+        pub(crate) fn away_post() -> AwayPost {
+            AwayPost {
+                at: EpochMs(1_700_172_830_000),
+                post: Posted::Item {
+                    item: "session-waiting-1".into(),
+                    raised_at: EpochMs(1_700_172_800_000),
+                },
+                delivered: false,
+                retry_at: Some(EpochMs(1_700_172_890_000)),
+            }
+        }
+
+        fn record(body: FactoryBody) -> FactoryRecord {
+            FactoryRecord {
+                owner: MachineId::random(),
+                version: 7,
+                body,
+            }
+        }
+
+        #[test]
+        fn every_trail_event_is_written_with_its_tag_and_fields_and_round_trips() {
+            let (machine, workspace, session) = (
+                MachineId::random(),
+                WorkspaceId::random(),
+                SessionId::random(),
+            );
+            let cases = [
+                (
+                    TrailEvent::Fired {
+                        name: "nightly".into(),
+                    },
+                    serde_json::json!({ "event": "fired", "name": "nightly" }),
+                ),
+                (
+                    TrailEvent::Placed { machine, workspace },
+                    serde_json::json!({ "event": "placed", "machine": machine, "workspace": workspace }),
+                ),
+                (
+                    TrailEvent::PlaceFailed {
+                        reason: "no room".into(),
+                    },
+                    serde_json::json!({ "event": "place_failed", "reason": "no room" }),
+                ),
+                (
+                    TrailEvent::Started {
+                        session,
+                        limit_minutes: 120,
+                        on_limit: OnLimit::Stop,
+                    },
+                    serde_json::json!({
+                        "event": "started",
+                        "session": session,
+                        "limit_minutes": 120,
+                        "on_limit": "stop",
+                    }),
+                ),
+                (
+                    TrailEvent::FirstPrompt {
+                        transcript: Some("/t.jsonl".into()),
+                    },
+                    serde_json::json!({ "event": "first_prompt", "transcript": "/t.jsonl" }),
+                ),
+                (
+                    TrailEvent::Prompted,
+                    serde_json::json!({ "event": "prompted" }),
+                ),
+                (
+                    TrailEvent::State {
+                        to: TrailState::WaitingForYou,
+                        waiting_for: Some("permission".into()),
+                    },
+                    serde_json::json!({
+                        "event": "state",
+                        "to": "waiting_for_you",
+                        "waiting_for": "permission",
+                    }),
+                ),
+                (
+                    TrailEvent::OverLimit {
+                        action: OnLimit::Notify,
+                        limit_minutes: 30,
+                    },
+                    serde_json::json!({
+                        "event": "over_limit",
+                        "action": "notify",
+                        "limit_minutes": 30,
+                    }),
+                ),
+                (
+                    TrailEvent::LimitDone {
+                        action: OnLimit::Stop,
+                    },
+                    serde_json::json!({ "event": "limit_done", "action": "stop" }),
+                ),
+                (
+                    TrailEvent::StopFailed,
+                    serde_json::json!({ "event": "stop_failed" }),
+                ),
+                (
+                    TrailEvent::Ended { code: Some(1) },
+                    serde_json::json!({ "event": "ended", "code": 1 }),
+                ),
+                (
+                    TrailEvent::Archived,
+                    serde_json::json!({ "event": "archived" }),
+                ),
+            ];
+            for (event, json) in cases {
+                assert_eq!(serde_json::to_value(&event).unwrap(), json);
+                assert_round_trip(&record(FactoryBody::ScheduleEvent(ScheduleEvent {
+                    event,
+                    ..schedule_event()
+                })));
+            }
+        }
+
+        #[test]
+        fn the_trail_states_are_named_in_snake_case() {
+            assert_eq!(
+                serde_json::to_value([
+                    TrailState::Working,
+                    TrailState::Idle,
+                    TrailState::WaitingForYou,
+                    TrailState::Stuck,
+                    TrailState::Failed,
+                ])
+                .unwrap(),
+                serde_json::json!(["working", "idle", "waiting_for_you", "stuck", "failed"])
+            );
+        }
+
+        #[test]
+        fn a_trail_event_this_build_does_not_know_parses_as_unknown() {
+            let held = record(FactoryBody::ScheduleEvent(schedule_event()));
+            let mut json = serde_json::to_value(&held).unwrap();
+            json["body"]["event"] = serde_json::json!({ "event": "snoozed", "until": 5 });
+            let read: FactoryRecord = serde_json::from_value(json).unwrap();
+            let FactoryBody::ScheduleEvent(event) = read.body else {
+                panic!("not a schedule event");
+            };
+            assert_eq!(event.event, TrailEvent::Unknown);
+        }
+
+        #[test]
+        fn a_post_is_a_digest_or_an_item_and_round_trips() {
+            let item = away_post();
+            let json = serde_json::to_value(&item).unwrap();
+            assert_eq!(json["post"]["kind"], "item", "{json}");
+            assert_eq!(json["post"]["item"], "session-waiting-1", "{json}");
+            assert_eq!(json["retry_at"], 1_700_172_890_000_u64, "{json}");
+            assert_round_trip(&record(FactoryBody::AwayPost(item)));
+            let digest = AwayPost {
+                post: Posted::Digest {
+                    slot: EpochMs(1_700_172_800_000),
+                },
+                delivered: true,
+                retry_at: None,
+                ..away_post()
+            };
+            let json = serde_json::to_value(&digest).unwrap();
+            assert_eq!(json["post"]["kind"], "digest", "{json}");
+            assert_round_trip(&record(FactoryBody::AwayPost(digest)));
+        }
+
+        #[test]
+        fn both_kinds_need_away_since_and_each_key_names_its_writer() {
+            let event = schedule_event();
+            let trail = record(FactoryBody::ScheduleEvent(event.clone()));
+            let post = record(FactoryBody::AwayPost(away_post()));
+            assert_eq!(trail.body.kind(), "schedule_event");
+            assert_eq!(post.body.kind(), "away_post");
+            assert_eq!(
+                (trail.body.since(), post.body.since()),
+                (AWAY_SINCE, AWAY_SINCE)
+            );
+            assert_eq!(
+                trail.key().id,
+                format!("{}/1700172800000/{}/7", event.schedule, trail.owner)
+            );
+            assert_eq!(post.key().id, format!("{}/7", post.owner));
+        }
     }
 
     #[test]
@@ -4524,6 +4737,9 @@ pub(crate) mod tests {
                 }
                 FactoryBody::Account(_) => crate::messages::ACCOUNTS_SINCE,
                 FactoryBody::Director(_) => crate::messages::DIRECTOR_SINCE,
+                FactoryBody::ScheduleEvent(_) | FactoryBody::AwayPost(_) => {
+                    crate::messages::AWAY_SINCE
+                }
                 _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
