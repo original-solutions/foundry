@@ -176,7 +176,7 @@ pub(super) enum Worker {
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 18] = [
+pub(super) const WORKER_ROUTES: [&str; 19] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -194,6 +194,7 @@ pub(super) const WORKER_ROUTES: [&str; 18] = [
     "/api/sessions/{id}/factory/message",
     "/api/sessions/{id}/factory/turn",
     "/api/sessions/{id}/factory/resume",
+    "/api/sessions/{id}/factory/resumed",
     "/api/terminals/{id}/tail",
 ];
 
@@ -298,6 +299,9 @@ fn target(path: &str) -> Option<Target> {
         }
         ["sessions", id, "factory", "resume"] => {
             Some(Target::Worker(Worker::Resume(SessionId(id.parse().ok()?))))
+        }
+        ["sessions", id, "factory", "resumed"] => {
+            Some(Target::Worker(Worker::Resumed(SessionId(id.parse().ok()?))))
         }
         ["terminals", id, "tail"] => {
             Some(Target::Worker(Worker::Tail(TerminalId(id.parse().ok()?))))

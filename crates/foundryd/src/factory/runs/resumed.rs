@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::ops::Deref;
-use std::sync::PoisonError;
 
 use foundry_proto::factory::{
     DirectorState, DirectorStateName, DirectorStop, FactorySettings, ResumeAsk, ResumeAsker,
@@ -35,7 +34,7 @@ use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{self, Message};
 use crate::factory::pass::{Book, launched};
 use crate::factory::resume_asks::{New, ResumeAskError, used_by};
-use crate::factory::worker::Resumed;
+use crate::factory::worker::{ResumeRefused, Resumed};
 use crate::placement::why_not;
 use crate::sessions::expiry::past_window;
 use crate::sessions::factory::FactoryStart;
@@ -493,45 +492,55 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
             finish(ctx, ask, ResumeState::Deleted)?;
             return Ok(ResumedStep::Withdrawn(why));
         }
+        let paused = asking_comment(ask).is_some() && claims_paused(ctx.settings).is_some();
+        if paused {
+            ctx.reads().forget_unanswered(run);
+        }
+        let mut stops = None;
         if let ResumeAsker::Comment { login, .. } = &ask.asked_by
             && !already_started(ctx, ask, &next)?
         {
-            if claims_paused(ctx.settings).is_some() {
-                ctx.reads
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .forget_unanswered(run);
+            if paused {
                 return Ok(ResumedStep::Waiting);
             }
-            if let Some(why) = no_longer_allowed(ctx, run, login, &before)? {
-                let refused = ResumeAsk {
-                    public_reason: true,
-                    ..ask.clone()
-                };
-                finish(
-                    ctx,
-                    &refused,
-                    ResumeState::Failed {
-                        cause: ResumeFailure::Refused,
-                        reason: Some(why),
-                    },
-                )?;
-                return Ok(ResumedStep::Failed(ResumeFailure::Refused));
-            }
+            stops = no_longer_allowed(ctx, run, login, &before)?;
         }
-        let start = FactoryStart {
-            project: ctx.project.id,
-            login: ctx.acting_login(&before).to_owned(),
-            model: model_of(ctx, &before),
-            effort: ctx.settings.fleet.effort.clone(),
-            run: Some(next.clone()),
+        let answer = if let Some(why) = stops {
+            match ctx.worker()?.already_resumed(ask.session, &next) {
+                Ok(Some(resumed)) => Ok(resumed),
+                Ok(None) | Err(ResumeRefused::Refused(_)) => {
+                    let refused = ResumeAsk {
+                        public_reason: true,
+                        ..ask.clone()
+                    };
+                    finish(
+                        ctx,
+                        &refused,
+                        ResumeState::Failed {
+                            cause: ResumeFailure::Refused,
+                            reason: Some(why),
+                        },
+                    )?;
+                    return Ok(ResumedStep::Failed(ResumeFailure::Refused));
+                }
+                Err(unsure) => Err(ResumeRefused::Unreachable(unsure.reason().to_owned())),
+            }
+        } else {
+            let start = FactoryStart {
+                project: ctx.project.id,
+                login: ctx.acting_login(&before).to_owned(),
+                model: model_of(ctx, &before),
+                effort: ctx.settings.fleet.effort.clone(),
+                run: Some(next.clone()),
+            };
+            ctx.worker()?.resume_session(
+                ask.session,
+                start,
+                messages::resume_first(ask.message.as_deref()),
+                asking_comment(ask),
+            )
         };
-        match ctx.worker()?.resume_session(
-            ask.session,
-            start,
-            messages::resume_first(ask.message.as_deref()),
-            asking_comment(ask),
-        ) {
+        match answer {
             Ok(resumed) => Some(resumed),
             Err(refused) if refused.answered() => {
                 let cause = refused.failure();
@@ -545,6 +554,7 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
                 )?;
                 return Ok(ResumedStep::Failed(cause));
             }
+            Err(_) if paused => return Ok(ResumedStep::Waiting),
             Err(refused) => {
                 let lost = asking_comment(ask).is_none() && lost_for_long(ctx, &before);
                 if lost || unanswered_for_long(ctx, held) {
@@ -612,11 +622,7 @@ fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 }
 
 fn unanswered_for_long(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> bool {
-    ctx.reads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .unanswered_for(held, ctx.clock.now())
-        >= UNREACHABLE_FOR
+    ctx.reads().unanswered_for(held, ctx.clock.now()) >= UNREACHABLE_FOR
 }
 
 fn placed_on(seen: &Seen) -> Option<Target> {

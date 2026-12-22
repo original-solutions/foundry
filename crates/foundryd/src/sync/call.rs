@@ -127,6 +127,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "sessions", _, "factory", "resume"] if names_a_comment(body) => {
             RESUME_COMMENTS_SINCE
         }
+        ["", "api", "sessions", _, "factory", "resumed"] => RESUME_COMMENTS_SINCE,
         ["", "api", "sessions", _, "factory", "resume"]
         | ["", "api", "factory", "runs", _, "resume"] => FACTORY_RESUME_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,

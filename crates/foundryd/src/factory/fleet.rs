@@ -197,8 +197,19 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
     })
 }
 
-fn already_resumed_answer(_: Result<Answer, CallError>) -> Result<Option<Resumed>, ResumeRefused> {
-    Ok(None)
+fn already_resumed_answer(
+    answer: Result<Answer, CallError>,
+) -> Result<Option<Resumed>, ResumeRefused> {
+    match &answer {
+        Ok(said) if success(said) && started_nothing(said) => Ok(None),
+        Ok(said) if said.status == 409 => Err(ResumeRefused::Failed(reason(said))),
+        _ => resumed(answer).map(Some),
+    }
+}
+
+fn started_nothing(answer: &Answer) -> bool {
+    serde_json::from_slice::<Value>(&answer.body)
+        .is_ok_and(|body| body["started"].as_bool() == Some(false))
 }
 
 fn unanswered(answer: &Answer) -> bool {

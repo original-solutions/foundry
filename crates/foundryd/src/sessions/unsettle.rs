@@ -168,11 +168,8 @@ impl Sessions {
     {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
-        if let Some(answer) = self.finish_half_done_as(id, &run).await? {
+        if let Some(answer) = self.already_resumed_as(id, &run).await? {
             return Ok(answer);
-        }
-        if let Some((session, terminal)) = self.replacement(id, run.clone()).await? {
-            return Ok(self.started(session, terminal).await?);
         }
         let Some(found) = self.resumable(id).await? else {
             return Ok(FactoryResumed::Unknown);
@@ -213,10 +210,26 @@ impl Sessions {
 
     pub async fn factory_resumed(
         &self,
-        _: SessionId,
-        _: RunId,
+        id: SessionId,
+        run: RunId,
     ) -> Result<Option<FactoryResumed>, SessionError> {
-        Ok(None)
+        let turn = Turn::take(&self.inner.unsettle, id);
+        let _held = turn.held.lock().await;
+        self.already_resumed_as(id, &run).await
+    }
+
+    async fn already_resumed_as(
+        &self,
+        id: SessionId,
+        run: &RunId,
+    ) -> Result<Option<FactoryResumed>, SessionError> {
+        if let Some(answer) = self.finish_half_done_as(id, run).await? {
+            return Ok(Some(answer));
+        }
+        match self.replacement(id, run.clone()).await? {
+            Some((session, terminal)) => Ok(Some(self.started(session, terminal).await?)),
+            None => Ok(None),
+        }
     }
 
     async fn started(
