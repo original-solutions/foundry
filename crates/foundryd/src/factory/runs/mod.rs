@@ -550,6 +550,11 @@ impl<'a> RunContext<'a> {
         Ok(())
     }
 
+    pub fn record_all(&self, run: &RunId, events: &[(Event, Cause)]) -> Result<(), RunError> {
+        self.ledger.write_all(run, events)?;
+        Ok(())
+    }
+
     pub fn write_step(&self, run: &RunId, step: &Step, cause: &Cause) -> Result<(), RunError> {
         self.record(
             run,

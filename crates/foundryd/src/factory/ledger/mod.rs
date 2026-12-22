@@ -255,12 +255,30 @@ impl Ledger {
         event: &Event,
         cause: &Cause,
     ) -> Result<RunEvent, LedgerError> {
-        let (name, mut data) = event.parts();
+        let mut written = self.write_all(run, &[(event.clone(), cause.clone())])?;
+        Ok(written.remove(0))
+    }
+
+    pub fn write_all(
+        &self,
+        run: &RunId,
+        events: &[(Event, Cause)],
+    ) -> Result<Vec<RunEvent>, LedgerError> {
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
         // Hiding reads the secret store, which can be slow, so it is done before the store is
         // locked. Nothing it hides depends on what the store holds.
-        hide_texts(&mut data, &*self.hide);
-        let cause = serde_json::to_value(cause.cleaned_with(&*self.hide))
-            .expect("a cause is an object of strings and a number");
+        let hidden: Vec<_> = events
+            .iter()
+            .map(|(event, cause)| {
+                let (name, mut data) = event.parts();
+                hide_texts(&mut data, &*self.hide);
+                let cause = serde_json::to_value(cause.cleaned_with(&*self.hide))
+                    .expect("a cause is an object of strings and a number");
+                (event, name, data, cause)
+            })
+            .collect();
         // The lock is held from the read to the write, so this machine's own writes of one
         // run never cross. What the ledger has read of the run is locked inside it, always in
         // that order.
@@ -278,27 +296,37 @@ impl Ledger {
         if tally.finished {
             return Err(LedgerError::AlreadyFinished { run: run.clone() });
         }
-        let ms = (self.wall)();
-        // Two numbers, which need no hiding.
-        if let (Event::Finished { .. }, Value::Object(fields)) = (event, &mut data) {
-            let first = tally.first.as_ref().map_or(ms, |(_, first)| *first);
-            let attempts = u32::try_from(tally.gate_attempts.len()).unwrap_or(u32::MAX);
-            fields.insert("total_ms".into(), ms.saturating_sub(first).into());
-            fields.insert("gate_attempts".into(), attempts.into());
+        let written: Vec<RunEvent> = hidden
+            .into_iter()
+            .map(|(event, name, mut data, cause)| {
+                let ms = (self.wall)();
+                // Two numbers, which need no hiding.
+                if let (Event::Finished { .. }, Value::Object(fields)) = (event, &mut data) {
+                    let first = tally.first.as_ref().map_or(ms, |(_, first)| *first);
+                    let attempts = u32::try_from(tally.gate_attempts.len()).unwrap_or(u32::MAX);
+                    fields.insert("total_ms".into(), ms.saturating_sub(first).into());
+                    fields.insert("gate_attempts".into(), attempts.into());
+                }
+                RunEvent {
+                    run: run.clone(),
+                    generation: self.generation,
+                    ts: format_ts(ms),
+                    ms,
+                    event: name.to_owned(),
+                    data,
+                    cause: Some(cause),
+                }
+            })
+            .collect();
+        let applied = store.write_own_run_events(self.me, written.clone())?;
+        let mut stored = false;
+        for ((version, applied), event) in applied.iter().zip(&written) {
+            if *applied == Applied::Stored {
+                tally.take(self.me, *version, event);
+                stored = true;
+            }
         }
-        let written = RunEvent {
-            run: run.clone(),
-            generation: self.generation,
-            ts: format_ts(ms),
-            ms,
-            event: name.to_owned(),
-            data,
-            cause: Some(cause),
-        };
-        let (version, applied) =
-            store.write_own_factory(self.me, FactoryBody::RunEvent(written.clone()))?;
-        if applied == Applied::Stored {
-            tally.take(self.me, version, &written);
+        if stored {
             tally.settle();
             let after = store.revision().ok();
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -312,17 +340,6 @@ impl Ledger {
             }
         }
         Ok(written)
-    }
-
-    pub fn write_all(
-        &self,
-        run: &RunId,
-        events: &[(Event, Cause)],
-    ) -> Result<Vec<RunEvent>, LedgerError> {
-        events
-            .iter()
-            .map(|(event, cause)| self.write(run, event, cause))
-            .collect()
     }
 
     /// Writes the `finished` event that ends `run`. The ledger fills in the total time since

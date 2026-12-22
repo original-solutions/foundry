@@ -564,17 +564,8 @@ impl Store {
             FactoryBody::RunEvent(_) => Touched::RunEvents,
             _ => Touched::Fleet,
         };
-        self.db.write(touched, |tx| {
-            let version = next_own_factory_version(tx)?;
-            let record = FactoryRecord {
-                owner,
-                version,
-                body,
-            };
-            let applied =
-                apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
-            Ok((version, applied))
-        })
+        self.db
+            .write(touched, |tx| write_own_in_tx(tx, owner, body))
     }
 
     pub fn write_own_run_events(
@@ -582,10 +573,14 @@ impl Store {
         owner: MachineId,
         events: Vec<RunEvent>,
     ) -> Result<Vec<(u64, Applied)>, StoreError> {
-        events
-            .into_iter()
-            .map(|event| self.write_own_factory(owner, FactoryBody::RunEvent(event)))
-            .collect()
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        self.db.write(Touched::RunEvents, |tx| {
+            events
+                .into_iter()
+                .map(|event| write_own_in_tx(tx, owner, FactoryBody::RunEvent(event)))
+                .collect()
+        })
     }
 
     pub fn runs_with_event(&self, repo: &str, event: &str) -> Result<BTreeSet<RunId>, StoreError> {
@@ -1624,6 +1619,21 @@ fn remember_ended_host_run(db: &Db, id: &str, version: i64) {
     if let Err(error) = remembered {
         tracing::debug!(%id, %error, "an ended host_run record is read again next count");
     }
+}
+
+fn write_own_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    owner: MachineId,
+    body: FactoryBody,
+) -> Result<(u64, Applied), StoreError> {
+    let version = next_own_factory_version(tx)?;
+    let record = FactoryRecord {
+        owner,
+        version,
+        body,
+    };
+    let applied = apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
+    Ok((version, applied))
 }
 
 fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {

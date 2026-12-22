@@ -447,16 +447,23 @@ pub fn record_approval(
     labeled_by: Option<&str>,
     step: CauseStep,
 ) -> Result<(), RunError> {
+    let (event, cause) = approval(labeled_at, labeled_by, step);
+    ctx.record(run, event, &cause)
+}
+
+pub fn approval(labeled_at: &str, labeled_by: Option<&str>, step: CauseStep) -> (Event, Cause) {
     let mut cause = Cause::new(step, "approved");
     if let Some(by) = labeled_by {
         cause = cause.actor(by);
     }
-    ctx.write_step(
-        run,
-        &Step::Approved {
-            at: labeled_at.to_owned(),
+    let step = Step::Approved {
+        at: labeled_at.to_owned(),
+    };
+    (
+        Event::StepChanged {
+            step: step.to_string(),
         },
-        &cause,
+        cause,
     )
 }
 

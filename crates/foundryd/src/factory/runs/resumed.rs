@@ -7,7 +7,7 @@ use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use super::gating;
 use super::progress::{Seen, UNREACHABLE_FOR, read_progress, resumed_in_place};
 use super::round::model_of;
-use super::start::record_approval;
+use super::start::approval;
 use super::{RunContext, RunError, STUCK_HEADER, newest_own};
 use crate::factory::director_records::Move;
 use crate::factory::ledger::events::{
@@ -130,8 +130,12 @@ fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(
 pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, RunError> {
     let run = &ask.run;
     let next = next_of(run)?;
-    let mut events = ctx.ledger.read(&next)?;
+    let events = ctx.ledger.read(&next)?;
     if events.is_empty() && ctx.ledger.next_attempt(run.repo(), run.issue())? > next.attempt() {
+        finish(ctx, ask, ResumeState::Deleted)?;
+        return Ok(ResumedStep::Left);
+    }
+    if has(&events, names::SESSION_LAUNCHED) && !resumes(&events, run) {
         finish(ctx, ask, ResumeState::Deleted)?;
         return Ok(ResumedStep::Left);
     }
@@ -190,9 +194,8 @@ pub fn advance(ctx: &RunContext<'_>, ask: &ResumeAsk) -> Result<ResumedStep, Run
             }
         }
     };
-    if let Some(resumed) = session {
-        write_ledger(ctx, ask, &before, &next, &mut events, &resumed)?;
-    }
+    let missing = missing(ctx, ask, &before, &events, session.as_ref())?;
+    ctx.record_all(&next, &missing)?;
     finish_on_github(ctx, ask, &before, &next)?;
     Ok(ResumedStep::Resumed)
 }
@@ -204,55 +207,62 @@ fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
         .is_some_and(|target| ctx.view.unreachable_for(target) >= UNREACHABLE_FOR)
 }
 
-fn write_ledger(
+fn resumes(events: &[RunEvent], run: &RunId) -> bool {
+    if has(events, names::FINISHED) {
+        return false;
+    }
+    let first = events
+        .iter()
+        .find(|event| event.event == names::SESSION_LAUNCHED)
+        .and_then(|event| Event::from_parts(&event.event, &event.data));
+    matches!(
+        first,
+        Some(Event::SessionLaunched { resumed_from: Some(from), .. }) if from.run == run.to_string()
+    )
+}
+
+fn missing(
     ctx: &RunContext<'_>,
     ask: &ResumeAsk,
     before: &Seen,
-    next: &RunId,
-    events: &mut Vec<RunEvent>,
-    resumed: &Resumed,
-) -> Result<(), RunError> {
+    events: &[RunEvent],
+    resumed: Option<&Resumed>,
+) -> Result<Vec<(Event, Cause)>, RunError> {
     let cause = Cause::new(CauseStep::Start, "resumed");
-    let machine = before.machine.clone().unwrap_or_default();
-    let at = read_progress(events);
-    if !at.claimed {
-        ctx.record(
-            next,
-            Event::Claimed {
-                machine,
-                github_user: ctx.acting_login(before).to_owned(),
-            },
-            &cause,
-        )?;
-    }
-    if at.approved_at.is_none()
-        && let Some(approved) = &before.approved_at
-    {
-        record_approval(
-            ctx,
-            next,
-            approved,
-            before.approved_by.as_deref(),
-            CauseStep::Start,
-        )?;
-    }
-    if at.last_pr.is_none()
-        && let Some(pr) = &before.last_pr
-    {
-        ctx.record(
-            next,
-            Event::PrOpened {
-                pr: pr.pr,
-                url: pr.url.clone(),
-            },
-            &cause,
-        )?;
-    }
-    *events = ctx.ledger.read(next)?;
-    if !has(events, names::SESSION_LAUNCHED) {
+    let mut missing = Vec::new();
+    if let Some(resumed) = resumed {
+        let at = read_progress(events);
+        if !at.claimed {
+            missing.push((
+                Event::Claimed {
+                    machine: before.machine.clone().unwrap_or_default(),
+                    github_user: ctx.acting_login(before).to_owned(),
+                },
+                cause.clone(),
+            ));
+        }
+        if at.approved_at.is_none()
+            && let Some(approved) = &before.approved_at
+        {
+            missing.push(approval(
+                approved,
+                before.approved_by.as_deref(),
+                CauseStep::Start,
+            ));
+        }
+        if at.last_pr.is_none()
+            && let Some(pr) = &before.last_pr
+        {
+            missing.push((
+                Event::PrOpened {
+                    pr: pr.pr,
+                    url: pr.url.clone(),
+                },
+                cause.clone(),
+            ));
+        }
         let old = launched_of(ctx, &ask.run)?;
-        ctx.record(
-            next,
+        missing.push((
             Event::SessionLaunched {
                 thread_id: resumed.session.to_string(),
                 worktree: before.worktree.clone(),
@@ -265,30 +275,28 @@ fn write_ledger(
                 }]),
                 resumed_from: Some(ResumedFrom {
                     run: ask.run.to_string(),
-                    branch: old.branch.clone().unwrap_or_default(),
+                    branch: old.branch.unwrap_or_default(),
                 }),
                 base: old.base,
                 title: old.title,
             },
-            &cause,
-        )?;
+            cause.clone(),
+        ));
     }
     if !has(events, names::COMMENT_FLOOR) {
         let at = floor(ctx, ask.run.issue(), before)?;
-        ctx.record(next, Event::CommentFloor { at }, &cause)?;
+        missing.push((Event::CommentFloor { at }, cause.clone()));
     }
-    *events = ctx.ledger.read(next)?;
     if !has(events, names::STATE_CHANGED) {
-        ctx.record(
-            next,
+        missing.push((
             Event::StateChanged {
                 from: State::Stuck,
                 to: State::Building,
             },
-            &cause,
-        )?;
+            cause,
+        ));
     }
-    Ok(())
+    Ok(missing)
 }
 
 struct Launched {

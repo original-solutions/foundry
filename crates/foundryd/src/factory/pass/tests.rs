@@ -27430,6 +27430,7 @@ mod a_starting_ask {
             assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
             assert_eq!(resume_calls(&rig), vec![]);
             assert!(!names(&rig, &next).contains(&"comment_floor".to_string()));
+            assert_eq!(rig.hub.labels(7), vec!["factory:stuck".to_string()]);
             let said = rig.hub.lock().comments.clone();
             assert!(
                 !said
