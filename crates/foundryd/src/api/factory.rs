@@ -8578,6 +8578,7 @@ mod view_tests {
         use super::*;
         use crate::factory::github::fake::{FakeIssue, approval_history};
         use crate::factory::github::read::Actor;
+        use crate::factory::github::{IssueLabels, OtherKind, Retried, TrackerError};
         use crate::factory::ledger::events::Outcome;
         use crate::factory::messages::BODY_LIMIT;
         use crate::factory::runs::{Stop, StuckCode, StuckStop};
@@ -8911,6 +8912,114 @@ mod view_tests {
                 &[("2026-12-02T00:00:00Z", "stranger")],
             );
             refused(holder, "text").await;
+        }
+
+        struct Refusing {
+            hub: Arc<FakeGitHub>,
+            error: fn() -> TrackerError,
+        }
+
+        impl Refusing {
+            fn hub(&self) -> &FakeGitHub {
+                &self.hub
+            }
+        }
+
+        impl Tracker for Refusing {
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request);
+
+            fn issue_labels(
+                &self,
+                _: &str,
+                _: &[u64],
+            ) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
+                Err((self.error)())
+            }
+
+            fn retry_stuck(
+                &self,
+                repo: &str,
+                issue: u64,
+                approved_at: &str,
+            ) -> Result<Retried, TrackerError> {
+                Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+            }
+        }
+
+        async fn not_asked(machine: &Served, path: &str, status: u16) -> String {
+            let (answered, answer) = machine.post(path, None).await;
+            assert_eq!(answered, status, "{answer}");
+            assert_eq!(ask_of(machine), None, "nothing is written on a refusal");
+            assert_eq!(free_slots(machine, 2), 2, "the slot taken is given back");
+            error_of(&answer)
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_github_error_is_answered_with_its_status_and_the_token_hidden() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            let errors: [(fn() -> TrackerError, u16, &str); 3] = [
+                (
+                    || TrackerError::Auth {
+                        command: "gh api graphql".into(),
+                        stderr: format!("HTTP 401: Bad credentials for {TOKEN}"),
+                    },
+                    409,
+                    "Bad credentials for ***",
+                ),
+                (
+                    || TrackerError::Other {
+                        kind: OtherKind::Failed,
+                        message: format!("gh refused {TOKEN}"),
+                    },
+                    502,
+                    "gh refused ***",
+                ),
+                (
+                    || TrackerError::Other {
+                        kind: OtherKind::NoAnswer,
+                        message: "gh got no answer".into(),
+                    },
+                    504,
+                    "gh got no answer",
+                ),
+            ];
+            for (error, status, says) in errors {
+                *holder.tracker.lock().unwrap() = Some(Arc::new(Refusing {
+                    hub: holder.hub.clone(),
+                    error,
+                }));
+                let said = not_asked(holder, &resume_path(), status).await;
+                assert!(said.contains(says), "{said}");
+                assert!(!said.contains(TOKEN), "{said}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_holder_with_no_github_credential_refuses_and_asks_nothing() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            *holder.tracker.lock().unwrap() = None;
+            let said = not_asked(holder, &resume_path(), 409).await;
+            assert!(said.contains("so the resume was not asked"), "{said}");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_the_holder_does_not_know_is_not_found() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            let unknown = RunId::new(REPO, 999, 1).unwrap();
+            let path = format!("/api/factory/runs/{unknown}/resume");
+            let said = not_asked(holder, &path, 404).await;
+            assert!(said.contains(&unknown.to_string()), "{said}");
+            let held = holder.store.lock().unwrap().resume_ask(&unknown).unwrap();
+            assert!(held.is_none());
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

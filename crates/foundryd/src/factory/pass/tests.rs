@@ -27296,8 +27296,10 @@ mod a_starting_ask {
         let mut rig = Rig::new();
         let run = started(&mut rig, Some("take the other approach"));
         replacement_runs(&mut rig, 7, SessionState::Idle);
-        let report = rig.pass();
-        assert_eq!(report.failed, None, "{report:?}");
+        for _ in 0..2 {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+        }
         let sent = sends_to(&rig, replacement());
         assert_eq!(
             sent,
@@ -27504,6 +27506,7 @@ mod a_starting_ask {
             let mut rig = Rig::new();
             started_after(&mut rig, StuckCode::GateFailureUnsent, None);
             replacement_runs(&mut rig, 7, SessionState::Idle);
+            passes(&mut rig);
             passes(&mut rig);
             assert_eq!(
                 sends_to(&rig, replacement()),
@@ -27717,8 +27720,10 @@ mod a_starting_ask {
             question: None,
             api_error: None,
         }));
-        let report = rig.pass();
-        assert_eq!(report.failed, None, "{report:?}");
+        for _ in 0..2 {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+        }
         let steps: Vec<String> = rig
             .ledger
             .read(&next_run(&run))
@@ -28043,5 +28048,229 @@ mod a_starting_ask {
         assert_eq!(resume_calls(&rig).len(), 2);
         assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
         assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    }
+
+    mod a_view_older_than_the_resume {
+        use super::*;
+
+        fn the_view_shows_neither(rig: &mut Rig) {
+            rig.view = StoreView::builder()
+                .online(me())
+                .online(builder_machine())
+                .sample(sample(builder_machine(), 1))
+                .held(
+                    builder_machine(),
+                    MachineHeld {
+                        logins: vec![LOGIN.into()],
+                        skill: true,
+                        ..Default::default()
+                    },
+                )
+                .build();
+        }
+
+        fn passes(rig: &mut Rig) {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+        }
+
+        fn ended(rig: &Rig, run: &RunId) -> bool {
+            names(rig, run)
+                .iter()
+                .any(|name| ["session_interrupted", "stuck", "finished"].contains(&name.as_str()))
+        }
+
+        fn assert_untouched(rig: &Rig, run: &RunId) {
+            assert!(!ended(rig, run), "{:?}", names(rig, run));
+            assert!(
+                !rig.worker.inner.calls().contains(&Call::Archive {
+                    workspace: WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)),
+                }),
+                "{:?}",
+                rig.worker.inner.calls()
+            );
+            assert_eq!(rig.hub.labels(7), vec!["factory:building".to_string()]);
+        }
+
+        #[test]
+        fn a_resumed_run_waits_for_the_next_pass_and_its_restored_workspace_is_left_alone() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            let next = next_run(&run);
+            assert_eq!(launched_of(&rig, &next).len(), 1);
+            assert_untouched(&rig, &next);
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            passes(&mut rig);
+            assert_untouched(&rig, &next);
+        }
+
+        #[test]
+        fn a_next_pass_that_still_shows_neither_waits_a_minute_before_it_reads_them_as_gone() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            let next = next_run(&run);
+            passes(&mut rig);
+            assert_untouched(&rig, &next);
+            rig.clock.advance(Duration::from_secs(59));
+            passes(&mut rig);
+            assert_untouched(&rig, &next);
+            rig.clock.advance(Duration::from_secs(1));
+            passes(&mut rig);
+            assert!(ended(&rig, &next), "{:?}", names(&rig, &next));
+        }
+
+        #[test]
+        fn a_new_holder_whose_view_shows_neither_waits_too() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            taken_over(&mut rig);
+            rig.memo = Memo::default();
+            passes(&mut rig);
+            assert_untouched(&rig, &next_run(&run));
+        }
+
+        #[test]
+        fn a_session_and_workspace_shown_again_start_the_wait_afresh() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            passes(&mut rig);
+            let next = next_run(&run);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            rig.clock.advance(Duration::from_secs(59));
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            passes(&mut rig);
+            rig.clock.advance(Duration::from_secs(59));
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            assert_untouched(&rig, &next);
+        }
+    }
+
+    mod an_online_machine_that_never_answers {
+        use super::*;
+
+        fn unanswered_after(rig: &mut Rig, minutes: u64) {
+            rig.clock.advance(Duration::from_secs(minutes * 60));
+            rig.worker.inner.on_resume_session(Err(silent()));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+        }
+
+        #[test]
+        fn fifteen_minutes_unanswered_fail_the_ask_and_give_its_slot_back() {
+            let mut rig = Rig::new();
+            let run = stuck_after_a_pull_request(&rig, 7);
+            ask_with(&rig, &run, None);
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            unanswered_after(&mut rig, 0);
+            unanswered_after(&mut rig, 14);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            assert_eq!(rig.book.runs_free(3), 2);
+            unanswered_after(&mut rig, 1);
+            assert!(matches!(
+                ask_state(&rig, &run),
+                Some(ResumeState::Failed {
+                    cause: ResumeFailure::Unreachable,
+                    ..
+                })
+            ));
+            assert_eq!(rig.book.runs_free(3), 3);
+        }
+
+        #[test]
+        fn a_second_ask_of_the_run_waits_its_own_fifteen_minutes() {
+            let mut rig = Rig::new();
+            let run = stuck_after_a_pull_request(&rig, 7);
+            ask_with(&rig, &run, None);
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            unanswered_after(&mut rig, 0);
+            unanswered_after(&mut rig, 15);
+            assert_ne!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            ask_with(&rig, &run, None);
+            unanswered_after(&mut rig, 0);
+            unanswered_after(&mut rig, 14);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            unanswered_after(&mut rig, 1);
+            assert_ne!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        }
+    }
+
+    mod a_store_that_fails {
+        use super::*;
+
+        fn on_the_store(rig: &Rig, sql: &str) {
+            rusqlite::Connection::open(rig._dir.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+        }
+
+        #[test]
+        fn an_ask_that_cannot_be_read_fails_the_pass_and_keeps_its_slot() {
+            let mut rig = Rig::new();
+            let run = stuck_after_a_pull_request(&rig, 7);
+            ask_with(&rig, &run, None);
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            rig.worker.inner.on_resume_session(Err(silent()));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(rig.book.runs_free(3), 2);
+            on_the_store(
+                &rig,
+                "UPDATE factory_records SET record = '{' WHERE kind = 'resume_ask'",
+            );
+            let report = rig.pass();
+            assert!(report.failed.is_some(), "{report:?}");
+            assert_eq!(rig.book.runs_free(3), 2, "the slot stays counted");
+            let book = Book::default();
+            assert!(seed(&book, &rig.ledger, project_id(), REPO, LOGIN).is_err());
+        }
+
+        #[test]
+        fn an_ask_whose_end_cannot_be_written_fails_the_pass_and_is_ended_by_a_later_one() {
+            let mut rig = Rig::new();
+            let run = stuck_after_a_pull_request(&rig, 7);
+            ask_with(&rig, &run, None);
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            for _ in 0..2 {
+                rig.worker.inner.on_resume_session(Err(
+                    crate::factory::worker::ResumeRefused::Gone("gone".into()),
+                ));
+            }
+            on_the_store(
+                &rig,
+                "CREATE TRIGGER no_end BEFORE INSERT ON factory_records \
+                 WHEN NEW.kind = 'resume_ask' \
+                 BEGIN SELECT RAISE(ABORT, 'the write failed'); END;",
+            );
+            let report = rig.pass();
+            assert!(
+                report
+                    .failed
+                    .as_deref()
+                    .is_some_and(|why| why.contains("the write failed")),
+                "{report:?}"
+            );
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            assert_eq!(rig.book.runs_free(3), 2, "the slot stays counted");
+            on_the_store(&rig, "DROP TRIGGER no_end");
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            assert!(matches!(
+                ask_state(&rig, &run),
+                Some(ResumeState::Failed {
+                    cause: ResumeFailure::Gone,
+                    ..
+                })
+            ));
+            assert_eq!(rig.book.runs_free(3), 3);
+        }
     }
 }

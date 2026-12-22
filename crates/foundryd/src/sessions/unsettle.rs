@@ -1159,6 +1159,86 @@ mod forget {
             assert!(held.stored(id).deleted);
         }
 
+        async fn half_done_and_running(held: &Held, old: &Session, id: SessionId) -> Session {
+            let argv = vec!["sleep".to_owned(), "6175".to_owned()];
+            let running = held
+                .terminals
+                .start(old.workspace, held.data.path(), &argv, &[])
+                .await
+                .unwrap();
+            let new = Session {
+                terminal: running,
+                state: SessionState::Working,
+                ..replacement(held, old, attempt(2))
+            };
+            let marker = resumed_file(&held.sessions.inner.dir, id);
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(&marker, serde_json::to_vec(&new).unwrap()).unwrap();
+            assert!(held.sessions.inner.live(new.id).is_none());
+            new
+        }
+
+        #[tokio::test]
+        async fn a_half_done_resume_whose_replacement_runs_is_taken_up_and_answered() {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            let new = half_done_and_running(&held, &old, id).await;
+            let starts = AtomicUsize::new(0);
+
+            let answer = resumed(&held, id, attempt(2), &starts, new.clone()).await;
+
+            assert_eq!(
+                answer.unwrap(),
+                FactoryResumed::Started {
+                    session: new.id,
+                    terminal: new.terminal,
+                }
+            );
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+            assert!(held.sessions.inner.live(new.id).is_some());
+            assert!(!held.stored(new.id).deleted);
+            assert!(!held.terminal_deleted(new.terminal));
+            assert!(held.stored(id).deleted);
+            assert!(!resumed_file(&held.sessions.inner.dir, id).exists());
+        }
+
+        #[tokio::test]
+        async fn a_half_done_resume_not_taken_up_is_answered_and_keeps_the_old_session_for_a_later_ask()
+         {
+            let held = Held::new();
+            let old = stuck(&held);
+            let id = held.put(held.me, false, old.clone());
+            let new = half_done_and_running(&held, &old, id).await;
+            let started = FactoryResumed::Started {
+                session: new.id,
+                terminal: new.terminal,
+            };
+            let marker = resumed_file(&held.sessions.inner.dir, id);
+            let starts = AtomicUsize::new(0);
+            let db = rusqlite::Connection::open(held.data.path().join("foundry.db")).unwrap();
+            db.execute_batch(
+                "INSERT INTO records (kind, id, owner, version, record)
+                 VALUES ('refused', 'by-the-test', 'not-a-machine', 1, '{}')",
+            )
+            .unwrap();
+
+            let refused = resumed(&held, id, attempt(2), &starts, new.clone()).await;
+            assert_eq!(refused.unwrap(), started);
+            assert!(held.sessions.inner.live(new.id).is_none());
+            assert!(!held.stored(id).deleted);
+            assert!(marker.exists());
+
+            db.execute_batch("DELETE FROM records WHERE kind = 'refused'")
+                .unwrap();
+            let again = resumed(&held, id, attempt(2), &starts, new.clone()).await;
+            assert_eq!(again.unwrap(), started);
+            assert!(held.sessions.inner.live(new.id).is_some());
+            assert!(held.stored(id).deleted);
+            assert!(!marker.exists());
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+        }
+
         #[tokio::test]
         async fn a_missing_transcript_answers_gone_and_the_record_is_not_forgotten() {
             let held = Held::new();
