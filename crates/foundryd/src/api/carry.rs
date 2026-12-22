@@ -386,11 +386,18 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
     let speaks = api.peers.protocols().get(&owner).copied();
-    if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE)
-        && names_codex(parts.uri.path(), &body)
-    {
-        return older_for_codex(&machine_name(&api, owner).await);
-    }
+    let body = if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE) {
+        if names_codex(parts.uri.path(), &body) {
+            return older_for_codex(&machine_name(&api, owner).await);
+        }
+        if starts(parts.uri.path()) {
+            claude_left_out(body)
+        } else {
+            body
+        }
+    } else {
+        body
+    };
     let body = if starts(parts.uri.path()) && older(speaks) {
         if chooses(parts.uri.path(), &body) {
             return older_for_choice(&machine_name(&api, owner).await);
@@ -518,6 +525,20 @@ fn older_for_choice(name: &str) -> Response {
             "{name} runs an older Foundry, which cannot start a session on a chosen account, try again at a limit or set its effort: start it without them, or update {name}"
         ),
     )
+}
+
+fn claude_left_out(body: Bytes) -> Bytes {
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_slice(&body) else {
+        return body;
+    };
+    if !fields
+        .get("provider")
+        .is_some_and(|provider| provider.is_null() || provider == Provider::Claude.as_str())
+    {
+        return body;
+    }
+    fields.remove("provider");
+    serde_json::to_vec(&fields).map_or(body, Bytes::from)
 }
 
 fn unchosen_left_out(body: Bytes) -> Bytes {
@@ -2217,6 +2238,31 @@ mod tests {
                         heard,
                         [START, SIGN_IN]
                             .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_start_that_names_claude_or_no_provider_reaches_an_older_owner_without_it()
+                 {
+                    let calls = [
+                        (true, r#"{"prompt":"go","provider":"claude"}"#),
+                        (true, r#"{"prompt":"go","provider":null}"#),
+                    ];
+                    for protocol in [ACCOUNTS_SINCE - 1, AGENT_PROVIDERS_SINCE - 1] {
+                        let (answers, heard) = sent(protocol, &calls).await;
+                        assert!(
+                            answers.iter().all(|(status, _)| *status == 202),
+                            "protocol {protocol}: {answers:?}"
+                        );
+                        let bare = serde_json::json!({ "prompt": "go" });
+                        assert_eq!(heard, [bare.clone(), bare], "protocol {protocol}");
+                    }
+                    let (_, heard) = sent(AGENT_PROVIDERS_SINCE, &calls).await;
+                    assert_eq!(
+                        heard,
+                        calls.map(|(_, body)| {
+                            serde_json::from_str::<serde_json::Value>(body).unwrap()
+                        })
                     );
                 }
 
