@@ -1574,7 +1574,12 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 3] = ["<!-- softfac", "<!-- foundry:", "<!-- foundry-director"];
+const MARKER_PREFIXES: [&str; 4] = [
+    "<!-- softfac",
+    "<!-- foundry:",
+    "<!-- foundry-director",
+    "<!-- foundry-council",
+];
 
 /// Whether `body` was written by the factory.
 pub(crate) fn is_factory_comment(body: &str) -> bool {
@@ -9420,6 +9425,26 @@ mod tests {
             )],
         ));
         assert_eq!(got, vec![]);
+    }
+
+    mod council {
+        use super::*;
+
+        #[test]
+        fn a_posted_council_record_by_an_instructors_login_is_never_feedback() {
+            let run = foundry_proto::factory::RunId::new("owner/repo", 6, 1).unwrap();
+            let marker = crate::factory::council::marker(&run, 1, &"a".repeat(40));
+            let got = read_feedback(&feedback_reply(
+                &[],
+                &[pr_comment_node(
+                    21,
+                    &format!("**Council review 1**\n\n{marker}"),
+                    "2026-10-04T11:00:00Z",
+                    "rawphp",
+                )],
+            ));
+            assert_eq!(got, vec![]);
+        }
     }
 
     #[test]
