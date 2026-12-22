@@ -363,9 +363,11 @@ const AWAY_DIGESTS: &str = "SELECT id, owner, version, record FROM factory_recor
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END IS NULL \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END IS NULL";
 
-const AWAY_POSTS_BY: &str = "SELECT id, owner, version, record FROM factory_records \
+const NEWEST_AWAY_POST: &str = "SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_owner WHERE kind = 'away_post' AND owner = ?1 \
+     AND version = (SELECT MAX(version) FROM factory_records \
      INDEXED BY factory_records_away_by_owner \
-     WHERE kind = 'away_post' AND owner = ?1 ORDER BY version DESC LIMIT ?2";
+     WHERE kind = 'away_post' AND owner = ?1 AND version < ?2)";
 
 const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
      THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \
@@ -991,10 +993,17 @@ impl Store {
         writer: MachineId,
         limit: usize,
     ) -> Result<Vec<StoredAwayPost>, StoreError> {
-        self.away_posts(
-            AWAY_POSTS_BY,
-            params![writer.to_string(), i64::try_from(limit).unwrap_or(i64::MAX)],
-        )
+        let mut below = i64::MAX;
+        let mut tries = Vec::new();
+        while tries.len() < limit {
+            let newest = self.away_posts(NEWEST_AWAY_POST, params![writer.to_string(), below])?;
+            let Some(newest) = newest.into_iter().next() else {
+                break;
+            };
+            below = to_sql("version", newest.version)?;
+            tries.push(newest);
+        }
+        Ok(tries)
     }
 
     fn away_posts(
@@ -2262,7 +2271,7 @@ mod run_read_tests {
     }
 
     mod away_posts {
-        use super::super::{AWAY_DIGESTS, AWAY_POSTS_BY, AWAY_POSTS_FOR};
+        use super::super::{AWAY_DIGESTS, AWAY_POSTS_FOR, NEWEST_AWAY_POST};
         use super::*;
 
         #[test]
@@ -2271,7 +2280,7 @@ mod run_read_tests {
             for (sql, index) in [
                 (AWAY_POSTS_FOR, "factory_records_away_by_post"),
                 (AWAY_DIGESTS, "factory_records_away_by_post"),
-                (AWAY_POSTS_BY, "factory_records_away_by_owner"),
+                (NEWEST_AWAY_POST, "factory_records_away_by_owner"),
             ] {
                 let steps = plan(&store, sql);
                 let reads: Vec<_> = steps
@@ -2284,16 +2293,6 @@ mod run_read_tests {
                     assert!(read.starts_with(&seek), "{sql}: {steps:?}");
                 }
             }
-        }
-
-        #[test]
-        fn a_writers_newest_tries_are_read_in_index_order_with_no_sort() {
-            let (_dir, store) = open();
-            let steps = plan(&store, AWAY_POSTS_BY);
-            assert!(
-                !steps.iter().any(|step| step.contains("TEMP B-TREE")),
-                "{steps:?}"
-            );
         }
     }
 
