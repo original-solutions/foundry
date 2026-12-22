@@ -741,6 +741,6 @@ export function byUrgency(list: Row[]): Row[] {
   return [...list].sort((a, b) => urgency.indexOf(a.glyph) - urgency.indexOf(b.glyph));
 }
 
-function shortId(id: string): string {
+export function shortId(id: string): string {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id) ? id.slice(0, 8) : id;
 }

@@ -26,6 +26,10 @@ export function readProject(hash: string): Spot | undefined {
   return at.startsWith(project) && at.length > project.length ? { mark: at, kept: false } : undefined;
 }
 
+export const STATUS_SPOT = "status";
+
+export const readStatusSpot = (hash: string): Spot | undefined => readProject(hash) ?? (hash.replace(/^#/, "") === STATUS_SPOT ? { mark: STATUS_SPOT, kept: false } : undefined);
+
 export function readSpot(hash: string): Spot | undefined {
   const at = hash.startsWith("#") ? hash.slice(1) : hash;
   if (at.startsWith(github)) {
@@ -55,7 +59,7 @@ export function land(root: HTMLElement, spot: Spot): HTMLElement | undefined {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
   const box = target.closest<HTMLElement>("[data-row]") ?? target;
   box.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
-  const control = target.matches("input, select, button") ? target : (target.querySelector<HTMLElement>("input[type=password]") ?? target.querySelector<HTMLElement>("input, select, button:not(:disabled)"));
+  const control = target.matches("input, select, button") ? target : (target.querySelector<HTMLElement>("input[type=password]") ?? target.querySelector<HTMLElement>("input, select, button:not(:disabled):not([data-term])"));
   if (control) control.focus({ preventScroll: true });
   else {
     if (!target.hasAttribute("tabindex")) target.tabIndex = -1;

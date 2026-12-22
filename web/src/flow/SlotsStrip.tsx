@@ -4,7 +4,7 @@ import { readyBlocked, upNext } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
 import type { PoolMode } from "../generated/wire";
-import { claimsPaused, poolState, poolSuffix, poolWords } from "../SettingsFactoryStatus";
+import { claimsPaused, poolState, poolSuffix, poolWords } from "../factoryReadout";
 import { slotCounts } from "../slots";
 import { toggleMachine, useFlowFilter } from "./filter";
 

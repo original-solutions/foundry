@@ -28,12 +28,14 @@ export interface NavInput {
   accountSettings?: AccountSettings;
   notify: Notify;
   theme: ThemeChoice;
+  factoryTodo?: number;
 }
 
 export interface NavEntry {
   category: Category;
   label: string;
   summary?: string;
+  alert?: string;
   machines?: { id: string; name: string; chip?: "offline" | "paused" | "update ready" | "coordinator" }[];
   integrations?: { id: string; name: string; summary: string }[];
 }
@@ -110,7 +112,7 @@ export function navEntries(input: NavInput): NavGroup[] {
     {
       title: "Fleet",
       entries: [
-        { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory) },
+        { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory), ...(input.factoryTodo ? { alert: `${input.factoryTodo} to do` } : {}) },
         { category: "director", label: label("director"), summary: directorSummary(input.director) },
         { category: "council", label: label("council"), summary: councilSummary(input.council) },
         { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
