@@ -13,7 +13,7 @@
 //! one session's writes never cross. What a start writes to the `{id}.given` file, `0600`, beside a
 //! factory session's `GH_TOKEN`, follows the credential it used, not the key mode: on the static key, the gateway
 //! key read from the secret store, also put in the child's environment, and an inherited `ANTHROPIC_API_KEY`; with no
-//! gateway, in either key mode, the inherited Anthropic credentials; with an issued key, no model key, since `SessionKeys` holds it in memory and the session's key route serves it. No log line holds a key, and [`Gateway`](crate::gateway::Gateway)'s
+//! gateway URL, from the environment or the stored `gateway-url`, in either key mode, the inherited Anthropic credentials; with an issued key, no model key, since `SessionKeys` holds it in memory and the session's key route serves it. No log line holds a key, and [`Gateway`](crate::gateway::Gateway)'s
 //! `Debug` hides it. The given file lives as long as the session's other files and lets a daemon that adopts the session go on hiding what it was given after the store has changed.
 //!
 //! A daemon that starts again takes up the sessions the one before it left running
@@ -188,7 +188,7 @@ pub struct Config {
     pub claude_json: PathBuf,
     /// The loopback port [`Sessions::router`] is served on.
     pub hook_port: u16,
-    /// `FOUNDRY_GATEWAY_URL`, when set: a start then uses the static key the secret store holds or one `SessionKeys` issues. Unset, a start in either key mode is given the inherited Anthropic credentials.
+    /// `FOUNDRY_GATEWAY_URL`, when set; unset, the stored `gateway-url` secret is used. A start with a gateway URL uses the static key the secret store holds or one `SessionKeys` issues. Only when neither names a URL is a start, in either key mode, given the inherited Anthropic credentials.
     pub gateway_url: Option<String>,
 }
 
@@ -247,7 +247,7 @@ struct Live {
     /// What the session's hooks present as a bearer token.
     token: String,
     /// What the session was given and the store may since have let go of, by the credential its start used:
-    /// on the static key the gateway key and an inherited `ANTHROPIC_API_KEY`, with no gateway the inherited
+    /// on the static key the gateway key and an inherited `ANTHROPIC_API_KEY`, with no gateway URL set or stored the inherited
     /// Anthropic credentials, with an issued key no model key; and on a factory session `GH_TOKEN`. Read back from the given file when a daemon takes it up.
     given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
@@ -745,7 +745,7 @@ impl Inner {
                 }
                 claude::write_settings(&settings, &json)?;
                 // The one file that holds what the start was given, 0600, as #376 and spec S8 ask: the static key or,
-                // with no gateway, the inherited credentials, never an issued key. An adopting daemon reads it back to go on hiding them.
+                // with no gateway URL set or stored, the inherited credentials, never an issued key. An adopting daemon reads it back to go on hiding them.
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
                 if let Some((path, body)) = &prompt_body {
                     claude::write_new_private(path, body.as_bytes())?;
