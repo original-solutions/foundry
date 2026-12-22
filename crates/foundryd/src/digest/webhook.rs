@@ -21,11 +21,13 @@ use crate::schedule::{GAP, HOLD};
 use crate::secrets::{NOTIFY_WEBHOOK, Secrets};
 use crate::store::{Store, StoreError};
 use crate::sync::{Peers, on_store};
+use crate::usage;
 use crate::wall::WallClock;
 
 const LOOK_EVERY: Duration = Duration::from_secs(30);
 const MINUTE: u64 = 60_000;
 const DAY: u64 = 24 * 60 * MINUTE;
+const POSTED_FOR: u64 = usage::KEEP.unsigned_abs() * 1_000 - DAY;
 const WAITS: [u64; 4] = [MINUTE, 2 * MINUTE, 4 * MINUTE, 8 * MINUTE];
 const TRIES: usize = WAITS.len() + 1;
 const FAILURES: usize = 3;
@@ -177,7 +179,8 @@ impl Poster {
             let (Some(raised_at), Some(sentence)) = (item.raised_at, &item.sentence) else {
                 continue;
             };
-            if !chosen.contains(&kind) {
+            let oldest = self.parts.wall.now().saturating_sub(POSTED_FOR);
+            if !chosen.contains(&kind) || raised_at.0 < oldest {
                 continue;
             }
             let posted = Posted::Item {
