@@ -1017,7 +1017,7 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
     if !is_commit_id(&ask.base) {
         return Err(unprocessable("base is not a commit sha".to_owned()));
     }
-    if super::arbiter::run_name(&ask.repo, &ask.run).is_none() {
+    if super::council_review::run_name(&ask.repo, &ask.run).is_none() {
         return Err(unprocessable(
             "run is not a review run of the repo, such as 9-1-a1".to_owned(),
         ));
@@ -11778,6 +11778,40 @@ mod council_review_routes {
         let (status, said) = answer(&api, Worker::Council(id), council(|_| {})).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         assert!(api.councils.has(id, "9-1-a1", HEAD));
+    }
+
+    #[tokio::test]
+    async fn a_shadow_run_is_a_council_run_and_no_arbiter_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, id) = parked(dir.path());
+
+        let (status, said) = answer(
+            &api,
+            Worker::Council(id),
+            council(|body| body["run"] = "9-1-s1".into()),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        assert!(api.councils.has(id, "9-1-s1", HEAD));
+        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+        for refused in ["9-1-s0", "9-1-s01", "9-1-s", "9-1-a1-s1", "9-1-s1-a1"] {
+            let (status, said) = answer(
+                &api,
+                Worker::Council(id),
+                council(|body| body["run"] = refused.into()),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{refused}: {said}"
+            );
+        }
+        assert_eq!(
+            crate::api::arbiter::run_name("rawphp/softfac", "9-1-s1"),
+            None
+        );
     }
 
     #[tokio::test]

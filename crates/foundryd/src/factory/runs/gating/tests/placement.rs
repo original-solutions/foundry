@@ -222,7 +222,7 @@ mod a_gate_that_waits_on_its_host {
 mod a_busy_fleet_makes_the_gate_wait {
     use super::gate_session_in_ci::{gate_machine, gsession, on};
     use super::*;
-    use foundry_proto::messages::{CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
+    use foundry_proto::messages::{COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, REVIEW_SESSION_SINCE};
 
     fn fleet(
         held: MachineHeld,
@@ -238,7 +238,7 @@ mod a_busy_fleet_makes_the_gate_wait {
                 s.free_data_volume = Bytes(free_disk);
             }))
             .held(machine(), held)
-            .speaks(machine(), REVIEW_SESSION_SINCE.max(CREATE_LOGIN_SINCE))
+            .speaks(machine(), COUNCIL_REVIEW_SINCE)
             .session(session_record(
                 builder(),
                 session(),

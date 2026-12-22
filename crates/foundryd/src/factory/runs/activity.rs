@@ -299,6 +299,10 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingGateRequested { .. }
         | Step::CouncilFinding { .. }
         | Step::CouncilSaved { .. }
+        | Step::CouncilShadowAsked { .. }
+        | Step::CouncilShadowChosen { .. }
+        | Step::CouncilShadowStarted { .. }
+        | Step::CouncilShadow { .. }
         | Step::Unknown(_) => None,
     }
 }
@@ -406,6 +410,16 @@ mod tests {
             ("build-archiving", Some(RunActivity::Archiving)),
             ("build-session-ended", Some(RunActivity::Finishing)),
             ("feedback-read 6 3827778", None),
+            (
+                "council-shadow-asked 4 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb c1",
+                None,
+            ),
+            ("council-shadow-chosen 4", None),
+            ("council-shadow-started 4", None),
+            (
+                "council-shadow 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99",
+                None,
+            ),
             ("stuck-stop gate", None),
             ("claim-repaired released", None),
             ("a-step-a-later-build-writes 1", None),

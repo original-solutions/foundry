@@ -716,6 +716,14 @@ impl Record {
         }
     }
 
+    pub fn after(&self, steps: &[Step]) -> Record {
+        let mut record = self.clone();
+        for step in steps {
+            record.fold(step, 0);
+        }
+        record
+    }
+
     fn mark<'a>(&mut self, ids: impl Iterator<Item = &'a str>, state: State) {
         for id in ids {
             if let Some(held) = council_number(id).and_then(|n| self.held.get_mut(&n))
@@ -1031,6 +1039,44 @@ pub struct Posted<'a> {
     pub passed: bool,
 }
 
+fn shown(text: &str, hide: &dyn Fn(&str) -> String) -> String {
+    for_github(&cut(&hide(text))).replace(['\r', '\n'], " ")
+}
+
+fn seat_lines(text: &mut String, seats: &[CouncilSeatEnd], hide: &dyn Fn(&str) -> String) {
+    for seat in seats {
+        text.push_str(&format!(
+            "\n- {} (model {}): COUNCIL-READY {}, WIN {}, RISK {}",
+            seat.lens.as_str(),
+            shown(&seat.model, hide),
+            if seat.ready { "yes" } else { "no" },
+            seat.win.map_or("not given", Win::as_str),
+            seat.risk.map_or("not given", Risk::as_str),
+        ));
+    }
+}
+
+fn open_lines(text: &mut String, open: &[&Held], hide: &dyn Fn(&str) -> String) {
+    if open.is_empty() {
+        text.push_str("No open findings.");
+        return;
+    }
+    text.push_str("Open findings:\n");
+    for (at, held) in open.iter().enumerate() {
+        let line = format!(
+            "\n- {} | {} | {}",
+            held.id,
+            shown(&site_text(&held.site), hide),
+            shown(&held.text, hide)
+        );
+        if text.len() + line.len() > RECORD_LIMIT {
+            text.push_str(&format!("\n- and {} more", open.len() - at));
+            break;
+        }
+        text.push_str(&line);
+    }
+}
+
 pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String {
     let commit = |sha: &str| {
         format!(
@@ -1039,48 +1085,151 @@ pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String
             crate::factory::commit_url(posted.repo, sha)
         )
     };
-    let shown = |text: &str| for_github(&cut(&hide(text))).replace(['\r', '\n'], " ");
     let mut text = format!(
         "**Council review {}** of commit {}, against base commit {}.\n",
         posted.review,
         commit(posted.head),
         commit(posted.base)
     );
-    for seat in posted.seats {
-        text.push_str(&format!(
-            "\n- {} (model {}): COUNCIL-READY {}, WIN {}, RISK {}",
-            seat.lens.as_str(),
-            shown(&seat.model),
-            if seat.ready { "yes" } else { "no" },
-            seat.win.map_or("not given", Win::as_str),
-            seat.risk.map_or("not given", Risk::as_str),
-        ));
-    }
+    seat_lines(&mut text, posted.seats, hide);
     text.push_str("\n\n");
-    if posted.open.is_empty() {
-        text.push_str("No open findings.");
-    } else {
-        text.push_str("Open findings:\n");
-        for (at, held) in posted.open.iter().enumerate() {
-            let line = format!(
-                "\n- {} | {} | {}",
-                held.id,
-                shown(&site_text(&held.site)),
-                shown(&held.text)
-            );
-            if text.len() + line.len() > RECORD_LIMIT {
-                text.push_str(&format!("\n- and {} more", posted.open.len() - at));
-                break;
-            }
-            text.push_str(&line);
-        }
-    }
+    open_lines(&mut text, posted.open, hide);
     text.push_str(match (posted.passed, posted.open.is_empty()) {
         (true, _) => "\n\nOutcome: the council passed this commit.",
         (false, true) => "\n\nOutcome: the council did not pass this commit.",
         (false, false) => "\n\nOutcome: the council found open findings.",
     });
     text
+}
+
+pub const SHADOW_HEADING: &str = "Shadow council: decides nothing";
+const WOULD_MERGE: &str = "Would merge with review: council and autonomy: merge:";
+const COUNTED_BY_THE_SHADOW: [usize; 6] = [1, 2, 4, 5, 6, 7];
+const NOT_READ: &str = "not read by the shadow";
+const UNREAD: &str = "could not be read";
+
+pub fn shadow_marker(run: &RunId, k: u32, head: &str) -> String {
+    format!(
+        "<!-- foundry-council-shadow {}-{} s{k} {head} -->",
+        run.issue(),
+        run.attempt()
+    )
+}
+
+pub fn shadow_incomplete_text(reason: &str, hide: &dyn Fn(&str) -> String) -> String {
+    format!(
+        "{SHADOW_HEADING}\nThis shadow review could not run: {}.",
+        shown(reason, hide).trim_end_matches('.')
+    )
+}
+
+pub fn shadow_text(
+    facts: &MergeFacts,
+    seats: &[CouncilSeatEnd],
+    open: &[&Held],
+    hide: &dyn Fn(&str) -> String,
+) -> String {
+    let files = facts
+        .diff_facts
+        .as_deref()
+        .and_then(|raw| diff_facts(raw).ok());
+    let lines = match &files {
+        Some(files) => format!("This change is {} lines.", line_total(files)),
+        None => "This change's line count could not be read.".to_owned(),
+    };
+    let mut text = format!(
+        "{SHADOW_HEADING}\n{lines}\n{WOULD_MERGE} {}\nAs they stood:\n{}\n\nThe seats:\n",
+        would_merge(facts, hide),
+        as_they_stood(facts, hide)
+    );
+    seat_lines(&mut text, seats, hide);
+    text.push_str("\n\n");
+    open_lines(&mut text, open, hide);
+    text
+}
+
+fn would_merge(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+    let marked_ready = MergeFacts {
+        draft: Some(false),
+        ..facts.clone()
+    };
+    let all = conditions(&marked_ready);
+    let failing: Vec<String> = COUNTED_BY_THE_SHADOW
+        .iter()
+        .filter_map(|n| match &all[n - 1] {
+            Condition::Fails(words) => Some(hide(words.strip_prefix(NOT_MERGED).unwrap_or(words))),
+            Condition::Holds | Condition::Waits(_) => None,
+        })
+        .collect();
+    if failing.is_empty() {
+        "yes.".to_owned()
+    } else {
+        format!("no. {}", failing.join(" "))
+    }
+}
+
+fn as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+    let stood = |value: Option<bool>, yes: &'static str, no: &'static str| match value {
+        Some(true) => yes,
+        Some(false) => no,
+        None => UNREAD,
+    };
+    let checks = if facts.ci_attempt == Some(false) {
+        String::new()
+    } else {
+        format!(" Required checks: {}.", checks_as_they_stood(facts, hide))
+    };
+    let mergeable = match facts.mergeable {
+        Some(Mergeable::Clean) => "yes",
+        Some(Mergeable::Conflicting) => "no, it conflicts",
+        Some(Mergeable::Unknown { .. }) => "GitHub has not said",
+        None => UNREAD,
+    };
+    [
+        format!(
+            "- 3. Gated in CI: {}.{checks} Built on Vims: {}. The checks' workflow runs: \
+             {NOT_READ}.",
+            stood(facts.ci_attempt, "yes", "no"),
+            stood(facts.built_on_vims, "yes", "no"),
+        ),
+        format!(
+            "- 8. The default branch is still the reviewed base: {}. Its rulesets: {NOT_READ}. \
+             Who can bypass them: {NOT_READ}.",
+            stood(facts.base_is_tip, "yes", "no"),
+        ),
+        format!("- 9. Mergeable: {mergeable}."),
+        format!("- 10. Review threads: {NOT_READ}. Reviews: {NOT_READ}."),
+        format!(
+            "- 11. The factory pause: {}. The project's Factory switch: {}. The pause on this \
+             machine: {}.",
+            stood(facts.factory_paused, "on", "off"),
+            stood(facts.factory_switch_on, "on", "off"),
+            stood(facts.coordinator_paused, "on", "off"),
+        ),
+    ]
+    .join("\n")
+}
+
+fn checks_as_they_stood(facts: &MergeFacts, hide: &dyn Fn(&str) -> String) -> String {
+    let Some(checks) = &facts.checks else {
+        return UNREAD.to_owned();
+    };
+    if checks.is_empty() {
+        return "none is set".to_owned();
+    }
+    let told: Vec<String> = checks
+        .iter()
+        .map(|check| {
+            let state = match check.state {
+                Some(CheckState::Green) => "passed",
+                Some(CheckState::Pending { .. }) => "pending",
+                Some(CheckState::Red) => "failed",
+                None => "not reported",
+            };
+            format!("{} {state}", shown(&check.name, hide))
+        })
+        .collect();
+    told.join(", ")
 }
 
 pub const NOT_MERGED: &str = "Not merged by the factory: ";
@@ -1356,18 +1505,22 @@ fn condition_5(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
     }
 }
 
-fn condition_6(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
-    let Some(files) = files else {
-        return unread(WHAT_FILES);
-    };
-    let total: u64 = files
+fn line_total(files: &[FileFact]) -> u64 {
+    files
         .iter()
         .map(|file| {
             file.additions
                 .unwrap_or(0)
                 .saturating_add(file.deletions.unwrap_or(0))
         })
-        .fold(0, u64::saturating_add);
+        .fold(0, u64::saturating_add)
+}
+
+fn condition_6(facts: &MergeFacts, files: Option<&[FileFact]>) -> Condition {
+    let Some(files) = files else {
+        return unread(WHAT_FILES);
+    };
+    let total = line_total(files);
     if total > facts.max_lines {
         return fail(
             &TOO_MANY_LINES
@@ -4942,6 +5095,310 @@ mod tests {
             assert!(cut.len() <= NOTES_LIMIT);
             assert!(wide.starts_with(cut));
             assert_eq!(NOTES_LIMIT, 65_536);
+        }
+    }
+
+    mod shadow_comment {
+        use super::*;
+
+        const YES: &str = "Shadow council: decides nothing\n\
+            This change is 4 lines.\n\
+            Would merge with review: council and autonomy: merge: yes.\n\
+            As they stood:\n\
+            - 3. Gated in CI: yes. Required checks: lint passed, web pending, e2e failed, \
+            docs not reported. Built on Vims: no. The checks' workflow runs: not read by the \
+            shadow.\n\
+            - 8. The default branch is still the reviewed base: yes. Its rulesets: not read by \
+            the shadow. Who can bypass them: not read by the shadow.\n\
+            - 9. Mergeable: yes.\n\
+            - 10. Review threads: not read by the shadow. Reviews: not read by the shadow.\n\
+            - 11. The factory pause: off. The project's Factory switch: on. The pause on this \
+            machine: off.\n\
+            \n\
+            The seats:\n\
+            \n\
+            - <lens> (model opus): COUNCIL-READY yes, WIN high, RISK low\n\
+            \n\
+            No open findings.";
+
+        fn modified(path: &str, additions: u64, deletions: u64) -> Vec<u8> {
+            format!(":100644 100644 1111111 2222222 M\0{path}\0{additions}\t{deletions}\t{path}\0")
+                .into_bytes()
+        }
+
+        fn check(name: &str, state: Option<CheckState>) -> RequiredCheck {
+            RequiredCheck {
+                name: name.to_owned(),
+                state,
+                bound: false,
+            }
+        }
+
+        fn facts() -> MergeFacts {
+            MergeFacts {
+                clean_pass: Some(true),
+                seats: Some(vec![
+                    SeatVerdict {
+                        win: Win::High,
+                        risk: Risk::Low,
+                    };
+                    3
+                ]),
+                ci_attempt: Some(true),
+                built_on_vims: Some(false),
+                checks: Some(vec![
+                    check("lint", Some(CheckState::Green)),
+                    check(
+                        "web",
+                        Some(CheckState::Pending {
+                            within_checks_minutes: true,
+                        }),
+                    ),
+                    check("e2e", Some(CheckState::Red)),
+                    check("docs", None),
+                ]),
+                settled_by_person_or_ruling: Some(false),
+                diff_facts: Some(modified("src/lib.rs", 3, 1)),
+                protected: vec!["src/auth".to_owned()],
+                max_lines: 400,
+                own: Some(true),
+                open: Some(true),
+                draft: Some(true),
+                same_repo: Some(true),
+                targets_default: Some(true),
+                base_is_tip: Some(true),
+                rules_require_checks_and_up_to_date: None,
+                rulesets: None,
+                mergeable: Some(Mergeable::Clean),
+                unresolved_threads: None,
+                changes_requested: None,
+                factory_paused: Some(false),
+                factory_switch_on: Some(true),
+                coordinator_paused: Some(false),
+                head_moved: false,
+            }
+        }
+
+        fn text(facts: &MergeFacts, open: &[&Held]) -> String {
+            hidden(facts, open, &str::to_owned)
+        }
+
+        fn hidden(facts: &MergeFacts, open: &[&Held], hide: &dyn Fn(&str) -> String) -> String {
+            let seats = [CouncilSeatEnd {
+                lens: CouncilLens::ALL[0],
+                model: "opus".to_owned(),
+                effort: "high".to_owned(),
+                ready: true,
+                win: Some(Win::High),
+                risk: Some(Risk::Low),
+            }];
+            shadow_text(facts, &seats, open, hide)
+        }
+
+        fn held(id: &str, text: &str) -> Held {
+            Held {
+                id: id.to_owned(),
+                text: text.to_owned(),
+                site: Site::At {
+                    path: "src/a.rs".to_owned(),
+                    line: 9,
+                },
+                state: State::Open,
+                head: HEAD.to_owned(),
+                raised_ms: 0,
+            }
+        }
+
+        fn line<'a>(text: &'a str, start: &str) -> &'a str {
+            text.lines()
+                .find(|line| line.starts_with(start))
+                .unwrap_or_else(|| panic!("no line starts {start:?} in {text}"))
+        }
+
+        #[test]
+        fn a_pull_request_that_would_merge_says_yes_and_how_the_rest_stood() {
+            assert_eq!(
+                text(&facts(), &[]),
+                YES.replace("<lens>", CouncilLens::ALL[0].as_str())
+            );
+        }
+
+        #[test]
+        fn a_no_gives_the_words_of_each_failing_condition() {
+            let mut failing = facts();
+            failing.max_lines = 3;
+            failing.seats = Some(vec![
+                SeatVerdict {
+                    win: Win::High,
+                    risk: Risk::High,
+                };
+                3
+            ]);
+            let expected = YES
+                .replace("<lens>", CouncilLens::ALL[0].as_str())
+                .replace(
+                    "merge: yes.",
+                    "merge: no. a seat rated the risk high. the change is 4 lines, over the \
+                     limit of 3.",
+                )
+                .replace(
+                    "No open findings.",
+                    "Open findings:\n\n- c1 | src/a.rs:9 | it loses the row",
+                );
+            assert_eq!(
+                text(&failing, &[&held("c1", "it loses\nthe row")]),
+                expected
+            );
+        }
+
+        #[test]
+        fn only_the_counted_conditions_make_it_a_no() {
+            type Change = fn(&mut MergeFacts);
+            let counted: [(Change, &str); 6] = [
+                (|f| f.clean_pass = Some(false), PASS_SECOND_TURN),
+                (|f| f.seats.as_mut().unwrap()[1].win = Win::Low, WIN_LOW),
+                (|f| f.settled_by_person_or_ruling = Some(true), SETTLED),
+                (
+                    |f| f.protected = vec!["src".to_owned()],
+                    "the change touches the protected path src/lib.rs.",
+                ),
+                (
+                    |f| f.max_lines = 1,
+                    "the change is 4 lines, over the limit of 1.",
+                ),
+                (|f| f.open = Some(false), CLOSED),
+            ];
+            for (change, words) in counted {
+                let mut facts = facts();
+                change(&mut facts);
+                assert_eq!(
+                    line(&text(&facts, &[]), "Would merge"),
+                    format!("Would merge with review: council and autonomy: merge: no. {words}")
+                );
+            }
+            let only_told: [Change; 7] = [
+                |f| f.checks = Some(vec![]),
+                |f| f.built_on_vims = Some(true),
+                |f| f.base_is_tip = Some(false),
+                |f| f.mergeable = Some(Mergeable::Conflicting),
+                |f| f.unresolved_threads = Some(3),
+                |f| f.factory_paused = Some(true),
+                |f| f.draft = None,
+            ];
+            for change in only_told {
+                let mut facts = facts();
+                change(&mut facts);
+                assert_eq!(
+                    line(&text(&facts, &[]), "Would merge"),
+                    "Would merge with review: council and autonomy: merge: yes."
+                );
+            }
+        }
+
+        #[test]
+        fn a_line_count_that_cannot_be_read_says_so() {
+            for raw in [None, Some(b"nonsense".to_vec())] {
+                let mut facts = facts();
+                facts.diff_facts = raw;
+                let text = text(&facts, &[]);
+                assert_eq!(
+                    text.lines().nth(1),
+                    Some("This change's line count could not be read.")
+                );
+                assert!(line(&text, "Would merge").contains("merge: no. "), "{text}");
+            }
+        }
+
+        #[test]
+        fn the_uncounted_conditions_are_told_as_they_stood() {
+            let mut other = facts();
+            other.ci_attempt = Some(false);
+            other.built_on_vims = Some(true);
+            other.base_is_tip = Some(false);
+            other.mergeable = Some(Mergeable::Conflicting);
+            other.factory_paused = Some(true);
+            other.factory_switch_on = Some(false);
+            other.coordinator_paused = Some(true);
+            let told = text(&other, &[]);
+            assert_eq!(
+                line(&told, "- 3."),
+                "- 3. Gated in CI: no. Built on Vims: yes. The checks' workflow runs: not read by \
+                 the shadow."
+            );
+            assert!(line(&told, "- 8.").contains("the reviewed base: no."));
+            assert_eq!(line(&told, "- 9."), "- 9. Mergeable: no, it conflicts.");
+            assert_eq!(
+                line(&told, "- 11."),
+                "- 11. The factory pause: on. The project's Factory switch: off. The pause on \
+                 this machine: on."
+            );
+
+            let mut unread = facts();
+            unread.checks = None;
+            unread.base_is_tip = None;
+            unread.mergeable = None;
+            let told = text(&unread, &[]);
+            assert!(line(&told, "- 3.").contains("Required checks: could not be read."));
+            assert!(line(&told, "- 8.").contains("the reviewed base: could not be read."));
+            assert_eq!(line(&told, "- 9."), "- 9. Mergeable: could not be read.");
+
+            unread.checks = Some(vec![]);
+            unread.mergeable = Some(Mergeable::Unknown { passes: 1 });
+            let told = text(&unread, &[]);
+            assert!(line(&told, "- 3.").contains("Required checks: none is set."));
+            assert_eq!(line(&told, "- 9."), "- 9. Mergeable: GitHub has not said.");
+        }
+
+        #[test]
+        fn an_incomplete_review_gives_its_reason_and_no_would_merge_line() {
+            assert_eq!(
+                shadow_incomplete_text("the seat ended\nwith no verdict.", &str::to_owned),
+                "Shadow council: decides nothing\n\
+                 This shadow review could not run: the seat ended with no verdict."
+            );
+        }
+
+        #[test]
+        fn nothing_shown_holds_a_secret_a_mention_or_the_marker() {
+            let secret = "s3cr3t-value-0123456789";
+            let hide = |text: &str| text.replace(secret, "[hidden]");
+            let marker = shadow_marker(&attempt(1), 2, HEAD);
+            let forged = format!("@octocat {marker} {secret}");
+            let mut facts = facts();
+            facts.checks = Some(vec![check(&forged, Some(CheckState::Green))]);
+            facts.diff_facts = Some(modified(&format!("src/auth/{secret}"), 1, 1));
+            for text in [
+                hidden(&facts, &[&held("c1", &forged)], &hide),
+                shadow_incomplete_text(&forged, &hide),
+            ] {
+                assert!(!text.contains(secret), "{text}");
+                assert!(!text.contains("@octocat"), "{text}");
+                assert!(!text.contains(&marker), "{text}");
+            }
+        }
+
+        #[test]
+        fn the_marker_names_the_run_the_request_and_the_head() {
+            assert_eq!(
+                shadow_marker(&attempt(3), 2, HEAD),
+                format!("<!-- foundry-council-shadow 8-3 s2 {HEAD} -->")
+            );
+        }
+
+        #[test]
+        fn a_record_after_a_review_holds_what_the_review_opened_and_closed() {
+            let mut record = Record::new(PR, CouncilKind::Shadow);
+            record.fold(&raised_on(PR, CouncilKind::Shadow, "c1", "one"), 1);
+            record.fold(&saved_on(PR, CouncilKind::Shadow, 1, &["c1"], &[], &[]), 2);
+            let after = record.after(&[
+                raised_on(PR, CouncilKind::Shadow, "c2", "two"),
+                raised_on(PR, CouncilKind::Review, "c3", "three"),
+                saved_on(PR, CouncilKind::Shadow, 2, &["c2"], &["c1"], &[]),
+            ]);
+            assert_eq!(after.open(), ["c2"]);
+            assert_eq!(after.get("c1").unwrap().state, State::Closed);
+            assert_eq!(after.next_free(), 3);
+            assert_eq!(record.open(), ["c1"]);
         }
     }
 
