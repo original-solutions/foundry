@@ -922,20 +922,69 @@ impl Store {
         self.newest_host_runs(&from, &to, |run| run.repo() == repo, HostRunsRead::Own)
     }
 
-    pub fn away_posts_for(&self, _post: &Posted) -> Result<Vec<StoredAwayPost>, StoreError> {
-        Ok(Vec::new())
+    pub fn away_posts_for(&self, post: &Posted) -> Result<Vec<StoredAwayPost>, StoreError> {
+        let mut tries = self.all_away_posts()?;
+        tries.retain(|held| held.body.post == *post);
+        tries.sort_by_key(|held| (held.owner, held.version));
+        Ok(tries)
     }
 
     pub fn last_delivered_digest(&self) -> Result<Option<EpochMs>, StoreError> {
-        Ok(None)
+        let tries = self.all_away_posts()?;
+        let slots = tries.into_iter().filter_map(|held| match held.body.post {
+            Posted::Digest { slot } if held.body.delivered => Some(slot),
+            _ => None,
+        });
+        Ok(slots.max_by_key(|slot| slot.0))
     }
 
     pub fn away_posts_by(
         &self,
-        _writer: MachineId,
-        _limit: usize,
+        writer: MachineId,
+        limit: usize,
     ) -> Result<Vec<StoredAwayPost>, StoreError> {
-        Ok(Vec::new())
+        self.away_posts(
+            "SELECT id, owner, version, record FROM factory_records
+             WHERE kind = 'away_post' AND owner = ?1 ORDER BY version DESC LIMIT ?2",
+            params![writer.to_string(), i64::try_from(limit).unwrap_or(i64::MAX)],
+        )
+    }
+
+    fn all_away_posts(&self) -> Result<Vec<StoredAwayPost>, StoreError> {
+        self.away_posts(
+            "SELECT id, owner, version, record FROM factory_records WHERE kind = 'away_post'",
+            params![],
+        )
+    }
+
+    fn away_posts(
+        &self,
+        sql: &str,
+        with: impl rusqlite::Params,
+    ) -> Result<Vec<StoredAwayPost>, StoreError> {
+        let mut query = self.db.read(sql)?;
+        let rows = query.query_map(with, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                parse_machine(1, &row.get::<_, String>(1)?)?,
+                from_sql(row.get::<_, i64>(2)?),
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut tries = Vec::new();
+        for row in rows {
+            let (id, owner, version, json) = row?;
+            let body = match decode_row("away_post", &id, &json)? {
+                FactoryBody::AwayPost(body) => body,
+                other => return Err(wrong_kind_of("away_post", &id, &other)),
+            };
+            tries.push(StoredAwayPost {
+                owner,
+                version,
+                body,
+            });
+        }
+        Ok(tries)
     }
 
     pub fn director_record(&self, run: &RunId) -> Result<Option<StoredDirector>, StoreError> {

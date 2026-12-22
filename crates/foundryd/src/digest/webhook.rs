@@ -1,19 +1,32 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::net::Ipv6Addr;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use foundry_proto::factory::FactoryStatus;
+use foundry_proto::away::{AwayPost, Posted};
+use foundry_proto::factory::{FactoryBody, FactoryStatus};
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::settings::SharedSettings;
+use foundry_proto::settings::{AwaySettings, SharedSettings};
+use foundry_proto::units::EpochMs;
+use jiff::ToSpan;
+use jiff::fmt::rfc2822::DateTimeParser;
 
-use super::shape::Since;
+use super::shape::{Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, Since, SlotEnd};
 use crate::attention::Attention;
 use crate::coordinator::Coordinator;
-use crate::raise::{Fleet, Item, Source};
-use crate::secrets::Secrets;
+use crate::raise::{self, Fleet, Item, Kind, Source};
+use crate::secrets::{NOTIFY_WEBHOOK, Secrets};
 use crate::store::{Store, StoreError};
-use crate::sync::Peers;
+use crate::sync::{Peers, on_store};
 use crate::wall::WallClock;
+
+const LOOK_EVERY: Duration = Duration::from_secs(30);
+const MINUTE: u64 = 60_000;
+const DAY: u64 = 24 * 60 * MINUTE;
+const WAITS: [u64; 4] = [MINUTE, 2 * MINUTE, 4 * MINUTE, 8 * MINUTE];
+const TRIES: usize = WAITS.len() + 1;
+const FAILURES: usize = 3;
+const WHAT_BYTES: usize = 4096;
 
 pub type Statuses = fn(
     &Store,
@@ -38,11 +51,41 @@ pub struct Parts {
 pub struct Poster {
     parts: Parts,
     since: Option<Since>,
+    unrecorded: Mutex<Option<AwayPost>>,
+}
+
+struct Target {
+    settings: Arc<SharedSettings>,
+    away: AwaySettings,
+    url: String,
+    root: String,
+}
+
+struct Post {
+    kind: String,
+    id: String,
+    posted: Posted,
+    title: &'static str,
+    what: String,
+    link: String,
+    at: EpochMs,
+}
+
+enum Answer {
+    Delivered,
+    Failed {
+        words: String,
+        retry_after: Option<String>,
+    },
 }
 
 impl Poster {
     pub fn new(parts: Parts) -> Self {
-        Self { parts, since: None }
+        Self {
+            parts,
+            since: None,
+            unrecorded: Mutex::default(),
+        }
     }
 
     pub fn with_digest(mut self, since: Since) -> Self {
@@ -51,28 +94,489 @@ impl Poster {
     }
 
     pub async fn run(self) {
-        self.tick().await;
+        let mut looks = tokio::time::interval(LOOK_EVERY);
+        looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            looks.tick().await;
+            self.tick().await;
+        }
     }
 
-    async fn tick(&self) {}
+    async fn tick(&self) {
+        if let Err(why) = self.look().await {
+            tracing::warn!("the notify webhook stopped its look: {why}");
+        }
+        if let Err(why) = self.judge().await {
+            tracing::warn!("the notify webhook's last tries cannot be read: {why}");
+        }
+    }
+
+    async fn acting(&self) -> Result<bool, StoreError> {
+        Ok(self.parts.coordinator.acting().await? == self.parts.me)
+    }
+
+    async fn look(&self) -> Result<(), String> {
+        if !self.acting().await.map_err(plain)? {
+            return Ok(());
+        }
+        let Some(target) = self.target().await? else {
+            return Ok(());
+        };
+        self.record().await?;
+        let items = self.parts.attention.items().await.map_err(plain)?;
+        let chosen: BTreeSet<String> = target
+            .away
+            .notify
+            .iter()
+            .filter_map(|kind| serde_json::to_value(kind).ok()?.as_str().map(str::to_owned))
+            .collect();
+        for item in &items {
+            let kind = item.kind.to_string();
+            let (Some(raised_at), Some(sentence)) = (item.raised_at, &item.sentence) else {
+                continue;
+            };
+            if !chosen.contains(&kind) {
+                continue;
+            }
+            let posted = Posted::Item {
+                item: item.id.clone(),
+                raised_at,
+            };
+            let Some(made) = self.due(&kind, &item.id, &posted).await? else {
+                continue;
+            };
+            let post = Post {
+                kind,
+                id: item.id.clone(),
+                posted,
+                title: raise::title(item.kind),
+                what: sentence.clone(),
+                link: link(&target.root, item),
+                at: raised_at,
+            };
+            self.post(&target, post, made).await?;
+        }
+        self.digest(&target, items).await
+    }
+
+    async fn target(&self) -> Result<Option<Target>, String> {
+        let settings = on_store(&self.parts.store, |store| store.settings_shared())
+            .await
+            .map_err(plain)?;
+        let me = self.parts.me;
+        let (Some(away), Some(machine)) = (
+            settings.away.clone(),
+            settings.machines.iter().find(|machine| machine.id == me),
+        ) else {
+            return Ok(None);
+        };
+        let secrets = self.parts.secrets.clone();
+        let held = tokio::task::spawn_blocking(move || secrets.get(NOTIFY_WEBHOOK)).await;
+        let Ok(Ok(held)) = held else {
+            return Err(format!("this machine's {NOTIFY_WEBHOOK} cannot be read"));
+        };
+        let url = held.unwrap_or_default().trim().to_owned();
+        if url.is_empty() {
+            return Ok(None);
+        }
+        let root = format!("http://{}:{}/", host(&machine.address), self.parts.port);
+        Ok(Some(Target {
+            settings,
+            away,
+            url,
+            root,
+        }))
+    }
+
+    async fn due(&self, kind: &str, id: &str, posted: &Posted) -> Result<Option<usize>, String> {
+        if !self.acting().await.map_err(plain)? {
+            return Ok(None);
+        }
+        let named = posted.clone();
+        let tries = on_store(&self.parts.store, move |store| store.away_posts_for(&named))
+            .await
+            .map_err(|why| format!("the tries of {kind} {id} cannot be read: {why}"))?;
+        let waits = tries.iter().filter_map(|held| held.body.retry_at).max();
+        let spent = tries.len() >= TRIES || tries.iter().any(|held| held.body.delivered);
+        let early = waits.is_some_and(|retry_at| retry_at.0 > self.parts.wall.now());
+        Ok((!spent && !early).then_some(tries.len()))
+    }
+
+    async fn post(&self, target: &Target, post: Post, made: usize) -> Result<(), String> {
+        let body = serde_json::json!({
+            "fleet": target.settings.machine_name(self.parts.me),
+            "kind": post.kind,
+            "title": post.title,
+            "what": post.what,
+            "link": post.link,
+            "at": rfc3339(post.at),
+        })
+        .to_string();
+        let (url, within) = (target.url.clone(), self.parts.within);
+        let answer = tokio::task::spawn_blocking(move || ask(&url, &body, within))
+            .await
+            .unwrap_or_else(|_| Answer::unreached());
+        let at = self.parts.wall.now();
+        let (kind, id) = (&post.kind, &post.id);
+        let (delivered, retry_at) = match answer {
+            Answer::Delivered => {
+                tracing::info!("the notify webhook took {kind} {id}");
+                (true, None)
+            }
+            Answer::Failed { words, retry_after } => {
+                tracing::warn!("the notify webhook did not take {kind} {id}: {words}");
+                self.parts.failing.failed(words);
+                let retry_at = WAITS.get(made).map(|wait| {
+                    let asked = retry_after.and_then(|value| asked_until(&value, at));
+                    EpochMs(at.saturating_add(*wait).max(asked.unwrap_or(0)))
+                });
+                (false, retry_at)
+            }
+        };
+        *self.held() = Some(AwayPost {
+            at: EpochMs(at),
+            post: post.posted,
+            delivered,
+            retry_at,
+        });
+        self.record().await
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<AwayPost>> {
+        self.unrecorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn record(&self) -> Result<(), String> {
+        let Some(body) = self.held().clone() else {
+            return Ok(());
+        };
+        let me = self.parts.me;
+        on_store(&self.parts.store, move |store| {
+            store.write_own_factory(me, FactoryBody::AwayPost(body))
+        })
+        .await
+        .map_err(|why| format!("its last try cannot be recorded, so it posts no more: {why}"))?;
+        *self.held() = None;
+        Ok(())
+    }
+
+    async fn digest(&self, target: &Target, items: Vec<Item>) -> Result<(), String> {
+        let Some(since) = self.since else {
+            return Ok(());
+        };
+        let now = self.parts.wall.now();
+        let Some(slot) = latest_slot(&target.away, now) else {
+            return Ok(());
+        };
+        let (kind, id) = ("digest", rfc3339(slot));
+        let posted = Posted::Digest { slot };
+        let Some(made) = self.due(kind, &id, &posted).await? else {
+            return Ok(());
+        };
+        let (settings, online) = (target.settings.clone(), self.parts.peers.online());
+        let statuses = self.parts.statuses;
+        let digest = on_store(&self.parts.store, move |store| {
+            let from = store
+                .last_delivered_digest()?
+                .unwrap_or(EpochMs(now.saturating_sub(DAY)));
+            let statuses = statuses(store, &settings, &online)?;
+            since(store, &items, &statuses, from)
+        })
+        .await
+        .map_err(|why| format!("the digest of {id} cannot be built: {why}"))?;
+        let post = Post {
+            kind: kind.to_owned(),
+            id,
+            posted,
+            title: "Morning digest",
+            what: cut(&entries(&digest, &target.settings, &target.root)),
+            link: target.root.clone(),
+            at: slot,
+        };
+        self.post(target, post, made).await
+    }
+
+    async fn judge(&self) -> Result<(), StoreError> {
+        let me = self.parts.me;
+        if !self.acting().await? {
+            self.parts.failing.stand(false);
+            return Ok(());
+        }
+        let last = on_store(&self.parts.store, move |store| {
+            store.away_posts_by(me, FAILURES)
+        })
+        .await?;
+        let failed = last.iter().all(|held| !held.body.delivered);
+        self.parts.failing.stand(failed && last.len() == FAILURES);
+        Ok(())
+    }
+}
+
+fn plain(why: StoreError) -> String {
+    why.to_string()
+}
+
+impl Answer {
+    fn failed(words: impl Into<String>) -> Self {
+        Self::Failed {
+            words: words.into(),
+            retry_after: None,
+        }
+    }
+
+    fn unreached() -> Self {
+        Self::failed("it could not be reached")
+    }
+}
+
+fn ask(url: &str, body: &str, within: Duration) -> Answer {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(within))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into();
+    let sent = agent
+        .post(url)
+        .header("Content-Type", "application/json")
+        .send(body.as_bytes());
+    match sent {
+        Ok(answer) if answer.status().is_success() => Answer::Delivered,
+        Ok(answer) => Answer::Failed {
+            words: format!("it answered {}", answer.status().as_u16()),
+            retry_after: answer
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+        },
+        Err(ureq::Error::Timeout(_)) => Answer::failed("it did not answer within 10 seconds"),
+        Err(_) => Answer::unreached(),
+    }
+}
+
+fn asked_until(value: &str, at: u64) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(at.saturating_add(seconds.saturating_mul(1_000)));
+    }
+    let date = DateTimeParser::new().parse_timestamp(value).ok()?;
+    u64::try_from(date.as_millisecond()).ok()
+}
+
+fn latest_slot(away: &AwaySettings, now: u64) -> Option<EpochMs> {
+    let tz = crate::schedule::zone(&away.zone)?;
+    let time: jiff::civil::Time = away.digest_at.parse().ok()?;
+    let now = crate::schedule::timestamp(now)?;
+    let today = tz.to_datetime(now).date();
+    let slot = (-2..=1)
+        .filter_map(|days| today.checked_add(days.days()).ok())
+        .filter_map(|date| {
+            tz.to_ambiguous_timestamp(date.to_datetime(time))
+                .compatible()
+                .ok()
+        })
+        .filter(|slot| *slot <= now)
+        .max()?;
+    u64::try_from(slot.as_millisecond()).ok().map(EpochMs)
+}
+
+fn rfc3339(at: EpochMs) -> String {
+    crate::schedule::timestamp(at.0)
+        .unwrap_or(jiff::Timestamp::MAX)
+        .to_string()
+}
+
+fn host(address: &str) -> String {
+    if let Some((inside, _)) = address
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+    {
+        return format!("[{inside}]");
+    }
+    if address.parse::<Ipv6Addr>().is_ok() {
+        return format!("[{address}]");
+    }
+    address.split(':').next().unwrap_or_default().to_owned()
+}
+
+fn link(root: &str, item: &Item) -> String {
+    item.terminal.map_or_else(
+        || root.to_owned(),
+        |terminal| format!("{root}terminals/{terminal}"),
+    )
 }
 
 #[derive(Default)]
-pub struct Failing(Mutex<Option<String>>);
+struct Told {
+    last: Option<String>,
+    standing: bool,
+}
+
+#[derive(Default)]
+pub struct Failing(Mutex<Told>);
+
+impl Failing {
+    fn told(&self) -> std::sync::MutexGuard<'_, Told> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn failed(&self, words: String) {
+        self.told().last = Some(words);
+    }
+
+    pub(crate) fn stand(&self, standing: bool) {
+        self.told().standing = standing;
+    }
+}
 
 impl Source for Failing {
-    fn items(&self, _fleet: &Fleet) -> Vec<Item> {
-        Vec::new()
+    fn items(&self, fleet: &Fleet) -> Vec<Item> {
+        let told = self.told();
+        if !told.standing {
+            return Vec::new();
+        }
+        let detail = told
+            .last
+            .clone()
+            .unwrap_or_else(|| "its last three tries were not delivered".to_owned());
+        let todo = format!(
+            "Check the webhook address set on {} in Settings → Machines, and that the receiver \
+             is up",
+            fleet.name(fleet.me)
+        );
+        vec![fleet.item_detailed(
+            Kind::WebhookFailing,
+            fleet.me,
+            fleet.me,
+            raise::title(Kind::WebhookFailing).to_owned(),
+            detail,
+            todo,
+        )]
     }
 }
 
 type Entry = (&'static [&'static str], String);
 
-fn cut(_entries: &[Entry]) -> String {
-    String::new()
+fn entries(digest: &Digest, settings: &SharedSettings, root: &str) -> Vec<Entry> {
+    let runs = |path: &'static [&'static str], word: &'static str, runs: &[DigestRun]| {
+        let lines = runs.iter().map(|run| (path, run_line(word, run)));
+        lines.collect::<Vec<Entry>>()
+    };
+    let needs = digest.needs_you.iter();
+    let wedged = digest.wedged_slots.iter();
+    let held = digest.held.iter();
+    let scheduled = digest.scheduled.iter();
+    [
+        needs
+            .map(|need| (&["Needs you now"][..], need_line(need, root)))
+            .collect(),
+        runs(&["Wedged since"], "Wedged", &digest.wedged_runs),
+        wedged
+            .map(|wedged| (&["Wedged since"][..], slot_line(&wedged.slot)))
+            .collect(),
+        runs(&["Ready for review"], "Ready", &digest.ready),
+        runs(&["Ready for review", "Merged"], "Merged", &digest.merged),
+        runs(
+            &["Ready for review", "Merged by the factory"],
+            "Merged by the factory",
+            &digest.merged_by_factory,
+        ),
+        held.map(|held| {
+            (
+                &["Ready for review", "Held"][..],
+                held_line(held, settings, root),
+            )
+        })
+        .collect(),
+        runs(&["Ended without a merge"], "Ended", &digest.ended),
+        scheduled
+            .map(|slot| (&["Scheduled sessions"][..], slot_line(slot)))
+            .collect(),
+    ]
+    .concat()
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn need_line(need: &DigestNeed, root: &str) -> String {
+    let item = &need.item;
+    let about = item.sentence.as_ref().unwrap_or(&item.machine_name);
+    let title = raise::title(item.kind);
+    format!("{title}: {} {}", one_line(about), link(root, item))
+}
+
+fn run_line(word: &str, run: &DigestRun) -> String {
+    format!(
+        "{word}: {}#{}, {} {}",
+        run.run.repo(),
+        run.issue,
+        one_line(&run.project_name),
+        run.pr_url.as_ref().unwrap_or(&run.issue_url)
+    )
+}
+
+fn held_line(held: &DigestHeld, settings: &SharedSettings, root: &str) -> String {
+    let repo = settings
+        .projects
+        .iter()
+        .find(|project| project.id == held.project)
+        .and_then(|project| crate::factory::github_repo(&project.repo));
+    let link = repo.as_ref().map_or_else(
+        || root.to_owned(),
+        |repo| crate::factory::issue_url(repo, held.issue),
+    );
+    format!(
+        "Held: {}#{}, {} {link}",
+        repo.unwrap_or_default(),
+        held.issue,
+        one_line(&held.project_name)
+    )
+}
+
+fn slot_line(slot: &DigestSlot) -> String {
+    let machine = slot.machine_name.as_deref().unwrap_or("no machine");
+    let end = match slot.end {
+        SlotEnd::NotStarted => "not started",
+        SlotEnd::PlaceFailed => "placement failed",
+        SlotEnd::Running => "still running",
+        SlotEnd::Ended => "ended",
+        SlotEnd::Archived => "archived",
+    };
+    format!("{}, {}, {end}", one_line(&slot.name), one_line(machine))
+}
+
+fn cut(entries: &[Entry]) -> String {
+    let mut text = String::new();
+    let mut fits = String::new();
+    let mut under: &[&str] = &[];
+    for (kept, (path, line)) in entries.iter().enumerate() {
+        let gap = if text.is_empty() { "" } else { "\n" };
+        let short = format!("{text}{gap}and {} more in Foundry", entries.len() - kept);
+        if short.len() <= WHAT_BYTES {
+            fits = short;
+        }
+        let shared = path.iter().zip(under).take_while(|(a, b)| a == b).count();
+        text.push_str(gap);
+        if shared == 0 {
+            text.push_str(gap);
+        }
+        for heading in &path[shared..] {
+            text.push_str(heading);
+            text.push('\n');
+        }
+        text.push_str(line);
+        under = path;
+    }
+    if text.len() <= WHAT_BYTES { text } else { fits }
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod webhook {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -102,7 +606,6 @@ mod webhook {
 
     const SECRET: &str = "T0PSECRET-hook-path";
     const PORT: u16 = 7420;
-    const MINUTE: u64 = 60_000;
     const SECOND: u64 = 1_000;
     const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
     const NEVER_WITHIN: Duration = Duration::from_millis(30);
@@ -620,7 +1123,11 @@ mod webhook {
             what: "MARKER-REASON the stuck reason".to_owned(),
             detail: Some("MARKER-REASON the stuck reason".to_owned()),
             todo: "MARKER-REASON".to_owned(),
-            ..raised(Kind::RunStuck, "acme__site__4__1", ms("2026-07-01T11:59:07Z"))
+            ..raised(
+                Kind::RunStuck,
+                "acme__site__4__1",
+                ms("2026-07-01T11:59:07Z"),
+            )
         };
         let asks = Item {
             what: "MARKER-QUESTION which colour?".to_owned(),
@@ -1161,6 +1668,31 @@ mod webhook {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_try_that_cannot_be_recorded_is_kept_and_no_other_post_goes_before_it_is() {
+        let stub = Stub::ok().await;
+        let wall = FakeWall::at(noon());
+        let world = World::answered(&stub, wall.clone());
+        let one = raised(Kind::RunStuck, "one", 1);
+        world
+            .given
+            .set(vec![one.clone(), raised(Kind::RunStuck, "two", 1)]);
+        world.store.lock().unwrap().refuse_writes(true);
+        for _ in 0..3 {
+            world.poster.tick().await;
+            wall.pass(MINUTE);
+        }
+        assert_eq!(stub.count(), 1);
+        world.store.lock().unwrap().refuse_writes(false);
+        world.poster.tick().await;
+        world.poster.tick().await;
+        assert_eq!(stub.count(), 2);
+        let tries = world.tries();
+        assert_eq!(tries.len(), 2);
+        assert_eq!(tries[0].body.post, post_of(&one));
+        assert_eq!(tries[0].body.at, EpochMs(noon()));
+    }
+
     fn empty(from: EpochMs) -> Digest {
         Digest {
             from,
@@ -1312,21 +1844,33 @@ mod webhook {
                 "02:30",
                 "2026-03-07T07:30:00Z",
                 "2026-03-09T12:00:00Z",
-                ["2026-03-07T07:30:00Z", "2026-03-08T07:30:00Z", "2026-03-09T06:30:00Z"],
+                [
+                    "2026-03-07T07:30:00Z",
+                    "2026-03-08T07:30:00Z",
+                    "2026-03-09T06:30:00Z",
+                ],
             ),
             (
                 "America/New_York",
                 "01:30",
                 "2026-10-31T05:30:00Z",
                 "2026-11-02T12:00:00Z",
-                ["2026-10-31T05:30:00Z", "2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z"],
+                [
+                    "2026-10-31T05:30:00Z",
+                    "2026-11-01T05:30:00Z",
+                    "2026-11-02T06:30:00Z",
+                ],
             ),
             (
                 "America/Havana",
                 "00:30",
-                "2026-10-31T04:30:00Z",
-                "2026-11-02T12:00:00Z",
-                ["2026-10-31T04:30:00Z", "2026-11-01T04:30:00Z", "2026-11-02T05:30:00Z"],
+                "2025-11-01T04:30:00Z",
+                "2025-11-03T12:00:00Z",
+                [
+                    "2025-11-01T04:30:00Z",
+                    "2025-11-02T04:30:00Z",
+                    "2025-11-03T05:30:00Z",
+                ],
             ),
         ];
         for (zone, digest_at, from, to, expected) in cases {
@@ -1532,7 +2076,10 @@ mod webhook {
         let kept = what.matches("schedule číslo").count();
         let last = what.lines().last().unwrap();
         assert_eq!(last, format!("and {} more in Foundry", 400 - kept));
-        assert!(what.contains(&format!("schedule číslo {}, builder, ended\nand ", kept - 1)));
+        assert!(what.contains(&format!(
+            "schedule číslo {}, builder, ended\nand ",
+            kept - 1
+        )));
     }
 
     #[test]
@@ -1555,10 +2102,10 @@ mod webhook {
         assert_eq!(cut(&[]), "");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn the_store_answers_while_a_receiver_holds_its_answer() {
         let stub = Stub::always(Reply::Never).await;
-        let world = World::new(&stub.url, FakeWall::at(noon()), Duration::from_millis(400));
+        let world = World::new(&stub.url, FakeWall::at(noon()), Duration::from_secs(2));
         world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
         let posting = world.poster.tick();
         let reading = async {

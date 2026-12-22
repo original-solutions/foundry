@@ -60,6 +60,7 @@ use listen::{Tailscale, list_this_machine, serve_on};
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
 const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
+const POST_WITHIN: Duration = Duration::from_secs(10);
 
 const OPEN_FILES: u64 = 10240;
 
@@ -685,6 +686,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
+    let webhook = Arc::new(crate::digest::webhook::Failing::default());
     let attention = attention(
         me,
         &store,
@@ -702,9 +704,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         trackers.clone(),
         secrets.clone(),
         leases.clone(),
+        webhook.clone(),
     );
     let placing = api.clone();
-    let attention_routes = api::attention::router(attention, peers.clone());
+    let attention_routes = api::attention::router(attention.clone(), peers.clone());
     let project_routes = api::projects::router(coordinator.clone(), store.clone()).merge(
         api::projects::config_router(
             coordinator.clone(),
@@ -849,8 +852,27 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 store.clone(),
                 placing.placements.clone(),
-                wall,
+                wall.clone(),
             )),
+        ),
+        (
+            "the notify webhook",
+            Box::pin(
+                crate::digest::webhook::Poster::new(crate::digest::webhook::Parts {
+                    me,
+                    attention,
+                    store: store.clone(),
+                    peers: peers.clone(),
+                    coordinator: coordinator.clone(),
+                    secrets: secrets.clone(),
+                    wall,
+                    port,
+                    within: POST_WITHIN,
+                    statuses: crate::api::factory::believed_statuses,
+                    failing: webhook,
+                })
+                .run(),
+            ),
         ),
         (
             "the factory",
@@ -942,6 +964,7 @@ fn attention(
     trackers: crate::factory::Trackers,
     secrets: Arc<dyn secrets::Secrets>,
     leases: Arc<crate::factory::Leases>,
+    webhook: Arc<crate::digest::webhook::Failing>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
         me,
@@ -957,7 +980,8 @@ fn attention(
             .with_desk(Arc::new(desk))
             .with_source(gateway)
             .with_source(login)
-            .with_source(placements.clone()),
+            .with_source(placements.clone())
+            .with_source(webhook),
     )
 }
 
@@ -1400,7 +1424,7 @@ mod tests {
             items.iter().any(|item| item.kind == Kind::PlacementWaiting),
             "{items:?}"
         );
-        webhook.raise("it answered 500".to_owned());
+        webhook.stand(true);
         let items = attention.items().await.unwrap();
         assert!(
             items.iter().any(|item| item.kind == Kind::WebhookFailing),
