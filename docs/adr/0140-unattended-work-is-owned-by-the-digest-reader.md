@@ -1,4 +1,4 @@
-# 139. Unattended work is owned by the reader of the digest
+# 140. Unattended work is owned by the reader of the digest
 
 Status: accepted, 2026-12-23
 

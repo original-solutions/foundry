@@ -30,6 +30,7 @@ pub(super) const TABLES: &[(&str, Kind)] = &[
     ("own_factory_version", Kind::Local),
     ("usage", Kind::Local),
     ("storage", Kind::Local),
+    ("cleanups", Kind::Local),
 ];
 
 impl Touched {

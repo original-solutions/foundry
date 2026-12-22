@@ -11,6 +11,13 @@ use super::{
     same_folder, worktrees_in,
 };
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Went {
+    Aside,
+    InPlace,
+    Nowhere,
+}
+
 impl Inner {
     pub(super) async fn sweep(self: &Arc<Self>, within: Duration) -> Result<(), WorkspaceError> {
         let deadline = tokio::time::Instant::now() + within;
@@ -301,15 +308,22 @@ impl Inner {
         clone: &Path,
         worktree: &Path,
         force: bool,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<Went, WorkspaceError> {
+        let in_place = |_| Went::InPlace;
         let Some((listed, _)) = self.registered(clone, worktree).await? else {
-            return self.remove_worktree(clone, worktree, force).await.map(drop);
+            return self
+                .remove_worktree(clone, worktree, force)
+                .await
+                .map(in_place);
         };
         let aside = match self.move_aside(id, worktree).await {
             Ok(aside) => aside,
             Err(error) => {
                 not_moved(worktree, &error);
-                return self.remove_worktree(clone, worktree, force).await.map(drop);
+                return self
+                    .remove_worktree(clone, worktree, force)
+                    .await
+                    .map(in_place);
             }
         };
         if let Err(refused) = self.remove_worktree(clone, &listed, force).await {
@@ -322,7 +336,7 @@ impl Inner {
             }
             return Err(refused);
         }
-        Ok(())
+        Ok(Went::Aside)
     }
 
     pub(super) async fn move_aside(&self, id: WorkspaceId, folder: &Path) -> io::Result<PathBuf> {
