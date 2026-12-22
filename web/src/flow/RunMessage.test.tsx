@@ -85,6 +85,19 @@ describe("RunMessage", () => {
     expect(body.querySelector("p")?.textContent).toBe("Two things:");
   });
 
+  it.each([
+    ["a blank line", "1. Lower the bills?\n\n2. Is the Late tab in scope?"],
+    ["a dash sub-list", "1. Lower the bills?\n- the seeded ones\n2. Is the Late tab in scope?"],
+    ["a line of its own text", "1. Lower the bills?\nThey exceed the funding.\n2. Is the Late tab in scope?"],
+  ])("keeps each item's own number when %s splits a numbered list", (_, text) => {
+    const { body } = draw(text);
+    const lists = [...body.querySelectorAll("ol")];
+    expect(lists.map((list) => [list.start, list.textContent])).toEqual([
+      [1, "Lower the bills?"],
+      [2, "Is the Late tab in scope?"],
+    ]);
+  });
+
   it("links a URL as the peek's Linked does, in plain text and in bold", () => {
     const { body } = draw("see https://github.com/o/r/pull/9 and **https://github.com/o/r/issues/4**");
     const links = [...body.querySelectorAll("a")];
