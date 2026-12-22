@@ -53,7 +53,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; c
       <Logins machine={machine} held={held} editable={access.editable} here={here} prefill={login} />
       <Keys machine={machine} held={held} editable={access.editable} />
       <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
-      <NotifyWebhook machine={machine} held={held} editable={access.editable} />
+      <NotifyWebhook machine={machine} held={held} editable={access.editable} here={here} />
     </Section>
   );
 }
@@ -254,9 +254,9 @@ function HostTokens({ machine, held, capabilities, here }: { machine: MachineVie
   );
 }
 
-function NotifyWebhook({ machine, held, editable }: { machine: MachineView; held?: MachineHeld; editable: boolean }) {
+function NotifyWebhook({ machine, held, editable, here }: { machine: MachineView; held?: MachineHeld; editable: boolean; here?: string }) {
   const flag = held?.notify_webhook;
-  const reported = typeof flag === "boolean";
+  const takes = machine.id === here || typeof flag === "boolean";
   return (
     <Sub title="Notification webhook">
       <div className="mt-1">
@@ -264,9 +264,9 @@ function NotifyWebhook({ machine, held, editable }: { machine: MachineView; held
           machine={machine}
           title="Notification webhook"
           name="notify-webhook"
-          flag={reported ? flag : undefined}
-          editable={editable && reported}
-          lock={editable && !reported ? <Older machine={machine} /> : undefined}
+          flag={flag}
+          editable={editable && takes}
+          lock={editable && !takes ? held ? <Older machine={machine} /> : <Unreported machine={machine} /> : undefined}
           stored="Stored. Only the acting coordinator posts."
         />
         <p className="mt-1 text-xs text-neutral-400">Foundry posts nothing to it yet.</p>
@@ -279,6 +279,10 @@ function Older({ machine }: { machine: MachineView }) {
   return (
     <p className="mt-1 text-xs text-amber-200">{olderText(machine)}</p>
   );
+}
+
+function Unreported({ machine }: { machine: MachineView }) {
+  return <p className="mt-1 text-xs text-neutral-400">{machine.name} has not reported what it keeps yet.</p>;
 }
 
 const OLDER_REFUSALS = ["only gateway-url can be cleared", "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here"];
