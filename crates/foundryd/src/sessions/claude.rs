@@ -295,6 +295,9 @@ fn foundry_machinery() -> Vec<String> {
         "/clones/*/worktrees/*/gitdir",
         "/clones/*/worktrees/*/config.worktree",
         "/worktrees/*/*/.git",
+        "/factory/leases/**",
+        "/fetches/**",
+        "/relay/**",
         "/update.json*",
         "/versions/**",
     ]
