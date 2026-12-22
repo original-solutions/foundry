@@ -115,6 +115,8 @@ describe("resume on a stuck run's card", () => {
     ["a stuck run with no session", stuck({ sessions: [] })],
     ["a run that needs information", stuck({ kind: "needs_info" })],
     ["a stuck run that cannot be retried and says why", stuck({ retryable: false, code: "text-changed-during-build" })],
+    ["a stuck run with no recorded approval", stuck({ approved_at: null })],
+    ["a stuck run whose machine is too old to send its approval", stuck({ approved_at: undefined })],
   ])("is not offered on %s", async (_, held) => {
     fakeDaemon({});
     await show(cardOf(held));

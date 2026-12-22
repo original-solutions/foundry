@@ -1414,7 +1414,7 @@ describe("a factory build session", () => {
       return [...records.filter((r) => !(r.kind === "session" && r.body.id === "s1")), { ...record, body: { ...record.body, ...(resumedFrom && { resumed_from: resumedFrom }) } } as AnyRecord];
     };
     const RESUME_ONLY = "Stuck. Resume it.";
-    const stuckRun = factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck", sessions: ["s1"] })] });
+    const stuckRun = factoryOf({ held_up: [heldUp({ run: RUN, kind: "stuck", sessions: ["s1"], approved_at: "2026-12-01T00:00:00Z" })] });
     const listedOf = (of: AnyRecord[], statuses: Record<string, FactoryStatus>) => withFactory(fleet(of, settings(), {}, undefined, undefined, { now: NOW }), statuses)[0].settled?.map((s) => [s.id, s.run, s.stuck]);
 
     it("is listed as the stuck run's build session, and its page stays open", () => {
@@ -1434,7 +1434,7 @@ describe("a factory build session", () => {
     });
 
     it("is listed under its own run once that attempt is the stuck one", () => {
-      const statuses = factoryOf({ held_up: [heldUp({ run: NEXT, kind: "stuck", sessions: ["s3"] })] });
+      const statuses = factoryOf({ held_up: [heldUp({ run: NEXT, kind: "stuck", sessions: ["s3"], approved_at: "2026-12-01T00:00:00Z" })] });
       expect(listedOf(left(NEXT, "s1"), statuses)).toEqual([["s3", NEXT, RESUME_ONLY], ["s2", undefined, undefined]]);
     });
   });

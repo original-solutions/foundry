@@ -488,14 +488,14 @@ describe("factory build session", () => {
   });
 
   it("names only Resume on a stuck run that offers no Retry", async () => {
-    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"] });
+    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], approved_at: "2026-12-01T00:00:00Z" });
     await peek(stuck({ terminals: [ended], lead: ended, run: { item, held: "stuck" } }));
     expect(within(rows()[0]).getByText("Stuck. Resume it.")).toBeDefined();
     expect(within(rows()[0]).queryByText(STUCK)).toBeNull();
   });
 
   it("says a stuck run that offers neither Resume nor Retry needs factory:ready", async () => {
-    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], code: "text-changed-during-build" });
+    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], code: "text-changed-during-build", approved_at: "2026-12-01T00:00:00Z" });
     await peek(stuck({ terminals: [ended], lead: ended, run: { item, held: "stuck" } }));
     expect(within(rows()[0]).getByText("Stuck. Set factory:ready to start a fresh run.")).toBeDefined();
     expect(within(rows()[0]).queryByText(STUCK)).toBeNull();
@@ -511,7 +511,7 @@ describe("factory build session", () => {
 
   it("offers Resume with a message box once, and posts it to the run's resume route", async () => {
     const daemon = fakeDaemon({ "POST /api/factory/runs/:id/resume": () => json(200, { asked: true }) });
-    const held = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"] });
+    const held = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], approved_at: "2026-12-01T00:00:00Z" });
     const { drawer } = await peek(stuck({ terminals: [ended], lead: ended, run: { item: held, held: "stuck" }, resumable: true }));
     fireEvent.click(within(drawer).getByTestId("resume-run"));
     fireEvent.change(within(drawer).getByRole("textbox", { name: "Message for the resumed session" }), { target: { value: "go on" } });

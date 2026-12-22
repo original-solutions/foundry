@@ -1733,7 +1733,7 @@ describe("factory build session", () => {
     fakeDaemon({ "GET /api/attention": () => json(200, { items: [retry] }) });
     const records = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "exited"), built("finished")];
     const all = factoryStatus("p1", {});
-    const factory = { p1: { ...all.p1, held_up: [heldUp({ run, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true })] } };
+    const factory = { p1: { ...all.p1, held_up: [heldUp({ run, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true, approved_at: "2026-12-01T00:00:00Z" })] } };
     const state = { ...emptyState, synced: true, records, factory };
     await renderApp(
       withFleet(
@@ -1761,7 +1761,7 @@ describe("factory build session", () => {
     fakeDaemon({ "GET /api/attention": () => json(200, { items: [retry] }) });
     const records = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "exited"), built("finished")];
     const all = factoryStatus("p1", {});
-    const factory = { p1: { ...all.p1, held_up: [heldUp({ run, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true })] } };
+    const factory = { p1: { ...all.p1, held_up: [heldUp({ run, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true, approved_at: "2026-12-01T00:00:00Z" })] } };
     const state = { ...emptyState, synced: true, records, factory };
     await renderApp(
       withFleet(
@@ -1789,7 +1789,7 @@ describe("factory build session", () => {
     const recorded = built("finished");
     const records = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "exited"), { ...recorded, body: { ...recorded.body, conversation: undefined } } as AnyRecord];
     const all = factoryStatus("p1", {});
-    const factory = { p1: { ...all.p1, held_up: [heldUp({ run, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true })] } };
+    const factory = { p1: { ...all.p1, held_up: [heldUp({ run, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true, approved_at: "2026-12-01T00:00:00Z" })] } };
     const state = { ...emptyState, synced: true, records, factory };
     await renderApp(
       withFleet(

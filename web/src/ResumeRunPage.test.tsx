@@ -12,7 +12,7 @@ const RUN = "o__r__12__1";
 const RESUME = "POST /api/factory/runs/:id/resume";
 const FEED = "GET /api/attention";
 
-const stuck = (extra: Partial<HeldUp> = {}): HeldUp => heldUp({ run: RUN, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true, ...extra });
+const stuck = (extra: Partial<HeldUp> = {}): HeldUp => heldUp({ run: RUN, kind: "stuck", reason: "gate red three times", sessions: ["s1"], retryable: true, approved_at: "2026-12-01T00:00:00Z", ...extra });
 
 const feed = () =>
   json(200, {

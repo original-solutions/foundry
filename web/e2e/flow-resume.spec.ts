@@ -49,6 +49,7 @@ function stuckBoard() {
   const [sid] = (held as HeldUp & { sessions: string[] }).sessions;
   const session = board.snapshot.records.find((record) => record.body.id === sid);
   if (!session) throw new Error(`${RUN} has no build session in the fixture`);
+  Object.assign(held, { approved_at: "2026-11-11T00:00:00Z" });
   Object.assign(session.body, { conversation: "c1", run: RUN, since: board.now - 3_600_000 });
   return { board, held, session };
 }

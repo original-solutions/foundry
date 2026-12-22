@@ -615,9 +615,9 @@ describe("the jump palette's preview", () => {
     it.each([
       ["Resume and Retry", { sessions: ["s7"], retryable: true, approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Resume it, or retry for a fresh run."],
       ["Resume alone, as it has no recorded stop", { sessions: ["s7"], approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Resume it."],
-      ["Resume alone, as its approval is not recorded", { sessions: ["s7"], retryable: true }, "Stuck. Resume it."],
+      ["neither, as its approval is not recorded", { sessions: ["s7"], retryable: true }, "Stuck. Set factory:ready to start a fresh run."],
       ["Retry alone", { retryable: true, approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Retry for a fresh run."],
-      ["neither", { sessions: ["s7"], code: "text-changed-during-build" }, "Stuck. Set factory:ready to start a fresh run."],
+      ["neither, as its issue's text changed", { sessions: ["s7"], code: "text-changed-during-build", approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Set factory:ready to start a fresh run."],
     ])("says a stuck run's ended build session is stuck and what can be done, with no resume date, when the run offers %s", async (_, offers, says) => {
       const { dialog, input } = await open(withFactory(fleet(stuck, settings()), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", ...offers } })));
       fireEvent.change(input, { target: { value: "fac/12-1" } });
