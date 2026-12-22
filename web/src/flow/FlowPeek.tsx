@@ -41,7 +41,8 @@ import {
   LucideTerminal,
   LucideX,
 } from "./icons";
-import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
+import { look } from "./look";
+import { decidable, DraftFoot, draftHead, draftKind, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
 import type { MachineView } from "../fleet";

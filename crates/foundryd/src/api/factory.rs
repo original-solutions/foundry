@@ -9509,6 +9509,7 @@ mod view_tests {
             let book = holder.leases.book();
             assert!(book.take_run(book.ticket(project_id()), 1));
             refused(holder, "run slot").await;
+            refused(holder, "try again").await;
             assert_eq!(free_slots(holder, 1), 0);
             book.give_run(book.ticket(project_id()));
             assert_eq!(free_slots(holder, 1), 1);

@@ -339,6 +339,12 @@ export async function resumeSession(session: string): Promise<void> {
   if (status !== 204) throw refused(status, json);
 }
 
+export async function resumeRun(run: string, message = ""): Promise<void> {
+  const text = message.trim();
+  const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/resume`, text ? { message: text } : undefined);
+  if (status !== 200) throw refused(status, json);
+}
+
 export async function unsettleSession(session: string): Promise<string> {
   const { status, json } = await post(`/api/sessions/${encodeURIComponent(session)}/unsettle`);
   if (status !== 200) throw refused(status, json);
