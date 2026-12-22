@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use foundry_proto::factory::{FactoryBody, ResumeAsk, ResumeAsker, ResumeState, RunId};
+use foundry_proto::factory::{
+    FactoryBody, ResumeAsk, ResumeAsker, ResumeFailure, ResumeState, RunId,
+};
 use foundry_proto::ids::{MachineId, SessionId};
 
 use crate::factory::ledger::{Hide, Ledger};
@@ -94,7 +96,23 @@ impl ResumeAsks {
     }
 
     pub fn write(&self, new: New) -> Result<ResumeAsk, ResumeAskError> {
+        self.replace(new, ResumeState::Starting)
+    }
+
+    pub fn refuse(&self, new: New, reason: &str) -> Result<ResumeAsk, ResumeAskError> {
+        let reason = Some((self.hide)(reason));
+        self.replace(
+            new,
+            ResumeState::Failed {
+                cause: ResumeFailure::Refused,
+                reason,
+            },
+        )
+    }
+
+    fn replace(&self, new: New, state: ResumeState) -> Result<ResumeAsk, ResumeAskError> {
         let mut store = self.lock();
+        let mut used = Vec::new();
         if let Some(held) = store.resume_ask(&new.run)? {
             if held.record.generation > self.generation {
                 return Err(ResumeAskError::Superseded {
@@ -106,6 +124,12 @@ impl ResumeAsks {
             if held.record.starting() {
                 return Err(ResumeAskError::Starting { run: new.run });
             }
+            used = held.record.used;
+        }
+        if let ResumeAsker::Comment { id, .. } = &new.asked_by
+            && !used.contains(id)
+        {
+            used.push(*id);
         }
         let record = ResumeAsk {
             run: new.run,
@@ -113,7 +137,8 @@ impl ResumeAsks {
             session: new.session,
             asked_by: new.asked_by,
             message: new.message.map(|text| (self.hide)(&text)),
-            state: ResumeState::Starting,
+            used,
+            state,
         };
         let (_, applied) =
             store.write_own_factory(self.me, FactoryBody::ResumeAsk(record.clone()))?;
@@ -146,7 +171,6 @@ pub fn count_starting(ledger: &Ledger, repo: &str) -> Result<u32, StoreError> {
 #[cfg(test)]
 mod the_resume_asks {
     use super::*;
-    use foundry_proto::factory::ResumeFailure;
 
     fn asks(generation: u64) -> (tempfile::TempDir, Arc<Mutex<Store>>, ResumeAsks) {
         let dir = tempfile::tempdir().unwrap();

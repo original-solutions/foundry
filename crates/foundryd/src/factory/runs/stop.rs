@@ -3861,6 +3861,7 @@ mod tests {
                         },
                         message: None,
                         state,
+                        used: Vec::new(),
                     },
                 );
             }

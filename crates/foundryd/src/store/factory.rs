@@ -3217,6 +3217,7 @@ mod resume_asks {
             },
             message: None,
             state,
+            used: Vec::new(),
         }
     }
 

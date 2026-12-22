@@ -6621,6 +6621,7 @@ mod guarding_a_resumed_run {
                 asked_by: ResumeAsker::Card { machine: me() },
                 message: None,
                 state,
+                used: Vec::new(),
             },
         );
     }
@@ -14319,6 +14320,7 @@ mod director {
                             asked_by: ResumeAsker::Card { machine: me() },
                             message: None,
                             state,
+                            used: Vec::new(),
                         },
                     );
                 }
@@ -14354,6 +14356,7 @@ mod director {
                             asked_by: ResumeAsker::Card { machine: me() },
                             message: None,
                             state,
+                            used: Vec::new(),
                         },
                     );
                 }

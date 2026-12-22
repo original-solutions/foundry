@@ -556,6 +556,8 @@ pub struct ResumeAsk {
     pub asked_by: ResumeAsker,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<u64>,
     #[serde(flatten)]
     pub state: ResumeState,
 }
@@ -6778,6 +6780,7 @@ pub(crate) mod tests {
                 },
                 message: None,
                 state: ResumeState::Starting,
+                used: Vec::new(),
             }
         }
 

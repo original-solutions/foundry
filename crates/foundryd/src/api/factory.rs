@@ -9257,6 +9257,7 @@ mod view_tests {
                     cause: ResumeFailure::Gone,
                     reason: Some("the session is gone".into()),
                 },
+                used: Vec::new(),
             };
             holder
                 .store
