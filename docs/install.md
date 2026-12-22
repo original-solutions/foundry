@@ -199,6 +199,8 @@ The repo's default branch must have a ruleset that:
 - requires every change to come through a pull request with the gate's checks passed;
 - gives the factory's login no bypass, by name or through a role or team it belongs to.
 
+The checks to require are the ones that run your gate on GitHub Actions, the same ones `required_checks` names in `.dw/config.yml` (below). A gate that Foundry runs itself posts no check to GitHub, so a ruleset cannot require it: without the gate in GitHub Actions, the ruleset still asks for a pull request, but GitHub does not stop one whose gate failed from being merged.
+
 Other branches are not held: a build session could push to any of them with the token. Foundry does not check the ruleset, so a project without one still turns on, and nothing warns you.
 
 ### Turn a project's factory on
