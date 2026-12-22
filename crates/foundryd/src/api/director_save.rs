@@ -62,13 +62,9 @@ fn proposed(
     summary: &Stamp,
     proposal: u32,
 ) -> Result<Option<ProposedLearning>, StoreError> {
-    let thread = store.director_thread()?;
-    Ok(thread.into_iter().find_map(|entry| match entry {
-        FactoryBody::DirectorSummary(held) if held.place == *summary => {
-            held.learnings.into_iter().nth(proposal as usize)
-        }
-        _ => None,
-    }))
+    Ok(store
+        .director_summary(summary)?
+        .and_then(|held| held.learnings.into_iter().nth(proposal as usize)))
 }
 
 fn learning_refusal(error: CoordinatorError) -> ApiError {
@@ -386,6 +382,19 @@ mod tests {
 
     fn only(number: u64, text: &str) -> Vec<(u64, String)> {
         vec![(number, text.to_owned())]
+    }
+
+    #[tokio::test]
+    async fn a_save_carried_to_the_acting_machine_is_saved_there() {
+        let served = Served::new().await;
+        let summary = served.summarised(&["Name the file."]);
+
+        let carried = format!("{CARRIED}: 1\r\n");
+        let answer = served.call(&path(summary, 0), &carried).await;
+
+        assert_eq!(answer, (200, json!({ "saved": true })));
+        assert_eq!(served.learnings(), only(1, "Name the file."));
+        assert!(served.saved(summary, 0));
     }
 
     #[tokio::test]
