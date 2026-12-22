@@ -234,18 +234,53 @@ impl fmt::Display for Refusal {
 pub struct Refused {
     pub why: Refusal,
     pub retry_after: Option<Duration>,
+    pub status: Option<u16>,
+    pub code: Option<String>,
 }
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.why.fmt(f)
+        self.why.fmt(f)?;
+        match (self.status, &self.code) {
+            (Some(status), Some(code)) => write!(f, " (status {status}, error code {code})"),
+            (Some(status), None) => write!(f, " (status {status}, no error code)"),
+            (None, _) => Ok(()),
+        }
     }
 }
 
 impl Refused {
     fn of(why: Refusal, retry_after: Option<Duration>) -> Self {
-        Self { why, retry_after }
+        Self {
+            why,
+            retry_after,
+            status: None,
+            code: None,
+        }
     }
+}
+
+impl Refused {
+    fn answered(status: u16, retry_after: Option<Duration>) -> Self {
+        Self {
+            status: Some(status),
+            ..Self::of(
+                Refusal::Failed {
+                    status: Some(status),
+                },
+                retry_after,
+            )
+        }
+    }
+}
+
+const ERROR_CODE_AT_MOST: usize = 64;
+
+fn plain_code(code: &str) -> bool {
+    (1..=ERROR_CODE_AT_MOST).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 #[derive(Serialize)]
@@ -311,7 +346,12 @@ fn complaint(answer: &Answer) -> Refused {
             status: Some(status),
         },
     };
-    Refused::of(why, answer.retry_after)
+    Refused {
+        why,
+        retry_after: answer.retry_after,
+        status: Some(answer.status),
+        code: Some(code).filter(|code| plain_code(code)),
+    }
 }
 
 pub fn issue(
@@ -327,14 +367,7 @@ pub fn issue(
     })
     .map_err(|_| Refused::of(Refusal::Failed { status: None }, None))?;
     let answer = call(transport, keys, gateway, ISSUE_ROUTE, &body)?;
-    let failed = || {
-        Refused::of(
-            Refusal::Failed {
-                status: Some(answer.status),
-            },
-            answer.retry_after,
-        )
-    };
+    let failed = || Refused::answered(answer.status, answer.retry_after);
     if answer.status != 200 {
         return Err(if (200..300).contains(&answer.status) {
             failed()
@@ -370,12 +403,7 @@ pub fn revoke_session(
     let answer = call(transport, keys, gateway, REVOKE_ROUTE, &body)?;
     match answer.status {
         204 => Ok(()),
-        200..=299 => Err(Refused::of(
-            Refusal::Failed {
-                status: Some(answer.status),
-            },
-            answer.retry_after,
-        )),
+        200..=299 => Err(Refused::answered(answer.status, answer.retry_after)),
         _ => Err(complaint(&answer)),
     }
 }
