@@ -172,7 +172,7 @@ Record: the time set, the time it fired, and the effort the fired session ran at
 
 Does not apply: the Director is off in J2. Leave **Run needs info** on **Off** in Settings → Director, and name no Director login in Settings → Projects.
 
-Passes when: when on: a question gets an answer under the Director login, a dedicated second GitHub login whose token is on every machine that can coordinate (OP-Q3); a missing token shows the `director_token_missing` card ([one-director.md](../../specs/one-director.md), M6; built in #1916)
+Passes when: when on: a question gets an answer through the project's own GitHub connection, its App or its login, with no second login (OP-Q3). Only a ruling on a disputed review finding needs the Director login and its token; while that token is missing, a ruling that waits for it shows the `director_token_missing` card ([one-director.md](../../specs/one-director.md), M6; built in #1916)
 
 Record: not applicable.
 
