@@ -163,25 +163,6 @@ export function readFactory(overview: FactoryOverview | undefined, live: Record<
   return { shown, mode, pool: shared && { line: shared.line, todo: poolTodo(poolState(shared.pool), mode) } };
 }
 
-export interface Glance {
-  todo: number;
-  doing: Shown[];
-  fleet: boolean;
-  waiting: number;
-  running: number;
-  off: number;
-}
-
-export function glance({ shown, pool }: Reading): Glance {
-  const fleet = pool?.todo?.act === true;
-  const doing = shown.filter((s) => s.facts.todo > 0);
-  const count = (standing: Standing) => shown.filter((s) => s.standing === standing).length;
-  return {
-    todo: doing.reduce((sum, s) => sum + s.facts.todo, Number(fleet)),
-    doing,
-    fleet,
-    waiting: count("attention") - doing.length,
-    running: count("running"),
-    off: count("off"),
-  };
+export function todoCount({ shown, pool }: Reading): number {
+  return shown.reduce((sum, s) => sum + s.facts.todo, Number(pool?.todo?.act === true));
 }

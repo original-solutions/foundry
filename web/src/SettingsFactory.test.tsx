@@ -97,11 +97,11 @@ describe("SettingsFactory", () => {
     expect(row("Model").getAttribute("data-changed")).toBeNull();
   });
 
-  it("puts a read-only Status section after the form, outside the review bar", async () => {
+  it("opens with a read-only Status section ahead of the form, outside the review bar", async () => {
     await show();
     const status = await screen.findByRole("region", { name: "Status" });
     expect(within(status).getByText("No factory status yet.")).toBeDefined();
-    expect(control("Runs at once").compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.compareDocumentPosition(control("Runs at once")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     type("Runs at once", "4");
     expect(within(bar()!).queryByText(/Status/)).toBeNull();
     expect(status.contains(bar())).toBe(false);

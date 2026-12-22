@@ -175,7 +175,7 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
   const off = of("off");
   return (
     <div ref={root}>
-      <Section title="Status" land={STATUS_SPOT} className="mt-8 pb-8">
+      <Section title="Status" land={STATUS_SPOT} className="mb-10">
         {overview && projects.length === 0 && refused.length === 0 && <p className="mt-2 text-sm text-neutral-500">No factory status yet.</p>}
         {pool && <Fleet line={pool.line} todo={pool.todo} name={name} known={known} />}
         {attention.length > 0 && (

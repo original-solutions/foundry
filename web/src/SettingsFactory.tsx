@@ -4,7 +4,6 @@ import { ChevronIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
 import { factoryKey } from "./factory";
-import { FactoryGlance } from "./FactoryGlance";
 import { ClaimSwitch, Stepper } from "./FactoryDial";
 import { EffortPicker } from "./EffortPicker";
 import { defaultText, factoryDefaults, factoryFields, factoryTexts, POOL_OPTIONS, type FactoryTexts } from "./factoryFields";
@@ -62,9 +61,8 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
         </p>
       )}
       {!overview && !error && <p className="text-sm text-neutral-500">Loading…</p>}
-      <FactoryGlance state={state} overview={overview} />
-      {overview && <Form saved={overview.settings} access={access} />}
       <SettingsFactoryStatus state={state} machines={machines} overview={overview} />
+      {overview && <Form saved={overview.settings} access={access} />}
     </Page>
   );
 };
