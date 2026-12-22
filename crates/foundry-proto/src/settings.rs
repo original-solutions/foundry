@@ -1770,6 +1770,9 @@ pub struct Schedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub on_limit: Option<OnLimit>,
+    #[serde(default, skip_serializing_if = "Stamp::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Stamp>"))]
+    pub limit_stamp: Stamp,
 }
 
 impl Schedule {
@@ -3885,6 +3888,7 @@ pub(crate) mod tests {
             effort: None,
             limit_minutes: None,
             on_limit: None,
+            limit_stamp: Stamp::NONE,
         }
     }
 
@@ -7771,7 +7775,7 @@ pub(crate) mod tests {
             let held = schedule(ProjectId::random());
             assert_eq!((held.limit_minutes, held.on_limit), (None, None));
             let written = serde_json::to_value(&held).unwrap();
-            for field in ["limit_minutes", "on_limit"] {
+            for field in ["limit_minutes", "on_limit", "limit_stamp"] {
                 assert!(written.get(field).is_none(), "{field}: {written}");
             }
             let read: Schedule = serde_json::from_value(written).unwrap();
@@ -7781,13 +7785,18 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_schedule_with_a_limit_writes_both_fields_and_reads_them_back() {
+        fn a_schedule_with_a_limit_writes_both_fields_and_their_stamp_and_reads_them_back() {
             let held = Schedule {
                 limit_minutes: Some(45),
                 on_limit: Some(OnLimit::Notify),
+                limit_stamp: Stamp {
+                    seq: 10,
+                    by: MachineId::random(),
+                },
                 ..schedule(ProjectId::random())
             };
             let written = serde_json::to_value(&held).unwrap();
+            assert_eq!(written["limit_stamp"]["seq"], 10, "{written}");
             assert_eq!(written["limit_minutes"], 45, "{written}");
             assert_eq!(written["on_limit"], "notify", "{written}");
             assert_eq!(serde_json::to_value(OnLimit::Stop).unwrap(), "stop");

@@ -570,6 +570,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
                 effort: None,
                 limit_minutes: None,
                 on_limit: None,
+                limit_stamp: foundry_proto::settings::Stamp::NONE,
             },
         })
         .await
@@ -637,6 +638,7 @@ async fn a_schedule_removed_on_one_side_stays_removed_after_a_fired_edit_on_the_
             effort: None,
             limit_minutes: None,
             on_limit: None,
+            limit_stamp: foundry_proto::settings::Stamp::NONE,
         },
     });
     assert!(matches!(

@@ -1019,6 +1019,7 @@ async fn bench_s3_sqlite_queries_and_usage(scale: usize) -> BenchResult {
                 effort: None,
                 limit_minutes: None,
                 on_limit: None,
+                limit_stamp: foundry_proto::settings::Stamp::NONE,
             },
         );
         settings_a.stamps.insert(

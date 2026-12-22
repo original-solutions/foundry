@@ -2727,6 +2727,7 @@ mod tests {
             effort: None,
             limit_minutes: None,
             on_limit: None,
+            limit_stamp: Stamp::NONE,
         };
         // Held: the label is the name of the schedule the copy holds.
         let held = schedule(
@@ -4246,6 +4247,7 @@ mod tests {
             effort: None,
             limit_minutes: None,
             on_limit: None,
+            limit_stamp: Stamp::NONE,
         };
         world
             .settings

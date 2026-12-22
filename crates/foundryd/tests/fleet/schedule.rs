@@ -183,6 +183,7 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
                 effort: None,
                 limit_minutes: None,
                 on_limit: None,
+                limit_stamp: foundry_proto::settings::Stamp::NONE,
             },
         })
         .await

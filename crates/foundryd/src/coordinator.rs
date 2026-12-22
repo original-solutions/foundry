@@ -5803,6 +5803,7 @@ mod tests {
                 effort: None,
                 limit_minutes: None,
                 on_limit: None,
+                limit_stamp: Stamp::NONE,
             }
         }
 
@@ -7134,6 +7135,7 @@ mod tests {
                 effort: None,
                 limit_minutes: None,
                 on_limit: None,
+                limit_stamp: Stamp::NONE,
             }
         }
 
@@ -7472,6 +7474,7 @@ mod tests {
                 effort: effort.map(str::to_owned),
                 limit_minutes: None,
                 on_limit: None,
+                limit_stamp: Stamp::NONE,
             }
         }
 
@@ -14287,6 +14290,7 @@ mod tests {
         use super::*;
 
         const BEFORE_AWAY: u16 = AWAY_SINCE - 1;
+        const C: u128 = 3;
 
         type Limit = (Option<u32>, Option<OnLimit>);
 
@@ -14320,6 +14324,7 @@ mod tests {
                 effort: None,
                 limit_minutes,
                 on_limit,
+                limit_stamp: Stamp::NONE,
             }
         }
 
@@ -14655,6 +14660,190 @@ mod tests {
                     out.overwritten
                 );
             }
+        }
+
+        fn limits_of(settings: &SharedSettings) -> (Limit, Stamp) {
+            let schedule = &settings.schedules[&sid(1)];
+            (limit_of(schedule), schedule.limit_stamp)
+        }
+
+        fn schedule_stamp(settings: &SharedSettings) -> Stamp {
+            settings.stamps[&StampKey::Setting(SettingKey::Schedule(sid(1)))]
+        }
+
+        fn stored_by_an_older_build(settings: &SharedSettings) -> SharedSettings {
+            let strip = |schedule: &mut Schedule| {
+                schedule.limit_minutes = None;
+                schedule.on_limit = None;
+                schedule.limit_stamp = Stamp::NONE;
+            };
+            let mut out = settings.clone();
+            out.schedules.values_mut().for_each(strip);
+            for item in out.overwritten.values_mut() {
+                for value in [&mut item.kept, &mut item.lost] {
+                    if let Some(SettingValue::Schedule(schedule)) = value {
+                        strip(schedule);
+                    }
+                }
+            }
+            out
+        }
+
+        fn paused(settings: &SharedSettings) -> Edit {
+            let mut schedule = settings.schedules[&sid(1)].clone();
+            schedule.paused = !schedule.paused;
+            Edit::CreateSchedule { schedule }
+        }
+
+        #[test]
+        fn only_an_edit_that_changes_the_limit_moves_its_stamp_whatever_stamp_it_carries() {
+            let sent = Stamp { seq: 99, by: id(B) };
+            let carrying = |limit| Edit::CreateSchedule {
+                schedule: Schedule {
+                    limit_stamp: sent,
+                    ..sched(1, limit)
+                },
+            };
+            let start = holding(&[]);
+            let plain = numbered(&start, &carrying(NONE), id(A));
+            assert_eq!(limits_of(&plain), (NONE, Stamp::NONE));
+            let first = numbered(&start, &carrying(HELD), id(A));
+            assert_eq!(limits_of(&first), (HELD, schedule_stamp(&first)));
+            let same = numbered(&first, &carrying(HELD), id(B));
+            assert_eq!(limits_of(&same), limits_of(&first));
+            assert!(schedule_stamp(&same) > schedule_stamp(&first));
+            let toggled = numbered(&first, &paused(&first), id(B));
+            assert_eq!(limits_of(&toggled), limits_of(&first));
+            for limit in [
+                (Some(46), HELD.1),
+                (HELD.0, Some(OnLimit::Stop)),
+                (None, HELD.1),
+                NONE,
+            ] {
+                let next = numbered(&first, &carrying(limit), id(B));
+                assert_eq!(limits_of(&next), (limit, schedule_stamp(&next)));
+            }
+        }
+
+        #[test]
+        fn a_machine_updated_past_away_since_takes_the_limits_it_stored_without() {
+            let acting = numbered(&holding(&[]), &create(1, HELD), id(A));
+            let updated = stored_by_an_older_build(&acting);
+            assert_eq!(schedule_stamp(&updated), schedule_stamp(&acting));
+            let out = merged(&acting, &updated);
+            assert_eq!(limits_of(&out), limits_of(&acting));
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+
+            let after = numbered(&updated, &paused(&updated), id(B));
+            let out = merged(&acting, &after);
+            assert_eq!(limits_of(&out), limits_of(&acting));
+            assert!(out.schedules[&sid(1)].paused);
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+        }
+
+        #[test]
+        fn a_limit_relayed_by_an_older_machine_before_its_own_copy_arrives_is_the_one_kept() {
+            for held in [
+                holding(&[]),
+                numbered(&holding(&[]), &create(1, NONE), id(A)),
+                numbered(&holding(&[]), &create(1, (Some(30), None)), id(A)),
+            ] {
+                let chosen = numbered(&held, &create(1, HELD), id(C));
+                let relayed = with_copy(&held, BEFORE_AWAY, stored_by_an_older_build(&chosen));
+                assert_eq!(schedule_stamp(&relayed), schedule_stamp(&chosen));
+                let out = merged(&relayed, &chosen);
+                assert_eq!(limits_of(&out), limits_of(&chosen));
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+
+                let after = numbered(&relayed, &paused(&relayed), id(A));
+                let out = merged(&after, &chosen);
+                assert_eq!(limits_of(&out), limits_of(&chosen));
+                assert!(out.schedules[&sid(1)].paused);
+                assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+            }
+        }
+
+        #[test]
+        fn a_relayed_limit_is_not_what_an_edit_on_the_other_side_of_a_split_overwrote() {
+            let held = numbered(&holding(&[]), &create(1, (Some(30), None)), id(A));
+            let chosen = numbered(&held, &create(1, HELD), id(C));
+            let relayed = with_copy(&held, BEFORE_AWAY, stored_by_an_older_build(&chosen));
+            let same = |settings: &SharedSettings| Edit::CreateSchedule {
+                schedule: settings.schedules[&sid(1)].clone(),
+            };
+            let here = numbered(&relayed, &same(&relayed), id(A));
+            let there = numbered(&chosen, &same(&chosen), id(C));
+            let out = merged(&here, &there);
+            assert_eq!(limits_of(&out), limits_of(&chosen));
+            assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
+
+            let there = numbered(&chosen, &paused(&chosen), id(C));
+            let out = merged(&here, &there);
+            let item = &out.overwritten[&SettingKey::Schedule(sid(1))];
+            assert_eq!([limit_in(&item.kept), limit_in(&item.lost)], [HELD, HELD]);
+        }
+
+        #[test]
+        fn a_limit_chosen_on_each_side_of_a_split_leaves_the_earlier_one_in_the_overwritten_item() {
+            let start = numbered(&holding(&[]), &create(1, NONE), id(A));
+            let early = numbered(&start, &create(1, (Some(60), None)), id(A));
+            let late = numbered(
+                &numbered(&start, &set_project(9, "nine"), id(B)),
+                &create(1, (Some(90), None)),
+                id(B),
+            );
+            let mut resaved = early.clone();
+            for _ in 0..2 {
+                resaved = numbered(&resaved, &create(1, (Some(60), None)), id(A));
+            }
+            assert!(schedule_stamp(&resaved) > schedule_stamp(&late));
+            for early in [early, resaved] {
+                let out = merged(&early, &late);
+                assert_eq!(limits_of(&out), limits_of(&late));
+                let item = &out.overwritten[&SettingKey::Schedule(sid(1))];
+                assert_eq!(
+                    [limit_in(&item.kept), limit_in(&item.lost)],
+                    [(Some(90), None), (Some(60), None)]
+                );
+            }
+        }
+
+        #[test]
+        fn an_overwritten_item_stored_without_its_limits_takes_them_back() {
+            let start = numbered(&holding(&[]), &create(1, NONE), id(A));
+            let split = merged(
+                &numbered(&start, &create(1, (Some(60), None)), id(A)),
+                &numbered(&start, &create(1, (Some(90), None)), id(B)),
+            );
+            let key = SettingKey::Schedule(sid(1));
+            assert!(split.overwritten.contains_key(&key));
+            let updated = stored_by_an_older_build(&split);
+            assert_ne!(updated.overwritten, split.overwritten);
+            let out = merged(&split, &updated);
+            assert_eq!(out.overwritten, split.overwritten);
+            assert_eq!(limits_of(&out), limits_of(&split));
+
+            let relayed = with_copy(&start, BEFORE_AWAY, updated);
+            let out = merged(&relayed, &split);
+            assert_eq!(out.overwritten, split.overwritten);
+        }
+
+        #[test]
+        fn a_relayed_item_guessed_from_the_held_limit_gives_way_to_the_real_one() {
+            let start = numbered(&holding(&[]), &create(1, NONE), id(A));
+            let split = merged(
+                &numbered(&start, &create(1, (Some(60), None)), id(A)),
+                &numbered(&start, &create(1, (Some(90), None)), id(B)),
+            );
+            let later = numbered(&split, &create(1, HELD), id(A));
+            let mut held = later.clone();
+            let key = SettingKey::Schedule(sid(1));
+            held.overwritten.remove(&key);
+            held.stamps.remove(&StampKey::Overwritten(key.clone()));
+            let relayed = with_copy(&held, BEFORE_AWAY, stored_by_an_older_build(&later));
+            assert_eq!(limit_in(&relayed.overwritten[&key].lost), HELD);
+            let out = merged(&relayed, &later);
+            assert_eq!(out.overwritten, later.overwritten);
         }
 
         fn away(digest_at: &str) -> AwaySettings {

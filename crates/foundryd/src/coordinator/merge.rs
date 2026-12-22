@@ -25,6 +25,10 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
             Some(value) => Some(value),
             None => return held.clone(),
         },
+        EditValue::Sets(SettingValue::Schedule(mut schedule)) => {
+            schedule.limit_stamp = limit_stamp(held, &schedule, Stamp { seq, by: me });
+            Some(Value::Setting(SettingValue::Schedule(schedule)))
+        }
         EditValue::Sets(value) => Some(Value::Setting(value)),
         EditValue::Removes => None,
     };
@@ -57,6 +61,18 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     }
     next.seq = seq;
     next
+}
+
+fn limit_stamp(held: &SharedSettings, next: &Schedule, at: Stamp) -> Stamp {
+    let (limit, stamp) = match held.schedules.get(&next.id) {
+        Some(ours) => ((ours.limit_minutes, ours.on_limit), ours.limit_stamp),
+        None => ((None, None), Stamp::NONE),
+    };
+    if (next.limit_minutes, next.on_limit) == limit {
+        stamp
+    } else {
+        at
+    }
 }
 
 pub fn remember(settings: &mut SharedSettings, id: EditId, stamp: Stamp) {
@@ -112,11 +128,27 @@ pub(super) fn with_copy_among(
     (merge(held, &copy), refused)
 }
 
+fn take_limit(to: &mut Schedule, from: &Schedule) {
+    to.limit_minutes = from.limit_minutes;
+    to.on_limit = from.on_limit;
+    to.limit_stamp = from.limit_stamp;
+}
+
 fn keep_schedule_limits(held: &SharedSettings, copy: &mut SharedSettings) {
-    let keep = |theirs: &mut Schedule, ours: &Schedule| {
-        theirs.limit_minutes = ours.limit_minutes;
-        theirs.on_limit = ours.on_limit;
-    };
+    keep_in_schedules(held, copy, take_limit);
+}
+
+fn keep_schedule_efforts(held: &SharedSettings, copy: &mut SharedSettings) {
+    keep_in_schedules(held, copy, |theirs, ours| {
+        theirs.effort.clone_from(&ours.effort);
+    });
+}
+
+fn keep_in_schedules(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    keep: impl Fn(&mut Schedule, &Schedule),
+) {
     for (id, theirs) in &mut copy.schedules {
         if let Some(ours) = held.schedules.get(id) {
             keep(theirs, ours);
@@ -126,7 +158,10 @@ fn keep_schedule_limits(held: &SharedSettings, copy: &mut SharedSettings) {
         let SettingKey::Schedule(id) = key else {
             continue;
         };
-        let held_schedule = held.schedules.get(id);
+        let guess = held.schedules.get(id).map(|schedule| Schedule {
+            limit_stamp: Stamp::NONE,
+            ..schedule.clone()
+        });
         let ours = held
             .overwritten
             .get(key)
@@ -137,40 +172,10 @@ fn keep_schedule_limits(held: &SharedSettings, copy: &mut SharedSettings) {
         ] {
             let ours = match ours {
                 Some(Some(SettingValue::Schedule(ours))) => Some(ours),
-                _ => held_schedule,
+                _ => guess.as_ref(),
             };
             if let (Some(SettingValue::Schedule(theirs)), Some(ours)) = (theirs, ours) {
                 keep(theirs, ours);
-            }
-        }
-    }
-}
-
-fn keep_schedule_efforts(held: &SharedSettings, copy: &mut SharedSettings) {
-    for (id, theirs) in &mut copy.schedules {
-        if let Some(ours) = held.schedules.get(id) {
-            theirs.effort.clone_from(&ours.effort);
-        }
-    }
-    for (key, theirs) in &mut copy.overwritten {
-        let SettingKey::Schedule(id) = key else {
-            continue;
-        };
-        let held_effort = held.schedules.get(id).map(|schedule| &schedule.effort);
-        let ours = held
-            .overwritten
-            .get(key)
-            .filter(|ours| ours.lost_stamp == theirs.lost_stamp);
-        for (theirs, ours) in [
-            (&mut theirs.kept, ours.map(|ours| &ours.kept)),
-            (&mut theirs.lost, ours.map(|ours| &ours.lost)),
-        ] {
-            let effort = match ours {
-                Some(Some(SettingValue::Schedule(ours))) => Some(&ours.effort),
-                _ => held_effort,
-            };
-            if let (Some(SettingValue::Schedule(theirs)), Some(effort)) = (theirs, effort) {
-                theirs.effort.clone_from(effort);
             }
         }
     }
@@ -515,6 +520,27 @@ fn pooled(value: Option<Value>, pool: Option<PoolMode>) -> Option<Value> {
     }
 }
 
+fn later_limit_first(kept: &mut Schedule, other: &mut Schedule) {
+    if other.limit_stamp > kept.limit_stamp {
+        let earlier = kept.clone();
+        take_limit(kept, other);
+        take_limit(other, &earlier);
+    }
+}
+
+fn settle_items(kept: &mut Overwritten, other: &mut Overwritten) {
+    for (kept, other) in [
+        (&mut kept.kept, &mut other.kept),
+        (&mut kept.lost, &mut other.lost),
+    ] {
+        if let (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(other))) =
+            (kept, other)
+        {
+            later_limit_first(kept, other);
+        }
+    }
+}
+
 pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings {
     let pool_stamp = first.pool_stamp.max(second.pool_stamp);
     let pool = if second.pool_stamp > first.pool_stamp {
@@ -575,17 +601,29 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         };
         let held = pooled(held, pool);
         let lost_pool_stamp = if a_holds { b.pool_stamp } else { a.pool_stamp };
-        let lost = if lost_pool_stamp == lost_stamp {
+        let mut lost = if lost_pool_stamp == lost_stamp {
             lost
         } else {
             pooled(lost, pool)
         };
-        let (held, alike) = match (held, &lost) {
+        let (seen_a, seen_b) = seen(key.setting());
+        let (seen_held, seen_lost) = if a_holds {
+            (seen_a, seen_b)
+        } else {
+            (seen_b, seen_a)
+        };
+        let (held, alike) = match (held, &mut lost) {
             (
                 Some(Value::Setting(SettingValue::Schedule(mut kept))),
                 Some(Value::Setting(SettingValue::Schedule(other))),
             ) => {
                 kept.fired = kept.fired.max(other.fired);
+                let both_chose =
+                    !covers(seen_held, other.limit_stamp) && !covers(seen_lost, kept.limit_stamp);
+                later_limit_first(&mut kept, other);
+                if !both_chose && kept.limit_stamp != other.limit_stamp {
+                    take_limit(other, &kept);
+                }
                 let alike = same_schedule_body(&kept, other);
                 (Some(Value::Setting(SettingValue::Schedule(kept))), alike)
             }
@@ -596,13 +634,18 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
                 kept.exported |= other.exported;
                 (Some(Value::Setting(SettingValue::Lesson(kept))), true)
             }
+            (Some(Value::Item(mut kept)), Some(Value::Item(other)))
+                if stamp == lost_stamp && kept.lost_stamp == other.lost_stamp =>
+            {
+                settle_items(&mut kept, other);
+                (Some(Value::Item(kept)), true)
+            }
             (held, lost) => {
                 let alike = held == *lost;
                 (held, alike)
             }
         };
         let alike = alike || matches!(key, StampKey::Setting(setting) if setting.is_lesson());
-        let (seen_a, seen_b) = seen(key.setting());
         if let StampKey::Setting(setting) = key
             && !alike
             && ((!covers(seen_a, sb) && !covers(seen_b, sa))
@@ -676,6 +719,7 @@ fn same_schedule_body(a: &Schedule, b: &Schedule) -> bool {
         effort,
         limit_minutes,
         on_limit,
+        limit_stamp: _,
     } = a;
     id == &b.id
         && project == &b.project

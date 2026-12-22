@@ -186,6 +186,7 @@ async fn create(
         effort,
         limit_minutes: None,
         on_limit: None,
+        limit_stamp: foundry_proto::settings::Stamp::NONE,
     };
     let id = asked.id;
     edit(
@@ -547,6 +548,7 @@ mod tests {
             effort: None,
             limit_minutes: None,
             on_limit: None,
+            limit_stamp: foundry_proto::settings::Stamp::NONE,
         }
     }
 

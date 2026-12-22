@@ -557,6 +557,7 @@ mod tests {
             effort: None,
             limit_minutes: None,
             on_limit: None,
+            limit_stamp: foundry_proto::settings::Stamp::NONE,
         }
     }
 
@@ -891,6 +892,7 @@ mod firing {
             effort: None,
             limit_minutes: None,
             on_limit: None,
+            limit_stamp: foundry_proto::settings::Stamp::NONE,
         }
     }
 
@@ -2143,6 +2145,7 @@ mod schedule_changes {
             effort: None,
             limit_minutes: None,
             on_limit: None,
+            limit_stamp: foundry_proto::settings::Stamp::NONE,
         }
     }
 
