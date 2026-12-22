@@ -1,0 +1,37 @@
+# 135. A factory session reads its own saved tool output, is denied the names Tailscale gives, and gets a short temporary folder on Linux
+
+Status: accepted, 2026-12-22
+
+## Context
+
+`docs/specs/session-permissions.md` says what holds a factory session. Building its SP2, SP4 and SP5 (#1952) met three places where the text as written breaks a session or misses what it aims at.
+
+- SP4 denies "the transcripts under `~/.claude/projects`". Claude Code also saves a tool result too long for the chat in the session's own folder there, and tells the session to read the file. A `Read(...)` deny rule wins over every allow rule, so a rule for the whole folder leaves the session unable to read its own output.
+- SP5 lists each fleet machine's address and name "from the machine list at start". The name in that list is the one a person typed in Foundry. The name that resolves is the one Tailscale gives the machine, and the two can differ.
+- SP2 makes the session folder's `tmp/` the `TMPDIR`. Claude Code's sandbox puts Unix sockets there, and Linux allows a socket path of 107 bytes. A session folder under an ordinary service home is already too long, so every sandboxed session would fail at start.
+
+The file tools of a build or gate session also wait on SP3's read check, which is a later issue. Until then nothing kept them from the secrets file.
+
+## Decision
+
+- **Transcripts (amends SP4).** In each `projects` folder the file tools are denied every `*.jsonl`, the session's own included, and everything in every other project's folder. The other folders are listed when the session starts. Each gives a rule for the first character where its name leaves the session's own, so hundreds of folders make a few dozen rules. A folder that cannot be listed is denied whole. The sandbox's `denyRead`, which holds Bash, keeps the whole `projects` folder.
+- **Names (amends SP5).** `deniedDomains` holds each listed machine's address, its name in the machine list, and the names `tailscale status` gives for that address. When Tailscale does not answer, the session starts with the addresses and the machine list's names, and the daemon logs it.
+- **Temporary folder (amends SP2).** On Linux, where the session folder's `tmp/` is too long for the sandbox's sockets, `TMPDIR` is `/tmp/foundry-<session id>`: a real folder, mode 0700, that Bash may write. It is a folder and not a link, because the sandbox binds the path as it is spelled. Something else already at that path refuses the start. The folder goes when the session's folder does.
+- **Foundry's own files, until SP3.** Every factory session is denied, for Read and Edit, the secrets file, the store, the terminals folder, and each session's hook token and given files. It is denied, for Edit, the session settings, the clones' hooks and config, the installed versions and `git-askpass`. SP3's check takes these over.
+
+## Consequences
+
+- A project folder made after a session starts is denied only when a rule already covers its name. Its transcripts are denied either way; its saved tool output and memory are not.
+- A session cannot read the memory folder Claude Code keeps for the project's clone, since that is another project's folder.
+- Claude Code cuts a folder name at 200 characters and adds a hash. For a worktree path that long, every folder that starts with the same 200 characters counts as the session's own.
+- A start does not wait on Tailscale being up, so a session started while it is down can reach a fleet machine by a Tailscale name the machine list lacks. Its address stays denied.
+- Factory sessions on one machine run as one user, so one can read another's `/tmp/foundry-<id>`, as it can the rest of `/tmp`.
+- The rules for Foundry's files are a list of names. A new file that holds a secret needs a new entry until SP3 lands. Other worktrees and other sessions' messages stay readable to the file tools.
+
+## Code
+
+- `crates/foundryd/src/sessions/claude.rs`: `deny_read`, `other_projects`, `deny_foundry`, `short_tmp`, `make_short_tmp`, `remove_short_tmp`
+- `crates/foundryd/src/sessions/mod.rs`: `fleet_names`
+- `crates/foundryd/src/tailscale.rs`: `fleet_names`
+- `crates/foundryd/src/sessions/factory.rs`: `remove_folder`, `local_env`
+- `crates/foundryd/src/daemon.rs`: `node_config`
