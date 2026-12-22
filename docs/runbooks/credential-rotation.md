@@ -8,7 +8,7 @@ What a machine's sessions hold decides which part applies, and a session keeps t
 - The static key: [A machine on the static key](#a-machine-on-the-static-key). Sessions take it on `static`, the default. A machine on another mode that shows **Sessions use the static gateway key** has such sessions too.
 - Both, on `issued-or-static`, and on a machine whose mode changed while sessions ran, in either direction. If you are not sure, do both.
 
-No machine page shows a **Session keys** line, the gateway's epoch or a key row marked "not used" yet. Where a step reads one, read the mode from the daemon log, judge the drill by the sessions and the gateway's refusal count, and expect `Not set` on a cleared key's row. `foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
+No machine page shows a **Session keys** line or the gateway's epoch yet. Where a step reads one, read the mode from the daemon log, and judge the drill by the sessions and the gateway's refusal count. `foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
 
 Run the drill once a quarter, and at once after any suspected leak. The goal is to revoke every model key the fleet holds in minutes, without stopping a running session or needing a person at any machine.
 
@@ -54,7 +54,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
 3. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
 4. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
 5. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
-   If the machine was on **issued or static** or **static key**, it holds the static `gateway` key itself, and revoking it on the gateway does not stop that key: also run "A machine on the static key".
+   If the machine still had the `gateway` key stored, or ran any session that started on the static key, whatever its mode, it held the static key itself, and revoking the machine on the gateway does not stop that key: also run "A machine on the static key". If you are not sure, run it.
 6. To bring the machine back: on a Mac, first delete the old keychain copies, which Foundry copies back into a missing secrets file: `security delete-generic-password -s foundry -a <name>` for `machine`, `machine-keys`, `gateway` and `gateway-management` (a name that is not there is fine). Then wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
 
 ## Retiring the old secrets
@@ -62,7 +62,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
 Once every machine is on `issued`, the first drill passed, and no machine shows **Sessions use the static gateway key** (a session started on the static key before its machine moved keeps that key until it ends; restart any such session first):
 
 1. On each machine, clear `gateway` and `gateway-management`: `foundryd secret clear gateway` and `foundryd secret clear gateway-management`, or **Clear** on each row of the machine's page. On a Mac, also delete the keychain copies a keychain-era release left: `security delete-generic-password -s foundry -a gateway` and the same for `gateway-management`.
-2. Check each machine's page shows both rows as "not used", and that "Gateway unhealthy" and the Factory view's pool line still work on each.
+2. Check each clear by what the command or the page says when it is done. The rows cannot confirm it: a machine on `issued` goes on showing both as `Set` after a clear. Then check that "Gateway unhealthy" and the Factory view's pool line still work on each.
 3. On the gateway, remove the old static client key and rotate the management key, so any copy of either left on a disk or in a backup is worthless.
 
 ## Not covered here

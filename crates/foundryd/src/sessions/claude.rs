@@ -1796,10 +1796,14 @@ pub const HOOK_RETRIES: u32 = 10;
 /// `token`. The new file is written beside it and renamed over it, so a hook reading it at
 /// that moment reads the old config or the new one, never a part.
 pub fn rewrite_curl_config(path: &Path, url: &str, token: &str) -> Result<(), SessionError> {
-    let new = path.with_extension("curl.new");
+    replace_private(path, "curl.new", &curl_config(url, token))
+}
+
+fn replace_private(path: &Path, temporary: &str, text: &str) -> Result<(), SessionError> {
+    let new = path.with_extension(temporary);
     // One left by a write that stopped part way would refuse this one.
     let _ = std::fs::remove_file(&new);
-    write_new_private(&new, curl_config(url, token).as_bytes())?;
+    write_new_private(&new, text.as_bytes())?;
     std::fs::rename(&new, path).map_err(|source| SessionError::Io {
         what: format!("{}: replace the file", path.display()),
         source,
@@ -1856,13 +1860,7 @@ pub fn write_key_curl(path: &Path, url: &str, token: &str) -> Result<(), Session
 }
 
 pub fn rewrite_key_curl(path: &Path, url: &str, token: &str) -> Result<(), SessionError> {
-    let new = path.with_extension("keycurl.new");
-    let _ = std::fs::remove_file(&new);
-    write_new_private(&new, key_curl_config(url, token).as_bytes())?;
-    std::fs::rename(&new, path).map_err(|source| SessionError::Io {
-        what: format!("{}: replace the file", path.display()),
-        source,
-    })
+    replace_private(path, "keycurl.new", &key_curl_config(url, token))
 }
 
 pub(super) fn given_names_auth_token(path: &Path) -> bool {

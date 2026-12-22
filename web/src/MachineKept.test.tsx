@@ -581,7 +581,7 @@ describe("MachineKept", () => {
       fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
       expect(cleared()).toHaveLength(0);
       const key = screen.getByRole("group", { name: "Gateway key" });
-      expect(within(key).getByText("Clear the gateway key on laptop? New sessions there will not start until a new key is stored.")).toBeTruthy();
+      expect(within(key).getByText("Clear the gateway key on laptop? Unless the gateway issues keys to that machine, new sessions there will not start until a new key is stored.")).toBeTruthy();
       expect(within(key).getByRole("button", { name: "Confirm clear gateway key" }).textContent).toBe("Clear");
       fireEvent.click(within(key).getByRole("button", { name: "Cancel" }));
       expect(screen.queryByText(/^Clear the gateway key on laptop\?/)).toBeNull();
@@ -674,7 +674,7 @@ describe("MachineKept", () => {
       const key = screen.getByRole("group", { name: "Gateway key" });
       const cancel = within(key).getByRole("button", { name: "Cancel" });
       expect(document.activeElement).toBe(cancel);
-      const warning = "Clear the gateway key on laptop? New sessions there will not start until a new key is stored.";
+      const warning = "Clear the gateway key on laptop? Unless the gateway issues keys to that machine, new sessions there will not start until a new key is stored.";
       expect(document.getElementById(cancel.getAttribute("aria-describedby") ?? "")?.textContent).toBe(warning);
       const confirm = within(key).getByRole("button", { name: "Confirm clear gateway key" });
       expect(document.getElementById(confirm.getAttribute("aria-describedby") ?? "")?.textContent).toBe(warning);
