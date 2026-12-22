@@ -1561,6 +1561,9 @@ fn over_limit_item(
         _ => None,
     });
     let session = started.or(record.map(|r| r.body.id))?;
+    if record.is_some_and(|r| r.deleted) {
+        return None;
+    }
     let resumed = fleet.records.iter().any(
         |record| matches!(record, AnyRecord::Session(r) if r.body.resumed_from == Some(session)),
     );
@@ -9377,33 +9380,36 @@ mod tests {
         }
 
         #[test]
-        fn the_item_stays_cleared_once_a_resume_has_deleted_the_old_session_record() {
+        fn the_item_stays_cleared_when_the_resumed_session_is_resumed_again() {
             let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
             case.over(OnLimit::Stop);
             case.ended(SessionState::Finished);
             assert_eq!(case.items().len(), 1);
             let me = case.world.me;
-            let mut resumed = case.world.session(me, SessionState::Working);
-            resumed.resumed_from = Some(case.session.id);
-            case.world.put_session(me, resumed, false);
+            let mut first = case.world.session(me, SessionState::Working);
+            first.resumed_from = Some(case.session.id);
+            case.world.put_session(me, first.clone(), false);
             let stopped = case.session.clone();
             case.world.put_session(me, stopped, true);
+            assert_eq!(case.items(), []);
+            let mut second = case.world.session(me, SessionState::Working);
+            second.resumed_from = Some(first.id);
+            first.resumed_from = None;
+            case.world.put_session(me, first, true);
+            case.world.put_session(me, second, false);
             assert_eq!(case.items(), []);
         }
 
         #[test]
-        fn a_deleted_session_record_alone_does_not_clear_the_item() {
+        fn the_item_clears_when_the_session_record_is_forgotten_or_expires() {
             let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
             case.over(OnLimit::Stop);
             case.ended(SessionState::Finished);
-            let before = case.only();
-            let (owner, gone) = (case.owner, case.session.clone());
+            assert_eq!(case.items().len(), 1);
+            let (owner, mut gone) = (case.owner, case.session.clone());
+            gone.resumed_from = None;
             case.world.put_session(owner, gone, true);
-            assert_eq!(case.only(), before);
-            assert_eq!(
-                case.detail(),
-                "nightly-deps on this-mac: stopped after 120 minutes; Resume it to carry on"
-            );
+            assert_eq!(case.items(), []);
         }
 
         #[test]
