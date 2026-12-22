@@ -7340,6 +7340,7 @@ pub(super) mod issued_keys {
     #[derive(Default)]
     pub(in crate::sessions) struct Issuer {
         urls: Mutex<Vec<String>>,
+        asked: Mutex<Vec<(String, String)>>,
         minted: Mutex<Vec<String>>,
         queued: Mutex<VecDeque<(u16, String)>>,
     }
@@ -7370,6 +7371,22 @@ pub(super) mod issued_keys {
         pub(in crate::sessions) fn minted(&self) -> Vec<String> {
             lock(&self.minted).clone()
         }
+
+        fn asked_on(&self, route: &str) -> Vec<String> {
+            lock(&self.asked)
+                .iter()
+                .filter(|(url, _)| url.ends_with(route))
+                .map(|(_, session)| session.clone())
+                .collect()
+        }
+
+        pub(in crate::sessions) fn issued_for(&self) -> Vec<String> {
+            self.asked_on("/v0/foundry/session-keys")
+        }
+
+        pub(in crate::sessions) fn revoked_for(&self) -> Vec<String> {
+            self.asked_on("/revoke")
+        }
     }
 
     impl Transport for Issuer {
@@ -7377,9 +7394,14 @@ pub(super) mod issued_keys {
             &self,
             url: &str,
             _: &[(&'static str, String)],
-            _: &[u8],
+            body: &[u8],
         ) -> Result<Answer, Unreached> {
             lock(&self.urls).push(url.to_owned());
+            let session = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|asked| asked["session"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            lock(&self.asked).push((url.to_owned(), session));
             let answer = |status: u16, body: String| {
                 Ok(Answer {
                     status,
@@ -7548,7 +7570,7 @@ pub(super) mod issued_keys {
             .collect()
     }
 
-    async fn get_key(url: String, token: Option<String>) -> (u16, String) {
+    pub(in crate::sessions) async fn get_key(url: String, token: Option<String>) -> (u16, String) {
         tokio::task::spawn_blocking(move || {
             let mut request = ureq::get(&url);
             if let Some(token) = token {
@@ -8681,6 +8703,143 @@ pub(super) mod issued_keys {
             let (status, body) = call("[::ffff:127.0.0.1]:40000").await;
             assert_eq!(status, StatusCode::OK);
             assert!(keyed.issuer.minted().contains(&body), "{body}");
+        }
+    }
+
+    mod a_session_resumed_by_hand {
+        use std::sync::atomic::Ordering;
+
+        use super::*;
+
+        async fn no_restore(
+            _: WorkspaceId,
+            _: Option<String>,
+        ) -> Result<Result<(), String>, SessionError> {
+            panic!("nothing is restored");
+        }
+
+        async fn unsettle(f: &Fixture, id: SessionId) -> Result<Unsettled, SessionError> {
+            let worktree = f.worktree.path().to_path_buf();
+            f.sessions
+                .unsettle(id, no_restore, |resume| async move {
+                    f.sessions.start_resumed(&worktree, &resume).await
+                })
+                .await
+        }
+
+        fn replacements(f: &Fixture, old: SessionId) -> Vec<Record<Session>> {
+            f.store
+                .lock()
+                .unwrap()
+                .sessions_of(f.me)
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.body.resumed_from == Some(old))
+                .collect()
+        }
+
+        async fn ended_with_its_one_revoke(f: &Fixture, keyed: &Keyed) -> SessionId {
+            let transcript = f.data.path().join("conv-a.jsonl");
+            std::fs::write(&transcript, "{}\n").unwrap();
+            std::fs::write(
+                f.data.path().join("script.yaml"),
+                format!(
+                    "
+- hook: {{event: SessionStart}}
+- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{}'}}
+- wait_input
+- exit: 0
+",
+                    transcript.to_string_lossy()
+                ),
+            )
+            .unwrap();
+            let old = f.start().await;
+            until("conversation", || {
+                f.record(old).and_then(|r| r.body.conversation).is_some()
+            })
+            .await;
+            f.enter(old).await;
+            f.until_state(old, SessionState::Finished).await;
+            until("the old session's one revoke", || {
+                keyed.issuer.revokes() == 1
+            })
+            .await;
+            until("the old session's files to go", || f.files_gone(old)).await;
+            assert_eq!(keyed.issuer.issued_for(), [old.to_string()]);
+            assert_eq!(keyed.issuer.revoked_for(), [old.to_string()]);
+            std::fs::write(f.data.path().join("script.yaml"), HELPED).unwrap();
+            old
+        }
+
+        #[tokio::test]
+        async fn the_new_session_gets_its_own_issued_key_helper_and_key_route() {
+            let mut f = Fixture::new("").await;
+            let keyed = in_mode(&mut f, KeysMode::Issued).await;
+            let old = ended_with_its_one_revoke(&f, &keyed).await;
+
+            let outcome = unsettle(&f, old).await;
+
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            let new = replacements(&f, old);
+            assert_eq!(new.len(), 1);
+            let id = new[0].body.id;
+            assert_ne!(id, old);
+            assert_eq!(new[0].body.resumed_from, Some(old));
+            assert_eq!(keyed.issuer.issued_for(), [old.to_string(), id.to_string()]);
+            let keycurl = keycurl_file(&f, id);
+            assert_eq!(
+                settings(&f, id)["apiKeyHelper"],
+                format!(
+                    "curl -q -sS -f -m 10 --retry 3 --retry-connrefused -K {}",
+                    claude::shell_quote(&keycurl.to_string_lossy())
+                )
+            );
+            let text = std::fs::read_to_string(&keycurl).unwrap();
+            assert!(
+                text.contains(&format!(
+                    "header = \"Authorization: Bearer {}\"",
+                    f.token(id)
+                )),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("url = \"{}/key\"", f.url(id))),
+                "{text}"
+            );
+            let minted = keyed.issuer.minted();
+            assert_eq!(minted.len(), 2);
+            assert_eq!(
+                get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await,
+                (200, minted[1].clone())
+            );
+            seen(&f, id, |seen| seen.contains("STARTED")).await;
+            f.enter(id).await;
+            let seen = seen(&f, id, |seen| seen.contains("FIRST")).await;
+            assert_eq!(lengths(&seen), [format!("KEY_LENGTH={}", minted[1].len())]);
+            assert_eq!(keyed.issuer.revoked_for(), [old.to_string()]);
+        }
+
+        #[tokio::test]
+        async fn a_resume_whose_marker_cannot_be_written_revokes_the_new_key_once() {
+            let mut f = Fixture::new("").await;
+            let keyed = in_mode(&mut f, KeysMode::Issued).await;
+            let old = ended_with_its_one_revoke(&f, &keyed).await;
+            f.sessions.inner.fail_marker.store(true, Ordering::SeqCst);
+
+            assert!(unsettle(&f, old).await.is_err());
+
+            assert!(replacements(&f, old).is_empty());
+            let issued = keyed.issuer.issued_for();
+            assert_eq!(issued.len(), 2, "{issued:?}");
+            assert_eq!(issued[0], old.to_string());
+            assert_ne!(issued[1], old.to_string());
+            until("the new key's revoke", || keyed.issuer.revokes() == 2).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(
+                keyed.issuer.revoked_for(),
+                [old.to_string(), issued[1].clone()]
+            );
         }
     }
 }
