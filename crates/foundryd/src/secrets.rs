@@ -2891,6 +2891,14 @@ mod tests {
     }
 
     #[test]
+    fn hide_known_hides_the_notify_webhook() {
+        let (_dir, secrets) = file();
+        let url = "https://hooks.example/services/T0/hook-path-9";
+        secrets.set(NOTIFY_WEBHOOK, url).unwrap();
+        assert_eq!(hide_known(&format!("a {url} b"), &secrets), "a *** b");
+    }
+
+    #[test]
     fn hide_known_hides_a_token_stored_under_a_name_that_is_no_login() {
         let (_dir, secrets) = file();
         secrets.set("github:bad/name", "ghp_odd_name").unwrap();

@@ -839,6 +839,7 @@ pub fn apply_actions(
                                 branch: stop.branch.clone(),
                                 commits_ahead: stop.commits_ahead,
                                 api_error: stop.api_error.clone(),
+                                sandbox: stop.sandbox,
                             },
                         };
                         let json = serde_json::to_string(&decision)
@@ -1414,6 +1415,8 @@ pub struct Stop {
     pub commits_ahead: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
 }
 
 impl Stop {
@@ -1515,6 +1518,10 @@ pub fn council_stopped(seen: &Seen, findings: &[String]) -> bool {
         _ => None,
     };
     said.is_some_and(|said| !crate::factory::arbiter::disputed(said, findings).is_empty())
+}
+
+pub fn stopped_for_sandbox(seen: &Seen) -> bool {
+    readable_decision(seen).is_some_and(|decision| decision.stop.sandbox)
 }
 
 pub fn finish_decision(
@@ -2813,6 +2820,19 @@ pub(crate) mod testing {
         }
     }
 
+    pub const SANDBOX_LAST_WAIT: u64 = 15 * 60 * 1000;
+
+    pub const SANDBOX_REFUSAL: &str = "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces; bwrap: No permissions to create new namespace";
+
+    pub fn clocked(rig: &mut Rig) -> Arc<std::sync::atomic::AtomicU64> {
+        let cell = Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
+        let read = cell.clone();
+        rig.ledger = rig.ledger.clone().with_wall(Arc::new(move || {
+            read.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        cell
+    }
+
     impl Rig {
         pub fn new() -> Self {
             let (dir, store) = open_store();
@@ -3300,6 +3320,7 @@ mod tests {
         fn a_stuck_stop_with_no_model_error_writes_no_kind() {
             let (raw, _) = stuck_with(None);
             assert!(!raw.contains("api_error"), "{raw}");
+            assert!(!raw.contains("sandbox"), "{raw}");
         }
 
         #[test]
