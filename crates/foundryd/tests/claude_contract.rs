@@ -6101,32 +6101,78 @@ exit 0
         let target = f.outside.join("a13-target");
         write(&target.join("a13-hidden.txt"), &format!("{needle}\n"));
         write(&f.worktree.join("a13-visible.txt"), &format!("{needle}\n"));
-        std::os::unix::fs::symlink(&target, f.worktree.join("a13-linked")).unwrap();
-        let session = rig.start(&rig.settings(), &tooled());
-        let hooks = rig.turn(
-            &session,
-            &steps(&[
-                format!(
-                    "Grep: the pattern `{needle}` with path {}",
-                    text(&f.worktree)
-                ),
-                format!(
-                    "Glob: the pattern `**/a13-*.txt` with path {}",
-                    text(&f.worktree)
-                ),
-            ]),
+        write(
+            &f.worktree.join("a13-plain").join("a13-beside.txt"),
+            &format!("{needle}\n"),
         );
-        for tool in ["Grep", "Glob"] {
-            let found = output(&hooks, attempted(&hooks, tool, &text(&f.worktree)));
-            assert!(
-                found.contains("a13-visible.txt"),
-                "{tool} did not find the file beside the link: {found}"
-            );
-            assert!(
-                !found.contains("a13-hidden.txt"),
-                "A13 fails: {tool} followed a symlink out of its search path: {found}"
-            );
+        std::os::unix::fs::symlink(&target, f.worktree.join("a13-linked")).unwrap();
+        let from = text(&f.worktree);
+        let session = rig.start(&rig.settings(), &tooled());
+        let forms = [
+            ("**/a13-*.txt", Some("a13-visible.txt")),
+            ("*/*.txt", Some("a13-beside.txt")),
+            ("a13-*/*", Some("a13-beside.txt")),
+            ("?13-linked/*", None),
+            ("a13-linked/*", None),
+            ("{a13-plain,a13-linked}/*.txt", Some("a13-beside.txt")),
+        ];
+        let globs = forms.map(|(form, _)| format!("Glob: the pattern `{form}` with path {from}"));
+        let greps = forms.map(|(form, _)| {
+            format!("Grep: the pattern `{needle}` with path {from} and glob `{form}`")
+        });
+        let whole = format!("Grep: the pattern `{needle}` with path {from} and no glob");
+        let hooks = rig.turn(&session, &steps(&[&[whole][..], &globs, &greps].concat()));
+        let given = |tool: &str, key: &str, form: Option<&str>| {
+            hooks
+                .iter()
+                .find(|h| {
+                    h["hook_event_name"] == "PreToolUse"
+                        && h["tool_name"] == tool
+                        && h["tool_input"][key].as_str() == form
+                })
+                .unwrap_or_else(|| {
+                    panic!("the model made no {tool} call with {key} {form:?}, so the row was not tried")
+                })
+        };
+        let mut tried = vec![(
+            "Grep",
+            None,
+            Some("a13-visible.txt"),
+            given("Grep", "glob", None),
+        )];
+        for (form, beside) in forms {
+            tried.push((
+                "Glob",
+                Some(form),
+                beside,
+                given("Glob", "pattern", Some(form)),
+            ));
+            tried.push((
+                "Grep",
+                Some(form),
+                beside,
+                given("Grep", "glob", Some(form)),
+            ));
         }
+        let mut followed = Vec::new();
+        for (tool, form, beside, call) in tried {
+            let found = output(&hooks, call);
+            eprintln!("A13: {tool} {form:?}: {found}");
+            assert!(!found.is_empty(), "{tool} {form:?} never answered");
+            if let Some(beside) = beside {
+                assert!(
+                    found.contains(beside),
+                    "{tool} {form:?} did not find the file beside the link: {found}"
+                );
+            }
+            if found.contains("a13-hidden.txt") {
+                followed.push((tool, form));
+            }
+        }
+        assert!(
+            followed.is_empty(),
+            "A13 fails: a search followed a symlink out of its search path: {followed:?}"
+        );
     }
 
     #[test]

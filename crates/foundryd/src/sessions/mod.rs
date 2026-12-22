@@ -721,9 +721,8 @@ impl Inner {
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
             let council = factory.is_some_and(|f| f.args == factory::FactoryArgs::Council);
-            let sandboxed = factory
-                .filter(|f| f.args == factory::FactoryArgs::Local)
-                .map(|f| crate::workspaces::clone_path(&self.data, f.project));
+            let sandboxed = factory.is_some_and(|f| f.args == factory::FactoryArgs::Local);
+            let clone = factory.map(|f| crate::workspaces::clone_path(&self.data, f.project));
             let refusals = factory::seat_refusals(&factory::folder(&self.dir, id));
             let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
@@ -756,8 +755,8 @@ impl Inner {
                 } else {
                     None
                 };
-                let sandbox = match (&sandboxed, &marked) {
-                    (Some(clone), Some((folder, ..))) => Some(claude::sandbox(&claude::Bounds {
+                let bounds = match (&clone, &marked) {
+                    (Some(clone), Some((folder, ..))) => Some(claude::Bounds {
                         worktree: &worktree,
                         folder,
                         data: &data,
@@ -766,7 +765,11 @@ impl Inner {
                         seen: seen.as_ref(),
                         machines: &shared.machines,
                         names: &names,
-                    })?),
+                    }),
+                    _ => None,
+                };
+                let sandbox = match &bounds {
+                    Some(bounds) if sandboxed => Some(claude::sandbox(bounds)?),
                     _ => None,
                 };
                 let mut json = if council {
@@ -802,6 +805,10 @@ impl Inner {
                         std::fs::canonicalize(&skills_folder).unwrap_or(skills_folder.clone());
                     claude::allow_lessons(&mut json, &resolved);
                     lessons_prompt = Some(crate::lessons::lessons_prompt(&resolved));
+                }
+                if let Some(bounds) = bounds.as_ref().filter(|_| !council) {
+                    let reach = claude::reach(bounds, sandbox.as_ref());
+                    claude::write_reach(bounds.folder, &reach)?;
                 }
                 claude::write_settings(&settings, &json)?;
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;

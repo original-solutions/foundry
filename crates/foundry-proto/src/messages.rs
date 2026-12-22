@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = STORAGE_SINCE;
+pub const PROTOCOL: u16 = SANDBOX_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -93,6 +93,7 @@ pub const COUNCIL_SETTLE_SINCE: u16 = 44;
 pub const DIRECTOR_THREAD_SINCE: u16 = 45;
 pub const RESUME_COMMENTS_SINCE: u16 = 46;
 pub const STORAGE_SINCE: u16 = 47;
+pub const SANDBOX_SINCE: u16 = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -879,6 +880,16 @@ mod tests {
         }
     }
 
+    mod session_sandbox {
+        use super::super::*;
+
+        #[test]
+        fn a_factory_session_needs_the_protocol_after_the_storage_calls_and_this_build_speaks_it() {
+            assert_eq!(SANDBOX_SINCE, STORAGE_SINCE + 1);
+            assert_eq!(PROTOCOL, SANDBOX_SINCE);
+        }
+    }
+
     mod settle_from_foundry {
         use super::super::*;
 
@@ -912,7 +923,7 @@ mod tests {
         #[test]
         fn a_storage_read_needs_the_protocol_after_the_resume_comments_and_this_build_speaks_it() {
             assert_eq!(STORAGE_SINCE, RESUME_COMMENTS_SINCE + 1);
-            assert_eq!(PROTOCOL, STORAGE_SINCE);
+            const { assert!(PROTOCOL >= STORAGE_SINCE) };
         }
     }
 
@@ -920,7 +931,7 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn a_resume_asked_by_a_comment_needs_the_protocol_after_the_director_thread_and_this_build_speaks_it()
+        fn a_resume_asked_by_a_comment_needs_the_protocol_after_the_director_thread_and_this_build_carries_it()
          {
             assert_eq!(RESUME_COMMENTS_SINCE, DIRECTOR_THREAD_SINCE + 1);
             const { assert!(PROTOCOL >= RESUME_COMMENTS_SINCE) };
