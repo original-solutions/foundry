@@ -2149,7 +2149,10 @@ exec "$agent" "$@""#;
         }
 
         let mark = f.mark_file(id);
-        assert_eq!(std::fs::read_to_string(&mark).unwrap(), project.to_string());
+        assert_eq!(
+            std::fs::read_to_string(&mark).unwrap(),
+            format!("{project}\nbuild\n")
+        );
         assert_eq!(
             std::fs::metadata(&mark).unwrap().permissions().mode() & 0o777,
             0o600
@@ -6709,7 +6712,10 @@ exec "$agent" "$@""#;
             for (folder, gate) in [(&gated, true), (&logged, false)] {
                 write_files(
                     folder,
-                    ProjectId::random(),
+                    Mark {
+                        owner: MarkOwner::Project(ProjectId::random()),
+                        kind: Some(MarkKind::Gate),
+                    },
                     WorkspaceId::random(),
                     None,
                     &f.sessions.inner.hider(),
@@ -6774,7 +6780,13 @@ exec "$agent" "$@""#;
         fn forgetting_a_session_drops_its_gate_kind() {
             let mut state = FactoryState::default();
             let id = SessionId::random();
-            state.marks.insert(id, ProjectId::random());
+            state.marks.insert(
+                id,
+                Mark {
+                    owner: MarkOwner::Project(ProjectId::random()),
+                    kind: Some(MarkKind::Gate),
+                },
+            );
             state.gate.insert(id);
 
             state.forget(id);
@@ -6984,6 +6996,303 @@ exec "$agent" "$@""#;
             assert_eq!(typed, line);
             assert_eq!(f.sessions.is_factory(id), Some(project));
             assert!(f.sessions.is_gate_session(id));
+        }
+    }
+
+    mod director_thread {
+        use super::*;
+
+        const DIRECTOR_HOOKS: &str = "
+- hook: {event: SessionStart, session_id: conv-a, transcript_path: /t/a.jsonl}
+- hook: {event: SessionEnd, reason: clear, session_id: conv-a, transcript_path: /t/a.jsonl}
+- hook: {event: SessionStart, source: clear, session_id: conv-b, transcript_path: /t/b.jsonl}
+- hook: {event: Notification, message: odd, transcript_path: ''}
+- hook: {event: Stop, last_assistant_message: done}
+- wait_input
+";
+
+        fn started(project: ProjectId) -> ArbiterStart {
+            ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn gate(project: ProjectId) -> GateStart {
+            GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn council(project: ProjectId) -> CouncilStart {
+            CouncilStart {
+                project,
+                lens: CouncilLens::Intent,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            }
+        }
+
+        async fn draft(f: &Fx, project: ProjectId) -> SessionId {
+            f.sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    started(project),
+                    f.line(),
+                )
+                .await
+                .unwrap()
+        }
+
+        async fn ruling(f: &Fx, project: ProjectId) -> SessionId {
+            f.sessions
+                .start_arbiter_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    started(project),
+                    f.line(),
+                )
+                .await
+                .unwrap()
+        }
+
+        fn written(f: &Fx, id: SessionId) -> String {
+            std::fs::read_to_string(f.mark_file(id)).unwrap()
+        }
+
+        fn mark(f: &Fx, id: SessionId, text: &str) {
+            let folder = f.sessions_dir().join(id.to_string());
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(MARK), text).unwrap();
+        }
+
+        fn held(f: &Fx, id: SessionId) -> Option<Mark> {
+            crate::sessions::lock(&f.sessions.inner.factory)
+                .marks
+                .get(&id)
+                .copied()
+        }
+
+        #[test]
+        fn a_mark_names_its_owner_and_kind_and_reads_back() {
+            let project = ProjectId::random();
+            let kinds = [
+                (MarkKind::Build, "build"),
+                (MarkKind::Gate, "gate"),
+                (MarkKind::Review, "review"),
+                (MarkKind::Draft, "draft"),
+                (MarkKind::Ruling, "ruling"),
+                (MarkKind::HandOff, "hand-off"),
+                (MarkKind::Conversation, "conversation"),
+            ];
+            for (kind, word) in kinds {
+                for (owner, named) in [
+                    (MarkOwner::Project(project), project.to_string()),
+                    (MarkOwner::Director, "director".to_owned()),
+                ] {
+                    let mark = Mark {
+                        owner,
+                        kind: Some(kind),
+                    };
+                    assert_eq!(mark.to_string(), format!("{named}\n{word}\n"));
+                    assert_eq!(Mark::read(&mark.to_string()), Some(mark));
+                }
+            }
+        }
+
+        #[test]
+        fn a_mark_with_only_a_project_or_a_later_kind_reads_as_the_projects_and_junk_as_none() {
+            let project = ProjectId::random();
+            let plain = Some(Mark {
+                owner: MarkOwner::Project(project),
+                kind: None,
+            });
+            assert_eq!(Mark::read(&project.to_string()), plain);
+            assert_eq!(Mark::read(&format!("{project}\n")), plain);
+            assert_eq!(Mark::read(&format!("{project}\nseance\n")), plain);
+            for junk in ["", "\n", "draft", "not a project\ndraft\n"] {
+                assert_eq!(Mark::read(junk), None, "{junk:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn each_start_writes_the_kind_it_is_and_a_draft_and_a_ruling_differ() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let (ws, tree) = (WorkspaceId::random, f.worktree.path());
+            let build = f.start_factory(ws(), project).await;
+            let gated = f
+                .sessions
+                .start_gate_session(ws(), tree, gate(project), f.line())
+                .await
+                .unwrap();
+            let review = f
+                .sessions
+                .start_review_session(ws(), tree, gate(project), f.line())
+                .await
+                .unwrap();
+            let (draft, ruling) = (draft(&f, project).await, ruling(&f, project).await);
+
+            for (id, kind) in [
+                (build, MarkKind::Build),
+                (gated, MarkKind::Gate),
+                (review, MarkKind::Review),
+                (draft, MarkKind::Draft),
+                (ruling, MarkKind::Ruling),
+            ] {
+                let mark = Mark {
+                    owner: MarkOwner::Project(project),
+                    kind: Some(kind),
+                };
+                assert_eq!(written(&f, id), mark.to_string());
+                assert_eq!(held(&f, id), Some(mark));
+                assert_eq!(f.sessions.is_factory(id), Some(project));
+            }
+            assert_ne!(written(&f, draft), written(&f, ruling));
+        }
+
+        #[tokio::test]
+        async fn a_council_seats_mark_names_its_project_and_no_kind() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+
+            let seat = f
+                .sessions
+                .start_council_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    council(project),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(written(&f, seat), format!("{project}\n"));
+            assert_eq!(f.sessions.is_factory(seat), Some(project));
+        }
+
+        #[tokio::test]
+        async fn after_adopt_an_old_mark_is_its_projects_and_a_new_one_keeps_its_owner_and_kind() {
+            let mut f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let drafted = draft(&f, project).await;
+            let old = f.start_factory(WorkspaceId::random(), project).await;
+            std::fs::write(f.mark_file(old), project.to_string()).unwrap();
+            let own = SessionId::random();
+            mark(&f, own, "director\nconversation\n");
+
+            f.restart().await;
+
+            assert_eq!(
+                held(&f, old),
+                Some(Mark {
+                    owner: MarkOwner::Project(project),
+                    kind: None
+                })
+            );
+            assert_eq!(f.sessions.is_factory(old), Some(project));
+            assert_eq!(
+                held(&f, drafted),
+                Some(Mark {
+                    owner: MarkOwner::Project(project),
+                    kind: Some(MarkKind::Draft)
+                })
+            );
+            assert_eq!(
+                held(&f, own),
+                Some(Mark {
+                    owner: MarkOwner::Director,
+                    kind: Some(MarkKind::Conversation)
+                })
+            );
+            assert_eq!(f.sessions.is_factory(own), None);
+            let mut both = [drafted, old];
+            both.sort();
+            assert_eq!(f.sessions.factory_sessions(project), both);
+        }
+
+        #[tokio::test]
+        async fn a_draft_and_a_ruling_keep_the_newest_transcript_of_any_hook_past_a_clear() {
+            let f = Fx::new(DIRECTOR_HOOKS).await;
+            let project = ProjectId::random();
+            for id in [draft(&f, project).await, ruling(&f, project).await] {
+                f.until_turn(id, 1, 0).await;
+                assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/b.jsonl"));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_build_a_gate_and_a_review_session_keep_no_transcript() {
+            let f = Fx::new(DIRECTOR_HOOKS).await;
+            let project = ProjectId::random();
+            let (ws, tree) = (WorkspaceId::random, f.worktree.path());
+            let build = f.start_factory(ws(), project).await;
+            let gated = f
+                .sessions
+                .start_gate_session(ws(), tree, gate(project), f.line())
+                .await
+                .unwrap();
+            let review = f
+                .sessions
+                .start_review_session(ws(), tree, gate(project), f.line())
+                .await
+                .unwrap();
+            for id in [build, gated, review] {
+                f.until_turn(id, 1, 0).await;
+                assert_eq!(f.sessions.transcript(id), None);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_session_the_director_owns_takes_the_factory_path_with_no_projects_record() {
+            let f = Fx::new(
+                "
+- hook: {event: SessionStart, session_id: conv-a, transcript_path: /t/a.jsonl}
+- wait_input
+- hook: {event: UserPromptSubmit, session_id: conv-b, transcript_path: /t/b.jsonl}
+- hook: {event: Stop, last_assistant_message: the answer}
+- wait_input
+",
+            )
+            .await;
+            let id = draft(&f, ProjectId::random()).await;
+            until("the first hook", || f.sessions.transcript(id).is_some()).await;
+            crate::sessions::lock(&f.sessions.inner.factory)
+                .marks
+                .insert(
+                    id,
+                    Mark {
+                        owner: MarkOwner::Director,
+                        kind: Some(MarkKind::Conversation),
+                    },
+                );
+
+            f.type_keys(id, b"\r".to_vec()).await;
+            until("the turn's file", || f.turn_file(id, 1).is_file()).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+
+            let turn = f.sessions.turn_text(id, 1).await.unwrap();
+            assert_eq!(turn.message, "the answer");
+            assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/b.jsonl"));
+            assert_eq!(f.turn_of(id), None);
+            assert_eq!(f.sessions.all_factory_sessions(), [id]);
+        }
+
+        #[test]
+        fn forgetting_a_session_drops_its_transcript() {
+            let mut state = FactoryState::default();
+            let id = SessionId::random();
+            state.transcripts.insert(id, "/t/a.jsonl".to_owned());
+
+            state.forget(id);
+
+            assert!(state.transcripts.is_empty());
         }
     }
 
