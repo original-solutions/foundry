@@ -298,6 +298,10 @@ fn foundry_machinery() -> Vec<String> {
         "/factory/leases/**",
         "/fetches/**",
         "/relay/**",
+        "/reviews/**",
+        "/councils/**",
+        "/removing/**",
+        "/reads/**",
         "/update.json*",
         "/versions/**",
     ]
