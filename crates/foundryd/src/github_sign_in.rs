@@ -1272,6 +1272,7 @@ mod tests {
             rig.signs_in("octocat", TOKEN);
             let (id, outcome) = rig.run().await;
             assert_eq!(reason(&outcome), NOT_STORED);
+            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
             assert!(!rig.folder(id).exists());
             let text = logged.text();
             assert!(text.contains("token could not be stored"), "{text}");

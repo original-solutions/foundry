@@ -6434,7 +6434,8 @@ mod github_sign_in_routes {
     }
 
     #[tokio::test]
-    async fn a_cancel_after_the_account_signed_in_is_409_and_says_the_token_is_kept() {
+    async fn a_cancel_after_the_account_signed_in_is_409_and_says_the_token_is_stored_or_being_stored()
+     {
         let hosts = format!("github.com:\\n    user: octocat\\n    oauth_token: {KNOWN}\\n");
         let (daemon, _gh) = daemon(&format!(
             "case \"$*\" in *--help*) exit 0 ;; esac\nprintf '{hosts}' > \"$GH_CONFIG_DIR/hosts.yml\""
@@ -6452,7 +6453,7 @@ mod github_sign_in_routes {
         assert_eq!(reply.status, 409, "{}", reply.body);
         assert_eq!(
             reply.json()["error"],
-            "it is too late to cancel this sign-in: its account signed in, and this machine keeps the token"
+            "it is too late to cancel this sign-in: its account signed in, and this machine is storing its token or has stored it"
         );
         assert_eq!(ended(&daemon, "GET", &path).await, signed_in);
     }
