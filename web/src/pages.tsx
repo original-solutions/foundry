@@ -1,6 +1,7 @@
 import { useParams } from "@tanstack/react-router";
 import { createContext, useContext, useMemo } from "react";
 import type { When } from "./api";
+import { DirectorPage } from "./DirectorPage";
 import { liveMachines } from "./fleet";
 import { useFleetView, useTelemetry } from "./FleetView";
 import { MachinesPage } from "./Machines";
@@ -48,6 +49,11 @@ export function MachinesRoute() {
       protocols={state.protocols}
     />
   );
+}
+
+export function DirectorRoute() {
+  const { machines, connected } = useFleetView();
+  return <DirectorPage machines={machines} connected={connected} />;
 }
 
 export function StorageRoute() {

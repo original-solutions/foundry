@@ -1,6 +1,6 @@
 import { rootRouteId, useRouterState } from "@tanstack/react-router";
 
-export const paths = ["/", "/terminals/$terminalId", "/machines", "/machines/$machine/storage", "/settings", "/settings/$category", "/settings/machines/$machine", "/settings/integrations/$integration"] as const;
+export const paths = ["/", "/terminals/$terminalId", "/machines", "/machines/$machine/storage", "/director", "/settings", "/settings/$category", "/settings/machines/$machine", "/settings/integrations/$integration"] as const;
 
 export function rootSearch(raw: Record<string, unknown>): { share?: string; card?: string; edit?: string; blocked?: 1 } {
   return {

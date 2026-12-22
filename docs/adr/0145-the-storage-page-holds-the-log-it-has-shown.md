@@ -1,4 +1,4 @@
-# 144. The Storage page holds the log it has shown, and orders it by row number
+# 145. The Storage page holds the log it has shown, and orders it by row number
 
 Status: accepted, 2026-12-23
 
