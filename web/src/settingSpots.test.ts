@@ -165,17 +165,25 @@ describe("jump palette entries for the Director, AI accounts and machine pause",
     expect(named(settingsToFind({ ...base, director: older }), "Disputed finding")?.value).toBe("Off");
   });
 
+  it("says on Compact at and Days kept alone that they have no effect yet", () => {
+    const notice = "This is saved, but has no effect yet.";
+    const said = settingsToFind({ ...base, director }).filter((s) => s.help.includes(notice));
+    expect(said.map((s) => s.label)).toEqual(["Compact at", "Days kept"]);
+    expect(said.every((s) => s.help.endsWith(`. ${notice}`))).toBe(true);
+  });
+
   it("lands on Compact at and Days kept, and finds each by its help and its page but not as a mode", () => {
     const all = settingsToFind({ ...base, director });
     for (const [label, key, help] of [
-      ["Compact at", "compact_at", "The Director's conversation is built again from its records when it reaches this many tokens."],
-      ["Days kept", "days_kept", "Events older than this are summarised by a hand-off, then discarded."],
+      ["Compact at", "compact_at", "The Director's conversation is built again from its records when it reaches this many tokens. This is saved, but has no effect yet."],
+      ["Days kept", "days_kept", "Events older than this are summarised by a hand-off, then discarded. This is saved, but has no effect yet."],
     ]) {
       const entry = named(all, label);
       expect(entry?.href).toBe(`/settings/director#${key}`);
       expect(spotOn("director")(`#${key}`)).toEqual({ mark: key, kept: false });
       expect(entry?.help).toBe(help);
       expect(entry?.words).toContain("Director");
+      expect(entry?.words).toContain(help);
       expect(entry?.words).not.toContain("mode");
     }
   });
