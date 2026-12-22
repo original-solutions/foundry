@@ -8,7 +8,7 @@ What a machine's sessions hold decides which part applies, and a session keeps t
 - The static key: [A machine on the static key](#a-machine-on-the-static-key). Sessions take it on `static`, the default. A machine on another mode that shows **Sessions use the static gateway key** has such sessions too.
 - Both, on `issued-or-static`, and on a machine whose mode changed while sessions ran, in either direction. If you are not sure, do both.
 
-No machine page shows a **Session keys** line or the gateway's epoch yet. Where a step reads one, read the mode from the daemon log, and judge the drill by the sessions and the gateway's refusal count. `foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
+`foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
 
 Run the drill once a quarter, and at once after any suspected leak. The goal is to revoke every model key the fleet holds in minutes, without stopping a running session or needing a person at any machine.
 
