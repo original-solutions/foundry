@@ -1,13 +1,13 @@
 //! Gateway health and account cooldown.
 //!
-//! With a URL, every [`READ_EVERY`] this machine reads the gateway's API, CLIProxyAPI's
-//! `GET <FOUNDRY_GATEWAY_URL>/v0/management/auth-files`, with the management key (the secret
-//! [`GATEWAY_MANAGEMENT`]) as a bearer token. The gateway is unhealthy while it does not answer
-//! with its accounts, or answers with none free: every account cooling down or disabled. It is
-//! healthy again once it answers with an account free. Health is this machine's own read, so
-//! the item it raises shows on this machine's list only.
+//! With a URL, this machine reads the gateway every [`READ_EVERY`]. In the issued key modes it
+//! sends `GET <gateway URL>/v0/foundry/pool`, signed with its own key. In static key mode it
+//! sends CLIProxyAPI's `GET <gateway URL>/v0/management/auth-files`, with the management key (the
+//! secret [`GATEWAY_MANAGEMENT`]) as a bearer token. The gateway is unhealthy while it does not
+//! answer, or answers with no account free, and healthy once one is. Health is this machine's
+//! own read, so the item it raises shows on this machine's list only.
 //!
-//! The key is read from the secret store once and kept. It is read again only while it is not
+//! In static key mode the key is read from the store once and kept, and again only while it is not
 //! set, so a key set with `foundryd secret set` counts from the next read, and after the
 //! gateway refuses it, when it is sent again once it has changed or after [`RETRY_REFUSED`]. A
 //! store that cannot read it (a secrets file others can read, say) is not asked again, so it
@@ -478,9 +478,9 @@ impl Reader {
         }
     }
 
-    /// Reads the gateway once, on the blocking pool, and keeps what it found. A read still
-    /// running after `read_within` is kept as [`Health::KeyReadStuck`] and waited on again by
-    /// the next call, which starts no read of its own until it ends.
+    /// Reads the gateway once and keeps what it found. A read still running after `read_within`
+    /// is kept as [`Health::Unanswered`] for the pool, [`Health::KeyReadStuck`] in static key
+    /// mode, and the next call waits on it again and starts no read of its own until it ends.
     pub async fn read_once(self: &Arc<Self>) {
         let mut pending = self.pending.lock().await;
         let mut read = pending.take().unwrap_or_else(|| {
@@ -2144,8 +2144,10 @@ mod tests {
             }
         }
 
-        #[derive(Default)]
-        struct Issuer(AtomicUsize);
+        struct Issuer {
+            asked: AtomicUsize,
+            epoch: AtomicUsize,
+        }
 
         impl Transport for Issuer {
             fn post(
@@ -2154,7 +2156,7 @@ mod tests {
                 _headers: &[(&'static str, String)],
                 _body: &[u8],
             ) -> Result<Answer, Unreached> {
-                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                let n = self.asked.fetch_add(1, Ordering::SeqCst);
                 Ok(Answer {
                     status: 200,
                     retry_after: None,
@@ -2162,7 +2164,7 @@ mod tests {
                         "key": format!("fsk_{n:043}"),
                         "expires_at": "2026-12-20T12:00:00Z",
                         "ttl_seconds": 3600,
-                        "epoch": 1,
+                        "epoch": self.epoch.load(Ordering::SeqCst),
                     })
                     .to_string()
                     .into_bytes(),
@@ -2188,7 +2190,10 @@ mod tests {
                 let clock = Arc::new(FakeClock::new());
                 let store = Arc::new(NoGatewayKeys::default());
                 let keys = Keys::open(store.clone()).unwrap();
-                let issuer = Arc::new(Issuer::default());
+                let issuer = Arc::new(Issuer {
+                    asked: AtomicUsize::new(0),
+                    epoch: AtomicUsize::new(1),
+                });
                 let session_keys = Arc::new(SessionKeys::new(
                     clock.clone(),
                     issuer.clone(),
@@ -2214,7 +2219,7 @@ mod tests {
             }
 
             fn issued(&self) -> usize {
-                self.issuer.0.load(Ordering::SeqCst)
+                self.issuer.asked.load(Ordering::SeqCst)
             }
 
             fn items(&self) -> Vec<Item> {
@@ -2510,9 +2515,11 @@ mod tests {
             assert_eq!(rig.issued(), 1);
 
             stub.answers(200, free(2));
+            rig.issuer.epoch.store(2, Ordering::SeqCst);
             rig.read().await;
             let next = rig.session_keys.key(url, "s-1").unwrap();
             assert_ne!(next.expose(), first.expose());
+            assert_eq!(rig.issued(), 2);
         }
 
         #[tokio::test]

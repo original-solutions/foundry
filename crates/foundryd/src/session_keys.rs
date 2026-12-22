@@ -203,6 +203,7 @@ pub enum Refusal {
     Revoked,
     RateLimited,
     Unavailable,
+    BelowEpoch,
     TimedOut,
     Failed { status: Option<u16> },
     Ended,
@@ -222,6 +223,9 @@ impl fmt::Display for Refusal {
             Self::Revoked => f.write_str("the issuer has revoked this machine (revoked)"),
             Self::RateLimited => f.write_str("the issuer is rate limiting this machine (429)"),
             Self::Unavailable => f.write_str("the issuer is unavailable (503)"),
+            Self::BelowEpoch => {
+                f.write_str("the issuer answered a key from before the last revoke")
+            }
             Self::TimedOut => write!(f, "the issuer did not answer within {ANSWER_WITHIN:?}"),
             Self::Failed {
                 status: Some(status),
@@ -452,7 +456,7 @@ impl State {
 
     fn backed_off(&self, gateway: &str, now: Duration) -> Option<Refused> {
         self.backoff
-            .get(gateway)
+            .get(base(gateway))
             .filter(|backoff| now < backoff.until)
             .map(|backoff| backoff.refused.clone())
     }
@@ -621,15 +625,18 @@ impl SessionKeys {
         }
         let now = self.clock.now();
         let mut state = lock(&self.state);
+        let seen = state.seen(gateway);
+        if result
+            .as_ref()
+            .is_ok_and(|issued| issued.epoch < seen.epoch)
+        {
+            result = Err(Refused::of(Refusal::BelowEpoch, None));
+        }
         match &result {
             Ok(issued) => {
-                state.backoff.remove(gateway);
+                state.backoff.remove(base(gateway));
                 if state.ended.contains_key(session) {
                     return Err(Refused::of(Refusal::Ended, None));
-                }
-                let seen = state.seen(gateway);
-                if issued.epoch < seen.epoch {
-                    return result;
                 }
                 state.see(
                     gateway,
@@ -651,7 +658,7 @@ impl SessionKeys {
             }
             Err(refused) => {
                 state.backoff.insert(
-                    gateway.to_owned(),
+                    base(gateway).to_owned(),
                     Backoff {
                         until: now.saturating_add(refused.retry_after.unwrap_or(BACK_OFF)),
                         refused: refused.clone(),
