@@ -8324,6 +8324,58 @@ exec "$agent" "$@""#;
             }
         }
 
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_end_that_comes_while_a_resumed_start_waits_for_the_trust_lock_wins() {
+            let f = Arc::new(Fx::new("- wait_input\n").await);
+            let project = ProjectId::random();
+            let resume = resume_of(WorkspaceId::random(), SessionId::random());
+            let (release, holder) = hold_trust(&f);
+            let start = tokio::spawn({
+                let (f, resume) = (f.clone(), resume.clone());
+                async move {
+                    f.sessions
+                        .start_factory_resumed(
+                            f.worktree.path(),
+                            &resume,
+                            f.start_for(project),
+                            f.line(),
+                        )
+                        .await
+                }
+            });
+            until("the start's settings file", || settings_files(&f) == 1).await;
+
+            f.sessions.end_factory(resume.workspace).await.unwrap();
+            release.send(()).unwrap();
+            holder.join().unwrap();
+
+            let result = start.await.unwrap();
+            assert!(matches!(result, Err(SessionError::Ended)), "{result:?}");
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
+        async fn an_end_that_comes_before_a_resumed_start_has_its_launch_wins() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let resume = resume_of(WorkspaceId::random(), SessionId::random());
+            let start = f.sessions.start_factory_resumed(
+                f.worktree.path(),
+                &resume,
+                f.start_for(project),
+                f.line(),
+            );
+            tokio::pin!(start);
+            assert!(futures::poll!(&mut start).is_pending());
+            assert_eq!(settings_files(&f), 0);
+
+            f.sessions.end_factory(resume.workspace).await.unwrap();
+
+            let result = start.await;
+            assert!(matches!(result, Err(SessionError::Ended)), "{result:?}");
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
         #[tokio::test]
         async fn a_resumed_build_session_reopens_its_conversation_with_the_factory_flags_as_the_named_attempt()
          {
