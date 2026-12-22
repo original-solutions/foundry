@@ -1143,6 +1143,7 @@ mod tests {
         let first = keys.start(GATEWAY, "s-1", None).unwrap();
         assert_eq!(first.expose(), fsk('a'));
         clock.advance(secs(899));
+        keys.pool_read(GATEWAY, 1, clock.now());
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('a'));
         assert_eq!(stub.count(), 1);
     }
@@ -1160,6 +1161,7 @@ mod tests {
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('b'));
         assert_eq!(stub.count(), 2);
         clock.advance(secs(899));
+        keys.pool_read(GATEWAY, 1, clock.now());
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('b'));
         clock.advance(secs(2));
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('c'));
@@ -1178,6 +1180,7 @@ mod tests {
         clock.advance(secs(10_000));
         keys.start(GATEWAY, "s-1", None).unwrap();
         clock.advance(secs(2699));
+        keys.pool_read(GATEWAY, 1, clock.now());
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('a'));
         clock.advance(secs(2));
         assert_eq!(keys.key(GATEWAY, "s-1").unwrap().expose(), fsk('b'));
@@ -1842,6 +1845,262 @@ mod tests {
                 );
                 assert!(!well_formed(&key), "{key}");
             }
+        }
+    }
+
+    mod pool_epoch {
+        use super::*;
+        use crate::gateway::STALE_AFTER;
+
+        const OTHER: &str = "https://other.example";
+
+        fn at_epoch(c: char, epoch: u64) -> Result<Answer, Unreached> {
+            answer(200, issued_body(&fsk(c), 3600, epoch))
+        }
+
+        fn key(keys: &SessionKeys, gateway: &str, session: &str) -> String {
+            keys.key(gateway, session).unwrap().expose().to_owned()
+        }
+
+        #[test]
+        fn a_reading_with_a_higher_epoch_drops_every_key_of_that_gateway_and_no_other() {
+            let stub = Stub::answering(vec![
+                at_epoch('a', 1),
+                at_epoch('b', 1),
+                at_epoch('c', 1),
+                at_epoch('d', 2),
+                at_epoch('e', 2),
+            ]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            keys.start(GATEWAY, "s-2", None).unwrap();
+            keys.start(OTHER, "s-3", None).unwrap();
+            keys.pool_read(GATEWAY, 2, clock.now());
+            assert_eq!(key(&keys, OTHER, "s-3"), fsk('c'));
+            assert_eq!(stub.count(), 3);
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('d'));
+            assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('e'));
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('d'));
+            assert_eq!(stub.count(), 5);
+        }
+
+        #[test]
+        fn a_key_a_higher_epoch_dropped_is_not_answered_when_the_issue_after_it_fails() {
+            let stub = Stub::answering(vec![at_epoch('a', 1), refusal(503, "unavailable")]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            keys.pool_read(GATEWAY, 2, clock.now());
+            assert!(keys.key(GATEWAY, "s-1").is_err());
+            assert!(keys.key(GATEWAY, "s-1").is_err());
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_reading_with_the_same_or_a_lower_epoch_drops_nothing() {
+            let stub = Stub::answering(vec![at_epoch('a', 2)]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            for epoch in [2, 1] {
+                keys.pool_read(GATEWAY, epoch, clock.now());
+                assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
+            }
+            assert_eq!(stub.count(), 1);
+        }
+
+        #[test]
+        fn a_gateway_that_starts_its_epochs_again_has_its_new_keys_held() {
+            let stub = Stub::answering(vec![at_epoch('a', 7), at_epoch('b', 0)]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            keys.pool_read(GATEWAY, 7, clock.now());
+            keys.pool_read(GATEWAY, 0, clock.now());
+            keys.start(GATEWAY, "s-2", None).unwrap();
+            assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('b'));
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_slash_at_the_end_of_the_url_names_the_same_gateway() {
+            let slashed = format!("{GATEWAY}/");
+            let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 2)]);
+            let (keys, clock) = cache(&stub);
+            keys.start(&slashed, "s-1", None).unwrap();
+            keys.pool_read(GATEWAY, 1, clock.now());
+            clock.advance(secs(600));
+            keys.pool_read(GATEWAY, 1, clock.now());
+            assert_eq!(key(&keys, &slashed, "s-1"), fsk('a'));
+            keys.pool_read(GATEWAY, 2, clock.now());
+            assert_eq!(key(&keys, &slashed, "s-1"), fsk('b'));
+        }
+
+        #[test]
+        fn an_issue_answer_with_a_higher_epoch_drops_the_older_keys_of_its_gateway() {
+            let stub = Stub::answering(vec![
+                at_epoch('a', 1),
+                at_epoch('b', 1),
+                at_epoch('c', 2),
+                at_epoch('d', 2),
+            ]);
+            let (keys, _) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            keys.start(OTHER, "s-2", None).unwrap();
+            keys.start(GATEWAY, "s-3", None).unwrap();
+            assert_eq!(key(&keys, OTHER, "s-2"), fsk('b'));
+            assert_eq!(key(&keys, GATEWAY, "s-3"), fsk('c'));
+            assert_eq!(stub.count(), 3);
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('d'));
+            assert_eq!(stub.count(), 4);
+        }
+
+        #[test]
+        fn an_issue_answer_with_the_same_epoch_drops_no_other_sessions_key() {
+            let stub = Stub::answering(vec![at_epoch('a', 2), at_epoch('b', 2)]);
+            let (keys, _) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            keys.start(GATEWAY, "s-2", None).unwrap();
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
+            assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('b'));
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_key_issued_below_the_known_epoch_is_asked_for_once_more_and_never_held() {
+            let stub = Stub::answering(vec![
+                at_epoch('a', 1),
+                at_epoch('b', 2),
+                at_epoch('c', 1),
+                at_epoch('d', 1),
+                at_epoch('e', 2),
+            ]);
+            let (keys, clock) = cache(&stub);
+            keys.pool_read(GATEWAY, 2, clock.now());
+            assert_eq!(keys.start(GATEWAY, "s-1", None).unwrap().expose(), fsk('b'));
+            assert_eq!(stub.count(), 2);
+            assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('d'));
+            assert_eq!(stub.count(), 4);
+            assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('e'));
+            assert_eq!(key(&keys, GATEWAY, "s-2"), fsk('e'));
+            assert_eq!(stub.count(), 5);
+        }
+
+        #[test]
+        fn with_no_reading_a_key_is_renewed_more_than_five_minutes_after_its_issue() {
+            let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 1)]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            clock.advance(secs(300));
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
+            assert_eq!(stub.count(), 1);
+            clock.advance(secs(1));
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('b'));
+            clock.advance(secs(300));
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('b'));
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_reading_keeps_a_key_until_it_is_stale() {
+            let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 1)]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            clock.advance(secs(1200));
+            keys.pool_read(GATEWAY, 1, clock.now());
+            clock.advance(STALE_AFTER);
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
+            assert_eq!(stub.count(), 1);
+            clock.advance(secs(1));
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('b'));
+        }
+
+        #[test]
+        fn a_reading_the_gateway_did_not_answer_stops_keeping_a_key_at_once() {
+            let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 1)]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            clock.advance(secs(301));
+            keys.pool_read(GATEWAY, 1, clock.now());
+            keys.pool_unanswered(OTHER);
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
+            keys.pool_unanswered(GATEWAY);
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('b'));
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_reading_of_another_gateway_drops_no_key_and_counts_as_no_reading() {
+            let stub = Stub::answering(vec![at_epoch('a', 1), at_epoch('b', 1)]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            keys.pool_read(OTHER, 9, clock.now());
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
+            clock.advance(secs(301));
+            keys.pool_read(OTHER, 9, clock.now());
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('b'));
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[test]
+        fn a_five_minute_renewal_that_fails_answers_the_held_key_and_backs_off() {
+            let stub = Stub::answering(vec![at_epoch('a', 1), refusal(503, "unavailable")]);
+            let (keys, clock) = cache(&stub);
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            clock.advance(secs(301));
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
+            clock.advance(secs(29));
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('a'));
+            assert_eq!(stub.count(), 2);
+            stub.queue(vec![at_epoch('b', 1)]);
+            clock.advance(secs(1));
+            assert_eq!(key(&keys, GATEWAY, "s-1"), fsk('b'));
+        }
+
+        struct Raises {
+            stub: Arc<Stub>,
+            keys: Mutex<Option<std::sync::Weak<SessionKeys>>>,
+        }
+
+        impl Transport for Raises {
+            fn post(
+                &self,
+                url: &str,
+                headers: &[(&'static str, String)],
+                body: &[u8],
+            ) -> Result<Answer, Unreached> {
+                let answer = self.stub.post(url, headers, body);
+                if let Some(keys) = self.keys.lock().unwrap().take() {
+                    keys.upgrade().unwrap().pool_read(GATEWAY, 2, secs(1000));
+                }
+                answer
+            }
+        }
+
+        fn raised_midway(during: Result<Answer, Unreached>) -> Result<IssuedKey, NoValidKey> {
+            let stub = Stub::answering(vec![issued('a', 1800), during, at_epoch('c', 2)]);
+            let clock = Arc::new(FakeClock::new());
+            let transport = Arc::new(Raises {
+                stub: stub.clone(),
+                keys: Mutex::new(None),
+            });
+            let keys = Arc::new(SessionKeys::new(
+                clock.clone(),
+                transport.clone(),
+                machine_keys(),
+            ));
+            keys.start(GATEWAY, "s-1", None).unwrap();
+            clock.advance(secs(1000));
+            *transport.keys.lock().unwrap() = Some(Arc::downgrade(&keys));
+            keys.key(GATEWAY, "s-1")
+        }
+
+        #[test]
+        fn a_key_dropped_while_its_renewal_fails_is_not_answered() {
+            assert!(raised_midway(refusal(503, "unavailable")).is_err());
+        }
+
+        #[test]
+        fn an_epoch_raised_while_an_issue_is_in_flight_asks_again_and_answers_the_new_key() {
+            let key = raised_midway(at_epoch('b', 1)).unwrap();
+            assert_eq!(key.expose(), fsk('c'));
         }
     }
 

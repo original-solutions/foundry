@@ -1772,7 +1772,7 @@ mod tests {
 
         impl Secrets for NoGatewayRead {
             fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-                if name == GATEWAY {
+                if name == GATEWAY || name == secrets::GATEWAY_MANAGEMENT {
                     self.reads.fetch_add(1, Ordering::SeqCst);
                     return Err(SecretsError::Unreadable {
                         path: PathBuf::from("/home/x/secrets.json"),
@@ -1804,6 +1804,15 @@ mod tests {
             home: &Path,
             keys: KeysMode,
         ) -> (Result<Node, DaemonError>, usize, String) {
+            let (node, reads, text) = started_with(home, keys, URL).await;
+            (node, reads.load(Ordering::SeqCst), text)
+        }
+
+        async fn started_with(
+            home: &Path,
+            keys: KeysMode,
+            url: &str,
+        ) -> (Result<Node, DaemonError>, Arc<AtomicUsize>, String) {
             make_home(&home.join("data")).unwrap();
             let reads = Arc::new(AtomicUsize::new(0));
             let logged = crate::test_log::Logged::default();
@@ -1819,14 +1828,14 @@ mod tests {
                     exe: home.join("foundryd"),
                     holder: home.join("foundry-holder"),
                     claude_json: home.join(".claude.json"),
-                    gateway_url: Some(URL.into()),
+                    gateway_url: Some(url.into()),
                     gateway_keys: keys,
                     clock: clock::system(),
                     seams: Seams::default(),
                 })
                 .await
             };
-            (node, reads.load(Ordering::SeqCst), logged.text())
+            (node, reads, logged.text())
         }
 
         #[test]
@@ -1889,33 +1898,83 @@ mod tests {
             assert!(matches!(config_for("isued"), Err(DaemonError::KeysMode)));
         }
 
+        async fn held_reported(node: &mut Node) -> Option<foundry_proto::factory::MachineHeld> {
+            let at = node
+                .services
+                .iter()
+                .position(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let (_, held) = node.services.swap_remove(at);
+            let task = tokio::spawn(held);
+            let mut reported = None;
+            for _ in 0..2_000 {
+                reported = node
+                    .store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .held(node.me)
+                    .unwrap();
+                if reported.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            task.abort();
+            reported
+        }
+
+        async fn pool_of(epoch: u64) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/gateway", listener.local_addr().unwrap());
+            let app = Router::new().route(
+                "/gateway/v0/foundry/pool",
+                axum::routing::get(move || async move {
+                    axum::Json(serde_json::json!({
+                        "version": 1,
+                        "keys_epoch": epoch,
+                        "enrolled_machines": [],
+                        "fleet": { "state": "free", "horizon": null },
+                    }))
+                }),
+            );
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        }
+
+        #[tokio::test]
+        async fn an_issued_daemon_reads_health_and_reports_the_epoch_with_no_read_of_a_gateway_key()
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let url = pool_of(7).await;
+            let (node, reads, text) = started_with(dir.path(), KeysMode::Issued, &url).await;
+            let mut node = node.unwrap();
+            node.gateway.read_once().await;
+            assert_eq!(node.gateway.health(), Some(gateway::Health::Healthy));
+            let held = held_reported(&mut node).await.unwrap();
+            assert_eq!(held.session_keys.unwrap().epoch, Some(7));
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "{text}");
+        }
+
+        #[tokio::test]
+        async fn an_issued_or_static_daemon_reads_health_from_the_pool_too() {
+            let dir = tempfile::tempdir().unwrap();
+            let url = pool_of(7).await;
+            let (node, _, _) = started_with(dir.path(), KeysMode::IssuedOrStatic, &url).await;
+            let node = node.unwrap();
+            node.gateway.read_once().await;
+            assert_eq!(node.gateway.health(), Some(gateway::Health::Healthy));
+            assert_eq!(
+                node.gateway.pool_reading().map(|pool| pool.keys_epoch),
+                Some(7)
+            );
+        }
+
         #[tokio::test]
         async fn the_held_loop_reports_the_mode_the_start_was_given() {
             for keys in [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static] {
                 let dir = tempfile::tempdir().unwrap();
                 let (node, _, _) = started_in(dir.path(), keys).await;
-                let mut node = node.unwrap();
-                let at = node
-                    .services
-                    .iter()
-                    .position(|(name, _)| *name == "the logins and skill this machine holds")
-                    .unwrap();
-                let (_, held) = node.services.swap_remove(at);
-                let task = tokio::spawn(held);
-                let mut reported = None;
-                for _ in 0..2_000 {
-                    reported = node
-                        .store
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .held(node.me)
-                        .unwrap();
-                    if reported.is_some() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                task.abort();
+                let reported = held_reported(&mut node.unwrap()).await;
                 assert_eq!(
                     reported.and_then(|held| held.session_keys),
                     Some(foundry_proto::factory::SessionKeys {
