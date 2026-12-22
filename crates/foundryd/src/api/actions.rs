@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::Origin;
-use foundry_proto::settings::OnLimit;
+use foundry_proto::settings::{OnLimit, Schedule};
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
@@ -748,12 +748,10 @@ pub(super) fn check_effort(effort: Option<&str>) -> Result<(), ApiError> {
     Ok(())
 }
 
-const LIMIT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
-
 pub(super) fn check_limit(limit_minutes: Option<u32>) -> Result<(), ApiError> {
     match limit_minutes {
-        Some(minutes) if !LIMIT_MINUTES.contains(&minutes) => Err(unprocessable_field(
-            "a schedule's limit is 1 to 1440 minutes".to_owned(),
+        Some(minutes) if !Schedule::LIMIT_MINUTES.contains(&minutes) => Err(unprocessable_field(
+            Schedule::LIMIT_OUT_OF_RANGE.to_owned(),
             "limit_minutes",
         )),
         _ => Ok(()),
@@ -775,6 +773,12 @@ pub(super) fn read_on_limit(on_limit: Option<&str>) -> Result<Option<OnLimit>, A
 impl Start {
     fn choice(&self) -> Result<StartChoice, ApiError> {
         check_effort(self.effort.as_deref())?;
+        if self.origin == Some(Origin::Unknown) {
+            return Err(unprocessable_field(
+                "an origin's kind is scheduled".to_owned(),
+                "origin",
+            ));
+        }
         let unpaired = match (self.origin, self.limit_minutes, &self.on_limit) {
             (Some(_), Some(_), Some(_)) | (None, None, None) => None,
             (Some(_), None, _) | (None, Some(_), _) => Some("limit_minutes"),
@@ -1497,6 +1501,7 @@ mod scheduled {
     const TOGETHER: &str =
         "a scheduled start carries its origin, limit_minutes and on_limit together";
     const LIMIT: &str = "a schedule's limit is 1 to 1440 minutes";
+    const UNKNOWN_ORIGIN: &str = "an origin's kind is scheduled";
 
     fn origin() -> Origin {
         Origin::Scheduled {
@@ -1594,6 +1599,19 @@ mod scheduled {
                 start.choice().ok().expect("chosen").limit_minutes,
                 Some(limit)
             );
+        }
+    }
+
+    #[test]
+    fn an_origin_of_an_unknown_kind_is_422_naming_origin() {
+        for extra in [
+            json!({"origin": {"kind": "bogus"}, "limit_minutes": 30, "on_limit": "stop"}),
+            json!({"origin": {"kind": "bogus"}}),
+        ] {
+            let (status, message, named) = refusal(&ask(extra.clone()));
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{extra}");
+            assert_eq!(message, UNKNOWN_ORIGIN, "{extra}");
+            assert_eq!(named.as_deref(), Some("origin"), "{extra}");
         }
     }
 
