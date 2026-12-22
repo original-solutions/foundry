@@ -704,7 +704,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         leases.clone(),
     );
     let placing = api.clone();
-    let attention_routes = api::attention::router(attention, peers.clone());
+    let attention_routes = api::attention::router(attention.clone(), peers.clone());
     let project_routes = api::projects::router(coordinator.clone(), store.clone()).merge(
         api::projects::config_router(
             coordinator.clone(),
@@ -726,7 +726,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         }),
         clock.clone(),
     ));
-    let schedule_routes = api::schedules::router(coordinator.clone(), store.clone());
+    let schedule_routes = api::schedules::router(coordinator.clone(), store.clone(), me);
+    let digest_routes = api::digest::router(attention, store.clone(), peers.clone());
     let skill_routes = api::skills::router(coordinator.clone(), store.clone());
     let lesson_routes = api::lessons::router(coordinator.clone(), store.clone());
     let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone());
@@ -779,6 +780,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             attention: attention_routes,
             projects: project_routes,
             schedules: schedule_routes,
+            digest: digest_routes,
             skills: skill_routes,
             lessons: lesson_routes,
             machine_names: machine_name_routes,

@@ -35,8 +35,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use foundry_proto::ids::{ProjectId, ScheduleId};
-use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, When};
+use foundry_proto::away::TrailEvent;
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId};
+use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, SharedSettings, When};
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +45,9 @@ use super::actions::check_effort;
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
 use crate::schedule;
+use crate::secrets::redact;
 use crate::store::Store;
+use crate::store::factory::StoredScheduleEvent;
 use crate::wall::{SystemWall, WallClock as _};
 use crate::workspaces::{branch_refused, safe_branch};
 
@@ -57,16 +60,129 @@ pub const NAME_AT_MOST: usize = 40;
 struct Schedules {
     coordinator: Arc<Coordinator>,
     store: Arc<Mutex<Store>>,
+    me: MachineId,
 }
 
 /// The schedule routes. The caller guards them as it guards the rest of the API.
-pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>, me: MachineId) -> Router {
     Router::new()
         .route("/api/schedules", get(list).post(create))
         .route("/api/schedules/{id}/pause", post(pause))
         .route("/api/schedules/{id}/change", post(change))
         .route("/api/schedules/{id}/remove", post(remove))
-        .with_state(Arc::new(Schedules { coordinator, store }))
+        .route("/api/schedules/{id}/runs", get(runs))
+        .with_state(Arc::new(Schedules {
+            coordinator,
+            store,
+            me,
+        }))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ScheduleRuns {
+    pub slots: Vec<ScheduleSlot>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ScheduleSlot {
+    pub slot: EpochMs,
+    pub events: Vec<SlotEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub transcript: Option<TranscriptKept>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SlotEvent {
+    pub writer: MachineId,
+    pub writer_name: String,
+    pub at: EpochMs,
+    pub event: TrailEvent,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptKept {
+    Kept,
+    Gone,
+    Elsewhere,
+}
+
+async fn runs(
+    State(schedules): State<Arc<Schedules>>,
+    Path(id): Path<String>,
+) -> Result<Json<ScheduleRuns>, ApiError> {
+    let id = id.parse().map(ScheduleId).map_err(|_| {
+        ApiError::Rejected(StatusCode::BAD_REQUEST, format!("no schedule {id:?} here"))
+    })?;
+    let me = schedules.me;
+    let slots = on_store(&schedules.store, move |store| {
+        let settings = store.settings()?;
+        let held = store.schedule_events(id)?;
+        let slots = held.chunk_by(|a, b| a.body.slot == b.body.slot);
+        Ok(slots.map(|trail| run_of(&settings, me, trail)).collect())
+    })
+    .await?;
+    Ok(Json(ScheduleRuns { slots }))
+}
+
+fn run_of(settings: &SharedSettings, me: MachineId, trail: &[StoredScheduleEvent]) -> ScheduleSlot {
+    let mut events: Vec<&StoredScheduleEvent> = trail.iter().collect();
+    events.sort_by_key(|e| (by_coordinator(&e.body.event), e.owner, e.version));
+    ScheduleSlot {
+        slot: trail[0].body.slot,
+        transcript: transcript(me, trail),
+        events: events
+            .into_iter()
+            .map(|e| SlotEvent {
+                writer: e.owner,
+                writer_name: settings.machine_name(e.owner),
+                at: e.body.at,
+                event: shown(&e.body.event),
+            })
+            .collect(),
+    }
+}
+
+fn by_coordinator(event: &TrailEvent) -> std::cmp::Reverse<bool> {
+    std::cmp::Reverse(matches!(
+        event,
+        TrailEvent::Fired { .. } | TrailEvent::Placed { .. } | TrailEvent::PlaceFailed { .. }
+    ))
+}
+
+fn shown(event: &TrailEvent) -> TrailEvent {
+    match event {
+        TrailEvent::PlaceFailed { reason } => TrailEvent::PlaceFailed {
+            reason: redact(reason),
+        },
+        TrailEvent::State { to, waiting_for } => TrailEvent::State {
+            to: *to,
+            waiting_for: waiting_for.as_deref().map(redact),
+        },
+        other => other.clone(),
+    }
+}
+
+fn transcript(me: MachineId, trail: &[StoredScheduleEvent]) -> Option<TranscriptKept> {
+    let named = trail.iter().filter_map(|e| match &e.body.event {
+        TrailEvent::FirstPrompt {
+            transcript: Some(path),
+        } => Some((e.version, e.owner, path)),
+        _ => None,
+    });
+    let (_, writer, path) = named.max()?;
+    Some(if writer != me {
+        TranscriptKept::Elsewhere
+    } else if std::path::Path::new(path).is_file() {
+        TranscriptKept::Kept
+    } else {
+        TranscriptKept::Gone
+    })
 }
 
 #[derive(Serialize)]
@@ -1316,7 +1432,8 @@ mod tests {
             let served = Served::new(|_, _| {}).await;
             let (status, body) = served.get("/api/schedules/nonsense/runs").await;
             assert_eq!(status, 400, "{body}");
-            assert!(body.contains("no schedule \"nonsense\" here"), "{body}");
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body, json!({ "error": "no schedule \"nonsense\" here" }));
         }
 
         #[tokio::test]
