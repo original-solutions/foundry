@@ -29,6 +29,7 @@ pub enum Kind {
     ClaudeLoggedOut,
     KeyboardHeld,
     DirectorTokenMissing,
+    RemovedMachineNotRevoked,
 }
 
 impl fmt::Display for Kind {

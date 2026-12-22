@@ -88,7 +88,7 @@ export function onCommit(owner: string, id: string, name: string): AnyRecord {
 export function factoryStatus(
   project: string,
   live: Record<string, string[]>,
-  held: Record<string, { kind: HeldUp["kind"]; workspaces?: string[]; reason?: string }> = {},
+  held: Record<string, Pick<HeldUp, "kind"> & Partial<HeldUp>> = {},
 ): Record<string, FactoryStatus> {
   return {
     [project]: {
@@ -102,7 +102,7 @@ export function factoryStatus(
       ready: [],
       feedback_waiting: [],
       runs: Object.entries(live).map(([run, workspaces]) => ({ run, title: "t", step: "building", machine: ME, gate_retries_used: 0, minutes_used: 3, workspaces, sessions: [], holds_slot: false, holds_gate: false, relaunching: false })),
-      held_up: Object.entries(held).map(([run, h]) => ({ run, kind: h.kind, reason: h.reason ?? "why", workspaces: h.workspaces ?? [], pr_url: null, sessions: [], retryable: false, approved_at: null, machine: null })),
+      held_up: Object.entries(held).map(([run, h]) => heldUp({ ...h, run })),
       gate_infra: [],
       finished: [],
       foreign: [],

@@ -390,7 +390,7 @@ pub fn settings(kind: &Kind, folder: &str, repo: &str) -> Value {
     let command = command(folder, repo);
     match kind {
         Kind::Manual => claude::settings_around(&command),
-        Kind::Factory { .. } => claude::factory_settings_around(&command),
+        Kind::Factory { .. } => claude::factory_settings_around(&command, None),
     }
 }
 

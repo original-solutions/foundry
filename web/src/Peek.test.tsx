@@ -612,12 +612,18 @@ describe("the jump palette's preview", () => {
     };
     const stuck = [sample(ME, 1), workspace(ME, "w7", "fac/12-1", { deleted: true }), terminal(ME, "t7", "w7", "exited", { deleted: true }), built()];
 
-    it("says a stuck run's ended build session is stuck and how to start a fresh run, with no Resume", async () => {
-      const { dialog, input } = await open(withFactory(fleet(stuck, settings()), factoryStatus("p1", {}, { [RUN]: { kind: "stuck" } })));
+    it.each([
+      ["Resume and Retry", { sessions: ["s7"], retryable: true, approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Resume it, or retry for a fresh run."],
+      ["Resume alone, as it has no recorded stop", { sessions: ["s7"], approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Resume it."],
+      ["neither, as its approval is not recorded", { sessions: ["s7"], retryable: true }, "Stuck. Set factory:ready to start a fresh run."],
+      ["Retry alone", { retryable: true, approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Retry for a fresh run."],
+      ["neither, as its issue's text changed", { sessions: ["s7"], code: "text-changed-during-build", approved_at: "2026-12-01T00:00:00Z" }, "Stuck. Set factory:ready to start a fresh run."],
+    ])("says a stuck run's ended build session is stuck and what can be done, with no resume date, when the run offers %s", async (_, offers, says) => {
+      const { dialog, input } = await open(withFactory(fleet(stuck, settings()), factoryStatus("p1", {}, { [RUN]: { kind: "stuck", ...offers } })));
       fireEvent.change(input, { target: { value: "fac/12-1" } });
       const peek = within(dialog).getByRole("region", { name: "Preview of fac/12-1" });
-      expect(within(peek).getByText("An opus session. Stuck. Set factory:ready to start a fresh run.")).toBeDefined();
-      expect(within(peek).queryByText(/resume/i)).toBeNull();
+      expect(within(peek).getByText(`An opus session. ${says}`)).toBeDefined();
+      expect(within(peek).queryByText(/resume it until/i)).toBeNull();
       expect(within(peek).getByText("Opens its page.")).toBeDefined();
     });
 
