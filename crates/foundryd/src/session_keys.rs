@@ -790,6 +790,9 @@ impl SessionKeys {
                         refused: refused.clone(),
                     },
                 );
+                if state.ended.contains_key(session) {
+                    return Err(Refused::of(Refusal::Ended, None));
+                }
                 Err(refused)
             }
         }
@@ -2181,7 +2184,11 @@ mod tests {
             }
         }
 
-        fn late(stub: &Arc<Stub>, data: &Path) -> (Arc<AnswersLate>, Arc<FakeClock>) {
+        fn late(
+            stub: &Arc<Stub>,
+            mode: KeysMode,
+            data: &Path,
+        ) -> (Arc<AnswersLate>, Arc<FakeClock>) {
             let transport = Arc::new(AnswersLate {
                 stub: stub.clone(),
                 keys: OnceLock::new(),
@@ -2189,14 +2196,14 @@ mod tests {
             });
             let clock = Arc::new(FakeClock::new());
             let keys = SessionKeys::new(clock.clone(), transport.clone(), machine_keys())
-                .with_mode(KeysMode::IssuedOrStatic, data);
+                .with_mode(mode, data);
             assert!(transport.keys.set(Arc::new(keys)).is_ok());
             (transport, clock)
         }
 
         fn a_revoke_outlives_the_key_asked_for_before_it(meanwhile: Meanwhile, stub: &Arc<Stub>) {
             let data = tempfile::tempdir().unwrap();
-            let (transport, clock) = late(stub, data.path());
+            let (transport, clock) = late(stub, KeysMode::IssuedOrStatic, data.path());
             let keys = transport.keys.get().unwrap();
             *transport.meanwhile.lock().unwrap() = Some(meanwhile);
             keys.start(GATEWAY, "s-2", None).unwrap();
@@ -2221,6 +2228,51 @@ mod tests {
                 Box::new(|keys| assert_eq!(refused(keys, GATEWAY), Refusal::Revoked)),
                 &stub,
             );
+        }
+
+        #[test]
+        fn a_key_asked_for_before_a_refused_start_leaves_the_refusal_and_its_back_off() {
+            for mode in MODES {
+                let data = tempfile::tempdir().unwrap();
+                let stub = Stub::answering(vec![refusal(403, "revoked"), issued('a', 3000)]);
+                let (transport, _) = late(&stub, mode, data.path());
+                let keys = transport.keys.get().unwrap();
+                *transport.meanwhile.lock().unwrap() = Some(Box::new(|keys| {
+                    refused(keys, GATEWAY);
+                }));
+                keys.start(GATEWAY, "s-2", None).unwrap();
+                assert_eq!(
+                    keys.refused(GATEWAY).as_deref(),
+                    Some("revoked"),
+                    "{mode:?}"
+                );
+                assert_eq!(refused(keys, GATEWAY), Refusal::Revoked, "{mode:?}");
+                assert_eq!(stub.count(), 2, "{mode:?}");
+            }
+        }
+
+        #[test]
+        fn a_session_ended_while_its_key_is_refused_is_ended_and_the_refusal_is_kept() {
+            for mode in MODES {
+                for (answer, why, code) in REFUSING {
+                    let data = tempfile::tempdir().unwrap();
+                    let stub = Stub::answering(vec![answer()]);
+                    let (transport, _) = late(&stub, mode, data.path());
+                    let keys = transport.keys.get().unwrap();
+                    *transport.meanwhile.lock().unwrap() = Some(Box::new(|keys| {
+                        lock(&keys.state).end("s-1", Duration::ZERO);
+                    }));
+                    let got = refused(keys, GATEWAY);
+                    assert_eq!(got, Refusal::Ended, "{mode:?} {code}");
+                    assert!(!keys.static_key_allowed(&got));
+                    assert_eq!(keys.refused(GATEWAY).as_deref(), Some(code), "{mode:?}");
+                    let kept = mode == KeysMode::IssuedOrStatic && why == Refusal::Revoked;
+                    assert_eq!(marks(data.path()).len(), usize::from(kept));
+                    let next = keys.start(GATEWAY, "s-2", None).unwrap_err().why;
+                    assert_eq!(next, why, "{mode:?}");
+                    assert_eq!(stub.count(), 1, "{mode:?} {code}");
+                }
+            }
         }
 
         #[test]
