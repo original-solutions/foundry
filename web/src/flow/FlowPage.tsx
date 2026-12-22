@@ -4,6 +4,7 @@ import { type MouseEvent, useCallback, useEffect, useEffectEvent, useLayoutEffec
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
+import { IN_CONTACT } from "../contact";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
@@ -28,6 +29,7 @@ import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from 
 import { useNow } from "../StepsPanel";
 import { NO_RUN_SLOT } from "../generated/limits";
 import { slow } from "./lanes";
+import { reachIn, strandedOn } from "./reach";
 import { slotsQualifier, SlotsStrip } from "./SlotsStrip";
 import { SLOTS_VIEW, SlotsView, useSlotsView } from "./SlotsView";
 import { useFlowAttention } from "./attention";
@@ -55,6 +57,8 @@ function poolMode(overview: FactoryOverview | undefined, settings: SharedSetting
   const factory = overview?.settings ?? settings.factory;
   return factory && (factory.pool ?? "ignore");
 }
+
+const ASIDE = "cursor-pointer whitespace-nowrap text-(--flow-warn) hover:underline";
 
 const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
 
@@ -168,7 +172,8 @@ export function FlowPage({
     if (lift) clearFlowFilter();
   }, [lift]);
   const { items: attention, error: attentionError } = useFlowAttention();
-  const { stale } = useFleetView();
+  const { stale, contact = IN_CONTACT } = useFleetView();
+  const reachOf = useMemo(() => reachIn(machines, contact), [machines, contact]);
   const now = useNow(30_000);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const navigate = useNavigate();
@@ -383,6 +388,42 @@ export function FlowPage({
     slotsToggle.current?.focus();
     slotsToggle.current?.scrollIntoView?.({ block: "center" });
   };
+  const visit = (id: Column, card: Placed) => {
+    setOpened((was) => new Set(was).add(id));
+    setChosen(card.key);
+    setStepped({ key: card.key });
+  };
+  const aside = (id: Column) => {
+    const offline = id === "building" || id === "gate" ? board.columns[id].filter((card) => reachOf(card)?.offline) : [];
+    const next = offline[(offline.findIndex((card) => card.key === selected?.key) + 1) % offline.length];
+    const slowOnes = id === "building" && slowBuilding > 0;
+    const dot = " · ";
+    return (
+      <>
+        {slowOnes && (
+          <>
+            {header[id].qualifier !== undefined && dot}
+            <button type="button" onClick={openSlots} className={ASIDE}>
+              {slowBuilding} past usual
+            </button>
+          </>
+        )}
+        {next !== undefined && (
+          <>
+            {(slowOnes || header[id].qualifier !== undefined) && dot}
+            <button type="button" aria-label={`${offline.length} on an offline machine: go to the next`} onClick={() => visit(id, next)} className={ASIDE}>
+              {offline.length} offline
+            </button>
+          </>
+        )}
+      </>
+    );
+  };
+  const strandedBy = (card: Placed) => {
+    const item = card.kind === "alert" ? card.items[0] : undefined;
+    if (item?.kind !== "machine_offline") return undefined;
+    return { cards: strandedOn(item.machine, all, reachOf), since: contact.since[item.machine], onGo: (to: Placed) => void navigate({ to: ".", search: (s) => ({ ...s, card: to.key }), state: { focusCard: true } }) };
+  };
   const column = (id: Column, cards = board.columns[id]) => {
     const look = LOOK[id];
     return (
@@ -394,17 +435,7 @@ export function FlowPage({
         need={id === "need"}
         tone={look.tone}
         header={header[id]}
-        aside={
-          id === "building" &&
-          slowBuilding > 0 && (
-            <>
-              {header.building.qualifier !== undefined && " · "}
-              <button type="button" onClick={openSlots} className="cursor-pointer text-(--flow-warn) hover:underline">
-                {slowBuilding} past usual
-              </button>
-            </>
-          )
-        }
+        aside={aside(id)}
         walk={(id === "need" && cards.length > 0 && <WalkButton onWalk={walkNeeds} />) || (id === "next" && anyHeld && <HoldsButton onOpen={() => setHoldsOpen(true)} />)}
         shown={look.shown}
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
@@ -424,6 +455,8 @@ export function FlowPage({
                 typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
                 selected={card.key === selected?.key}
                 onPick={(event) => pick(card, event)}
+                reach={reachOf(card)}
+                stranded={strandedBy(card)}
               />
             ))}
       </FlowColumn>
@@ -468,6 +501,7 @@ export function FlowPage({
                   filter={phone ? undefined : filterRow}
                   toggle={launchpad ? undefined : { open: slotsOpen, controls: SLOTS_VIEW, onToggle: () => setSlotsOpen(!slotsOpen) }}
                   toggleRef={slotsToggle}
+                  awaited={contact.awaited.machines}
                 />
                 {slotsOpen && !launchpad && (
                   <SlotsView
@@ -477,7 +511,7 @@ export function FlowPage({
                     held={held}
                     projects={settings.projects}
                     max={overview.data?.settings.max_runs}
-                    qualifier={slotsQualifier(factory, settings, overview.data?.settings.paused ?? false, poolMode(overview.data, settings))}
+                    qualifier={slotsQualifier(factory, settings, overview.data?.settings.paused ?? false, poolMode(overview.data, settings), machines)}
                     selected={selected?.key}
                     onGo={(card) => void navigate({ to: ".", search: (s) => ({ ...s, card }) })}
                     onClose={() => setSlotsOpen(false)}

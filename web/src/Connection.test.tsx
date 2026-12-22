@@ -91,4 +91,23 @@ describe("LinkBanner", () => {
     act(() => vi.advanceTimersByTime(4_000));
     expect(screen.queryByRole("status")).toBeNull();
   });
+
+  it("after a restart, names who it still waits to hear from instead of saying all is live", () => {
+    const back = { after: 2_000, at: T0 };
+    const { rerender } = render(<LinkBanner link={link({ back })} awaited={{ machines: ["rack-1", "rack-2", "rack-3", "air"], projects: ["demo"] }} />);
+    const said = () => screen.getByRole("status").textContent;
+    expect(said()).toBe("Back after 2 s. Waiting to hear from rack-1, rack-2 and 2 more again. Until then the page shows what they last said.");
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(said()).toContain("Waiting to hear");
+
+    rerender(<LinkBanner link={link({ back })} awaited={{ machines: [], projects: ["demo"] }} />);
+    expect(said()).toBe("Back after 2 s. Waiting to hear from the factory of demo. Until then the page shows what it last said.");
+  });
+
+  it("says which machine did not come back, then goes", () => {
+    render(<LinkBanner link={link({ back: { after: 2_000, at: T0 - 20_000 } })} missed={{ at: T0, machines: ["rack-1", "air"] }} />);
+    expect(screen.getByRole("status").textContent).toBe("rack-1 and air did not come back. Everything else is live again.");
+    act(() => vi.advanceTimersByTime(4_000));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
 });

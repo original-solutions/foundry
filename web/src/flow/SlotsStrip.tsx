@@ -16,6 +16,16 @@ export const stripLabel = (name: string, fleet: string[]): string => {
   return fleet.some((other) => other !== name && shortName(other) === short) ? name : short;
 };
 
+function offlineParts(statuses: FactoryStatus[], machines: MachineView[]): string[] {
+  const holding = statuses.flatMap((status) => status.runs).filter((run) => run.holds_slot === true && !run.host);
+  const lost = machines.flatMap((m) => {
+    const runs = m.status === "offline" ? holding.filter((run) => run.machine === m.id).length : 0;
+    return runs > 0 ? [{ name: m.name, runs }] : [];
+  });
+  if (lost.length === 0) return [];
+  return [`${lost.reduce((sum, { runs }) => sum + runs, 0)} held on ${lost.length === 1 ? `${lost[0].name}, offline` : `${lost.length} offline machines`}`];
+}
+
 function readyParts(statuses: FactoryStatus[]): string[] {
   const ready = statuses.flatMap(upNext);
   const blocked = ready.filter(readyBlocked).length;
@@ -38,11 +48,11 @@ function poolParts(statuses: FactoryStatus[], mode: PoolMode | undefined): strin
   return [`model pool ${poolWords(state, pool)}${mode === undefined ? "" : poolSuffix(state, mode)}`];
 }
 
-function Bars({ n }: { n: number }) {
+function Bars({ n, hollow = false }: { n: number; hollow?: boolean }) {
   return (
     <span className="flex gap-0.5">
       {Array.from({ length: n }, (_, i) => (
-        <span key={i} data-slot-bar aria-hidden className="h-3 w-1.5 rounded-[1px] bg-(--flow-accent)" />
+        <span key={i} data-slot-bar aria-hidden data-hollow={hollow || undefined} className={`h-3 w-1.5 rounded-[1px] ${hollow ? "outline-1 outline-offset-[-1px] outline-(--flow-dim) outline-solid" : "bg-(--flow-accent)"}`} />
       ))}
     </span>
   );
@@ -58,11 +68,13 @@ function Meter({ taken, max }: { taken: number; max: number }) {
   );
 }
 
-export function machineNote(m: MachineView, held: Record<string, MachineHeld>): { off: boolean; stopped: boolean; why: string } {
+export function machineNote(m: MachineView, held: Record<string, MachineHeld>, awaited = false): { off: boolean; stopped: boolean; why: string } {
   const off = m.status === "offline";
   const limited = m.limits?.max_sessions === 0;
   const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || limited);
-  const why = off
+  const why = awaited
+    ? `Waiting to hear from ${m.name} again`
+    : off
     ? `${m.name} is offline`
     : !stopped
       ? m.name
@@ -72,9 +84,9 @@ export function machineNote(m: MachineView, held: Record<string, MachineHeld>): 
   return { off, stopped, why };
 }
 
-export function slotsQualifier(factory: Record<string, FactoryStatus> | undefined, settings: SharedSettings, paused: boolean, pool: PoolMode | undefined): string {
+export function slotsQualifier(factory: Record<string, FactoryStatus> | undefined, settings: SharedSettings, paused: boolean, pool: PoolMode | undefined, machines: MachineView[]): string {
   const statuses = Object.values(factory ?? {});
-  return [...readyParts(statuses), ...pauseParts(settings, paused), ...poolParts(statuses, pool)].join(" · ");
+  return [...offlineParts(statuses, machines), ...readyParts(statuses), ...pauseParts(settings, paused), ...poolParts(statuses, pool)].join(" · ");
 }
 
 const COUNT = "flex items-center gap-3 max-md:flex-1 max-md:gap-2.5";
@@ -85,7 +97,7 @@ export interface SlotsToggle {
   onToggle: () => void;
 }
 
-const bars = (n: number) => (n > 0 ? <Bars n={n} /> : null);
+const bars = (n: number, hollow: boolean) => (n > 0 ? <Bars n={n} hollow={hollow} /> : null);
 
 export function SlotsStrip({
   factory,
@@ -98,6 +110,7 @@ export function SlotsStrip({
   filter,
   toggle,
   toggleRef,
+  awaited = [],
 }: {
   factory: Record<string, FactoryStatus> | undefined;
   machines: MachineView[];
@@ -109,11 +122,12 @@ export function SlotsStrip({
   filter?: ReactNode;
   toggle?: SlotsToggle;
   toggleRef?: RefObject<HTMLButtonElement | null>;
+  awaited?: string[];
 }) {
   const statuses = Object.values(factory ?? {});
   const holding = statuses.flatMap((status) => status.runs).filter((run) => run.holds_slot);
   const taken = slotCounts(statuses).runs;
-  const qualifier = slotsQualifier(factory, settings, paused, pool);
+  const qualifier = slotsQualifier(factory, settings, paused, pool, machines);
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
   const chosen = useFlowFilter().machine;
   const names = machines.map((m) => m.name);
@@ -140,7 +154,8 @@ export function SlotsStrip({
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 max-md:hidden">
         <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5 max-md:hidden">
           {machines.map((m) => {
-            const { off, stopped, why } = machineNote(m, held);
+            const waits = awaited.includes(m.id);
+            const { off, stopped, why } = machineNote(m, held, waits);
             return (
               <li key={m.id} className="flex items-center gap-1.25" title={why}>
                 <button
@@ -151,7 +166,8 @@ export function SlotsStrip({
                   className="flex cursor-pointer items-center gap-1.25"
                 >
                   <span className={`font-flow-mono text-[10px] ${chosen === m.id ? "text-(--flow-text)" : "text-(--flow-dim)"}`}>{stripLabel(m.name, names)}</span>
-                  {bars(holding.filter((run) => run.machine === m.id && !run.host).length)}
+                  {bars(holding.filter((run) => run.machine === m.id && !run.host).length, off || waits)}
+                  {waits && <span className="sr-only">, reconnecting</span>}
                   {(off || stopped) && <span className={`font-flow-mono text-[10px] text-(--flow-dim)`}>{off ? "offline" : "paused"}</span>}
                 </button>
               </li>

@@ -18,13 +18,14 @@ A bar across the top of every page, a terminal and Settings included, holds the 
 
 Under the top bar, a line says how the factory's run slots are used, such as "SLOTS 16/16 · 12 start as slots free · 34 wait on other issues". The first number counts the runs that hold a slot, and the second is the fleet's limit; it turns amber when they are equal. After it come those of these that are not zero:
 
+- `{n} held on` a machine, `offline`: slots taken by runs on a machine Foundry cannot hear from.
 - `{n} start as slots free`: issues ready to build that wait only for a free slot.
 - `{n} held back`: issues ready to build that something else holds, such as the model pool, a missing machine or a pause.
 - `{n} wait on other issues`: issues that wait for others to land first.
 - `claims paused`, or `claims paused in` the projects whose claims are paused.
 - `model pool` and its state, when a project's model pool is spent or has no accounts.
 
-On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when the factory may not use it, and `offline` when it is offline. A project on Vims adds a `vims` group.
+On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when the factory may not use it, and `offline` when it is offline. The bars of an offline machine are outlines, since nobody can say how its runs are doing. A project on Vims adds a `vims` group.
 
 ### See what each slot is doing
 
@@ -85,6 +86,7 @@ From the top, a card shows:
 - **Activity.** On a **Building** or **Gate** run, what the factory is doing now and for how long, such as `Setting up the build`, `Running the gate`, `Waiting for a gate machine`, `Waiting for GitHub checks`, which links to the checks, or `Reviewing the pull request`. While the Director rules on disputed review findings it reads `Director ruling on disputed findings`, and once it has ruled a line under it counts the rulings, such as `Director: 2 wrong · 1 stands · 1 unsure`, leaving out a kind with none. While a ruling waits because the acting coordinator holds no token for the project's Director login it reads `Waiting: the Director's token is not set on <machine>`, naming that machine, and the card's peek shows the same line under its terminal rows, above its glance rows. Once the token is found the card leaves that line: it reads `Waiting for a gate machine` while the ruling waits in the gate queue, even a ruling that was in the queue before the wait and so lost its place, and otherwise `Director ruling on disputed findings`, even while the Director's machine does not answer.
 - **Meta.** The machine the run is on, with `attempt {n}` while it gates and `gate passed` in **Ready for merge**, and the minutes the run has taken. A run waiting for a free gate or feedback slot says so here. An **Up next** card reads `high priority` or `normal`, or `after #N lands` while it waits on another issue.
 - **Progress.** On a **Building** or **Gate** run, a thin bar fills toward the project's typical build time and turns amber past it.
+- **Offline.** When the machine that does a run's work is offline, the card gets a dashed edge and says so, with how long ago it went if the page was open then. What the run was doing reads `Last known:`. **Building** and **Gate** count these cards beside their number, such as `3 offline`; click it to go from one to the next. The machine's own card in **Need you** lists the runs that are out of reach on it.
 - **Actions.** On **Need you**, the buttons that answer it. See [When something needs you](#when-something-needs-you). On a factory run in **Ready for merge**, **Merge** and **Open PR**. **Merge** asks "Merge PR #N?" first, with what to know before you do, then squash-merges the pull request, only while its head is still the commit the gate passed on; it reads **Merging…** while the call runs and **Merged** after. If the merge is refused, the reason shows under the buttons.
 
 A run on Vims shows its Vims workspace in place of a machine and, while it waits, what it waits on. [Runs on Vims](factory.md#runs-on-vims) says how a project builds there.
@@ -264,7 +266,7 @@ Foundry says so on screen in a card at the top right, so you never read a frozen
 - **Connecting…** When you reopen the page, it shows the fleet this browser saw last, greyed. After a second of waiting, it says "Connecting…" and when it was last seen.
 - **Can't reach the daemon at** the address, with "Showing what this browser last saw" and a countdown. The daemon did not answer. States are frozen until it does.
 - **Lost the daemon** and how long ago. The link dropped after it had been working. Everything greys and the working glyphs stop moving. Foundry retries by itself, with a countdown such as "Retrying in 5 s", and **Try now** retries at once.
-- **Back after** a time. Once the link returns, this line shows briefly, and everything is live again.
+- **Back after** a time. Once the link returns, this line shows briefly. When the daemon itself restarted, it has to hear from the other machines and the factory again, usually for a second or two. The line names who it waits for, and the board keeps what they last said. **Everything is live again** shows once they have all answered. A machine that has not answered after 20 seconds is offline, and the line says it **did not come back**.
 
 If the page has never heard from the daemon and remembers nothing, it fills with **Can't reach the daemon**, the address it tried, how many times and when the next try is, and a **Try now** button. That is not an empty fleet. Terminals keep running on their machine. Check that the daemon is running there. See [Installing foundryd](../install.md).
 

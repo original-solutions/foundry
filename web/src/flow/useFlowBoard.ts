@@ -1,13 +1,14 @@
 import { useIsFetching, useQueries, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
+import { IN_CONTACT, waitsForAny } from "../contact";
 import { namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { hostOn } from "../factoryReadout";
 import { shippingQuery } from "../shippingRead";
-import { useFlowAttention } from "./attention";
+import { useSteadyAttention } from "./attention";
 import { labelled, settleLabels, useLabels } from "./labels";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
 
@@ -44,9 +45,9 @@ function settled(machines: MachineView[], statuses: Record<string, FactoryStatus
 }
 
 export function useFlowBoard(): FlowBoard {
-  const { state, machines } = useFleetView();
+  const { state, machines, link, contact = IN_CONTACT } = useFleetView();
   const client = useQueryClient();
-  const attention = useFlowAttention().items;
+  const attention = useSteadyAttention(link.lostAt === undefined && !waitsForAny(contact.awaited));
   const { records, settings, factory: told, hostSessions, hostWorkspaces, synced } = state;
   const { asks } = useLabels();
   useEffect(() => settleLabels(told), [told]);

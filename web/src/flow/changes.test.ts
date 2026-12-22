@@ -150,4 +150,15 @@ describe("the last look", () => {
     observe(scene([run(1, "building")]), 1000);
     expect(ids()).toEqual([]);
   });
+
+  it("does not take a machine that dropped out of sight for a change in its runs", () => {
+    const away = (cards: FlowCard[]) => sceneOf(board(...cards), undefined, (c) => c.title, () => true);
+    observe(scene([run(1, "building", { dead: true })]), 1000);
+    observe(away([run(1, "building")]), 90_000);
+    expect(changesNow().changes).toEqual([]);
+    observe(scene([run(1, "building", { dead: true })]), 200_000);
+    expect(changesNow().changes).toEqual([]);
+    observe(away([run(1, "gate")]), 210_000);
+    expect(changesNow().changes.map((c) => c.tag)).toEqual(["from Building"]);
+  });
 });

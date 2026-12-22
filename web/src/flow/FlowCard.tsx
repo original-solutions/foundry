@@ -16,7 +16,9 @@ import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle,
 import { toggleProject, useFlowFilter } from "./filter";
 import { pastUsual } from "./lanes";
 import { MergeCheck, UnlocksLine } from "./MergeBrief";
+import type { Reach } from "./reach";
 import { longerThanClamp, RunMessage } from "./RunMessage";
+import { OfflineLine, Stranded } from "./OfflineLine";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
 const CHIPS = [
@@ -120,17 +122,18 @@ function ArbiterCount({ card }: { card: Placed }) {
   return <div className="min-w-0 truncate text-xs leading-[normal] text-(--flow-muted)">{`Director: ${parts.map(({ kind, count }) => `${count} ${kind}`).join(" · ")}`}</div>;
 }
 
-function Activity({ card, machines, now }: { card: Placed; machines: MachineView[]; now: number }) {
+function Activity({ card, machines, now, reach }: { card: Placed; machines: MachineView[]; now: number; reach?: Reach }) {
   const live = liveOf(card);
   if (!live || (card.column !== "building" && card.column !== "gate")) return null;
   const text = activityText(live, machines);
   if (!text) return null;
+  if (reach?.offline) return <p className="min-w-0 truncate text-xs leading-[normal] text-(--flow-dim)">{`Last known: ${text}`}</p>;
   const age = live.activity_since === undefined ? undefined : ageText(now - live.activity_since);
   const checks = live.activity === "checks";
   const parts = (
     <>
       {checks && <GithubMark className="size-3 shrink-0" />}
-      <LucideLoader className="flow-activity-spin size-3 shrink-0" />
+      <LucideLoader className={`${reach ? "opacity-50" : "flow-activity-spin"} size-3 shrink-0`} />
       <span className="min-w-0 truncate text-(--flow-muted)">{text}</span>
     </>
   );
@@ -150,7 +153,13 @@ function Activity({ card, machines, now }: { card: Placed; machines: MachineView
 
 const blockerText = (b: IssueRef) => (b.repo ? `${b.repo}#${b.number}` : `#${b.number}`);
 
-function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
+function machineText(id: string, machines: MachineView[], reach: Reach | undefined): string {
+  const machine = machines.find((m) => m.id === id);
+  if (machine === undefined) return "";
+  return machine.status === "offline" && reach === undefined ? `${machine.name} (offline)` : machine.name;
+}
+
+function Meta({ card, machines, reach }: { card: Placed; machines: MachineView[]; reach?: Reach }) {
   const failed = card.prReadFailed === true && <span className="shrink-0 text-(--flow-warn)">PR read failed</span>;
   if (card.column === "need")
     return (
@@ -168,7 +177,7 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
     const blockers = card.blocked ? (card.ready.blocked_by ?? []) : [];
     left = blockers.length > 0 ? `after ${blockers.map(blockerText).join(", ")} ${blockers.length === 1 ? "lands" : "land"}` : card.ready.high_priority ? "high priority" : "normal";
   } else if (live) {
-    const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : (machines.find((m) => m.id === live.machine)?.name ?? "");
+    const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : machineText(live.machine, machines, reach);
     const wait = card.waitsForGateSlot ? "waiting for a gate slot" : card.feedbackWaiting ? "waiting for a feedback slot" : undefined;
     if (wait) {
       left = [where, wait].filter(Boolean).join(" · ");
@@ -203,14 +212,14 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
   );
 }
 
-function Progress({ card, typical }: { card: Placed; typical: number | undefined }) {
+function Progress({ card, typical, still }: { card: Placed; typical: number | undefined; still: boolean }) {
   const live = liveOf(card);
   if (!live || card.waitsForGateSlot || typical === undefined || typical <= 0 || (card.column !== "building" && card.column !== "gate")) return null;
   const share = Math.min(live.minutes_used / typical, 1);
   const warn = card.column === "gate" || pastUsual(live.minutes_used, typical) !== undefined;
   return (
     <div role="progressbar" aria-label={`${live.minutes_used} of a typical ${typical} minutes`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)} className="h-[3px] overflow-hidden rounded-full bg-(--flow-raised)">
-      <div className={`h-full rounded-full ${warn ? "bg-(--flow-warn)" : "bg-(--flow-accent)"}`} style={{ width: `${Math.round(share * 1000) / 10}%` }} />
+      <div className={`h-full rounded-full ${still ? "bg-(--flow-dim)" : warn ? "bg-(--flow-warn)" : "bg-(--flow-accent)"}`} style={{ width: `${Math.round(share * 1000) / 10}%` }} />
     </div>
   );
 }
@@ -431,6 +440,8 @@ export function FlowCard({
   typical,
   selected = false,
   onPick,
+  reach,
+  stranded,
 }: {
   card: Placed;
   now: number;
@@ -439,6 +450,8 @@ export function FlowCard({
   typical: number | undefined;
   selected?: boolean;
   onPick?: (event: MouseEvent) => void;
+  reach?: Reach;
+  stranded?: { cards: Placed[]; since: number | undefined; onGo: (card: Placed) => void };
 }) {
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
   const [stopping, setStopping] = useState(false);
@@ -467,7 +480,7 @@ export function FlowCard({
           aria-label={title}
           aria-current={selected ? "true" : undefined}
           onClick={onClick}
-          className={`group/card relative flex cursor-pointer scroll-my-16 flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
+          className={`group/card relative flex cursor-pointer scroll-my-16 flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] ${reach?.offline && !selected ? "outline-dashed" : "outline-solid"} ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : reach?.offline ? "outline-(--flow-dim)" : "outline-(--flow-border)"}`}`}
         >
           <ChangeFlag card={card} />
           <div className="flex items-center gap-1.5">
@@ -511,11 +524,13 @@ export function FlowCard({
                 ))}
             </ul>
           )}
-          <Activity card={card} machines={machines} now={now} />
+          {reach?.offline && <OfflineLine reach={reach} now={now} />}
+          {stranded && <Stranded {...stranded} now={now} />}
+          <Activity card={card} machines={machines} now={now} reach={reach} />
           <ArbiterCount card={card} />
-          <Meta card={card} machines={machines} />
+          <Meta card={card} machines={machines} reach={reach} />
           <DirectorLine card={card} />
-          <Progress card={card} typical={typical} />
+          <Progress card={card} typical={typical} still={reach !== undefined} />
           {card.column === "need" && <NeedActions card={card} />}
           {mergeable(card) && <UnlocksLine card={card} projects={projects} />}
           <MergeActions card={card} projects={projects} />

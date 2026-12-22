@@ -90,13 +90,14 @@ From top to bottom, as in `pipeline-v5.png`:
 2. **Slots strip** (48 px).
    - `SLOTS`, then `{held}/{max}`: runs holding a run slot against the fleet's `max_runs`, amber when they are equal.
    - Then the qualifier. It joins with ` · ` those parts that are not zero:
+     - `{n} held on {machine}, offline`, or `{n} held on {m} offline machines`: the run slots held by runs whose machine is offline;
      - `{n} start as slots free`: Up next entries that are not blocked and whose `reason` is `no run slot is free`, the only thing they wait for;
      - `{n} held back`: the other Up next entries that are not blocked, such as those the model pool, a missing machine, a pause, `postponed` or their stuck rounds hold;
      - `{n} wait on other issues`: blocked Up next entries;
      - `claims paused` when the fleet's claims are paused, or else `claims paused in {projects}`, naming each project whose claims are paused: by its factory setting while that is on, and otherwise by its host's pause while its Vims host is on. A project with both switches on builds on the machines and overflows to Vims (`docs/specs/P2f-overflow.md`), and reads its factory setting, as Settings · Factory does. Both screens use one rule, `claimsPaused` in `web/src/factoryReadout.ts`;
      - `model pool {words}{suffix}` when a project reports its pool `spent` (or else `no_accounts`), in the words and suffix of Settings · Factory's model pool line. The suffix is left out until the factory's pool mode is known.
    - On the right, one group per machine in the fleet's machine order. A group shows the machine's short name (the first part of the name before `-`, leaving out `foundry`, or the whole name when two machines would read the same) and one bar for each run on that machine that holds a run slot, filled `flow-accent`.
-   - A machine with no such runs shows its name and nothing else. A machine the factory may not use (`MachineHeld`, or a run limit of 0) shows `paused` in `flow-dim`. An offline machine shows `offline` in `flow-dim`. A project on Vims adds a `vims` group counted the same way.
+   - A machine with no such runs shows its name and nothing else. A machine the factory may not use (`MachineHeld`, or a run limit of 0) shows `paused` in `flow-dim`. An offline machine shows `offline` in `flow-dim`, and its bars are outlines (`## Out of reach`). A project on Vims adds a `vims` group counted the same way.
    - After the last machine group, region `Filter`: the project select, the machine select and, while a filter is on, `Clear` (`## Filter`, rule 9). When the line is too narrow for all of it, the strip wraps onto a second line.
 3. **Board**. Five columns of equal width, 14 px apart.
    - Each column has a header: a dot and a label in spaced capitals, then a large count and one qualifier, then a rule.
@@ -106,7 +107,7 @@ From top to bottom, as in `pipeline-v5.png`:
 **Empty and error states.**
 - With no workspace, no run and no ready entry anywhere, the board shows today's launchpad (`What should Claude work on?`) in place of the columns. The top bar and slots strip stay.
 - A column with no cards shows its header and nothing under it.
-- While the event stream is not connected, today's disconnected notice shows, as on every page.
+- While the event stream is not connected, today's disconnected notice shows, as on every page. After it returns, `## Out of reach` says what the board shows until the fleet has answered.
 - When `/api/factory` cannot be read, Up next shows `Could not read the factory` in `flow-err`.
 - When `/api/attention` cannot be read, Need you shows `Could not read what needs you` in `flow-err` under its header. Cards that come from sessions alone still show. The `Flow` link is named `Flow, could not read what needs you`, never a lower count. The visible `!` badge shows only off the Flow page.
 
@@ -157,8 +158,8 @@ Nothing uses wall-clock time.
 |--------|-------|-----------|
 | Need you | cards | `oldest {age}`: the oldest wait among `held_since` of held runs and the `since` of waiting sessions. Left out when neither exists. |
 | Up next | as `## Up next queue` rule 2 states | as `## Up next queue` rule 2 states |
-| Building | cards | `avg {n} min`: mean `minutes_used` of the column's runs. Left out when there are none. `## Slot by slot`, rule 8, adds the slow ones. |
-| Gate | cards | `gates {held} of {max}`: runs with `holds_gate` against the fleet's `max_gates` |
+| Building | cards | `avg {n} min`: mean `minutes_used` of the column's runs. Left out when there are none. `## Slot by slot`, rule 8, adds the slow ones, and `## Out of reach`, rule 3, those on an offline machine. |
+| Gate | cards | `gates {held} of {max}`: runs with `holds_gate` against the fleet's `max_gates`. `## Out of reach`, rule 3, adds those on an offline machine. |
 | Ready for merge | cards | `oldest {age}`: the oldest `built_at` among the column's runs. Left out when none has one. |
 
 An Up next entry is blocked when its `blocked_by` is not empty. Ages are measured from the browser's clock. They read `{n}m` under an hour and `{h}h {mm}m` after that. Only the Need you qualifier reads `{h} h` after an hour; Ready for merge's qualifier uses the card form. They are display only.
@@ -378,13 +379,25 @@ The peek of a factory run in Ready for merge says what a person should know befo
 7. **In the confirm.** The answer, its lines and the size show between the title and the buttons, in a box of fixed height, so the buttons never move while a read comes in. Nothing in it takes the keyboard, which starts on `Cancel`.
 8. **What it reads.** The run's pull request read and its changes, once when the peek or the confirm opens, and the changes of the project's other ready runs. The pull request is read again every minute only while its checks run. A card on the board reads nothing. A workspace that is gone, on Vims or on an offline machine is not read, and the region says so.
 
+## Out of reach
+
+The board never shows work it cannot see as work that goes on, and never takes a daemon that has just started for an empty fleet. It uses what the page already reads, so no daemon read is added.
+
+1. **Which machine counts.** For a factory run it is the machine that does the work now: the gate's machine at the gate when the run names one, and otherwise the run's own. For a held run and a card a person made it is their workspace's machine. Up next, Ready for merge and alert cards and runs on Vims have none.
+2. **On the card.** While that machine is offline the card has a dashed stroke and the line `{machine} is offline` in `flow-warn`. At its right is how long ago the page saw the machine go; a page opened after that leaves it out. The activity reads `Last known: {activity}`, with no loader and no age, and the progress bar is `flow-dim`. A run whose build machine is offline while its gate goes on elsewhere, or that waits for a merge, keeps its look, and its meta reads `{machine} (offline)`.
+3. **In the headers.** Building and Gate add `{n} offline` in `flow-warn`. Pressing it goes to the next of those cards, also one behind the `More` row.
+4. **On the machine's alert.** The Need you card for an offline machine says how long it has been offline, when the page saw it go, and `{n} runs are out of reach on it`, with each run's number, which goes to its card.
+5. **After the daemon was away.** When the event stream returns, a machine that was online before may not have been heard from again, and a project's status may still be missing or come from a machine that does not hold its lease. Until each has answered, the board keeps what they said before the stream was lost, and the list of what needs you as it was. Such a machine's bars are outlines, its activities stand still and its progress bars are `flow-dim`; it does not read `offline`.
+6. **What the notice says meanwhile.** `Back after {time}.`, then who it waits for: `Waiting to hear from {machines} again.`, or, once all the machines are back, `Waiting to hear from the factory of {projects}.` It says `Everything is live again.` only when that is so. This lasts as long as the page itself waits on a silent stream (20 s). A machine still missing then reads `offline`, and the notice says `{machines} did not come back.`
+7. **No false change.** A card out of reach that stays in its column is not a change (`## Changes since you looked`): a dead run on a machine that goes offline does not read `running again`.
+
 ## Changes since you looked
 
 The page remembers the board as the person last looked at it, and says what is different now. It holds this in the browser (`foundry.flow.look`) from what the page already reads, so no daemon read is added. A first visit has nothing to compare with and shows nothing.
 
 1. **What counts.** One entry per issue, or per card when the card has no issue, so an issue is followed from Up next to its run and to a later attempt. An entry changes when its card is new, is in another column, or has left the board, and also when it stays in its column but is freed from or put behind another issue, its run dies or runs again, or its pull request starts or stops conflicting. The comparison is between two boards, not a log: a move that is undone before the person looks is not a change.
 2. **What became of a card that left.** `Merged` or `Pull request closed` when the project's `finished` runs say how that issue's pull request ended, and otherwise `Left the board`.
-3. **When it is read.** The board is compared once its cards have kept their places for 2 seconds, and only while the event stream is connected, every factory status is in and what needs you has been read. A daemon restart is not taken for a change.
+3. **When it is read.** The board is compared once its cards have kept their places for 2 seconds, and only while the event stream is connected, every factory status is in and what needs you has been read. A daemon restart is not taken for a change, and nothing is compared until the fleet has answered again (`## Out of reach`, rule 5).
 4. **Bar.** While something changed, region `Changes since you looked` floats at the board's bottom left and moves nothing. It reads `{n} changes`, then how long ago the board was last as the person left it (`in 26m`, or `just now` under a minute), then up to three outcomes with their counts and `+{n} more`. It has `Next` and `Mark all seen`. Pressing the text opens the list, grouped by outcome in this order: Need you, In conflict, Session died, Ready for merge, At the gate, Merged, Pull request closed, Building, Up next, Waiting on another issue, Left the board. Inside a group the order is the board's.
 5. **Flag.** A changed card carries a flag on its top edge, and an Up next row carries it in its line: `from {column}`, `new`, `unblocked`, `now blocked`, `session died`, `running again`, `now conflicts` or `conflict cleared`. The one card just looked at keeps its flag in `flow-muted` until the next look.
 6. **Looking.** A card is looked at when its peek is open, when it is shown in `## One by one`, its terminal or issue is opened from the board, or it is picked from the list or with `Next`. `Next`, and the N key, go to the first change in the list whose card is on the board: they select it, move keyboard focus to it and open its peek. The C key opens and closes the list, and Esc closes it before it closes a peek. `Mark all seen` clears every change shown. While a filter is on, the bar counts, and clears, only what the filter shows.

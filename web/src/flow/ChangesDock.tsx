@@ -1,6 +1,8 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Project, SharedSettings } from "../api";
+import { IN_CONTACT, waitsForAny } from "../contact";
+import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { useNow } from "../StepsPanel";
 import { useFlowAttention } from "./attention";
@@ -10,6 +12,7 @@ import { projectChip, titleOf } from "./FlowCard";
 import { boardKey, factoryIn } from "./FlowPage";
 import { LucideChevronDown } from "./icons";
 import { ageText, COLUMNS, type FlowBoard } from "./place";
+import { reachIn } from "./reach";
 import { useFirstPrReads } from "./useFlowBoard";
 
 const SETTLE = 2000;
@@ -32,9 +35,12 @@ const OUTCOME: Record<Outcome, { heading: string; words: string; dot: string; te
 
 const wordsOf = (to: Outcome, count: number) => (to === "need" && count === 1 ? "1 needs you" : `${count} ${OUTCOME[to].words}`);
 
-function useWatch(board: FlowBoard, settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined, ready: boolean, settle: number) {
+function useWatch(board: FlowBoard, settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined, machines: MachineView[], ready: boolean, settle: number) {
   const now = useNow(CLOCK);
-  const scene = useMemo(() => sceneOf(board, factory, titleOf), [board, factory]);
+  const scene = useMemo(() => {
+    const reachOf = reachIn(machines, IN_CONTACT);
+    return sceneOf(board, factory, titleOf, (card) => reachOf(card) !== undefined);
+  }, [board, factory, machines]);
   const places = Object.entries(scene.cards)
     .map(([id, spot]) => `${id} ${spot.place} ${scene.ended[id] ?? ""}`)
     .join("\n");
@@ -84,10 +90,10 @@ const ACT = "flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px
 const KEY = "font-flow-mono text-[10px] font-normal opacity-70 max-md:hidden";
 
 export function ChangesDock({ board, settle = SETTLE }: { board: FlowBoard; settle?: number }) {
-  const { state, stale } = useFleetView();
+  const { state, stale, machines, contact = IN_CONTACT } = useFleetView();
   const reading = useFirstPrReads();
   const attention = useFlowAttention().items;
-  useWatch(board, state.settings, state.factory, state.synced && !stale && attention !== undefined && reading === 0, settle);
+  useWatch(board, state.settings, state.factory, machines, state.synced && !stale && !waitsForAny(contact.awaited) && attention !== undefined && reading === 0, settle);
   const { since, changes: all } = useChanges();
   const filter = useFlowFilter();
   const changes = shownIn(all, board, filter);

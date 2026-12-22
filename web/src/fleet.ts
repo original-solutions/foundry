@@ -29,7 +29,7 @@ export const emptyState: FleetState = {
   capabilities: {},
 };
 
-const key = (record: AnyRecord) => (record.kind === "machine_sample" ? `sample:${record.owner}` : `${record.kind}:${record.body.id}`);
+export const recordKey = (record: AnyRecord) => (record.kind === "machine_sample" ? `sample:${record.owner}` : `${record.kind}:${record.body.id}`);
 
 const recordIndexCache = new WeakMap<AnyRecord[], Map<string, number>>();
 
@@ -38,7 +38,7 @@ function recordIndex(records: AnyRecord[]): Map<string, number> {
   if (cached) return cached;
   const map = new Map<string, number>();
   for (let i = 0; i < records.length; i += 1) {
-    map.set(key(records[i]), i);
+    map.set(recordKey(records[i]), i);
   }
   recordIndexCache.set(records, map);
   return map;
@@ -83,7 +83,7 @@ function applyRecords(state: FleetState, incoming: AnyRecord[]): FleetState {
   let records: AnyRecord[] | undefined;
   let grown: Map<string, number> | undefined;
   for (const next of incoming) {
-    const nextKey = key(next);
+    const nextKey = recordKey(next);
     const at = (grown ?? index).get(nextKey);
     if (at !== undefined && !supersedes(next, (records ?? state.records)[at])) continue;
     records ??= state.records.slice();
