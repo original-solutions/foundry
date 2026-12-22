@@ -1720,6 +1720,8 @@ fn apply_factory_in_tx(
         | FactoryBody::Turn(_)
         | FactoryBody::ManualWorkspace(_)
         | FactoryBody::Account(_)
+        | FactoryBody::ScheduleEvent(_)
+        | FactoryBody::AwayPost(_)
         | FactoryBody::CouncilSettle(_) => {}
     }
     match &record.body {
