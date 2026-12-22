@@ -523,6 +523,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         Arc::new(crate::session_keys::Http),
         keys.clone(),
     ));
+    if gateway_keys == KeysMode::IssuedOrStatic
+        && !session_keys.static_key_allowed(&crate::session_keys::Refusal::Unavailable)
+    {
+        tracing::warn!(
+            "gateway key mode {} falls back to the static key on no refusal yet, so it acts as issued ({KEYS_VAR})",
+            keys_spelling(gateway_keys)
+        );
+    }
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
@@ -2047,6 +2055,34 @@ mod tests {
                 start_said(Ok(None), None).map(|(level, _)| level),
                 Some(tracing::Level::INFO)
             );
+        }
+
+        mod issued_or_static_with_no_fallback_yet {
+            use super::*;
+
+            const SAID: &str =
+                "falls back to the static key on no refusal yet, so it acts as issued";
+
+            fn warned(text: &str) -> bool {
+                text.lines()
+                    .any(|line| line.contains("WARN") && line.contains(SAID))
+            }
+
+            #[tokio::test]
+            async fn an_issued_or_static_start_warns_that_it_acts_as_issued() {
+                let (_, _, text) = started(KeysMode::IssuedOrStatic).await;
+                assert!(warned(&text), "{text}");
+                assert!(text.contains("issued-or-static"), "{text}");
+                assert!(text.contains(KEYS_VAR), "{text}");
+            }
+
+            #[tokio::test]
+            async fn an_issued_or_a_static_start_gives_no_such_warning() {
+                for keys in [KeysMode::Issued, KeysMode::Static] {
+                    let (_, _, text) = started(keys).await;
+                    assert!(!text.contains(SAID), "{keys:?}: {text}");
+                }
+            }
         }
     }
 
