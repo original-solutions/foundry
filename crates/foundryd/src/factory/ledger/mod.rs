@@ -1033,7 +1033,7 @@ pub(crate) mod testing {
 mod tests {
     use std::collections::BTreeSet;
 
-    use foundry_proto::factory::{PrEnd, RunEvent, RunId};
+    use foundry_proto::factory::{FactoryBody, PrEnd, RunEvent, RunId};
     use foundry_proto::ids::MachineId;
     use serde_json::{Value, json};
 
