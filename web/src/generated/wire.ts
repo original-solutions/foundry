@@ -58,7 +58,7 @@ export type DirectorMessageId = string;
 
 export type DirectorQuote = { event: Stamp, text: string, };
 
-export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
 export type DirectorSaved = { summary: Stamp, proposal: number, };
 

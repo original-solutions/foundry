@@ -1606,7 +1606,7 @@ impl Inner {
         }
     }
 
-    async fn close_on_purpose(
+    pub(super) async fn close_on_purpose(
         &self,
         live: &Live,
         terminal: TerminalId,
@@ -9957,7 +9957,7 @@ exec "$agent" "$@""#;
         use foundry_proto::factory::KeysMode;
 
         use super::*;
-        use crate::sessions::tests::issued_keys::{Keyed, NoGatewayReads, keyed};
+        use crate::sessions::tests::issued_keys::{Keyed, NoGatewayReads, get_key, keyed};
 
         const REVOKED: &str = "sessions cannot start: the gateway has revoked this machine";
 
@@ -10120,6 +10120,152 @@ exec "$agent" "$@""#;
                 .map(|dir| dir.flatten().count())
                 .unwrap_or(0);
             assert_eq!(left, 0);
+        }
+
+        mod a_factory_attempt_resumed {
+            use foundry_proto::factory::RunId;
+
+            use super::*;
+            use crate::sessions::FactoryResumed;
+
+            fn attempt(n: u32) -> RunId {
+                RunId::new("acme/widgets", 2007, n).unwrap()
+            }
+
+            async fn restore_panics(
+                _: WorkspaceId,
+                _: Option<String>,
+            ) -> Result<Result<(), String>, SessionError> {
+                panic!("nothing is restored");
+            }
+
+            fn curl_token(f: &Fx, id: SessionId) -> String {
+                let config =
+                    std::fs::read_to_string(f.sessions_dir().join(format!("{id}.curl"))).unwrap();
+                let after = config.split("Bearer ").nth(1).unwrap();
+                after.split('"').next().unwrap().to_owned()
+            }
+
+            fn key_route(f: &Fx, id: SessionId) -> String {
+                format!(
+                    "http://127.0.0.1:{}/hooks/{id}/key",
+                    f.listener.local_addr().unwrap().port()
+                )
+            }
+
+            #[tokio::test]
+            async fn the_new_attempt_gets_its_own_issued_key_helper_and_key_route() {
+                let mut f = Fx::new("").await;
+                let transcript = f.data.path().join("conv-a.jsonl");
+                std::fs::write(&transcript, "{}\n").unwrap();
+                f.rescript(&format!(
+                    "
+- hook: {{event: SessionStart}}
+- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: '{}'}}
+- wait_input
+- exit: 0
+",
+                    transcript.to_string_lossy()
+                ));
+                let secrets = f.secrets.clone();
+                let keyed = in_mode(&mut f, KeysMode::Issued, secrets).await;
+                let project = ProjectId::random();
+                let old = f
+                    .sessions
+                    .start_factory(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        FactoryStart {
+                            run: Some(attempt(1)),
+                            ..f.start_for(project)
+                        },
+                        f.line(),
+                    )
+                    .await
+                    .unwrap();
+                until("the old attempt's conversation", || {
+                    f.store
+                        .lock()
+                        .unwrap()
+                        .session(old)
+                        .unwrap()
+                        .is_some_and(|r| r.body.conversation.is_some())
+                })
+                .await;
+                f.type_keys(old, b"\n".to_vec()).await;
+                until("the old attempt to end", || {
+                    f.state(old).is_some_and(SessionState::is_ended)
+                })
+                .await;
+                until("the old attempt's one revoke", || {
+                    keyed.issuer.revokes() == 1
+                })
+                .await;
+                assert_eq!(keyed.issuer.issued_for(), [old.to_string()]);
+                assert_eq!(keyed.issuer.revoked_for(), [old.to_string()]);
+                f.rescript(&format!("{IDLE}- wait_input\n"));
+
+                let worktree = f.worktree.path().to_path_buf();
+                let outcome = f
+                    .sessions
+                    .resume_factory(old, attempt(2), restore_panics, |resume| {
+                        let (f, worktree) = (&f, worktree.clone());
+                        async move {
+                            f.sessions
+                                .start_factory_resumed(
+                                    &worktree,
+                                    &resume,
+                                    FactoryStart {
+                                        run: Some(attempt(2)),
+                                        ..f.start_for(project)
+                                    },
+                                    Fx::message("carry on"),
+                                    None,
+                                )
+                                .await
+                        }
+                    })
+                    .await
+                    .unwrap();
+
+                let FactoryResumed::Started { session: id, .. } = outcome else {
+                    panic!("{outcome:?}");
+                };
+                assert_ne!(id, old);
+                let record = f.store.lock().unwrap().session(id).unwrap().unwrap();
+                assert_eq!(record.body.resumed_from, Some(old));
+                assert_eq!(record.body.run, Some(attempt(2)));
+                assert_eq!(keyed.issuer.issued_for(), [old.to_string(), id.to_string()]);
+                let keycurl = f.sessions_dir().join(format!("{id}.keycurl"));
+                let settings: serde_json::Value = serde_json::from_str(
+                    &std::fs::read_to_string(f.sessions_dir().join(format!("{id}.json"))).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    settings["apiKeyHelper"],
+                    format!(
+                        "curl -q -sS -f -m 10 --retry 3 --retry-connrefused -K {}",
+                        crate::sessions::claude::shell_quote(&keycurl.to_string_lossy())
+                    )
+                );
+                let token = curl_token(&f, id);
+                let text = std::fs::read_to_string(&keycurl).unwrap();
+                assert!(
+                    text.contains(&format!("header = \"Authorization: Bearer {token}\"")),
+                    "{text}"
+                );
+                assert!(
+                    text.contains(&format!("url = \"{}\"", key_route(&f, id))),
+                    "{text}"
+                );
+                let minted = keyed.issuer.minted();
+                assert_eq!(minted.len(), 2);
+                assert_eq!(
+                    get_key(key_route(&f, id), Some(token)).await,
+                    (200, minted[1].clone())
+                );
+                assert_eq!(keyed.issuer.revoked_for(), [old.to_string()]);
+            }
         }
     }
 

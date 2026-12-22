@@ -56,6 +56,7 @@ pub mod claude;
 pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
+mod limit;
 pub mod message;
 pub mod result_line;
 pub mod state;
@@ -226,6 +227,8 @@ struct Inner {
     folders: OnceLock<FolderOf>,
     tailscale: OnceLock<PathBuf>,
     wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
+    clock: OnceLock<Arc<dyn crate::clock::Clock>>,
+    limit: limit::LimitState,
     session_keys: OnceLock<(KeysMode, Arc<SessionKeys>)>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
@@ -274,6 +277,7 @@ struct Live {
     harvesting: Arc<turns::Harvesting>,
     also_hide: Vec<String>,
     hook_applied: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    begun: Option<Duration>,
 }
 
 impl Sessions {
@@ -311,6 +315,8 @@ impl Sessions {
                 folders: OnceLock::new(),
                 tailscale: OnceLock::new(),
                 wall: OnceLock::new(),
+                clock: OnceLock::new(),
+                limit: limit::LimitState::default(),
                 factory: Mutex::default(),
                 identities: factory::Identities::default(),
                 login: Arc::new(claude::Login::new(
@@ -379,6 +385,12 @@ impl Sessions {
     #[cfg(test)]
     pub fn with_wall(self, wall: Arc<dyn crate::wall::WallClock>) -> Self {
         let _ = self.inner.wall.set(wall);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_clock(self, clock: Arc<dyn crate::clock::Clock>) -> Self {
+        let _ = self.inner.clock.set(clock);
         self
     }
 
@@ -578,6 +590,9 @@ impl Drop for Sessions {
     fn drop(&mut self) {
         if let Some(sweeper) = lock(&self.inner.factory).sweeper.take() {
             sweeper.abort();
+        }
+        if let Some(limits) = lock(&self.inner.limit.task).take() {
+            limits.abort();
         }
         for live in lock(&self.inner.live).values() {
             for task in lock(&live.tasks).drain(..) {
@@ -921,6 +936,7 @@ impl Inner {
             harvesting: Arc::default(),
             also_hide: Vec::new(),
             hook_applied: Mutex::default(),
+            begun: Some(self.clock_now()),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -1064,6 +1080,7 @@ impl Inner {
                     tracing::error!(%error, "the sessions from before this daemon started cannot be read, so none is taken up");
                     // The tallies do not depend on it.
                     self.load_behind(None).await;
+                    self.ensure_limits();
                     return;
                 }
             }
@@ -1073,6 +1090,7 @@ impl Inner {
         }
         // A tally a daemon before this one left ahead of its record is written by the sweeper.
         self.load_behind(None).await;
+        self.ensure_limits();
     }
 
     async fn take_up_or_end(
@@ -1384,6 +1402,7 @@ impl Inner {
             harvesting: Arc::default(),
             also_hide,
             hook_applied: Mutex::default(),
+            begun: None,
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -1710,6 +1729,7 @@ impl Inner {
             // Wakes the stuck timer, which ends.
             live.activity.send_replace(Instant::now());
             if matches!(event, Event::Exited(_)) {
+                self.limit_ended(body).await;
                 let hider = live
                     .given
                     .iter()
@@ -3027,6 +3047,7 @@ mod adopt_tests {
             .expect("adopt kept reading a store that cannot answer");
 
         assert!(!lock(&sessions.inner.live).contains_key(&id));
+        assert!(lock(&sessions.inner.limit.task).is_some());
     }
 
     #[tokio::test]

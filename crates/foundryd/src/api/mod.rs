@@ -169,6 +169,7 @@ pub mod council_settings;
 pub mod digest;
 mod director;
 pub mod director_settings;
+pub mod director_thread;
 mod error;
 mod events;
 pub mod factory;
@@ -332,6 +333,7 @@ pub(crate) struct AppParts {
     pub machine_settings: Router,
     pub machine_priority: Router,
     pub director: Router,
+    pub director_thread: Router,
     pub council: Router,
     pub away: Router,
     pub accounts: Router,
@@ -357,6 +359,7 @@ pub(crate) fn app(api: Api, parts: AppParts) -> Router {
         .merge(parts.machine_settings)
         .merge(parts.machine_priority)
         .merge(parts.director)
+        .merge(parts.director_thread)
         .merge(parts.council)
         .merge(parts.away)
         .merge(parts.accounts)
