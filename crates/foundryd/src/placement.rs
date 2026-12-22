@@ -3286,4 +3286,46 @@ mod scheduled {
         let everything = lock(&api.store).schedule_events_since(EpochMs(0)).unwrap();
         assert!(everything.is_empty(), "{everything:?}");
     }
+
+    #[tokio::test]
+    async fn a_placed_that_cannot_be_written_still_ends_the_request_placed() {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac] = [MachineId::random(), MachineId::random()];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            Answer::Starts,
+        ));
+        lock(&api.store).fail(crate::store::Op::ApplyFactory, 1);
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("nightly", Some(origin())), Vec::new());
+        round(&queue, &api).await;
+        assert_eq!(lock(&api.store).failing(crate::store::Op::ApplyFactory), 0);
+        assert_eq!(lock(&api.created).len(), 1);
+        assert!(queue.list().is_empty());
+        assert!(events(&api).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_place_failed_that_cannot_be_written_still_ends_the_request_failed() {
+        let data = tempfile::tempdir().unwrap();
+        let [hub, mac] = [MachineId::random(), MachineId::random()];
+        let api = Arc::new(fleet(
+            data.path(),
+            &[(mac, "mac", 0.1, Some(AWAY_SINCE))],
+            Answer::Refuses("the gateway is down"),
+        ));
+        lock(&api.store).fail(crate::store::Op::ApplyFactory, 1);
+        let queue = Arc::new(Queue::new(hub));
+        queue.wait(want("nightly", Some(origin())), Vec::new());
+        round(&queue, &api).await;
+        assert_eq!(lock(&api.store).failing(crate::store::Op::ApplyFactory), 0);
+        let listed = queue.list();
+        assert_eq!(listed[0].state, Phase::Failed);
+        assert_eq!(
+            listed[0].error.as_deref(),
+            Some("nightly was made on mac, but its session did not start: the gateway is down")
+        );
+        assert!(events(&api).is_empty());
+    }
 }

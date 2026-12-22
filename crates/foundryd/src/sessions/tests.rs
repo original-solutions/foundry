@@ -7989,6 +7989,22 @@ mod scheduled {
     }
 
     #[tokio::test]
+    async fn a_state_that_cannot_be_written_still_moves_the_session() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 1);
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "go")).await,
+            StatusCode::NO_CONTENT
+        );
+
+        f.until_state(id, SessionState::Working).await;
+        assert_eq!(f.store.lock().unwrap().failing(Op::ApplyFactory), 0);
+    }
+
+    #[tokio::test]
     async fn an_ended_whose_trail_cannot_be_read_is_read_again_before_it_is_written() {
         let mut f = Fixture::new("- wait_input\n- exit: 0\n").await;
         let id = start_scheduled(&f).await;

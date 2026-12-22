@@ -2289,6 +2289,27 @@ mod firing {
             assert!(rig.placed().is_empty());
             assert_eq!(fired_events(&rig, 1), []);
         }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_fired_that_cannot_be_written_still_places_the_run() {
+            let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+            rig.api
+                .store
+                .lock()
+                .unwrap()
+                .fail(crate::store::Op::ApplyFactory, 1);
+            pass(PAST_THE_HOLD).await;
+            assert_eq!(
+                rig.api
+                    .store
+                    .lock()
+                    .unwrap()
+                    .failing(crate::store::Op::ApplyFactory),
+                0
+            );
+            assert_eq!(rig.placed().len(), 1);
+            assert_eq!(fired_events(&rig, 1), []);
+        }
     }
 }
 
