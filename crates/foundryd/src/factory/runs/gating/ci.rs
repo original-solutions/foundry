@@ -14,7 +14,7 @@ use crate::factory::github::{
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::{SessionStuck, Step};
-use crate::factory::messages;
+use crate::factory::messages::{self, GateRuns};
 use crate::factory::placing::Slots;
 use crate::factory::receipt::{self, Verdict};
 use crate::factory::runs::progress::{CiWaiting, PassRecord, Seen};
@@ -28,9 +28,11 @@ pub(super) struct Gated {
     pub(super) sha: String,
     pub(super) base: String,
     pub(super) setup_output: Option<String>,
+    pub(super) runs: GateRuns,
 }
 
 const REREAD_FLOOR: Duration = Duration::from_secs(5 * 60);
+const GATE_VERDICT: &str = "the gate's verdict";
 
 pub(super) struct Budget {
     since: Option<(u64, u64)>,
@@ -38,13 +40,14 @@ pub(super) struct Budget {
     reread: bool,
 }
 
-impl From<&CiWaiting> for Gated {
-    fn from(wait: &CiWaiting) -> Self {
+impl Gated {
+    fn in_ci(wait: &CiWaiting, checks: &[String]) -> Self {
         Gated {
             attempt: wait.attempt,
             sha: wait.sha.clone(),
             base: wait.base.clone(),
             setup_output: None,
+            runs: GateRuns::Checks(checks.to_vec()),
         }
     }
 }
@@ -114,7 +117,13 @@ impl Gate<'_, '_> {
         if let Some(step) = self.ci_moved(seen, log, &budget, wait, &pull)? {
             return Ok(step);
         }
-        if let Some(step) = self.gate_session(log, &wait.into(), &pull, turn, slots)? {
+        if let Some(step) = self.gate_session(
+            log,
+            &Gated::in_ci(wait, &self.ctx.config.required_checks),
+            &pull,
+            turn,
+            slots,
+        )? {
             return Ok(step);
         }
         let ci_decided = seen
@@ -634,6 +643,7 @@ impl Gate<'_, '_> {
             sha: setup.sha.clone(),
             base: setup.base.clone(),
             setup_output: setup.ended.as_ref().map(|(_, tail)| tail.clone()),
+            runs: GateRuns::Commands(commands.to_vec()),
         };
         if let Some(step) = self.gate_session(&log, &gated, pull, turn, slots)? {
             return Ok(step);
@@ -800,10 +810,10 @@ impl Gate<'_, '_> {
             criteria,
             ..Req::default()
         };
-        self.open_session(&req)
+        self.open_session(&req, &gated.runs)
     }
 
-    fn open_session(&self, req: &Req) -> Result<GateStep, RunError> {
+    fn open_session(&self, req: &Req, runs: &GateRuns) -> Result<GateStep, RunError> {
         let ctx = self.ctx;
         let target: Target = req
             .machine
@@ -840,7 +850,7 @@ impl Gate<'_, '_> {
             match ctx.worker()?.start_gate_session(
                 workspace,
                 start,
-                messages::gate_session_first(BODY_PATH, &req.criteria),
+                messages::gate_session_first(BODY_PATH, &req.criteria, runs),
             ) {
                 Ok(session) => self.write(
                     &Step::GateSessionStarted {
@@ -892,14 +902,16 @@ impl Gate<'_, '_> {
             return self.session_lost(req, &reason).map(Some);
         }
         let Some(started) = req.session_id.as_deref() else {
-            return self.open_session(req).map(Some);
+            return self.open_session(req, &gated.runs).map(Some);
         };
         match ctx.view.session_state(session_id(started)?) {
             None => self.unseen(req, Target::Machine(machine), None).map(Some),
             Some(SessionState::WaitingForYou) => {
                 self.session_stuck(req, SessionStuck::Waited).map(Some)
             }
-            Some(SessionState::Failed) => self.retry_turn(req, "the gate session failed").map(Some),
+            Some(SessionState::Failed) => self
+                .retry_turn(req, gated, "the gate session failed")
+                .map(Some),
             Some(SessionState::Finished) => self.check_receipt(req, gated, pull, turn),
             Some(SessionState::Idle)
                 if ctx
@@ -922,7 +934,7 @@ impl Gate<'_, '_> {
     ) -> Result<Option<GateStep>, RunError> {
         let ctx = self.ctx;
         let Some(created) = req.created.as_deref() else {
-            return self.open_session(req).map(Some);
+            return self.open_session(req, &gated.runs).map(Some);
         };
         let read = match ctx.worker()?.factory_file(
             workspace_id(created)?,
@@ -946,7 +958,7 @@ impl Gate<'_, '_> {
         }
         let Some(text) = read.text.as_deref() else {
             return self
-                .retry_turn(req, "the gate session wrote no receipt")
+                .retry_turn(req, gated, "the gate session wrote no receipt")
                 .map(Some);
         };
         let body = if req.criteria.is_empty() {
@@ -959,13 +971,14 @@ impl Gate<'_, '_> {
             .as_deref()
             .map(|output| receipt::not_executed(text, output))
             .unwrap_or_default();
-        let verdict = receipt::check(&receipt::Attempt {
+        let attempt = receipt::Attempt {
             issue_body: &body,
             receipt: text,
             blobs: &read.blobs,
             test_texts: &read.texts,
             not_executed: &not_executed,
-        });
+        };
+        let verdict = receipt::check(&attempt);
         match verdict {
             Verdict::Absent => {
                 if let Some(step) = self.drop_session(gated.attempt, &self.fresh()?.1)? {
@@ -978,6 +991,24 @@ impl Gate<'_, '_> {
                 self.reject(req, pull, turn, &text).map(Some)
             }
             Verdict::Accepted => {
+                let items = messages::needs_person_kept(
+                    receipt::needs_a_person(&attempt)
+                        .into_iter()
+                        .map(|item| {
+                            Ok(receipt::NeedsPerson {
+                                criterion: self.hidden(&item.criterion, GATE_VERDICT)?,
+                                what: self.hidden(&item.what, GATE_VERDICT)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, RunError>>()?,
+                );
+                if !items.is_empty() {
+                    self.write(
+                        &Step::GateReceiptNeedsPerson { k: req.k, items },
+                        "gate-receipt-needs-person",
+                        Some(req.attempt),
+                    )?;
+                }
                 self.write(
                     &Step::GateReceiptPassed { k: req.k },
                     "gate-receipt-passed",
@@ -1015,7 +1046,7 @@ impl Gate<'_, '_> {
         self.fail_attempt(req.attempt, Kind::Receipt, Some(pull.clone()), turn)
     }
 
-    fn retry_turn(&self, req: &Req, reason: &str) -> Result<GateStep, RunError> {
+    fn retry_turn(&self, req: &Req, gated: &Gated, reason: &str) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
         let failures = log
             .could_not_run_count(ReqKind::Gate, req.attempt)
@@ -1042,7 +1073,7 @@ impl Gate<'_, '_> {
             .find(|held| held.k == req.k)
             .cloned()
             .unwrap_or_else(|| req.clone());
-        self.open_session(&fresh)
+        self.open_session(&fresh, &gated.runs)
     }
 
     fn session_lost(&self, req: &Req, reason: &str) -> Result<GateStep, RunError> {
