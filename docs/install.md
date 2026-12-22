@@ -189,6 +189,20 @@ The daemon checks the hub, `~/.claude/skills` under the service user's home, eve
 
 Install it into `~/.claude/skills` even when the service sets `CLAUDE_CONFIG_DIR`. Every factory build is given the hub with `--add-dir`, whichever account it runs on, and so is a manual or scheduled session on an account from Settings › AI accounts. A manual or scheduled session on the machine's default login is not: it reads its personal skills itself, from `~/.claude/skills` when the service sets no `CLAUDE_CONFIG_DIR`, and from `$CLAUDE_CONFIG_DIR/skills/` when it does, so it does not see the hub ([machine-skills.md](specs/machine-skills.md), MS1).
 
+### Protect the default branch
+
+Do this before you turn the project's factory on. A build session holds a GitHub token for the project's login, and Foundry cannot stop a session from using it, so the repo's own rules on GitHub have to hold the default branch ([unattended-work.md](specs/unattended-work.md), B6).
+
+The repo's default branch must have a ruleset that:
+
+- blocks force pushes;
+- requires every change to come through a pull request with the gate's checks passed;
+- gives the factory's login no bypass, by name or through a role or team it belongs to.
+
+The checks to require are the ones that run your gate on GitHub Actions, the same ones `required_checks` names in `.dw/config.yml` (below). A gate that Foundry runs itself posts no check to GitHub, so a ruleset cannot require it: without the gate in GitHub Actions, the ruleset still asks for a pull request, but GitHub does not stop one whose gate failed from being merged.
+
+Other branches are not held: a build session could push to any of them with the token. Foundry does not check the ruleset, so a project without one still turns on, and nothing warns you.
+
 ### Turn a project's factory on
 
 The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy`, `pr` or `merge`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30), `interruption_resumes` (2), and `stuck_rounds` (0, off) with `stuck_window_hours` (24) (`docs/specs/stuck-rounds.md`). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. `gate_in_ci: true` makes those checks the gate. A pull request into the default branch that changes nothing under `.github/` is gated on its GitHub Actions checks alone, with no gate workspace, and any other pull request runs the gate as before. It needs a non-empty `required_checks`, and `gate` stays required. [CI as the gate](specs/ci-gate.md) says why. `review` is `off`, `review-gate`, `council` or `shadow`, and wins over `review_gate`; any value but `off` runs a review-gate round after the gate, as [The factory](guide/factory.md) describes. `autonomy: merge` loads only beside `review: council`, with an optional `merge` block of `max_lines` (400 by default) and `protected`, a list of repo paths. Any other merge setting, or a `merge` block with a bad value, loads as `autonomy: pr` with a note, which `foundryd factory check` prints and the project's **In effect** block in Settings → Projects shows. A note is never a config error. The factory does not merge on its own yet: it reads these keys and nothing more. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
