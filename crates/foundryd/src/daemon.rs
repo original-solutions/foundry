@@ -876,6 +876,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                     coordinator: coordinator.clone(),
                     secrets: secrets.clone(),
                     wall,
+                    clock: clock.clone(),
                     port,
                     within: POST_WITHIN,
                     statuses: crate::api::factory::believed_statuses,

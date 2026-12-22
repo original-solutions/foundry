@@ -10,11 +10,14 @@ use foundry_proto::settings::{AwaySettings, SharedSettings};
 use foundry_proto::units::EpochMs;
 use jiff::ToSpan;
 use jiff::fmt::rfc2822::DateTimeParser;
+use tokio::time::Instant;
 
 use super::shape::{Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, Since, SlotEnd};
 use crate::attention::Attention;
+use crate::clock::Clock;
 use crate::coordinator::Coordinator;
 use crate::raise::{self, Fleet, Item, Kind, Source};
+use crate::schedule::{GAP, HOLD};
 use crate::secrets::{NOTIFY_WEBHOOK, Secrets};
 use crate::store::{Store, StoreError};
 use crate::sync::{Peers, on_store};
@@ -42,6 +45,7 @@ pub struct Parts {
     pub coordinator: Arc<Coordinator>,
     pub secrets: Arc<dyn Secrets>,
     pub wall: Arc<dyn WallClock>,
+    pub clock: Arc<dyn Clock>,
     pub port: u16,
     pub within: Duration,
     pub statuses: Statuses,
@@ -52,6 +56,28 @@ pub struct Poster {
     parts: Parts,
     since: Option<Since>,
     unrecorded: Mutex<Option<AwayPost>>,
+    hold: Mutex<Hold>,
+}
+
+#[derive(Default)]
+struct Hold {
+    since: Option<Instant>,
+    last: Option<(Duration, Instant)>,
+}
+
+impl Hold {
+    fn slept(&self, read: Duration, at: Instant) -> bool {
+        self.last
+            .is_some_and(|(then, when)| read.saturating_sub(then).saturating_sub(at - when) > GAP)
+    }
+
+    fn passed(&mut self, acting: bool, read: Duration, at: Instant) -> bool {
+        if !acting || self.slept(read, at) {
+            self.since = None;
+        }
+        self.last = Some((read, at));
+        acting && at - *self.since.get_or_insert(at) >= HOLD
+    }
 }
 
 struct Target {
@@ -85,6 +111,7 @@ impl Poster {
             parts,
             since: None,
             unrecorded: Mutex::default(),
+            hold: Mutex::default(),
         }
     }
 
@@ -103,7 +130,24 @@ impl Poster {
     }
 
     async fn tick(&self) {
-        if let Err(why) = self.look().await {
+        let acting = self.acting().await;
+        let is_acting = matches!(acting, Ok(true));
+        let (read, at) = (self.parts.clock.now(), Instant::now());
+        let passed = self.hold().passed(is_acting, read, at);
+        let target = match acting {
+            Ok(true) => self.target().await,
+            Ok(false) => Ok(None),
+            Err(why) => Err(plain(why)),
+        };
+        let target = match target {
+            Ok(Some(target)) => target,
+            Ok(None) => return self.parts.failing.stand(false),
+            Err(why) => {
+                tracing::warn!("the notify webhook stopped its look: {why}");
+                return;
+            }
+        };
+        if passed && let Err(why) = self.look(&target).await {
             tracing::warn!("the notify webhook stopped its look: {why}");
         }
         if let Err(why) = self.judge().await {
@@ -111,17 +155,15 @@ impl Poster {
         }
     }
 
+    fn hold(&self) -> std::sync::MutexGuard<'_, Hold> {
+        self.hold.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     async fn acting(&self) -> Result<bool, StoreError> {
         Ok(self.parts.coordinator.acting().await? == self.parts.me)
     }
 
-    async fn look(&self) -> Result<(), String> {
-        if !self.acting().await.map_err(plain)? {
-            return Ok(());
-        }
-        let Some(target) = self.target().await? else {
-            return Ok(());
-        };
+    async fn look(&self, target: &Target) -> Result<(), String> {
         self.record().await?;
         let items = self.parts.attention.items().await.map_err(plain)?;
         let chosen: BTreeSet<String> = target
@@ -154,9 +196,9 @@ impl Poster {
                 link: link(&target.root, item),
                 at: raised_at,
             };
-            self.post(&target, post, made).await?;
+            self.post(target, post, made).await?;
         }
-        self.digest(&target, items).await
+        self.digest(target, items).await
     }
 
     async fn target(&self) -> Result<Option<Target>, String> {
@@ -189,7 +231,9 @@ impl Poster {
     }
 
     async fn due(&self, kind: &str, id: &str, posted: &Posted) -> Result<Option<usize>, String> {
-        if !self.acting().await.map_err(plain)? {
+        let acting = self.acting().await.map_err(plain)?;
+        let slept = self.hold().slept(self.parts.clock.now(), Instant::now());
+        if slept || !acting {
             return Ok(None);
         }
         let named = posted.clone();
@@ -300,10 +344,6 @@ impl Poster {
 
     async fn judge(&self) -> Result<(), StoreError> {
         let me = self.parts.me;
-        if !self.acting().await? {
-            self.parts.failing.stand(false);
-            return Ok(());
-        }
         let last = on_store(&self.parts.store, move |store| {
             store.away_posts_by(me, FAILURES)
         })
@@ -598,8 +638,10 @@ mod webhook {
         SlotWedged,
     };
     use super::*;
+    use crate::clock::FakeClock;
+    use crate::factory::status::{PassResults, build};
     use crate::raise::Kind;
-    use crate::secrets::{MemorySecrets, NOTIFY_WEBHOOK};
+    use crate::secrets::{FileSecrets, MemorySecrets, NOTIFY_WEBHOOK};
     use crate::store::factory::StoredAwayPost;
     use crate::sync::{Conn, Dialer, on_store};
     use crate::test_log::Logged;
@@ -815,9 +857,12 @@ mod webhook {
 
     impl World {
         fn new(url: &str, wall: Arc<dyn WallClock>, within: Duration) -> Self {
+            Self::of(MachineId::random(), url, wall, within)
+        }
+
+        fn of(me: MachineId, url: &str, wall: Arc<dyn WallClock>, within: Duration) -> Self {
             let data = tempfile::tempdir().unwrap();
             let path = data.path().join("foundry.db");
-            let me = MachineId::random();
             let store = Arc::new(Mutex::new(Store::open(path.clone()).unwrap()));
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
@@ -831,7 +876,7 @@ mod webhook {
             );
             let secrets = Arc::new(MemorySecrets::default());
             secrets.set(NOTIFY_WEBHOOK, url).unwrap();
-            let poster = Poster::new(Parts {
+            let mut poster = Poster::new(Parts {
                 me,
                 attention: attention.clone(),
                 store: store.clone(),
@@ -839,10 +884,15 @@ mod webhook {
                 coordinator,
                 secrets: secrets.clone(),
                 wall,
+                clock: Arc::new(FakeClock::new()),
                 port: PORT,
                 within,
                 statuses: no_statuses,
                 failing,
+            });
+            poster.hold = Mutex::new(Hold {
+                since: Some(Instant::now() - HOLD),
+                last: None,
             });
             let world = Self {
                 _data: data,
@@ -869,6 +919,11 @@ mod webhook {
 
         fn answered(stub: &Stub, wall: Arc<dyn WallClock>) -> Self {
             Self::new(&stub.url, wall, ANSWERS_WITHIN)
+        }
+
+        fn just_started(mut self) -> Self {
+            self.poster.hold = Mutex::default();
+            self
         }
 
         fn digesting(mut self, since: Since) -> Self {
@@ -1028,6 +1083,21 @@ mod webhook {
                     body,
                 }
             }
+
+            fn raw(&self, owner: MachineId, version: i64, record: &str) {
+                let raw = rusqlite::Connection::open(self.data.path().join("foundry.db")).unwrap();
+                raw.execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record) \
+                     VALUES ('away_post', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        format!("{owner}/{version}"),
+                        owner.to_string(),
+                        version,
+                        record
+                    ],
+                )
+                .unwrap();
+            }
         }
 
         #[test]
@@ -1098,20 +1168,50 @@ mod webhook {
         }
 
         #[test]
-        fn a_row_this_build_cannot_read_is_an_error_and_never_skipped() {
+        fn a_row_that_names_no_post_this_build_can_read_is_an_error_and_never_skipped() {
+            for record in [
+                "{\"owner\":1}",
+                "not json",
+                "{\"body\":{\"post\":{\"slot\":null}}}",
+            ] {
+                let mut held = Held::new();
+                let owner = held.low;
+                held.put(owner, 1, body(1, slot(100), true));
+                held.raw(owner, 2, record);
+                let raise = Posted::Item {
+                    item: "run_stuck:one".to_owned(),
+                    raised_at: EpochMs(5),
+                };
+                assert!(held.store.away_posts_for(&slot(100)).is_err(), "{record}");
+                assert!(held.store.away_posts_for(&raise).is_err(), "{record}");
+                assert!(held.store.last_delivered_digest().is_err(), "{record}");
+                assert!(held.store.away_posts_by(owner, 3).is_err(), "{record}");
+            }
+        }
+
+        #[test]
+        fn a_try_of_a_post_that_cannot_be_read_is_an_error_for_that_post() {
             let mut held = Held::new();
             let owner = held.low;
             held.put(owner, 1, body(1, slot(100), true));
-            let raw = rusqlite::Connection::open(held.data.path().join("foundry.db")).unwrap();
-            raw.execute(
-                "INSERT INTO factory_records (kind, id, owner, version, record) \
-                 VALUES ('away_post', ?1, ?2, 2, '{\"owner\":1}')",
-                rusqlite::params![format!("{owner}/2"), owner.to_string()],
-            )
-            .unwrap();
-            assert!(held.store.away_posts_for(&slot(100)).is_err());
+            held.raw(
+                owner,
+                2,
+                r#"{"body":{"post":{"kind":"digest","slot":200},"delivered":"yes"}}"#,
+            );
+            held.raw(
+                owner,
+                3,
+                r#"{"body":{"post":{"kind":"item","item":"run_stuck:one","raised_at":5}}}"#,
+            );
+            let raise = Posted::Item {
+                item: "run_stuck:one".to_owned(),
+                raised_at: EpochMs(5),
+            };
+            assert!(held.store.away_posts_for(&slot(200)).is_err());
             assert!(held.store.last_delivered_digest().is_err());
-            assert!(held.store.away_posts_by(owner, 3).is_err());
+            assert!(held.store.away_posts_for(&raise).is_err());
+            assert_eq!(held.store.away_posts_for(&slot(100)).unwrap().len(), 1);
         }
     }
 
@@ -1448,7 +1548,10 @@ mod webhook {
     async fn a_new_coordinator_makes_only_the_tries_that_are_left() {
         let stub = Stub::always(Reply::Status(500)).await;
         let wall = FakeWall::at(noon());
-        let first = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        let (one, two) = (MachineId::random(), MachineId::random());
+        let of =
+            |me| World::of(me, &stub.url, wall.clone(), ANSWERS_WITHIN).digesting(digest_of_from);
+        let first = of(one.max(two));
         let stuck = raised(Kind::RunStuck, "one", noon());
         first.given.set(vec![stuck.clone()]);
         for wait in [1, 2] {
@@ -1458,7 +1561,7 @@ mod webhook {
         first.poster.tick().await;
         assert_eq!(stub.count(), 6);
 
-        let second = World::answered(&stub, wall.clone()).digesting(digest_of_from);
+        let second = of(one.min(two));
         second.takes(&first.tries());
         second.given.set(vec![stuck.clone()]);
         second.poster.tick().await;
@@ -1471,7 +1574,10 @@ mod webhook {
         for held in second.tries() {
             assert_eq!(held.body.retry_at, Some(EpochMs(wall.now() + 8 * MINUTE)));
         }
-        wall.pass(8 * MINUTE);
+        wall.pass(8 * MINUTE - 1);
+        second.poster.tick().await;
+        assert_eq!(stub.count(), 8);
+        wall.pass(1);
         second.poster.tick().await;
         assert_eq!(stub.count(), 10);
 
@@ -1602,6 +1708,155 @@ mod webhook {
         stub.now_always(Reply::Status(200));
         world.poster.tick().await;
         assert_eq!(world.failing().await, None);
+
+        stub.now_always(Reply::Status(500));
+        world.given.set(vec![raised(Kind::RunStuck, "two", 2)]);
+        for _ in 0..2 {
+            world.poster.tick().await;
+            assert_eq!(world.failing().await, None);
+            wall.pass(10 * MINUTE);
+        }
+        world.poster.tick().await;
+        assert!(world.failing().await.is_some());
+    }
+
+    async fn failed_three_times() -> World {
+        let stub = Stub::always(Reply::Status(500)).await;
+        let wall = FakeWall::at(noon());
+        let world = World::answered(&stub, wall.clone());
+        world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+        for _ in 0..3 {
+            world.poster.tick().await;
+            wall.pass(10 * MINUTE);
+        }
+        assert!(world.failing().await.is_some());
+        world
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_item_clears_when_the_webhook_is_removed() {
+        let world = failed_three_times().await;
+        world.secrets.set(NOTIFY_WEBHOOK, "").unwrap();
+        world.poster.tick().await;
+        assert_eq!(world.failing().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_item_clears_when_notifications_are_turned_off() {
+        let world = failed_three_times().await;
+        world.settings(|held| held.away = None);
+        world.poster.tick().await;
+        assert_eq!(world.failing().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_item_stands_while_the_webhook_cannot_be_read() {
+        let mut world = failed_three_times().await;
+        world.poster.parts.secrets = Arc::new(FileSecrets::new(world.path.parent().unwrap()));
+        world.poster.tick().await;
+        assert!(world.failing().await.is_some());
+    }
+
+    mod hold {
+        use super::*;
+
+        struct SleepsAfterItsFirstReading(AtomicU64);
+
+        impl Clock for SleepsAfterItsFirstReading {
+            fn now(&self) -> Duration {
+                match self.0.fetch_add(1, Ordering::SeqCst) {
+                    0 => Duration::ZERO,
+                    _ => GAP + Duration::from_millis(1),
+                }
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_has_just_started_posts_nothing_until_the_hold_has_passed() {
+            let stub = Stub::ok().await;
+            let world = World::answered(&stub, FakeWall::at(noon()))
+                .digesting(digest_of_from)
+                .just_started();
+            world.given.set(vec![raised(Kind::RunStuck, "one", noon())]);
+            world.poster.tick().await;
+            tokio::time::sleep(HOLD - Duration::from_millis(1)).await;
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 0);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peers_delivered_try_that_arrives_in_the_hold_is_not_posted_again() {
+            let stub = Stub::ok().await;
+            let wall = FakeWall::at(noon());
+            let peer = World::answered(&stub, wall.clone());
+            let one = raised(Kind::RunStuck, "one", noon());
+            peer.given.set(vec![one.clone()]);
+            peer.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+
+            let world = World::answered(&stub, wall).just_started();
+            let two = raised(Kind::RunStuck, "two", noon());
+            world.given.set(vec![one, two.clone()]);
+            world.poster.tick().await;
+            world.takes(&peer.tries());
+            tokio::time::sleep(HOLD).await;
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 2);
+            assert_eq!(world.tries()[0].body.post, post_of(&two));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_slept_starts_its_hold_again() {
+            let stub = Stub::ok().await;
+            let mut world = World::answered(&stub, FakeWall::at(noon()));
+            let clock = Arc::new(FakeClock::new());
+            world.poster.parts.clock = clock.clone();
+            world.poster.tick().await;
+            clock.advance(GAP);
+            world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+
+            clock.advance(GAP + Duration::from_millis(1));
+            world.given.set(vec![raised(Kind::RunStuck, "two", 2)]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+            tokio::time::sleep(HOLD).await;
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 2);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_look_that_took_long_is_not_taken_for_sleep() {
+            let stub = Stub::ok().await;
+            let mut world = World::answered(&stub, FakeWall::at(noon()));
+            let clock = Arc::new(FakeClock::new());
+            world.poster.parts.clock = clock.clone();
+            world.poster.tick().await;
+            clock.advance(3 * GAP);
+            tokio::time::sleep(3 * GAP).await;
+            world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_slept_during_its_look_posts_nothing_in_it() {
+            let stub = Stub::ok().await;
+            let mut world = World::answered(&stub, FakeWall::at(noon()));
+            world.poster.parts.clock = Arc::new(SleepsAfterItsFirstReading(AtomicU64::new(0)));
+            world.given.set(vec![raised(Kind::RunStuck, "one", 1)]);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 0);
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 0);
+            tokio::time::sleep(HOLD).await;
+            world.poster.tick().await;
+            assert_eq!(stub.count(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1852,13 +2107,70 @@ mod webhook {
         tokio::time::sleep(crate::sync::OFFLINE_AFTER + Duration::from_secs(1)).await;
         wall.set(ms("2026-07-03T22:00:00Z"));
         world.poster.tick().await;
+        assert_eq!(stub.count(), 0);
+        tokio::time::sleep(HOLD).await;
+        world.poster.tick().await;
         world.poster.tick().await;
         assert_eq!(digests(&stub).len(), 1);
         assert_eq!(digests(&stub)[0].0, "2026-07-03T21:30:00Z");
     }
 
+    fn held_project() -> ProjectId {
+        serde_json::from_value(json!(HELD_PROJECT)).unwrap()
+    }
+
+    fn status_of_a_fleet_of_two(
+        _: &Store,
+        settings: &SharedSettings,
+        online: &BTreeSet<MachineId>,
+    ) -> Result<BTreeMap<ProjectId, (MachineId, FactoryStatus)>, StoreError> {
+        let fleet: BTreeSet<MachineId> = settings.priority.iter().copied().collect();
+        if fleet.len() != 2 || *online != fleet {
+            return Ok(BTreeMap::new());
+        }
+        let status = build(PassResults {
+            generation: 7,
+            pass: 41,
+            ..PassResults::new(held_project())
+        });
+        Ok(BTreeMap::from([(
+            held_project(),
+            (settings.priority[1], status),
+        )]))
+    }
+
+    fn digest_of_statuses(
+        _: &Store,
+        _: &[Item],
+        statuses: &BTreeMap<ProjectId, (MachineId, FactoryStatus)>,
+        from: EpochMs,
+    ) -> Result<Digest, StoreError> {
+        let named = |(project, (machine, status)): (&ProjectId, &(MachineId, FactoryStatus))| {
+            slot_named(&format!("{project} on {machine} at pass {}", status.pass))
+        };
+        Ok(Digest {
+            scheduled: statuses.iter().map(named).collect(),
+            ..empty(from)
+        })
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_digest_that_is_not_delivered_is_tried_again_from_the_same_time() {
+    async fn a_digest_is_built_from_the_statuses_the_settings_and_the_online_machines_give() {
+        let stub = Stub::ok().await;
+        let mut world = World::answered(&stub, FakeWall::at(noon())).digesting(digest_of_statuses);
+        world.poster.parts.statuses = status_of_a_fleet_of_two;
+        let peer = MachineId::random();
+        world.yields_to(peer).await;
+        world.settings(|held| held.priority = vec![world.me, peer]);
+        world.poster.tick().await;
+        let sent = digests(&stub);
+        assert_eq!(sent.len(), 1);
+        let named = format!("{HELD_PROJECT} on {peer} at pass 41");
+        assert!(sent[0].1.contains(&named), "{}", sent[0].1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_digest_that_is_not_delivered_is_tried_again_from_a_day_before_that_try() {
         let stub = Stub::ok().await;
         stub.then([Reply::Status(500)]);
         let wall = FakeWall::at(noon());
