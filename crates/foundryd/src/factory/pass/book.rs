@@ -7,6 +7,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::{Known, launched, placements};
+use crate::factory::ledger::steps::QueuedKind;
 use crate::factory::lifecycle::State;
 use crate::factory::placing;
 use crate::factory::worker::FleetView;
@@ -51,7 +52,7 @@ impl Queued {
 pub(super) struct Waited {
     pub(super) run: RunId,
     pub(super) attempt: u32,
-    pub(super) review: bool,
+    pub(super) kind: QueuedKind,
     pub(super) ms: u64,
     pub(super) login: String,
 }
@@ -439,10 +440,10 @@ impl BookState {
                 project,
                 run: waited.run.clone(),
                 attempt: waited.attempt,
-                need: if waited.review {
-                    placing::Need::GateSession
-                } else {
-                    placing::Need::Gate
+                need: match waited.kind {
+                    QueuedKind::Gate => placing::Need::Gate,
+                    QueuedKind::Review => placing::Need::GateSession,
+                    QueuedKind::Council => placing::Need::Council,
                 },
                 room: true,
                 login: waited.login.clone(),
@@ -821,5 +822,33 @@ mod council_seat {
         assert!(reviews(placing::Need::GateSession));
         assert!(!reviews(placing::Need::Gate));
         assert!(!reviews(placing::Need::Run));
+    }
+}
+
+#[cfg(test)]
+mod council {
+    use super::*;
+    use crate::factory::ledger::steps::Step;
+
+    #[test]
+    fn a_council_gate_queued_before_a_restart_is_queued_again_as_a_council_need() {
+        let Step::GateQueued { attempt, kind, ms } = Step::parse("gate-queued 2 council 5") else {
+            panic!("not a gate-queued step");
+        };
+        let run = RunId::new("o/r", 8, 1).unwrap();
+        let mut state = BookState::default();
+        state.enqueue(
+            ProjectId::random(),
+            &[Waited {
+                run,
+                attempt,
+                kind,
+                ms,
+                login: "tom".into(),
+            }],
+        );
+        let entry = &state.queue[0];
+        assert_eq!(entry.need, placing::Need::Council);
+        assert_eq!((entry.attempt, entry.since), (2, 5));
     }
 }

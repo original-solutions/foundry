@@ -6757,7 +6757,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(arbiter_calls(&flow), 0);
                         let events = flow.rig.ledger.read(&flow.run).unwrap();
                         let queued = ruling::queued(&events, None).expect("the ruling waits");
-                        assert_eq!((queued.0, queued.1), (1, true));
+                        assert_eq!(
+                            (queued.0, queued.1),
+                            (1, crate::factory::ledger::steps::QueuedKind::Review)
+                        );
                     }
 
                     #[test]

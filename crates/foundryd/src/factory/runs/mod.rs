@@ -246,6 +246,8 @@ struct Kept {
     pull_request: Option<Duration>,
     conflicting: bool,
     not_shown: Option<Duration>,
+    council_start: Option<Duration>,
+    council_fault: Option<String>,
 }
 
 /// What one read about an issue found, kept with the issue's `updatedAt` in the snapshot it was
@@ -381,6 +383,27 @@ impl RunReads {
             kept.pull_request = None;
             kept.conflicting = false;
         }
+    }
+
+    pub(super) fn council_start_holds(&self, run: &RunId, now: Duration, every: Duration) -> bool {
+        self.runs
+            .get(run)
+            .and_then(|kept| kept.council_start)
+            .is_some_and(|at| now.saturating_sub(at) < every)
+    }
+
+    pub(super) fn keep_council_start(&mut self, run: &RunId, now: Duration) {
+        let kept = self.runs.entry(run.clone()).or_default();
+        kept.council_start = Some(now);
+        kept.council_fault = None;
+    }
+
+    pub(super) fn council_fault(&self, run: &RunId) -> Option<String> {
+        self.runs.get(run)?.council_fault.clone()
+    }
+
+    pub(super) fn keep_council_fault(&mut self, run: &RunId, fault: &str) {
+        self.runs.entry(run.clone()).or_default().council_fault = Some(fault.to_owned());
     }
 
     pub(crate) fn conflicting(&self, run: &RunId) -> bool {

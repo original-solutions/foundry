@@ -3199,7 +3199,7 @@ mod tests {
                 assert_eq!(sent, messages::reviewed(base, on));
                 let body = sent.body.unwrap_or_default();
                 assert_eq!(
-                    body.contains("The suite and review-gate run outside your session."),
+                    body.contains("The suite and the factory review run outside your session."),
                     on,
                     "{body}"
                 );

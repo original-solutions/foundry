@@ -1277,6 +1277,7 @@ mod tests {
         gone: Option<u64>,
         refused_reads: u32,
         start: Option<Refused>,
+        start_refused_once: bool,
         busy_sends: u32,
         writes: bool,
         commits: bool,
@@ -1298,6 +1299,7 @@ mod tests {
         ended: Vec<SessionId>,
         busy: HashMap<SessionId, u32>,
         starting: usize,
+        refused_once: bool,
     }
 
     struct Inner {
@@ -1386,7 +1388,11 @@ mod tests {
                 }
                 let mut seen = lock(&inner.seen);
                 let at = seen.started.len();
-                if let Some(refused) = inner.scripts.get(at).and_then(|s| s.start.clone()) {
+                if let Some(script) = inner.scripts.get(at)
+                    && let Some(refused) = script.start.clone()
+                    && !(script.start_refused_once && seen.refused_once)
+                {
+                    seen.refused_once = true;
                     return Err(refused);
                 }
                 let session = SessionId::random();
@@ -2492,12 +2498,14 @@ mod tests {
         #[tokio::test]
         async fn a_waiting_review_is_forgotten_so_a_repeat_start_tries_again() {
             let repo = repo();
+            let refused_first = Script {
+                start: Some(Refused::Account("limit".to_owned())),
+                start_refused_once: true,
+                ..answers(yes(), None)
+            };
             let host = Scripted::new(
                 &repo,
-                vec![Script {
-                    start: Some(Refused::Account("limit".to_owned())),
-                    ..Script::default()
-                }],
+                vec![refused_first, answers(yes(), None), answers(yes(), None)],
             );
             let councils = councils(&host);
             let ws = WorkspaceId(uuid::Uuid::from_u128(7));
@@ -2514,6 +2522,18 @@ mod tests {
                     reason: "limit".to_owned()
                 }
             );
+
+            assert!(host.started().is_empty());
+
+            councils.begin(ws, start(&repo));
+            until("the second start is answered", || {
+                std::fs::read_to_string(repo.path.join(RESULT_PATH))
+                    .ok()
+                    .and_then(|text| read_result(&text, RUN, &repo.head))
+                    .is_some_and(|read| matches!(read, CouncilReviewRead::Done(_)))
+            })
+            .await;
+            assert_eq!(host.started().len(), 3);
         }
 
         #[tokio::test]

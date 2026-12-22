@@ -24,6 +24,8 @@ use crate::factory::runs::{
 use crate::factory::text::sanitize;
 use crate::sessions::factory::BODY_PATH;
 
+const GATE_VERDICT: &str = "the gate's verdict";
+
 impl Gate<'_, '_> {
     pub(super) fn fail_attempt(
         &self,
@@ -194,21 +196,12 @@ impl Gate<'_, '_> {
         code: i32,
         tail: &str,
     ) -> Result<(GateResult, Vec<String>), RunError> {
-        let hide = |text: &str| {
-            let hidden = self.ctx.hide(text);
-            if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
-                return Err(RunError::Invalid(
-                    "the gate's verdict waits: the secret store could not be read".into(),
-                ));
-            }
-            Ok(hidden)
-        };
         let commands = self
             .commands()
             .iter()
-            .map(|command| hide(command))
+            .map(|command| self.hidden(command, GATE_VERDICT))
             .collect::<Result<Vec<_>, _>>()?;
-        let tail = hide(tail)?;
+        let tail = self.hidden(tail, GATE_VERDICT)?;
         let result = gate::result(TerminalState::Exited, Some(code), &tail, &commands);
         Ok((result, commands))
     }

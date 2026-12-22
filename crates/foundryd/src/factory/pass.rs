@@ -1243,11 +1243,11 @@ pub fn seed(
         .iter()
         .filter(|k| k.info.state == Some(State::Building))
         .filter_map(|k| {
-            let (attempt, review, ms) = ruling::queued(&k.events, gating::queued(&k.events))?;
+            let (attempt, kind, ms) = ruling::queued(&k.events, gating::queued(&k.events))?;
             Some(Waited {
                 run: k.info.id.clone(),
                 attempt,
-                review,
+                kind,
                 ms,
                 login: login.to_owned(),
             })

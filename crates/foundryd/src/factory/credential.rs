@@ -392,6 +392,35 @@ impl Trackers {
         )
     }
 
+    pub(crate) fn council_posting(&self) -> github::CouncilPosting {
+        let trackers = self.clone();
+        Arc::new(move |poster| trackers.council_poster(poster))
+    }
+
+    fn council_poster(&self, poster: github::Poster) -> Arc<dyn github::CouncilPoster> {
+        let (gh, hider) = self.posting_as(&poster.login, &poster.token);
+        Arc::new(github::GhCouncil::new(poster, hider, gh))
+    }
+
+    fn posting_as(&self, login: &str, token: &str) -> (github::GhCli, github::Hider) {
+        let gh = github::GhCli::new(
+            login.to_owned(),
+            token.to_owned(),
+            self.clock.clone(),
+            self.budgets.of(login),
+        )
+        .with_wall(self.wall.clone());
+        #[cfg(test)]
+        let gh = match &self.program {
+            Some(program) => gh.with_program(program),
+            None => gh,
+        };
+        let secrets = self.secrets.clone();
+        let hider: github::Hider =
+            Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets));
+        (gh, hider)
+    }
+
     fn director_could_post(&self, login: &str) -> Result<(), github::NoPoster> {
         if login.is_empty() {
             return Err(no_director_login());
@@ -415,21 +444,7 @@ impl Trackers {
             Ok(None) => return Err(no_director_secret(login)),
             Err(_) => return Err(unreadable_store()),
         };
-        let gh = github::GhCli::new(
-            login.to_owned(),
-            token.clone(),
-            self.clock.clone(),
-            self.budgets.of(login),
-        )
-        .with_wall(self.wall.clone());
-        #[cfg(test)]
-        let gh = match &self.program {
-            Some(program) => gh.with_program(program),
-            None => gh,
-        };
-        let secrets = self.secrets.clone();
-        let hider: github::Hider =
-            Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets));
+        let (gh, hider) = self.posting_as(login, &token);
         Ok(Arc::new(github::GhDirector::new(login, token, hider, gh)))
     }
 
@@ -908,6 +923,51 @@ mod director {
             }]
         );
         assert_eq!(fs::read_to_string(dir.path().join("token")).unwrap(), TOKEN);
+    }
+
+    mod council {
+        use super::*;
+
+        const MARKER: &str = "<!-- foundry-council 6-1 r1 abc -->";
+        const POSTER_TOKEN: &str = "ghs_posterTokenValue0123456789";
+
+        fn poster(program: &std::path::Path) -> Arc<dyn crate::factory::github::CouncilPoster> {
+            trackers(held()).with_program(program).council_posting()(
+                crate::factory::github::Poster {
+                    login: "softfac-app[bot]".into(),
+                    token: POSTER_TOKEN.into(),
+                },
+            )
+        }
+
+        #[test]
+        fn a_record_is_posted_with_the_posters_own_token() {
+            let dir = tempfile::tempdir().unwrap();
+            let poster = poster(&recording_gh(dir.path(), "echo 77"));
+            assert_eq!(poster.login(), "softfac-app[bot]");
+            assert_eq!(poster.post("o/r", 12, "the record", MARKER), Ok(77));
+            let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+            assert_eq!(read("token"), POSTER_TOKEN);
+            let args = read("args");
+            assert!(args.contains("repos/o/r/issues/12/comments"), "{args}");
+            assert!(args.contains(MARKER), "{args}");
+        }
+
+        #[test]
+        fn no_error_or_debug_text_shows_the_posters_token() {
+            let dir = tempfile::tempdir().unwrap();
+            let poster = poster(&recording_gh(
+                dir.path(),
+                "echo \"HTTP 401: Bad credentials for $GH_TOKEN\" >&2\nexit 1",
+            ));
+            let shown = format!(
+                "{poster:?} {:?} {:?}",
+                poster.post("o/r", 12, "x", MARKER).unwrap_err(),
+                poster.marked("o/r", 12, MARKER).unwrap_err()
+            );
+            assert!(!shown.contains(POSTER_TOKEN), "{shown}");
+            assert!(shown.contains("Bad credentials for ***"), "{shown}");
+        }
     }
 
     #[test]
