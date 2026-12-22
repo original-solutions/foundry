@@ -91,7 +91,8 @@ pub const AWAY_SINCE: u16 = 42;
 pub const COUNCIL_REVIEW_SINCE: u16 = 43;
 pub const COUNCIL_SETTLE_SINCE: u16 = 44;
 pub const DIRECTOR_THREAD_SINCE: u16 = 45;
-pub const COUNCIL_MERGE_SINCE: u16 = 46;
+pub const RESUME_COMMENTS_SINCE: u16 = 46;
+pub const COUNCIL_MERGE_SINCE: u16 = 47;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -882,9 +883,9 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn the_council_merge_needs_the_protocol_after_the_director_thread_and_this_build_speaks_it()
+        fn the_council_merge_needs_the_protocol_after_a_resume_by_comment_and_this_build_speaks_it()
         {
-            assert_eq!(COUNCIL_MERGE_SINCE, DIRECTOR_THREAD_SINCE + 1);
+            assert_eq!(COUNCIL_MERGE_SINCE, RESUME_COMMENTS_SINCE + 1);
             assert_eq!(PROTOCOL, COUNCIL_MERGE_SINCE);
         }
     }
@@ -913,6 +914,17 @@ mod tests {
             assert_eq!(newer["council_settle"], serde_json::json!(true), "{newer}");
             let parsed: Capabilities = serde_json::from_value(older).unwrap();
             assert!(!parsed.council_settle);
+        }
+    }
+
+    mod resume_comments {
+        use super::super::*;
+
+        #[test]
+        fn a_resume_asked_by_a_comment_needs_the_protocol_after_the_director_thread_and_this_build_carries_it()
+         {
+            assert_eq!(RESUME_COMMENTS_SINCE, DIRECTOR_THREAD_SINCE + 1);
+            const { assert!(PROTOCOL >= RESUME_COMMENTS_SINCE) };
         }
     }
 

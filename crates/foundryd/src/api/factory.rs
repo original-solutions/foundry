@@ -243,6 +243,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Resume(id) => resume(api, id, &body).await,
+        Worker::Resumed(id) => resumed(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
     };
     answered.unwrap_or_else(|error| refused(worker, error))
@@ -562,6 +563,8 @@ struct Start {
     message: Sent,
     #[serde(default)]
     run: Option<RunId>,
+    #[serde(default)]
+    comment: Option<u64>,
 }
 
 async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
@@ -569,6 +572,7 @@ async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiE
     one_word("a model", &start.model)?;
     one_word("an effort", &start.effort)?;
     let first = start.message.checked()?;
+    let comment = start.comment;
     let (Some(login), Some(run)) = (start.login, start.run) else {
         return Err(ApiError::Rejected(
             StatusCode::BAD_REQUEST,
@@ -600,7 +604,7 @@ async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiE
                     workspaces
                         .start_in(resume.workspace, move |worktree| async move {
                             starting
-                                .start_factory_resumed(&worktree, &resume, factory, first)
+                                .start_factory_resumed(&worktree, &resume, factory, first, comment)
                                 .await
                                 .map_err(start_refused)
                         })
@@ -614,13 +618,40 @@ async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiE
     resume_answer(id, resumed)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskedRun {
+    run: RunId,
+}
+
+async fn resumed(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
+    let AskedRun { run } = read(body)?;
+    let sessions = api.sessions.clone();
+    let answer = tokio::spawn(async move { sessions.factory_resumed(id, run).await })
+        .await
+        .map_err(SessionError::from)??;
+    match answer {
+        Some(started) => resume_answer(id, started),
+        None => Ok(Json(serde_json::json!({ "started": false })).into_response()),
+    }
+}
+
 fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, ApiError> {
     match resumed {
-        FactoryResumed::Started { session, terminal } => Ok(Json(serde_json::json!({
-            "session": session.to_string(),
-            "terminal": terminal.to_string(),
-        }))
-        .into_response()),
+        FactoryResumed::Started {
+            session,
+            terminal,
+            comment,
+        } => {
+            let mut answer = serde_json::json!({
+                "session": session.to_string(),
+                "terminal": terminal.to_string(),
+            });
+            if let Some(comment) = comment {
+                answer["comment"] = comment.into();
+            }
+            Ok(Json(answer).into_response())
+        }
         FactoryResumed::Unknown => Err(ApiError::NotFound(format!(
             "no resumable factory session {id} on this machine"
         ))),
@@ -2315,7 +2346,9 @@ async fn resume_here(
     let (status, said) = match refused {
         NotAsked::NoRun => return Err(ApiError::NotFound(format!("no run {run} here"))),
         NotAsked::Store(error) => return Err(error.into()),
-        NotAsked::Refused(said) | NotAsked::NoRoom(said) => (StatusCode::CONFLICT, said),
+        NotAsked::Refused(said) | NotAsked::LeaseLost(said) | NotAsked::NoRoom(said) => {
+            (StatusCode::CONFLICT, said)
+        }
         NotAsked::NoTracker => (
             StatusCode::CONFLICT,
             format!(
@@ -3273,7 +3306,11 @@ mod tests {
             let (session, terminal) = (SessionId::random(), TerminalId::random());
             let Ok(answer) = resume_answer(
                 SessionId::random(),
-                FactoryResumed::Started { session, terminal },
+                FactoryResumed::Started {
+                    session,
+                    terminal,
+                    comment: Some(31),
+                },
             ) else {
                 panic!("a started resume is answered");
             };
@@ -3284,6 +3321,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(value["session"], session.to_string());
             assert_eq!(value["terminal"], terminal.to_string());
+            assert_eq!(value["comment"], 31);
         }
 
         #[test]
@@ -9583,6 +9621,58 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_run_with_used_comments_waits_for_every_machine_to_keep_them() {
+            use crate::factory::resume_asks::{New, ResumeAsks};
+            use foundry_proto::factory::ResumeAsker;
+            use foundry_proto::messages::RESUME_COMMENTS_SINCE;
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            let other = MachineId::random();
+            configure(holder, |settings| {
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: other,
+                    name: "machine-behind".into(),
+                    address: "100.64.0.9".into(),
+                    key: Default::default(),
+                });
+            });
+            let speaks = |protocol| {
+                holder
+                    .store
+                    .lock()
+                    .unwrap()
+                    .note_factory_link(other, protocol)
+                    .unwrap();
+            };
+            speaks(FACTORY_RESUME_SINCE);
+            let asks = ResumeAsks::new(holder.store.clone(), holder.me, 1, Arc::new(str::to_owned));
+            let refusal = asks.refusal(
+                New {
+                    run: run_id(),
+                    session: SessionId::random(),
+                    asked_by: ResumeAsker::Comment {
+                        id: 991,
+                        login: "tom".into(),
+                    },
+                    message: None,
+                },
+                "no",
+            );
+            asks.refuse(&refusal).unwrap();
+            let before = asks.read(&run_id()).unwrap();
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 409, "{answer}");
+            assert!(error_of(&answer).contains("below"), "{answer}");
+            assert_eq!(asks.read(&run_id()).unwrap(), before);
+            speaks(RESUME_COMMENTS_SINCE);
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            let held = asks.read(&run_id()).unwrap().unwrap().record;
+            assert_eq!(held.used, [991]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_full_fleet_is_refused_and_takes_no_slot() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
             let holder = &fleet[0];
@@ -9627,6 +9717,8 @@ mod view_tests {
                     cause: ResumeFailure::Gone,
                     reason: Some("the session is gone".into()),
                 },
+                used: Vec::new(),
+                public_reason: false,
             };
             holder
                 .store
@@ -11790,6 +11882,56 @@ mod gone_and_not_routed {
         );
         assert!(said.contains(NOT_ROUTED), "{said}");
         assert_eq!(NOT_ROUTED, "has not reached this machine yet");
+    }
+}
+
+#[cfg(test)]
+mod the_owner_of_a_deleted_session {
+    use super::*;
+    use foundry_proto::record::{AnyRecord, Record, Session};
+    use foundry_proto::state::SessionState;
+
+    #[tokio::test]
+    async fn is_asked_to_resume_it_and_whether_it_did_and_is_sent_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = super::review_session::api(dir.path());
+        let (owner, id) = (MachineId::random(), SessionId::random());
+        let deleted = AnyRecord::Session(Record {
+            owner,
+            version: 1,
+            deleted: true,
+            body: Session {
+                id,
+                workspace: WorkspaceId::random(),
+                terminal: TerminalId::random(),
+                model: "opus".into(),
+                state: SessionState::Working,
+                name: None,
+                since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
+                account: None,
+                run: None,
+                origin: None,
+            },
+        });
+        api.store.lock().unwrap().apply(&deleted, owner).unwrap();
+        for (worker, answered) in [
+            (Worker::Resume(id), Owner::There(owner)),
+            (Worker::Resumed(id), Owner::There(owner)),
+            (Worker::Message(id), Owner::Unknown),
+            (Worker::Turn(id), Owner::Unknown),
+        ] {
+            assert_eq!(
+                carry::worker_owner(&api, worker, &Bytes::new())
+                    .await
+                    .unwrap(),
+                answered,
+                "{worker:?}"
+            );
+        }
     }
 }
 

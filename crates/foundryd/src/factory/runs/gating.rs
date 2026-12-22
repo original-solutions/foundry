@@ -1717,6 +1717,7 @@ impl Log {
             | Step::ApprovalWithdrawn
             | Step::ApprovalRechecked
             | Step::DirectorAccepted { .. }
+            | Step::ResumeByComment
             | Step::StuckCommenting { .. }
             | Step::StuckStop { .. }
             | Step::StuckDetail { .. }
