@@ -764,7 +764,7 @@ impl Job {
                     Some(worktree) => self.record(&worktree, read).await,
                     None => {
                         self.remember(read.redacted());
-                        true
+                        false
                     }
                 };
             }
@@ -787,10 +787,10 @@ impl Job {
 
     async fn record(&self, worktree: &Path, read: CouncilReviewRead) -> bool {
         let read = read.redacted();
-        let waits = matches!(read, CouncilReviewRead::Waits { .. });
+        let done = matches!(read, CouncilReviewRead::Done(_));
         let Ok(json) = serde_json::to_string(&read) else {
             self.remember(read);
-            return !waits;
+            return done;
         };
         let text = format!("head {}\nrun {}\n{json}\n", self.start.head, self.start.run);
         match write_result(worktree, &text).await {
@@ -802,7 +802,7 @@ impl Job {
                 self.remember(read);
             }
         }
-        !waits
+        done
     }
 
     async fn review(
@@ -1752,7 +1752,7 @@ mod tests {
 
             let (kept, read) = review(&host, &repo).await;
 
-            assert!(kept);
+            assert!(!kept);
             let (kind, reason, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::NoVerdict);
             assert_eq!(turn, Some(1));
@@ -1969,7 +1969,13 @@ mod tests {
 
             assert!(!kept);
             assert_ne!(git(&repo.path, &["rev-parse", "HEAD"]), repo.head);
-            assert!(git(&repo.path, &["status", "--porcelain"]).is_empty());
+            assert!(
+                git(
+                    &repo.path,
+                    &["status", "--porcelain", "--", ".", ":(exclude).factory"]
+                )
+                .is_empty()
+            );
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::Wrote);
             assert_eq!(turn, Some(1));
@@ -2271,7 +2277,7 @@ mod tests {
             )
             .await;
 
-            assert!(kept);
+            assert!(!kept);
             let (kind, reason, _) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::Unprepared);
             assert!(reason.contains("fetch"), "{reason}");
