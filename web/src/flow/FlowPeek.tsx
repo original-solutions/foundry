@@ -1,12 +1,12 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, useRef, useState } from "react";
-import type { LiveRun, Project } from "../api";
+import type { Project } from "../api";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
-import { stepStage, useProjectFactory } from "../factory";
+import { useProjectFactory } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
@@ -39,10 +39,10 @@ import {
   LucideX,
 } from "./icons";
 import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
-import type { Ahead } from "./ahead";
-import { AheadPart } from "./AheadView";
+import type { RunAhead } from "./ahead";
 import { GatePart, showsGate } from "./GatePart";
 import { MergeBrief } from "./MergeBrief";
+import { PeekStages } from "./PeekStages";
 import { onThis, PeekTerminal } from "./PeekTerminal";
 import { type FlowCard as Placed, type FlowTerminal, relayed, stoppable } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
@@ -133,53 +133,6 @@ function TerminalControls({ id, gating }: { id: string; gating: boolean }) {
   );
 }
 
-const STAGES = ["Claimed", "Built", "Gate", "Merge"] as const;
-
-type Stage = { name: (typeof STAGES)[number]; state: "done" | "current" | "todo"; time?: string };
-
-const clock = (ms: number) => {
-  const at = new Date(ms);
-  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
-};
-
-function currentStage(card: Placed, live: LiveRun): number {
-  if (live.gating === true || card.column === "gate") return 2;
-  const stage = stepStage(live);
-  if (stage === "review" || card.column === "merge") return 3;
-  return stage === "triage" ? 0 : 1;
-}
-
-function stagesOf(card: Placed, live: LiveRun): Stage[] {
-  const at = currentStage(card, live);
-  const times = [live.claimed_at, live.built_at, live.gate_at, undefined];
-  return STAGES.map((name, i) => {
-    const state = i < at ? "done" : i === at ? "current" : "todo";
-    if (state === "todo") return { name, state };
-    if (name === "Gate" && state === "current") return { name, state, time: "now" };
-    const ms = times[i];
-    return { name, state, time: ms === undefined ? undefined : clock(ms) };
-  });
-}
-
-function StageTrack({ stages }: { stages: Stage[] }) {
-  return (
-    <ol aria-label="Stages" className="flex items-center gap-1.5 text-[12px] leading-[normal] max-md:gap-1">
-      {stages.map((stage, i) => (
-        <li key={stage.name} data-stage={stage.name} data-state={stage.state} className="contents">
-          {i > 0 && <span data-line aria-hidden className={`min-w-3 flex-1 max-md:min-w-1 ${stages[i - 1].state === "current" ? "h-0.5 border-t-2 border-dashed border-(--flow-warn)" : "h-px bg-(--flow-border)"}`} />}
-          <span data-dot aria-hidden className={`size-2 shrink-0 rounded-full ${stage.state === "done" ? "bg-(--flow-ok)" : stage.state === "current" ? "bg-(--flow-warn)" : "outline-1 outline-offset-[-0.5px] outline-(--flow-dim) outline-solid"}`} />
-          <span className={stage.state === "todo" ? "text-(--flow-dim)" : stage.state === "current" ? "font-semibold text-(--flow-text)" : "text-(--flow-text)"}>{stage.name}</span>
-          {stage.time !== undefined && (
-            <span data-time className="font-flow-mono text-[10px] text-(--flow-dim)">
-              {stage.time}
-            </span>
-          )}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   const look = "size-3.5";
   if (terminal.kind === "shell")
@@ -218,6 +171,7 @@ function TerminalRows({ card, here, gating, open, onOpen }: { card: Placed; here
             {expanded && (
               <>
                 <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} />
+                {terminal.kind === "session" && !terminal.settled && <StepsPart key={terminal.session} session={terminal.session} state={terminal.state} />}
                 <TerminalControls id={terminal.terminal} gating={gating} />
               </>
             )}
@@ -480,7 +434,7 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
   );
 }
 
-export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Placed; projects: Project[]; here: string | undefined; ahead?: Ahead; onClose: (held: boolean) => void }) {
+export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Placed; projects: Project[]; here: string | undefined; ahead?: RunAhead; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
   const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
   const { connected, machines } = useFleetView();
@@ -491,7 +445,6 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const lead = leadOf(card);
   const [chosen, setChosen] = useState<string>();
   const open = shownRows.some((t) => t.terminal === chosen) ? chosen : lead;
-  const stepsOf = shownRows.find((t) => t.terminal === open);
 
   usePeekEscape(panel, close);
   const shown = useShownDraft(card);
@@ -538,18 +491,14 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
           </button>
         </div>
         <h2 className="font-flow text-[20px] leading-[26px] font-semibold text-(--flow-text)">{title}</h2>
-        {card.kind === "run" && live && <StageTrack stages={stagesOf(card, live)} />}
+        {card.kind === "run" && live && <PeekStages card={card} live={live} ahead={ahead} project={projects.find((p) => p.id === card.project)?.name ?? "This project"} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
         {card.column === "need" && <NeedPart card={card} edit={edit} />}
         {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
         <MergeActions card={card} projects={projects} />
         {mergeable(card) && <MergeBrief card={card} projects={projects} />}
-        {ahead && <AheadPart card={card} ahead={ahead} project={projects.find((p) => p.id === card.project)?.name ?? "This project"} />}
         {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
-        {stepsOf?.kind === "session" && !stepsOf.settled && (
-          <StepsPart key={stepsOf.session} session={stepsOf.session} state={stepsOf.state} name={shownRows.filter((t) => t.kind === "session").length > 1 ? rowLook(stepsOf, card, 0).name : undefined} />
-        )}
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="text-[14px] font-semibold text-(--flow-text)">Workspace</h3>

@@ -1,4 +1,5 @@
 import { useIsFetching, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
 import { IN_CONTACT, waitsForAny } from "../contact";
@@ -98,4 +99,9 @@ export function useBoard(): FlowBoard {
   const board = useContext(FlowBoardContext);
   if (board === undefined) throw new Error("useBoard needs a FlowBoardContext provider");
   return board;
+}
+
+export function useShowCard(): (key: string) => void {
+  const navigate = useNavigate();
+  return (key) => void navigate({ to: ".", search: (s) => ({ ...s, card: key }), state: { focusCard: true } });
 }

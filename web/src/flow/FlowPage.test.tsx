@@ -302,9 +302,9 @@ describe("slot by slot", () => {
     const factory = { p1: { ...status("p1", { runs, ready: [ready(10), ready(11)] }), typical_build_minutes: 30 } };
     await showFlow(fleet({ factory }, { machines: [machine(ME, "studio"), machine(OTHER, "rack-1", { status: "offline" })] }));
     fireEvent.click(toggle());
-    const next = within(within(view()!).getByRole("region", { name: "Likely next" }));
-    expect(next.getAllByRole("listitem").map((one) => one.textContent)).toEqual([expect.stringMatching(/#1 frees its slot.*#10 starts/)]);
-    expect(within(within(view()!).getByRole("list", { name: "studio" })).getByText("· frees in ~20m")).toBeDefined();
+    expect(within(view()!).getByRole("button", { name: "#1 frees its slot in ~20m, then #10 starts" })).toBeDefined();
+    expect(within(view()!).queryByRole("button", { name: /^#2 frees/ })).toBeNull();
+    expect(within(within(view()!).getByRole("list", { name: "studio" })).getByText("frees in ~20m")).toBeDefined();
     expect(within(screen.getByRole("region", { name: "Up next" })).getAllByText("Likely to start in about 20m")).toHaveLength(1);
   });
 

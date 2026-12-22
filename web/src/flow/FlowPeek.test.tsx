@@ -220,18 +220,19 @@ describe("flow peek steps", () => {
     return runCard({ step: "building" }, "building", { lead, terminals: [lead, sessionRow("idle", { terminal: "t9", session: "s9" }), shellRow("running")] });
   };
 
-  it("shows the open terminal's steps above Workspace, and follows the row you open", async () => {
+  it("shows the open terminal's steps under its screen, above its controls, and follows the row you open", async () => {
     const daemon = fakeDaemon(trails);
     const { drawer } = await peek(two());
-    const steps = await within(drawer).findByRole("region", { name: "Steps" });
-    expect(steps.compareDocumentPosition(within(drawer).getByRole("heading", { name: "Workspace" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const steps = await within(drawer).findByRole("region", { name: "What it has done" });
+    expect(rows()[0].contains(steps)).toBe(true);
+    expect(steps.compareDocumentPosition(within(rows()[0]).getByRole("group", { name: "Terminal actions" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     await within(steps).findByText("npm test");
     expect(daemon.reads.filter((r) => r.url.endsWith("/trail")).map((r) => r.url)).toEqual(["/api/sessions/s1/trail"]);
     fireEvent.click(within(rows()[1]).getAllByRole("button")[0]);
     await within(drawer).findByText("review-gate run");
     expect(within(drawer).queryByText("npm test")).toBeNull();
     fireEvent.click(within(rows()[2]).getAllByRole("button")[0]);
-    expect(within(drawer).queryByRole("region", { name: "Steps" })).toBeNull();
+    expect(within(drawer).queryByRole("region", { name: "What it has done" })).toBeNull();
   });
 
   it("does not ask for the steps of a session its run has settled", async () => {

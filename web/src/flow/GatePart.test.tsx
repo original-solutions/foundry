@@ -65,8 +65,9 @@ describe("the gate in the peek", () => {
     await renderApp(peek(card(1, "gate", { activity: "reviewing", activity_since: start + 56 * MIN, gate_machine: OTHER })));
     const at = await region();
     expect((await within(at).findByRole("status")).textContent).toBe("Waiting for the review");
+    expect(within(at).getByRole("status").className).toBe("sr-only");
     expect(at.textContent).toContain("attempt 1 · rack-1 · 9f3c1ab");
-    expect(rows(at)).toEqual(["Test suitepassed6m", "Acceptance criteriapassed2 criteria3m", "Reviewin progress4m so far", "Ready for mergenot startedonce the gate has passed"]);
+    expect(rows(at)).toEqual(["Test suitepassed6m", "Acceptance criteriapassed2 criteria3m", "Reviewin progress4m so far"]);
     expect(within(at).queryByRole("list", { name: "Earlier attempts" })).toBeNull();
   });
 
@@ -131,6 +132,7 @@ describe("the gate in the peek", () => {
     await renderApp(peek(card(1, "building", { activity: "building" })));
     const at = await region("Last time at the gate");
     expect(within(at).getByRole("status").textContent).toBe("Attempt 1 failed at the test suite");
+    expect(within(at).getByRole("status").className).not.toContain("sr-only");
     expect(rows(at)).toEqual(["Test suitefailed9m"]);
   });
 
@@ -160,7 +162,7 @@ describe("the gate in the peek", () => {
     ok = false;
     act(() => rerender(peek(card(1, "gate", { activity: "reviewing" }))));
     await within(await region()).findByText("Could not read the gate's record: the store is busy.");
-    expect(rows(await region())).toHaveLength(3);
+    expect(rows(await region())).toHaveLength(2);
   });
 
   it("shows nothing for a run whose record names no gate step, nor for one that never reached the gate", async () => {

@@ -34,7 +34,7 @@ import { reachIn, strandedOn } from "./reach";
 import { slotsQualifier, SlotsStrip } from "./SlotsStrip";
 import { SLOTS_VIEW, SlotsView, useSlotsView } from "./SlotsView";
 import { useFlowAttention } from "./attention";
-import { useBoard } from "./useFlowBoard";
+import { useBoard, useShowCard } from "./useFlowBoard";
 import { typing } from "../shortcut";
 
 declare module "@tanstack/history" {
@@ -179,6 +179,7 @@ export function FlowPage({
   const ahead = useMemo(() => aheadOf(all, factory, now, (card) => reachOf(card) !== undefined), [all, factory, now, reachOf]);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const navigate = useNavigate();
+  const showCard = useShowCard();
   const router = useRouter();
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
@@ -426,7 +427,7 @@ export function FlowPage({
   const strandedBy = (card: Placed) => {
     const item = card.kind === "alert" ? card.items[0] : undefined;
     if (item?.kind !== "machine_offline") return undefined;
-    return { cards: strandedOn(item.machine, all, reachOf), since: contact.since[item.machine], onGo: (to: Placed) => void navigate({ to: ".", search: (s) => ({ ...s, card: to.key }), state: { focusCard: true } }) };
+    return { cards: strandedOn(item.machine, all, reachOf), since: contact.since[item.machine], onGo: (to: Placed) => showCard(to.key) };
   };
   const column = (id: Column, cards = board.columns[id]) => {
     const look = LOOK[id];
@@ -475,7 +476,7 @@ export function FlowPage({
     now,
     onGo: (card: string) => {
       setHoldsOpen(false);
-      void navigate({ to: ".", search: (s) => ({ ...s, card }), state: { focusCard: true } });
+      showCard(card);
     },
     onIssue: (card: Placed) => {
       if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
@@ -572,7 +573,7 @@ export function FlowPage({
           }}
         />
       )}
-      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} ahead={ahead} onClose={closePeek} />}
+      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} ahead={ahead.runs.get(selected.key)} onClose={closePeek} />}
     </div>
   );
 }

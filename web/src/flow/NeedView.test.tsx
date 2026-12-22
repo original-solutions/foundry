@@ -104,6 +104,12 @@ describe("going through what needs you", () => {
     expect(within(view()).queryByText("issue 13")).toBeNull();
   });
 
+  it("counts the whole chain a card holds back, as What holds work back does", async () => {
+    await show(boardOf([asks()], { next: [blocked(11, 7), blocked(12, 11), blocked(13, 9)] }));
+    expect(within(view()).getByRole("heading", { name: "HOLDS BACK 2" })).toBeDefined();
+    expect(within(view()).getByRole("list", { name: "What needs you" }).textContent).toContain("holds back 2");
+  });
+
   it("links questions to their issue, first among the buttons, and leaves a run Retry can send on to Retry", async () => {
     await show(boardOf([asks(), stuck()]));
     expect(within(view()).getByRole("link", { name: "Answer on #7" }).getAttribute("href")).toBe("https://github.com/o/r/issues/7");

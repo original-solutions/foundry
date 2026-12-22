@@ -1635,9 +1635,9 @@ describe("flow card shared menu, long-press and keyboard", () => {
 describe("flow card activity row", () => {
   const copy: [RunActivity, string][] = [
     ["setting_up", "Setting up the build"],
-    ["gate_running", "Running the gate"],
+    ["gate_running", "Running the test suite"],
     ["gate_slot", "Waiting for a gate machine"],
-    ["gate_session", "Gate session checking the receipt"],
+    ["gate_session", "Checking the acceptance criteria"],
     ["checks", "Waiting for GitHub checks"],
     ["reviewing", "Reviewing the pull request"],
     ["sending_back", "Sending findings back to the build"],

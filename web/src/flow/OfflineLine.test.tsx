@@ -97,7 +97,7 @@ describe("a machine that goes offline", () => {
     expect(within(lost).getByText("Last known: Setting up the build")).toBeDefined();
     expect(spins(lost)).toBe(false);
     expect(lost.className).toContain("outline-dashed");
-    expect(within(card("issue 3")).getByText("Last known: Running the gate")).toBeDefined();
+    expect(within(card("issue 3")).getByText("Last known: Running the test suite")).toBeDefined();
     expect(within(card("issue 1")).queryByText(/offline/)).toBeNull();
     expect(card("issue 1").className).not.toContain("outline-dashed");
   });

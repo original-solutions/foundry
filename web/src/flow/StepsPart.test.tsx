@@ -16,13 +16,13 @@ const clock = (ms: number) => {
 
 const answers = (steps: Mark[]): Routes => ({ "POST /api/sessions/:id/trail": () => json(200, { steps }) });
 
-async function part(state: SessionState = "working", routes: Routes = answers(trail), name?: string) {
+async function part(state: SessionState = "working", routes: Routes = answers(trail)) {
   const daemon = fakeDaemon(routes);
-  const shown = await renderApp(<StepsPart session="s1" state={state} name={name} />);
+  const shown = await renderApp(<StepsPart session="s1" state={state} />);
   return { ...shown, daemon };
 }
 
-const region = () => screen.findByRole("region", { name: "Steps" });
+const region = () => screen.findByRole("region", { name: "What it has done" });
 const slider = () => screen.findByRole("slider", { name: "Steps, by time" });
 const readout = () => document.querySelector("[data-readout]")!.textContent;
 
@@ -36,7 +36,7 @@ describe("the peek's steps", () => {
     expect(readout()).toContain("Now");
     expect(readout()).toContain("started 2m ago");
     expect(readout()).toContain("run 2 of 2");
-    expect((await region()).textContent).toContain(`4 since ${clock(start)}`);
+    expect((await region()).textContent).toContain(clock(start));
     for (const lane of ["Read 1", "Edit 1", "Run 2"]) expect(within(await region()).getByText((_, el) => el?.getAttribute("data-lane-name") !== null && el?.textContent === lane)).toBeDefined();
   });
 
@@ -95,11 +95,11 @@ describe("the peek's steps", () => {
 
   it("shows nothing for a session with no steps, or whose machine no longer has them", async () => {
     const { daemon, unmount } = await part("working", answers([]));
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Steps" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "What it has done" })).toBeNull());
     expect(daemon.reads.filter((r) => r.url.endsWith("/trail"))).toHaveLength(1);
     unmount();
     await part("failed", { "POST /api/sessions/:id/trail": () => json(404, { error: "no such session" }) });
-    await waitFor(() => expect(screen.queryByRole("region", { name: "Steps" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "What it has done" })).toBeNull());
   });
 
   it("holds its place while the first read is on its way", async () => {
@@ -115,11 +115,5 @@ describe("the peek's steps", () => {
     await act(() => client.invalidateQueries({ queryKey: ["trail", "s1"] }));
     expect(await screen.findByText("Could not read newer steps")).toBeDefined();
     expect(readout()).toContain("npm test");
-  });
-
-  it("names the session when it is told to", async () => {
-    await part("working", answers(trail), "gate");
-    await slider();
-    expect((await region()).textContent).toContain("gate");
   });
 });

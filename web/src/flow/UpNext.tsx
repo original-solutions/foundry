@@ -3,8 +3,7 @@ import type { Project } from "../api";
 import type { MachineView } from "../fleet";
 import { readStored, store } from "../storage";
 import { PointMenuTrigger } from "../TerminalMenu";
-import type { Ahead } from "./ahead";
-import { StartsIn } from "./AheadView";
+import { about, type Ahead } from "./ahead";
 import { type Group, groupsOf } from "./BlockedView";
 import { CardMenu, type LabelChoices, LabelMenuButton, useCardActs } from "./CardMenu";
 import { ChangeFlag } from "./ChangeFlag";
@@ -111,6 +110,18 @@ function Entry({
   );
 }
 
+function StartsIn({ left, words = false }: { left: number | undefined; words?: boolean }) {
+  if (left === undefined) return null;
+  return (
+    <>
+      <span className="sr-only">{`Likely to start in about ${about(left)}`}</span>
+      <span aria-hidden data-starts title="Likely to start then, when a slot frees" className="hidden shrink-0 font-flow-mono text-[11px] text-(--flow-accent-text) group-focus-within/column:inline group-hover/column:inline max-md:inline pointer-coarse:inline">
+        {`${words ? "starts in " : ""}~${about(left)}`}
+      </span>
+    </>
+  );
+}
+
 type Shared = {
   projects: Project[];
   machines: MachineView[];
@@ -161,7 +172,7 @@ const GIVES_WAY = "pointer-fine:md:max-xl:group-focus-within/column:hidden point
 function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: Shared }) {
   const count = shared.counts.get(card.key);
   const high = card.ready?.high_priority === true;
-  const starts = shared.starts.get(card.key)?.left;
+  const starts = shared.starts.get(card.key);
   return (
     <Entry
       card={card}
@@ -219,7 +230,7 @@ function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
       <h3 className="text-sm leading-[19px] font-semibold break-words text-(--flow-text)">{titleOf(card)}</h3>
       <div data-meta className="flex items-baseline gap-2 text-[11px] text-(--flow-dim)">
         {choices === undefined ? meta : <LabelMenuButton choices={choices}>{meta}</LabelMenuButton>}
-        <StartsIn left={shared.starts.get(card.key)?.left} words />
+        <StartsIn left={shared.starts.get(card.key)} words />
       </div>
     </Entry>
   );

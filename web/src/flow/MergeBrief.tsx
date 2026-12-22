@@ -1,5 +1,4 @@
 import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { useContext } from "react";
 import type { FileChange, Project } from "../api";
 import { splitPath, totals } from "../changes";
@@ -11,27 +10,20 @@ import { CHECKS_EVERY, checksPending, SHIPPING_STALE, shippingQuery } from "../s
 import { titleOf } from "./FlowCard";
 import { buildAt, type Fact, type FactTone, factsOf, filesOf, nameOf, type Overlap, overlapsOf, type Read, readOf, type Unlocked, unlockedBy, verdictOf } from "./mergeFacts";
 import type { FlowCard } from "./place";
-import { FlowBoardContext } from "./useFlowBoard";
+import { CROSS, StatusMark, TICK } from "./StatusMark";
+import { FlowBoardContext, useShowCard } from "./useFlowBoard";
 
 const MONO = "font-flow-mono text-[11px]";
 const NAMED = 4;
 
 const TONES: Record<FactTone, { text: string; mark: string; path: string }> = {
-  err: { text: "text-(--flow-err)", mark: "text-(--flow-err)", path: "M5 5l6 6M11 5l-6 6" },
+  err: { text: "text-(--flow-err)", mark: "text-(--flow-err)", path: CROSS },
   warn: { text: "text-(--flow-warn)", mark: "text-(--flow-warn)", path: "M8 4v5M8 11.6v.2" },
   unknown: { text: "text-(--flow-warn)", mark: "text-(--flow-warn)", path: "M6 6.4a2 2 0 1 1 2.8 1.8c-.5.2-.8.6-.8 1.1M8 11.6v.2" },
   wait: { text: "text-(--flow-muted)", mark: "text-(--flow-dim)", path: "M5 8h.01M8 8h.01M11 8h.01" },
-  ok: { text: "text-(--flow-text)", mark: "text-(--flow-ok)", path: "M4.5 8.3l2.4 2.4 4.6-5" },
+  ok: { text: "text-(--flow-text)", mark: "text-(--flow-ok)", path: TICK },
   quiet: { text: "text-(--flow-muted)", mark: "text-(--flow-dim)", path: "M5 8h6" },
 };
-
-function Mark({ tone }: { tone: FactTone }) {
-  return (
-    <svg data-mark={tone} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`size-4 shrink-0 ${TONES[tone].mark}`}>
-      <path d={TONES[tone].path} />
-    </svg>
-  );
-}
 
 function read<T extends object>(query: UseQueryResult<T>, on: boolean, what: string): Read<T> {
   if (!on) return undefined;
@@ -87,7 +79,7 @@ function FactRows({ facts }: { facts: Fact[] }) {
     <ul className="flex flex-col gap-1.5">
       {facts.map(({ tone, text }) => (
         <li key={text} className={`flex gap-2 text-xs leading-4 ${TONES[tone].text}`}>
-          <Mark tone={tone} />
+          <StatusMark path={TONES[tone].path} className={TONES[tone].mark} />
           <span className="min-w-0 break-words">{text}</span>
         </li>
       ))}
@@ -116,7 +108,7 @@ function Bar({ file, most }: { file: FileChange; most: number }) {
 
 function Files({ workspace, files, overlaps }: { workspace: string; files: FileChange[]; overlaps: Overlap[] }) {
   const { openChanges } = useShell();
-  const navigate = useNavigate();
+  const showCard = useShowCard();
   const { shown, more } = filesOf(files);
   const most = Math.max(...shown.map((file) => (file.added ?? 0) + (file.removed ?? 0)));
   const others = [...new Map(overlaps.flatMap(({ cards }) => cards).map((card) => [card.key, card])).values()];
@@ -155,7 +147,7 @@ function Files({ workspace, files, overlaps }: { workspace: string; files: FileC
           </button>
         )}
         {others.map((one) => (
-          <button key={one.key} type="button" title={titleOf(one)} onClick={() => void navigate({ to: ".", search: (s) => ({ ...s, card: one.key }), state: { focusCard: true } })} className="cursor-pointer text-(--flow-muted) hover:text-(--flow-text) hover:underline max-md:py-2">
+          <button key={one.key} type="button" title={titleOf(one)} onClick={() => showCard(one.key)} className="cursor-pointer text-(--flow-muted) hover:text-(--flow-text) hover:underline max-md:py-2">
             {`Look at ${nameOf(one)}`}
           </button>
         ))}
@@ -166,8 +158,8 @@ function Files({ workspace, files, overlaps }: { workspace: string; files: FileC
 
 function Unlocks({ unlocked }: { unlocked: Unlocked[] }) {
   const count = startable(unlocked);
-  const said = count > 0 ? unlocksText(count) : unlocked.length > 0 ? "Merging unlocks nothing on its own" : "No queued issue waits on this";
-  if (unlocked.length === 0) return <p className="text-xs text-(--flow-muted)">{said}</p>;
+  if (unlocked.length === 0) return null;
+  const said = count > 0 ? unlocksText(count) : "Merging unlocks nothing on its own";
   return (
     <div className="flex flex-col gap-1.5">
       <p className={`text-xs font-semibold ${count > 0 ? "text-(--flow-accent-text)" : "text-(--flow-muted)"}`}>{said}</p>

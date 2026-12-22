@@ -1,14 +1,13 @@
 import { type RefObject, useState } from "react";
 import type { FactoryStatus, MachineHeld, Project } from "../api";
 import type { MachineView } from "../fleet";
-import { NO_RUN_SLOT } from "../generated/limits";
+import { plural } from "../labels";
 import { readStored, store } from "../storage";
-import { about, type Ahead } from "./ahead";
-import { ComingUp } from "./AheadView";
-import { activityText, projectChip } from "./FlowCard";
+import { about, type Ahead, type RunAhead } from "./ahead";
+import { activityText, projectChip, titleOf } from "./FlowCard";
 import { closestToLimit, type Lane, lanesOf } from "./lanes";
 import { TONE } from "./NeedYou";
-import { ageText, COLUMN_NAMES, type FlowBoard } from "./place";
+import { COLUMN_NAMES, type FlowBoard, type FlowCard, minutesText } from "./place";
 import { machineNote } from "./SlotsStrip";
 
 const OPEN_KEY = "foundry.flow.slots";
@@ -25,13 +24,24 @@ export function useSlotsView(): [boolean, (open: boolean) => void] {
   ];
 }
 
-const span = (minutes: number) => ageText(minutes * 60_000);
-
-function stateOf(lane: Lane, machines: MachineView[]): { text: string; look: string } {
+function stateOf(lane: Lane, machines: MachineView[]): { text: string; look: string; plain?: boolean } {
   if (lane.card?.dead) return { text: "dead", look: TONE.err };
   if (lane.card?.column === "need") return { text: "Needs you", look: "text-(--flow-accent-text)" };
-  return { text: activityText(lane.item, machines) ?? (lane.card ? COLUMN_NAMES[lane.card.column] : lane.item.step), look: "text-(--flow-muted)" };
+  const activity = activityText(lane.item, machines);
+  return { text: activity ?? (lane.card ? COLUMN_NAMES[lane.card.column] : lane.item.step), look: "text-(--flow-muted)", plain: !activity };
 }
+
+function nextOf(lane: Lane, ahead: RunAhead | undefined): string | undefined {
+  if (lane.past !== undefined) return lane.left === undefined ? undefined : `${minutesText(lane.left)} to its limit`;
+  if (ahead?.build) return ahead.build.left === undefined ? undefined : `frees in ~${about(ahead.build.left)}`;
+  return ahead?.ready?.left === undefined ? undefined : `ready in ~${about(ahead.ready.left)}`;
+}
+
+const named = (card: FlowCard) => (card.issue === undefined ? titleOf(card) : `#${card.issue}`);
+
+const LEAD = "cursor-pointer text-left underline decoration-(--flow-dim) underline-offset-2 hover:decoration-current max-md:min-h-10";
+
+const ESTIMATE = "An estimate, from how long the project's last runs took";
 
 function Track({ lane }: { lane: Lane }) {
   if (lane.share === undefined) return <span aria-hidden className="h-1.5 min-w-0 flex-1 rounded-full outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-dashed" />;
@@ -45,11 +55,12 @@ function Track({ lane }: { lane: Lane }) {
   );
 }
 
-function Row({ lane, frees, projects, machines, selected, onGo }: { lane: Lane; frees: number | undefined; projects: Project[]; machines: MachineView[]; selected: boolean; onGo: (key: string) => void }) {
+function Row({ lane, ahead, projects, machines, selected, onGo }: { lane: Lane; ahead: RunAhead | undefined; projects: Project[]; machines: MachineView[]; selected: boolean; onGo: (key: string) => void }) {
   const chip = projectChip(lane.project, projects);
   const state = stateOf(lane, machines);
   const key = lane.card?.key;
-  const pace = lane.past !== undefined ? `${span(lane.past)} past usual` : lane.usual !== undefined ? `${span(lane.used)} of a usual ${span(lane.usual)}` : `${span(lane.used)}, no usual time yet`;
+  const pace = lane.past !== undefined ? `${minutesText(lane.past)} past usual` : lane.usual !== undefined ? `${minutesText(lane.used)} of a usual ${minutesText(lane.usual)}` : `${minutesText(lane.used)}, no usual time yet`;
+  const next = nextOf(lane, ahead);
   const inside = (
     <>
       <span className="flex w-full items-baseline gap-1.5">
@@ -63,18 +74,17 @@ function Row({ lane, frees, projects, machines, selected, onGo }: { lane: Lane; 
       <span className="flex w-full items-center gap-3">
         <Track lane={lane} />
         <span className="flex w-48 shrink-0 justify-end gap-1 text-[11px] max-md:w-36">
-          <span title={state.text} className={`min-w-0 truncate ${state.look}`}>
-            {state.text}
-          </span>
-          {lane.past !== undefined && lane.left !== undefined && (
-            <>
-              <span aria-hidden className="text-(--flow-dim)">
-                ·
-              </span>
-              <span className="shrink-0 text-(--flow-text)">{span(lane.left)} to its limit</span>
-            </>
+          {(next === undefined || !state.plain) && (
+            <span title={state.text} className={`min-w-0 truncate ${state.look}`}>
+              {state.text}
+            </span>
           )}
-          {lane.past === undefined && frees !== undefined && <span className="shrink-0 text-(--flow-text)">{`· frees in ~${about(frees)}`}</span>}
+          {next !== undefined && !state.plain && (
+            <span aria-hidden className="text-(--flow-dim)">
+              ·
+            </span>
+          )}
+          {next !== undefined && <span className="shrink-0 text-(--flow-text)">{next}</span>}
         </span>
       </span>
     </>
@@ -132,24 +142,39 @@ export function SlotsView({
     { id: "elsewhere", name: "A machine not on this fleet", lanes: lanes.filter((lane) => !lane.vims && !known.has(lane.machine)) },
   ].filter((group) => group.lanes.length > 0);
   const empty = machines.filter((m) => !groups.some((group) => group.id === m.id));
-  const rounds = Object.values(factory ?? {}).flatMap((status) => status.feedback_waiting).filter(({ reason }) => reason === NO_RUN_SLOT).length;
+  const slot = ahead.slots[0];
+  const ready = ahead.ready[0];
   const free = max === undefined ? 0 : max - lanes.length;
   return (
     <section id={SLOTS_VIEW} aria-label="Slot by slot" className="flex shrink-0 flex-col gap-4 border-b border-(--flow-border) px-6 pt-3.5 pb-5 font-flow leading-[normal] text-(--flow-text) max-md:px-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-        <span className={past > 0 ? TONE.warn : "text-(--flow-muted)"}>{past > 0 ? `${past} past ${past === 1 ? "its" : "their"} usual time` : "Every run is within its usual time"}</span>
+        <span className={past > 0 ? TONE.warn : "text-(--flow-muted)"}>{past > 0 ? `${plural(past, "run")} past usual` : "Every run is within its usual time"}</span>
         {closest?.card && (
-          <button type="button" onClick={() => onGo(closest.card?.key ?? closest.run)} className="cursor-pointer text-left underline decoration-(--flow-dim) underline-offset-2 hover:decoration-current max-md:min-h-10">
-            {`${closest.issue === undefined ? closest.title : `#${closest.issue}`} has ${span(closest.left ?? 0)} of work before the factory stops it`}
+          <button type="button" onClick={() => onGo(closest.card?.key ?? closest.run)} className={LEAD}>
+            {`${closest.issue === undefined ? closest.title : `#${closest.issue}`} has ${minutesText(closest.left ?? 0)} of work before the factory stops it`}
+          </button>
+        )}
+        {slot && (
+          <button type="button" title={ESTIMATE} onClick={() => onGo(slot.card.key)} className={LEAD}>
+            {`${named(slot.card)} frees its slot in ~${about(slot.left)}${slot.starts ? `, then ${named(slot.starts)} starts` : ""}`}
+          </button>
+        )}
+        {ready && (
+          <button type="button" title={ESTIMATE} onClick={() => onGo(ready.card.key)} className={LEAD}>
+            {`${named(ready.card)} is ready for merge in ~${about(ready.left)}`}
           </button>
         )}
         {free > 0 && <span>{`${free} of ${max} slots free`}</span>}
         {qualifier !== "" && <span className="text-(--flow-muted) md:hidden">{qualifier}</span>}
-        <span className="ml-auto flex items-center gap-1.5 text-[11px] text-(--flow-muted) max-md:ml-0">
+        <span className="ml-auto flex items-center gap-1.5 text-[11px] text-(--flow-muted) max-md:ml-0 max-md:flex-wrap">
           <span aria-hidden className="h-3 w-0.5 rounded-full bg-(--flow-text)" />
           the project's usual time
           <span aria-hidden className="ml-2 h-1.5 w-6 rounded-full bg-(--flow-raised) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid" />
           ends at the run's time limit
+          <span aria-hidden className="ml-2 font-flow-mono text-(--flow-text)">
+            ~
+          </span>
+          an estimate
         </span>
         <button
           type="button"
@@ -166,7 +191,6 @@ export function SlotsView({
           </kbd>
         </button>
       </div>
-      <ComingUp ahead={ahead} rounds={rounds} projects={projects} onGo={onGo} />
       <div className="-mx-2 grid grid-cols-1 items-start gap-x-4 gap-y-4 md:grid-cols-2 xl:grid-cols-3">
         {groups.map((group) => (
           <div key={group.id} className="min-w-0">
@@ -175,7 +199,7 @@ export function SlotsView({
             </h3>
             <ul aria-label={group.name}>
               {group.lanes.map((lane) => (
-                <Row key={lane.run} lane={lane} frees={ahead.runs.get(lane.run)?.build?.left} projects={projects} machines={machines} selected={lane.run === selected} onGo={onGo} />
+                <Row key={lane.run} lane={lane} ahead={ahead.runs.get(lane.run)} projects={projects} machines={machines} selected={lane.run === selected} onGo={onGo} />
               ))}
             </ul>
           </div>

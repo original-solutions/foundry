@@ -1,7 +1,7 @@
 import type { Changes, FileChange, Project, Shipping } from "../api";
 import { splitPath } from "../changes";
 import { gateWorkspace, prNumber } from "../factory";
-import { plural } from "../labels";
+import { listed, plural } from "../labels";
 import { heldBackBy } from "./asks";
 import { blockerKeys, type FlowCard, relayed } from "./place";
 
@@ -80,8 +80,6 @@ function changeFacts(changes: Read<Changes>): Fact[] {
   if (changes.files.length > 0 && !changes.files.some((file) => TEST.test(file.path))) facts.push({ tone: "quiet", text: "No file named as a test changed" });
   return facts;
 }
-
-const listed = (names: string[]) => (names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 function compareFacts(comparing: boolean, unread: FlowCard[]): Fact[] {
   return [

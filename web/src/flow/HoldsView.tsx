@@ -10,7 +10,7 @@ import { LucideExternalLink, LucideX } from "./icons";
 import { changeLabels, type LabelChange, useLabels } from "./labels";
 import { pastUsual } from "./lanes";
 import { look, TONE } from "./NeedYou";
-import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard, upNextGroups, waitedSince } from "./place";
+import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard, minutesText, upNextGroups, waitedSince } from "./place";
 
 const HEAD = "font-flow-mono text-[10px] leading-[normal] font-normal tracking-[1.5px] text-(--flow-muted)";
 const LISTED = 8;
@@ -63,7 +63,7 @@ function stateOf({ card, place }: Hold, { factory, machines, now }: HoldsProps):
   return (
     <>
       {(live && activityText(live, machines)) ?? COLUMN_NAMES[card.column]}
-      {past !== undefined && <span className={TONE.warn}>{` · ${ageText(past * 60_000)} past usual`}</span>}
+      {past !== undefined && <span className={TONE.warn}>{` · ${minutesText(past)} past usual`}</span>}
     </>
   );
 }

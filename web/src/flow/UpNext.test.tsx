@@ -109,7 +109,7 @@ describe("Up next queue", () => {
   });
 
   it("carries when an entry is likely to start, on the Next card and on its row, and nothing where there is no estimate", () => {
-    const starts = new Map([1, 2].map((n) => [`p1#${n}`, { left: n * 4, after: entry(9) }]));
+    const starts = new Map([1, 2].map((n) => [`p1#${n}`, n * 4]));
     show(claimable(3), { starts });
     expect(within(article("p1#1")).getByText("Likely to start in about 4m")).toBeDefined();
     expect(within(article("p1#2")).getByText("Likely to start in about 8m")).toBeDefined();

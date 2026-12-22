@@ -1,17 +1,18 @@
 import { Dialog } from "radix-ui";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "../api";
 import { useReplyDraft } from "../composerDraft";
 import type { MachineView } from "../fleet";
 import { unreached, useReply } from "../Said";
 import { typing } from "../shortcut";
-import { answerAt, askWord, heldBackBy, isQuiet, stepFrom, todosOf } from "./asks";
+import { answerAt, askWord, isQuiet, stepFrom, todosOf } from "./asks";
 import { CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { Head, liveOf, projectChip, rowLook, titleOf } from "./FlowCard";
+import { holdsOf } from "./holds";
 import { LucideChevronLeft, LucideChevronRight, LucideExternalLink, LucideX } from "./icons";
 import { decidable, DirectorBlock, look, NeedActions, needOf, TONE, useShownDraft } from "./NeedYou";
 import { onThis, PeekTerminal } from "./PeekTerminal";
-import { ageText, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, issueOf, waitedSince } from "./place";
+import { ageText, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, issueOf, upNextGroups, waitedSince } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
 
 const HEAD = "font-flow-mono text-[10px] leading-[normal] tracking-[1.5px] text-(--flow-muted)";
@@ -37,7 +38,7 @@ export function WalkButton({ onWalk }: { onWalk: () => void }) {
   );
 }
 
-function Rail({ need, at, next, projects, now, onGo }: { need: Placed[]; at: string; next: Placed[]; projects: Project[]; now: number; onGo: (key: string) => void }) {
+function Rail({ need, at, back, projects, now, onGo }: { need: Placed[]; at: string; back: Map<string, Placed[]>; projects: Project[]; now: number; onGo: (key: string) => void }) {
   const current = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     current.current?.scrollIntoView?.({ block: "nearest" });
@@ -49,7 +50,7 @@ function Rail({ need, at, next, projects, now, onGo }: { need: Placed[]; at: str
         const issue = issueOf(card, projects)?.issue;
         const word = askWord(card);
         const since = waitedSince(card);
-        const back = heldBackBy(card, next, projects).length;
+        const holds = back.get(card.key)?.length ?? 0;
         const on = card.key === at;
         return (
           <li key={card.key}>
@@ -67,7 +68,7 @@ function Rail({ need, at, next, projects, now, onGo }: { need: Placed[]; at: str
                 {since !== undefined && <span className="ml-auto font-flow-mono text-(--flow-muted)">{ageText(now - since)}</span>}
               </span>
               <span className="line-clamp-2 text-xs leading-4 break-words text-(--flow-text)">{titleOf(card)}</span>
-              {back > 0 && <span className="text-[11px] text-(--flow-accent-text)">{`holds back ${back}`}</span>}
+              {holds > 0 && <span className="text-[11px] text-(--flow-accent-text)">{`holds back ${holds}`}</span>}
             </button>
           </li>
         );
@@ -179,7 +180,7 @@ function Ask({ card }: { card: Placed }) {
   );
 }
 
-function Detail({ card, left, next, projects, machines, here, now }: { card: Placed; left: string | undefined; next: Placed[]; projects: Project[]; machines: MachineView[]; here: string | undefined; now: number }) {
+function Detail({ card, left, back, projects, machines, here, now }: { card: Placed; left: string | undefined; back: Placed[]; projects: Project[]; machines: MachineView[]; here: string | undefined; now: number }) {
   const [stopping, setStopping] = useState(false);
   const acts = useCardActs(card, projects, () => setStopping(true));
   const word = askWord(card);
@@ -213,7 +214,7 @@ function Detail({ card, left, next, projects, machines, here, now }: { card: Pla
           {left}
         </p>
       )}
-      {left === undefined && <HoldsBack cards={heldBackBy(card, next, projects)} />}
+      {left === undefined && <HoldsBack cards={back} />}
       {lead && row && (
         <section aria-label="Its terminal" className="overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid">
           <p className="flex items-baseline gap-2 px-3 py-2 text-xs leading-[normal]">
@@ -256,6 +257,10 @@ export function NeedView({
   const panel = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const need = board.columns.need;
+  const back = useMemo(() => {
+    const { holds } = holdsOf(upNextGroups(next).waiting, { ...board, columns: { ...board.columns, next } }, projects);
+    return new Map(holds.flatMap(({ card, behind }): [string, Placed[]][] => (card ? [[card.key, behind.map((one) => one.card)]] : [])));
+  }, [board, next, projects]);
   const found = COLUMNS.flatMap((id) => board.columns[id]).find((card) => card.key === at);
   const [held, setHeld] = useState(found);
   if (found !== undefined && found !== held) setHeld(found);
@@ -319,9 +324,9 @@ export function NeedView({
             </Dialog.Close>
           </div>
           <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[272px_minmax(0,1fr)]">
-            <Rail need={need} at={at} next={next} projects={projects} now={now} onGo={onGo} />
+            <Rail need={need} at={at} back={back} projects={projects} now={now} onGo={onGo} />
             <div ref={body} className="min-h-0 overflow-y-auto">
-              {card && <Detail key={card.key} card={card} left={left} next={next} projects={projects} machines={machines} here={here} now={now} />}
+              {card && <Detail key={card.key} card={card} left={left} back={back.get(card.key) ?? []} projects={projects} machines={machines} here={here} now={now} />}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2 border-t border-(--flow-border) px-5 py-3 max-md:px-4">

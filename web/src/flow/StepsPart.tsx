@@ -4,18 +4,13 @@ import type { SessionState } from "../api";
 import { addsSteps, sessionGlyph } from "../labels";
 import { pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "../poll";
 import { useNow } from "../StepsPanel";
-import { agoText, took } from "../trail";
+import { agoText, clock, took } from "../trail";
 import { STEPS_EVERY, trailQuery } from "../trailRead";
 import { LANE_NAMES, nearest, type Rhythm, rhythmOf, sameStep, type Step, type StepLane } from "./rhythm";
 
 const MONO = "font-flow-mono text-[11px] leading-[normal]";
 
 const WAITING: Rhythm["lanes"] = (["read", "edit", "run"] as const).map((key) => ({ key, name: LANE_NAMES[key] }));
-
-const clock = (ms: number) => {
-  const at = new Date(ms);
-  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
-};
 
 const wordOf = (step: Step) => (step.lane === undefined ? "Prompt" : LANE_NAMES[step.lane]);
 
@@ -61,7 +56,7 @@ function LaneNames({ lanes }: { lanes: Rhythm["lanes"] }) {
   );
 }
 
-function Scrubber({ rhythm, busy, now }: { rhythm: Rhythm; busy: boolean; now: number }) {
+function Scrubber({ rhythm, busy, stale, now }: { rhythm: Rhythm; busy: boolean; stale: boolean; now: number }) {
   const { steps, lanes, bands } = rhythm;
   const [picked, setPicked] = useState<string>();
   const strip = useRef<HTMLDivElement>(null);
@@ -93,7 +88,10 @@ function Scrubber({ rhythm, busy, now }: { rhythm: Rhythm; busy: boolean; now: n
             {shown.text}
           </span>
         </p>
-        <p className="text-[11px] text-(--flow-muted)">{said}</p>
+        <p className="flex gap-2 text-[11px] text-(--flow-muted)">
+          <span>{said}</span>
+          {stale && <span className="ml-auto shrink-0 text-(--flow-warn)">Could not read newer steps</span>}
+        </p>
       </div>
       <div className="flex gap-3">
         <LaneNames lanes={lanes} />
@@ -145,7 +143,7 @@ function Scrubber({ rhythm, busy, now }: { rhythm: Rhythm; busy: boolean; now: n
   );
 }
 
-export function StepsPart({ session, state, name }: { session: string; state: SessionState; name?: string }) {
+export function StepsPart({ session, state }: { session: string; state: SessionState }) {
   const client = useQueryClient();
   const glyph = sessionGlyph[state];
   const busy = addsSteps.includes(glyph);
@@ -160,16 +158,9 @@ export function StepsPart({ session, state, name }: { session: string; state: Se
   const rhythm = data && rhythmOf(data, busy, now);
   if (!isPending && !rhythm) return null;
   return (
-    <section aria-labelledby="flow-steps-head" aria-busy={isPending || undefined} className="flex flex-col gap-2.5 pb-2">
-      <div className="flex items-baseline gap-2 leading-[normal]">
-        <h3 id="flow-steps-head" className="text-[14px] font-semibold text-(--flow-text)">
-          Steps
-        </h3>
-        {rhythm && <span className={`min-w-0 truncate text-(--flow-dim) ${MONO}`}>{[name, `${rhythm.count} since ${clock(rhythm.from)}`].filter(Boolean).join(" · ")}</span>}
-        {rhythm && error && <span className="ml-auto shrink-0 text-[11px] text-(--flow-warn)">Could not read newer steps</span>}
-      </div>
+    <section aria-label="What it has done" aria-busy={isPending || undefined} className="flex flex-col gap-2.5 border-b border-(--flow-border) px-3 py-2.5">
       {rhythm ? (
-        <Scrubber rhythm={rhythm} busy={busy} now={now} />
+        <Scrubber rhythm={rhythm} busy={busy} stale={error !== null} now={now} />
       ) : (
         <div aria-hidden className="flex flex-col gap-2.5">
           <span className="h-[33px]" />

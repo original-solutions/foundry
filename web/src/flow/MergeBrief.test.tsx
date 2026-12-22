@@ -66,6 +66,7 @@ describe("before you merge, in the peek", () => {
     await show(ready(1));
     await within(brief()).findByText("Nothing here stands in the way");
     expect(within(brief()).getByText("GitHub's checks pass")).toBeDefined();
+    expect(brief().textContent).not.toContain("nlocks");
     expect(brief().textContent).toContain("+16 −3 · 2 files");
     const after = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(after(screen.getByRole("button", { name: "Merge" }), brief())).toBe(true);

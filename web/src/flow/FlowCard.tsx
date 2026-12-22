@@ -88,9 +88,9 @@ function EndedRow({ ended, card, now }: { ended: FlowEnded; card: Placed; now: n
 const ACTIVITY: Record<RunActivity, string | null> = {
   setting_up: "Setting up the build",
   building: null,
-  gate_running: "Running the gate",
+  gate_running: "Running the test suite",
   gate_slot: "Waiting for a gate machine",
-  gate_session: "Gate session checking the receipt",
+  gate_session: "Checking the acceptance criteria",
   checks: "Waiting for GitHub checks",
   reviewing: "Reviewing the pull request",
   ruling: "Director ruling on disputed findings",

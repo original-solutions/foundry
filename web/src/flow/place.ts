@@ -410,6 +410,8 @@ export function ageText(ms: number): string {
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
+export const minutesText = (minutes: number): string => ageText(minutes * 60_000);
+
 export function qualifierAge(ms: number): string {
   const m = minutes(ms);
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)} h`;

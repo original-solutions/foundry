@@ -32,20 +32,27 @@ const look = (cards: FlowCard[], build?: number, ready?: number, offline: (one: 
 describe("what is likely next", () => {
   it("counts a build from its claim to the project's usual time to a pull request, and on to ready", () => {
     const ahead = look([card(1, "building", 20)], 30, 50);
-    expect(ahead.runs.get("o__r__1__1")).toEqual({ age: 20, build: { usual: 30, left: 10 }, ready: { usual: 50, left: 30 } });
+    expect(ahead.runs.get("o__r__1__1")).toEqual({ build: { usual: 30, left: 10 }, ready: { usual: 50, left: 30 } });
   });
 
   it("gives a run at the gate only its time to ready", () => {
     const ahead = look([card(1, "gate", 40, { built_at: NOW - 10 * MIN })], 30, 50);
-    expect(ahead.runs.get("o__r__1__1")).toEqual({ age: 40, ready: { usual: 50, left: 10 } });
+    expect(ahead.runs.get("o__r__1__1")).toEqual({ ready: { usual: 50, left: 10 } });
   });
 
   it("gives no time to a run past its usual one, and none to ready while the pull request is late", () => {
     const ahead = look([card(1, "building", 35), card(2, "gate", 60, { built_at: NOW - 30 * MIN })], 30, 50);
-    expect(ahead.runs.get("o__r__1__1")).toEqual({ age: 35, build: { usual: 30 } });
-    expect(ahead.runs.get("o__r__2__1")).toEqual({ age: 60, ready: { usual: 50 } });
-    expect(ahead.late.map((one) => one.issue)).toEqual([1]);
-    expect(ahead.events).toEqual([]);
+    expect(ahead.runs.get("o__r__1__1")).toEqual({ build: { usual: 30 } });
+    expect(ahead.runs.get("o__r__2__1")).toEqual({ ready: { usual: 50 } });
+    expect([...ahead.slots, ...ahead.ready]).toEqual([]);
+  });
+
+  it("gives no time to a run that has worked past its project's usual time, which every other surface calls slow", () => {
+    const cards = [card(1, "building", 20, { minutes_used: 46 }), card(2, "gate", 40, { minutes_used: 46, built_at: NOW - MIN })];
+    const ahead = aheadOf(board(...cards), { p1: { ...statuses(30, 50).p1, typical_minutes: 45 } }, NOW, () => false);
+    expect(ahead.runs.get("o__r__1__1")).toEqual({ build: { usual: 30 } });
+    expect(ahead.runs.get("o__r__2__1")).toEqual({ ready: { usual: 50 } });
+    expect([...ahead.slots, ...ahead.ready]).toEqual([]);
   });
 
   it("says nothing of a run the gate sent back, a dead one, one out of reach, or one with no claim time or no usual time", () => {
@@ -56,8 +63,8 @@ describe("what is likely next", () => {
 
   it("puts the queue's entries behind the slots in the order both come", () => {
     const ahead = look([card(1, "building", 5), card(2, "building", 20), queued(10), queued(11), queued(12)], 30);
-    expect([...ahead.starts].map(([key, { left, after }]) => [key, left, after.issue])).toEqual([["p1#10", 10, 2], ["p1#11", 25, 1]]);
-    expect(ahead.events.map(({ kind, card: one, left, starts }) => [kind, one.issue, left, starts?.issue])).toEqual([["slot", 2, 10, 10], ["slot", 1, 25, 11]]);
+    expect([...ahead.starts]).toEqual([["p1#10", 10], ["p1#11", 25]]);
+    expect(ahead.slots.map(({ card: one, left, starts }) => [one.issue, left, starts?.issue])).toEqual([[2, 10, 10], [1, 25, 11]]);
   });
 
   it("starts nothing that waits for anything but a slot, nor a blocked or a postponed issue", () => {
@@ -68,12 +75,13 @@ describe("what is likely next", () => {
   it("does not let a run that holds no slot free one", () => {
     const ahead = look([card(1, "building", 20, { holds_slot: false }), queued(10)], 30, 50);
     expect(ahead.starts.size).toBe(0);
-    expect(ahead.events.map(({ kind }) => kind)).toEqual(["ready"]);
+    expect(ahead.slots).toEqual([]);
+    expect(ahead.ready).toHaveLength(1);
   });
 
-  it("orders slots and ready runs together, soonest first", () => {
+  it("orders the runs that come to the person, soonest first", () => {
     const ahead = look([card(1, "building", 10), card(2, "gate", 40, { built_at: NOW - MIN })], 30, 50);
-    expect(ahead.events.map(({ kind, card: one, left }) => [kind, one.issue, left])).toEqual([["ready", 2, 10], ["slot", 1, 20], ["ready", 1, 40]]);
+    expect(ahead.ready.map(({ card: one, left }) => [one.issue, left])).toEqual([[2, 10], [1, 40]]);
   });
 });
 

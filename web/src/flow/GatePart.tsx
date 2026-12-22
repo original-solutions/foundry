@@ -1,15 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { useContext, useEffect, useRef } from "react";
 import { factoryOverview, type LiveRun, runEvents } from "../api";
 import { factoryKey } from "../factory";
 import type { MachineView } from "../fleet";
-import { couldNot, plural } from "../labels";
+import { couldNot, listed, plural } from "../labels";
 import { useNow } from "../StepsPanel";
 import { activityText, liveOf, titleOf } from "./FlowCard";
 import { type GateAttempt, gateLog, type GatePart as Part, type GatePartKey, type GatePartState, leftOf } from "./gateLog";
 import { ageText, type FlowCard } from "./place";
-import { FlowBoardContext } from "./useFlowBoard";
+import { CROSS, StatusMark, TICK } from "./StatusMark";
+import { FlowBoardContext, useShowCard } from "./useFlowBoard";
 
 const MONO = "font-flow-mono text-[11px]";
 const EARLIER = 3;
@@ -34,8 +34,8 @@ const FAILED_BY: Record<string, string> = {
 type Look = GatePartState | "todo";
 
 const LOOKS: Record<Look, { mark: string; path: string; name: string; word: string }> = {
-  passed: { mark: "text-(--flow-ok)", path: "M4.5 8.3l2.4 2.4 4.6-5", name: "text-(--flow-text)", word: "passed" },
-  failed: { mark: "text-(--flow-err)", path: "M5 5l6 6M11 5l-6 6", name: "text-(--flow-text)", word: "failed" },
+  passed: { mark: "text-(--flow-ok)", path: TICK, name: "text-(--flow-text)", word: "passed" },
+  failed: { mark: "text-(--flow-err)", path: CROSS, name: "text-(--flow-text)", word: "failed" },
   running: { mark: "text-(--flow-accent-text)", path: "M8 3.5a4.5 4.5 0 1 0 4.5 4.5M8 8V5.6M8 8l1.8 1.2", name: "font-semibold text-(--flow-text)", word: "in progress" },
   again: { mark: "text-(--flow-warn)", path: "M12 8a4 4 0 1 1-1.3-3M12 3.4V6H9.4", name: "font-semibold text-(--flow-text)", word: "to be tried again" },
   stopped: { mark: "text-(--flow-dim)", path: "M5 8h6", name: "text-(--flow-muted)", word: "stopped" },
@@ -43,8 +43,6 @@ const LOOKS: Record<Look, { mark: string; path: string; name: string; word: stri
 };
 
 const short = (sha: string) => sha.slice(0, 7);
-
-const listed = (names: string[]) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 const outcomeOf = (attempt: GateAttempt): string => {
   if (attempt.ended === "failed") return FAILED_BY[attempt.by ?? ""] ?? "failed";
@@ -57,7 +55,7 @@ function machineName(id: string | undefined, machines: MachineView[]): string | 
   return machine && (machine.status === "offline" ? `${machine.name} (offline)` : machine.name);
 }
 
-function answerOf(now: GateAttempt | undefined, live: LiveRun, gating: boolean, machines: MachineView[]): { text: string; tone: string } {
+function answerOf(now: GateAttempt | undefined, live: LiveRun, gating: boolean, machines: MachineView[]): { text: string; tone: string; inParts?: boolean } {
   const plain = "text-(--flow-text)";
   if (live.activity === "gate_slot" || now?.queued) return { text: "Waiting for a gate machine", tone: "text-(--flow-warn)" };
   if (now?.trouble) return { text: "The gate could not run, so the factory tries it again", tone: "text-(--flow-warn)" };
@@ -65,7 +63,7 @@ function answerOf(now: GateAttempt | undefined, live: LiveRun, gating: boolean, 
   if (now?.ended === "moved") return { text: `Attempt ${now.n} ${outcomeOf(now)}`, tone: plain };
   if (now?.ended === "ready") return { text: "The gate passed", tone: "text-(--flow-ok)" };
   const running = (now?.parts ?? []).filter(({ state }) => state === "running").map(({ key }) => NAMES[key].wait);
-  if (gating && running.length > 0) return { text: `Waiting for ${listed(running)}`, tone: plain };
+  if (gating && running.length > 0) return { text: `Waiting for ${listed(running)}`, tone: plain, inParts: true };
   return { text: activityText(live, machines) ?? "Between two parts of the gate", tone: plain };
 }
 
@@ -73,9 +71,7 @@ function Row({ look, name, note, url, time }: { look: Look; name: string; note?:
   const { mark, path, name: nameLook, word } = LOOKS[look];
   return (
     <li data-gate-part={look} className="flex items-start gap-2 text-xs leading-4">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`size-4 shrink-0 ${mark}`}>
-        <path d={path} />
-      </svg>
+      <StatusMark path={path} className={mark} />
       <span className="flex min-w-0 flex-1 flex-wrap gap-x-2">
         <span className={nameLook}>{name}</span>
         <span className="sr-only">{word}</span>
@@ -101,7 +97,7 @@ function PartRow({ part, live, now }: { part: Part; live: LiveRun; now: number }
 function Room({ card, machines, now }: { card: FlowCard; machines: MachineView[]; now: number }) {
   const board = useContext(FlowBoardContext);
   const { data } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, enabled: false });
-  const navigate = useNavigate();
+  const showCard = useShowCard();
   const max = data?.settings.max_gates;
   const all = Object.values(board?.columns ?? {}).flat();
   const held = all.filter((one) => liveOf(one)?.holds_gate === true);
@@ -123,7 +119,7 @@ function Room({ card, machines, now }: { card: FlowCard; machines: MachineView[]
               <li key={one.key}>
                 <button
                   type="button"
-                  onClick={() => void navigate({ to: ".", search: (s) => ({ ...s, card: one.key }), state: { focusCard: true } })}
+                  onClick={() => showCard(one.key)}
                   className="group/holder flex w-full cursor-pointer items-baseline gap-2 py-0.5 text-left max-md:min-h-10 max-md:items-center"
                 >
                   <span className={`min-w-10 shrink-0 text-(--flow-muted) ${MONO}`}>#{one.issue}</span>
@@ -200,14 +196,14 @@ export function GatePart({ card, live, machines }: { card: FlowCard; live: LiveR
       {!last && isPending && !waits ? (
         <p className="text-xs text-(--flow-muted)">Reading the gate's record…</p>
       ) : (
-        <p role="status" className={`flex items-baseline gap-2 text-[13px] leading-[18px] font-semibold ${answer.tone}`}>
+        <p role="status" className={answer.inParts && !offline ? "sr-only" : `flex items-baseline gap-2 text-[13px] leading-[18px] font-semibold ${answer.tone}`}>
           <span className="min-w-0">{offline ? `Last known: ${answer.text}` : answer.text}</span>
           {since !== undefined && <span className={`ml-auto shrink-0 font-normal ${MONO}`}>{ageText(now - since)}</span>}
         </p>
       )}
       {last?.trouble && <p className="text-xs leading-4 break-words text-(--flow-muted)">{`${last.trouble.why} · ${last.trouble.times === 1 ? "failed to run once" : `failed to run ${last.trouble.times} times`}`}</p>}
       {waits && <Room card={card} machines={machines} now={now} />}
-      {last && (
+      {last && last.parts.length + left.length > 0 && (
         <ul aria-label="Parts of the gate" className="flex flex-col gap-1.5">
           {last.parts.map((part) => (
             <PartRow key={part.key} part={part} live={live} now={now} />
@@ -215,7 +211,6 @@ export function GatePart({ card, live, machines }: { card: FlowCard; live: LiveR
           {left.map((key) => (
             <Row key={key} look="todo" name={NAMES[key].row} note="ran in an earlier attempt, not started in this one" />
           ))}
-          {gating && last.ended === undefined && <Row look="todo" name="Ready for merge" note="once the gate has passed" />}
         </ul>
       )}
       {error && <p className="text-xs text-(--flow-warn)">{couldNot("read the gate's record", error)}</p>}

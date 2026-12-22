@@ -23,7 +23,6 @@ export interface Rhythm {
   steps: Step[];
   bands: { left: number; width: number }[];
   lanes: { key: StepLane; name: string; count?: number }[];
-  count: number;
   longest?: Step;
 }
 
@@ -77,7 +76,6 @@ export function rhythmOf(trail: Mark[], busy: boolean, now: number): Rhythm | un
     steps,
     bands: turns.flatMap((t) => placed(t, from, to) ?? []),
     lanes: LANES.map((key) => ({ key, name: LANE_NAMES[key], count: steps.filter((s) => s.lane === key).length })).filter((l) => l.key !== "other" || l.count > 0),
-    count: steps.filter((s) => s.lane !== undefined).length,
     ...(longest && { longest }),
   };
 }
