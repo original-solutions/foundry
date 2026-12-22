@@ -8820,6 +8820,8 @@ mod schedule_effort {
 }
 
 mod factory_resume_by_comment {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
 
     fn stopped(daemon: &Daemon, workspace: WorkspaceId, run: &str) -> SessionId {
