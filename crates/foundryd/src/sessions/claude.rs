@@ -22,11 +22,10 @@ use foundry_proto::record::SessionAccount;
 use foundry_proto::settings::{Machine, SharedSettings};
 use serde_json::{Map, Value, json};
 
-use crate::accounts::{live_here, removed_claude};
+use crate::accounts::{GITHUB_SIGN_INS, live_here, removed_claude};
 use crate::claude_auth::{LoggedOut, logged_in};
 use crate::file_stamp::FileStamp;
 use crate::git_auth::ASKPASS;
-use crate::github_sign_in::FOLDER;
 use crate::secrets::Secrets;
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
@@ -277,7 +276,7 @@ fn foundry_secrets() -> Vec<String> {
         "/terminals/*.lock".to_owned(),
         "/terminals/*.env".to_owned(),
         format!("/terminals/{HELD}/**"),
-        format!("/{FOLDER}/**"),
+        format!("/{GITHUB_SIGN_INS}/**"),
         "/accounts/*/.credentials.json*".to_owned(),
     ]
 }
