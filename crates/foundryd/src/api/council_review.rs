@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::factory::RunId;
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::CouncilLens;
 use futures::future::BoxFuture;
@@ -27,6 +28,14 @@ use crate::secrets::redact;
 use crate::sessions::factory::{CouncilStart, SendRefused};
 use crate::sessions::{SessionError, Sessions};
 use crate::workspaces::{REVIEW_LIMIT, WorkspaceError, Workspaces};
+
+pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
+    match run.rsplit_once("-s") {
+        Some((stem, k)) => super::arbiter::run_name(repo, &format!("{stem}-a{k}"))
+            .filter(|(_, number)| number.to_string() == k),
+        None => super::arbiter::run_name(repo, run),
+    }
+}
 
 pub(super) const RESULT_PATH: &str = FactoryFile::CouncilResult.path();
 const RESULT_WRITING: &str = ".factory/council-result.json.part";

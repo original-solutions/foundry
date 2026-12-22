@@ -299,6 +299,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingGateRequested { .. }
         | Step::CouncilFinding { .. }
         | Step::CouncilSaved { .. }
+        | Step::CouncilShadow { .. }
         | Step::Unknown(_) => None,
     }
 }

@@ -459,6 +459,12 @@ pub enum Step {
         k: u32,
         comment: u64,
     },
+    CouncilShadow {
+        k: u32,
+        head: String,
+        complete: bool,
+        comment: u64,
+    },
     RulingUnseen {
         k: u32,
     },
@@ -1430,6 +1436,25 @@ fn parse_gate(text: &str) -> Option<Step> {
                 comment: canonical::<u64>(comment).filter(|comment| *comment > 0)?,
             })
         }
+        ("council-shadow", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [k, head, outcome, comment] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) {
+                return None;
+            }
+            Some(Step::CouncilShadow {
+                k: canonical(k)?,
+                head: head.to_owned(),
+                complete: match outcome {
+                    "complete" => true,
+                    "incomplete" => false,
+                    _ => return None,
+                },
+                comment: canonical::<u64>(comment).filter(|comment| *comment > 0)?,
+            })
+        }
         ("council-saved", Some(rest)) => {
             let part: Vec<&str> = rest.splitn(6, ' ').collect();
             let [pr, kind, review, head, base, json] = part[..] else {
@@ -1956,6 +1981,15 @@ impl fmt::Display for Step {
                 write!(f, "council-ended {k} {json}")
             }
             Step::CouncilPosted { k, comment } => write!(f, "council-posted {k} {comment}"),
+            Step::CouncilShadow {
+                k,
+                head,
+                complete,
+                comment,
+            } => {
+                let outcome = if *complete { "complete" } else { "incomplete" };
+                write!(f, "council-shadow {k} {head} {outcome} {comment}")
+            }
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -2196,7 +2230,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 117);
+            assert_eq!(distinct.len(), 118);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2797,7 +2831,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 117);
+            assert_eq!(named.len(), 118);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());

@@ -931,7 +931,7 @@ async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
     if !is_commit_id(&ask.base) {
         return Err(unprocessable("base is not a commit sha".to_owned()));
     }
-    if super::arbiter::run_name(&ask.repo, &ask.run).is_none() {
+    if super::council_review::run_name(&ask.repo, &ask.run).is_none() {
         return Err(unprocessable(
             "run is not a review run of the repo, such as 9-1-a1".to_owned(),
         ));

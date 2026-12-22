@@ -317,6 +317,9 @@ impl FleetView for HostOnline<'_> {
     fn workspaces_named(&self, p: ProjectId, n: &str) -> Vec<&Record<Workspace>> {
         self.0.workspaces_named(p, n)
     }
+    fn live_workspaces(&self, p: ProjectId) -> Vec<&Record<Workspace>> {
+        self.0.live_workspaces(p)
+    }
     fn archived(&self, w: WorkspaceId) -> bool {
         self.0.archived(w)
     }

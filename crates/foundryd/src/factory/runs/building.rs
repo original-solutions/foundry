@@ -6867,6 +6867,12 @@ mod tests {
             ) -> Vec<&foundry_proto::record::Record<foundry_proto::record::Workspace>> {
                 self.inner.workspaces_named(project, name)
             }
+            fn live_workspaces(
+                &self,
+                project: ProjectId,
+            ) -> Vec<&foundry_proto::record::Record<foundry_proto::record::Workspace>> {
+                self.inner.live_workspaces(project)
+            }
             fn archived(&self, workspace: WorkspaceId) -> bool {
                 self.inner.archived(workspace)
             }

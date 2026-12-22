@@ -950,6 +950,8 @@ pub trait FleetView: Send + Sync {
     /// Every workspace of `project` named `name` that is not archived, in the order held.
     fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>>;
 
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>>;
+
     /// Whether the fleet shows `workspace` archived: its record is held, and deleted. Its
     /// sessions ended with it, and its owner no longer knows it.
     fn archived(&self, workspace: WorkspaceId) -> bool;
@@ -1008,6 +1010,13 @@ impl FleetView for StoreView {
         self.workspaces
             .iter()
             .filter(|r| !r.deleted && r.body.project == project && r.body.name == name)
+            .collect()
+    }
+
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>> {
+        self.workspaces
+            .iter()
+            .filter(|r| !r.deleted && r.body.project == project && r.body.name.starts_with("fac/"))
             .collect()
     }
 
@@ -1463,6 +1472,10 @@ impl FleetView for HostedView<'_> {
             found.extend(host.workspaces_named(project, name));
         }
         found
+    }
+
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>> {
+        self.fleet.live_workspaces(project)
     }
 
     fn archived(&self, workspace: WorkspaceId) -> bool {
