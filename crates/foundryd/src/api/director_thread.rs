@@ -521,6 +521,8 @@ mod tests {
         use crate::store::Store;
 
         const AT: &str = "2026-12-22T09:00:00.000Z";
+        const DRAFT: u128 = 0xd1;
+        const PROJECT: u128 = 7;
         const TOKEN: &str = "ghp_director0thread0token0value012345";
 
         struct Served {
@@ -547,21 +549,51 @@ mod tests {
                 let secrets = Arc::new(Switch::default());
                 secrets.set("github:octocat", TOKEN).unwrap();
                 let claude = dir.path().join(".claude");
-                std::fs::create_dir_all(claude.join("projects/w")).unwrap();
+                std::fs::create_dir_all(claude.join("projects").join(folder(DRAFT))).unwrap();
                 let app = router(store.clone(), me, secrets.clone(), Some(claude));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
                 let server = tokio::spawn(async move {
                     axum::serve(listener, app).await.unwrap();
                 });
-                Self {
+                let served = Self {
                     dir,
                     store,
                     secrets,
                     me,
                     addr,
                     server,
+                };
+                served.workspace(me, DRAFT, "fac/12-1-d1", false);
+                served
+            }
+
+            fn workspace(&self, owner: MachineId, id: u128, name: &str, deleted: bool) {
+                let record = |version| {
+                    AnyRecord::Workspace(Record {
+                        owner,
+                        version,
+                        deleted,
+                        body: Workspace {
+                            id: WorkspaceId(Uuid::from_u128(id)),
+                            project: ProjectId(Uuid::from_u128(PROJECT)),
+                            name: name.into(),
+                            branch: String::new(),
+                            base: "main".into(),
+                            setup: None,
+                        },
+                    })
+                };
+                let mut store = self.store.lock().unwrap();
+                if owner == self.me {
+                    store.write_own(record).unwrap();
+                } else {
+                    store.apply(&record(1), owner).unwrap();
                 }
+            }
+
+            fn ran_in(&self, id: u128) -> PathBuf {
+                self.dir.path().join(".claude/projects").join(folder(id))
             }
 
             fn project(&self, id: ProjectId, name: &str) {
@@ -598,7 +630,7 @@ mod tests {
             }
 
             fn sessions(&self) -> PathBuf {
-                self.dir.path().join(".claude/projects/w")
+                self.ran_in(DRAFT)
             }
 
             fn transcript(&self, lines: &[Value]) -> PathBuf {
@@ -656,6 +688,14 @@ mod tests {
                 assert_eq!(answer["state"], "kept", "{answer}");
                 answer["steps"].clone()
             }
+        }
+
+        fn folder(id: u128) -> String {
+            format!(
+                "-home-u-foundry-worktrees-{}-{}",
+                Uuid::from_u128(PROJECT),
+                Uuid::from_u128(id)
+            )
         }
 
         fn machine(id: u128) -> MachineId {
@@ -1117,28 +1157,8 @@ mod tests {
             let place = Stamp { seq: 1, by: me };
             let path = served.transcript(&[wrote("Still here")]);
             served.own(worked(place, me, &path, None));
-            let id = WorkspaceId::random();
             for deleted in [false, true] {
-                served
-                    .store
-                    .lock()
-                    .unwrap()
-                    .write_own(|version| {
-                        AnyRecord::Workspace(Record {
-                            owner: me,
-                            version,
-                            deleted,
-                            body: Workspace {
-                                id,
-                                project: ProjectId(Uuid::from_u128(7)),
-                                name: "director".into(),
-                                branch: "director".into(),
-                                base: "main".into(),
-                                setup: None,
-                            },
-                        })
-                    })
-                    .unwrap();
+                served.workspace(me, DRAFT, "fac/12-1-d1", deleted);
                 assert_eq!(served.steps(place).await, json!([said("Still here")]));
             }
         }
@@ -1196,6 +1216,7 @@ mod tests {
 
             use super::*;
 
+            const LINKED: u128 = 0xd2;
             const NOT_HELD: &str =
                 "this machine holds no work for that entry of the Director thread";
 
@@ -1240,9 +1261,76 @@ mod tests {
                     served.from(owner, 100, body);
                 }
                 served.transcript_at(
-                    directory.join("projects/w/session.jsonl"),
+                    directory
+                        .join("projects")
+                        .join(folder(DRAFT))
+                        .join("session.jsonl"),
                     &[wrote("From an account")],
                 )
+            }
+
+            #[tokio::test]
+            async fn work_another_machine_recorded_is_served_from_this_machines_director_sessions()
+            {
+                let served = Served::new().await;
+                for (seq, id, name) in [
+                    (1, DRAFT, "fac/12-1-d1"),
+                    (2, 0xa1, "fac/12-1-a1"),
+                    (3, 0xa2, "fac/1304-3-a12"),
+                ] {
+                    let place = Stamp {
+                        seq,
+                        by: machine(2),
+                    };
+                    let path = served.transcript_at(
+                        served.ran_in(id).join("session.jsonl"),
+                        &[wrote(&format!("Work of {name}"))],
+                    );
+                    served.from(machine(2), seq, worked(place, served.me, &path, None));
+                    for deleted in [false, true] {
+                        served.workspace(served.me, id, name, deleted);
+                        assert_eq!(
+                            served.steps(place).await,
+                            json!([said(&format!("Work of {name}"))])
+                        );
+                    }
+                }
+            }
+
+            #[tokio::test]
+            async fn a_peers_entry_opens_no_other_claude_session_of_this_machine() {
+                let served = Served::new().await;
+                let projects = served.dir.path().join(".claude/projects");
+                let lines = [wrote("Not to be served")];
+                let of_no_workspace = [
+                    "private".to_owned(),
+                    folder(0xff),
+                    format!("-home-u-notes-{}", Uuid::from_u128(DRAFT)),
+                    folder(DRAFT).replace(
+                        &Uuid::from_u128(PROJECT).to_string(),
+                        &Uuid::from_u128(8).to_string(),
+                    ),
+                ];
+                for (seq, name) in (1..).zip(of_no_workspace) {
+                    let path = projects.join(name).join("x.jsonl");
+                    is_not_held(&served, seq, &served.transcript_at(path, &lines)).await;
+                }
+                for (seq, name) in (10..).zip([
+                    "my-branch",
+                    "notes-d1",
+                    "fac/12-1",
+                    "fac/12-1-g1",
+                    "fac/12-1-v1",
+                    "fac/12-1-s1",
+                ]) {
+                    let id = u128::from(seq);
+                    served.workspace(served.me, id, name, false);
+                    let path = served.ran_in(id).join("x.jsonl");
+                    is_not_held(&served, seq, &served.transcript_at(path, &lines)).await;
+                }
+                served.workspace(machine(2), 0xe1, "fac/12-1-d1", false);
+                let path = served.ran_in(0xe1).join("x.jsonl");
+                is_not_held(&served, 20, &served.transcript_at(path, &lines)).await;
             }
 
             #[tokio::test]
@@ -1252,17 +1340,25 @@ mod tests {
                 let lines = [wrote("Not to be served")];
                 for (seq, path) in (1..).zip([
                     dir.join("session.jsonl"),
-                    dir.join(".claude/session.jsonl"),
-                    dir.join(".claude/projects-old/session.jsonl"),
+                    dir.join(".claude")
+                        .join(folder(DRAFT))
+                        .join("session.jsonl"),
+                    dir.join(".claude/projects-old")
+                        .join(folder(DRAFT))
+                        .join("session.jsonl"),
                     served.sessions().join("notes.txt"),
                 ]) {
                     is_not_held(&served, seq, &served.transcript_at(path, &lines)).await;
                 }
                 for (seq, path) in (10..).zip([
                     served.sessions().join("../../../session.jsonl"),
-                    served.sessions().join("../w/session.jsonl"),
+                    served
+                        .sessions()
+                        .join(format!("../{}/session.jsonl", folder(DRAFT))),
                     dir.join("missing.jsonl"),
-                    PathBuf::from(".claude/projects/w/session.jsonl"),
+                    Path::new(".claude/projects")
+                        .join(folder(DRAFT))
+                        .join("session.jsonl"),
                     PathBuf::new(),
                 ]) {
                     is_not_held(&served, seq, &path).await;
@@ -1273,15 +1369,28 @@ mod tests {
             async fn a_link_that_leads_outside_the_session_folders_is_not_followed() {
                 let served = Served::new().await;
                 let secret = served.transcript_at(
-                    served.dir.path().join("elsewhere/session.jsonl"),
+                    served
+                        .dir
+                        .path()
+                        .join("elsewhere")
+                        .join(folder(LINKED))
+                        .join("session.jsonl"),
                     &[wrote("Not to be served")],
                 );
                 let file = served.sessions().join("link.jsonl");
                 std::os::unix::fs::symlink(&secret, &file).unwrap();
                 is_not_held(&served, 1, &file).await;
-                let folder = served.dir.path().join(".claude/projects/linked");
-                std::os::unix::fs::symlink(secret.parent().unwrap(), &folder).unwrap();
-                is_not_held(&served, 2, &folder.join("session.jsonl")).await;
+                served.workspace(served.me, LINKED, "fac/12-2-d1", false);
+                let linked = served.ran_in(LINKED);
+                std::os::unix::fs::symlink(secret.parent().unwrap(), &linked).unwrap();
+                is_not_held(&served, 2, &linked.join("session.jsonl")).await;
+                let personal = served.transcript_at(
+                    served.dir.path().join(".claude/projects/private/x.jsonl"),
+                    &[wrote("Not to be served")],
+                );
+                let into = served.sessions().join("into.jsonl");
+                std::os::unix::fs::symlink(&personal, &into).unwrap();
+                is_not_held(&served, 3, &into).await;
             }
 
             #[tokio::test]

@@ -2681,6 +2681,8 @@ mod tests {
         mod director_work {
             use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind, DirectorWork};
             use foundry_proto::factory::FactoryBody;
+            use foundry_proto::ids::{ProjectId, WorkspaceId};
+            use foundry_proto::record::{AnyRecord, Record, Workspace};
             use foundry_proto::settings::Stamp;
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -2690,7 +2692,11 @@ mod tests {
             async fn a_built_node_takes_its_default_claude_folder_as_one_that_holds_work() {
                 let dir = tempfile::tempdir().unwrap();
                 make_home(&dir.path().join("data")).unwrap();
-                let claude = dir.path().join("user/.claude/projects/w");
+                let (project, id) = (ProjectId::random(), WorkspaceId::random());
+                let claude = dir
+                    .path()
+                    .join("user/.claude/projects")
+                    .join(format!("-data-worktrees-{project}-{id}"));
                 std::fs::create_dir_all(&claude).unwrap();
                 let node = build(NodeConfig {
                     seams: Seams {
@@ -2701,6 +2707,25 @@ mod tests {
                 })
                 .await
                 .unwrap();
+                node.store
+                    .lock()
+                    .unwrap()
+                    .write_own(|version| {
+                        AnyRecord::Workspace(Record {
+                            owner: node.me,
+                            version,
+                            deleted: true,
+                            body: Workspace {
+                                id,
+                                project,
+                                name: "fac/12-1-d1".into(),
+                                branch: String::new(),
+                                base: "main".into(),
+                                setup: None,
+                            },
+                        })
+                    })
+                    .unwrap();
                 let stamp = Stamp {
                     seq: 1,
                     by: node.me,
