@@ -511,9 +511,11 @@ describe("settle_from_foundry", () => {
   const finding = (id: string, extra: Partial<RunFinding> = {}): RunFinding => ({ id, text: `the ${id} text`, path: "src/a.rs", line: 7, state: "open", ...extra });
   const settled = (id: string) => finding(id, { state: "settled" });
   const says = (...findings: RunFinding[]) => () => json(200, { findings } satisfies RunFindings);
-  const stuck = (held: "stuck" | "needs_info" = "stuck"): Placed => {
-    const item = heldUp({ run: RUN, kind: held });
-    return placed({ key: RUN, kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item, held }, workspaces: [], terminals: [], lead: undefined });
+  const stuck = (stop: Partial<HeldUp> = {}, retryable = true): Placed => {
+    const item = heldUp({ run: RUN, code: "review-no-progress", ...stop });
+    const kind = item.kind === "stuck" ? "run_stuck" : "run_needs_info";
+    const notice: AttentionItem = { id: "r1", kind, project: null, machine: ME, machine_name: "foundry-studio", what: "Run stuck: o/r#42", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable };
+    return placed({ key: RUN, kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item, held: item.kind }, workspaces: [], terminals: [], lead: undefined, items: [notice] });
   };
   const block = () => screen.findByRole("region", { name: "Council findings" });
   const pick = (name: RegExp) => fireEvent.click(screen.getByRole("checkbox", { name }));
@@ -553,6 +555,39 @@ describe("settle_from_foundry", () => {
     expect(within(await block()).queryByRole("listitem")).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Settle" })).toBeNull();
+  });
+
+  it.each([
+    ["review-rounds-spent", "the review rounds are used up"],
+    ["review-no-progress", "the review found the same findings again"],
+    ["review-no-change", "the commit did not change"],
+    ["session-stuck", "the session stopped and said it was stuck\n\nI dispute C3: the lock is already held."],
+  ])("says Retry reviews again on a %s stop whose findings were settled before the peek opened", async (code, reason) => {
+    fakeDaemon({ [FINDINGS]: says(settled("c1"), settled("c3")) });
+    await peek(stuck({ code, reason }));
+    expect(within(await block()).getByText(DONE)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+  });
+
+  it.each([
+    ["the gate", { code: "gate-retries-used-up", reason: "gate red three times after c3" }, true],
+    ["the time limit", { code: "time-limit" }, true],
+    ["a session that names another finding", { code: "session-stuck", reason: "the session stopped and said it was stuck\n\nI dispute c30 and abc3." }, true],
+    ["a build too old to say why", { code: undefined }, true],
+    ["a review that Retry is not offered for", { code: "review-no-progress" }, false],
+  ])("shows no block when only settled findings are left and the stop came from %s", async (_, stop, retryable) => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(settled("c3")) });
+    await peek(stuck(stop, retryable));
+    await waitFor(() => expect(daemon.reads.some((c) => c.url === FINDINGS)).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByText(DONE)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Council findings" })).toBeNull();
+  });
+
+  it("lists the open findings whatever stopped the run", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1"), settled("c3")) });
+    await peek(stuck({ code: "time-limit" }, false));
+    expect(within(await block()).getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("reads the findings again when the answer to a settle came back hidden", async () => {
@@ -634,7 +669,7 @@ describe("settle_from_foundry", () => {
 
   it("reads no findings for a run that is not stuck", async () => {
     const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1")) });
-    await peek(stuck("needs_info"));
+    await peek(stuck({ kind: "needs_info" }));
     await act(async () => {});
     expect(daemon.reads.some((c) => c.url === FINDINGS)).toBe(false);
   });
