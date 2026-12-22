@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Changes, type HeldUp, type LiveRun, type Project, type SessionState, startShell, type TerminalState } from "../api";
+import { type Changes, type HeldUp, type LiveRun, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import type { MachineView, ShellView, WorkspaceView } from "../fleet";
+import { emptyState, type MachineView, type ShellView, type WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
@@ -86,14 +86,14 @@ const noShell: ShellValue = {
   notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
 };
 
-async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: (held: boolean) => void; shell?: Partial<ShellValue> } = {}) {
+async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: (held: boolean) => void; shell?: Partial<ShellValue>; fleet?: Parameters<typeof withFleet>[1] } = {}) {
   const onClose = opts.onClose ?? vi.fn();
   const shown = await renderApp(
     withFleet(
       <Shell.Provider value={{ ...noShell, ...opts.shell }}>
         <FlowPeek card={card} projects={projects} here={"here" in opts ? opts.here : ME} onClose={onClose} />
       </Shell.Provider>,
-      { connected: opts.connected ?? true },
+      { connected: opts.connected ?? true, ...opts.fleet },
     ),
     "/",
   );
@@ -500,6 +500,162 @@ describe("factory build session", () => {
     expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
     expect(within(drawer).getByText("No workspace on this fleet")).toBeDefined();
     expect(within(drawer).queryByText(/^\d+ sessions?/)).toBeNull();
+  });
+});
+
+describe("settle_from_foundry", () => {
+  const RUN = "o__r__42__1";
+  const FINDINGS = `/api/factory/runs/${RUN}/findings`;
+  const SETTLE = `/api/factory/runs/${RUN}/settle`;
+  const DONE = "All findings are settled. Retry reviews this commit again.";
+  const finding = (id: string, extra: Partial<RunFinding> = {}): RunFinding => ({ id, text: `the ${id} text`, path: "src/a.rs", line: 7, state: "open", ...extra });
+  const settled = (id: string) => finding(id, { state: "settled" });
+  const says = (...findings: RunFinding[]) => () => json(200, { findings } satisfies RunFindings);
+  const stuck = (held: "stuck" | "needs_info" = "stuck"): Placed => {
+    const item = heldUp({ run: RUN, kind: held });
+    return placed({ key: RUN, kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item, held }, workspaces: [], terminals: [], lead: undefined });
+  };
+  const block = () => screen.findByRole("region", { name: "Council findings" });
+  const pick = (name: RegExp) => fireEvent.click(screen.getByRole("checkbox", { name }));
+  const because = (text: string) => fireEvent.change(screen.getByRole("textbox", { name: "Reason" }), { target: { value: text } });
+  const press = () => fireEvent.click(screen.getByRole("button", { name: "Settle" }));
+
+  it("lists each open finding with its id, place and text, and leaves out the settled ones", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1"), settled("c2"), finding("c3", { path: "src/b.rs", line: undefined }), finding("c4", { path: undefined, line: undefined })) });
+    await peek(stuck());
+    const items = within(await block()).getAllByRole("listitem");
+    expect(items.map((i) => i.textContent)).toEqual(["c1src/a.rs:7the c1 text", "c3src/b.rsthe c3 text", "c4the c4 text"]);
+    expect(within(await block()).getAllByRole("checkbox")).toHaveLength(3);
+  });
+
+  it("settles the picked findings with the reason typed, and the list updates", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2"), finding("c3")), [`POST ${SETTLE}`]: says(settled("c1"), finding("c2"), settled("c3")) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    pick(/c3/);
+    because("  known, tracked in #9 ");
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem").map((i) => i.textContent)).toEqual(["c2src/a.rs:7the c2 text"]));
+    expect(daemon.reads.filter((c) => c.method === "POST").map((c) => [c.url, c.body])).toEqual([[SETTLE, { ids: ["c1", "c3"], reason: "known, tracked in #9" }]]);
+    expect((screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByText(DONE)).toBeNull();
+  });
+
+  it("says every finding is settled once none is open, with no list, reason or button", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1")), [`POST ${SETTLE}`]: says(settled("c1")) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    expect(await screen.findByText(DONE)).toBeDefined();
+    expect(within(await block()).queryByRole("listitem")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Settle" })).toBeNull();
+  });
+
+  it("reads the findings again when the answer to a settle came back hidden", async () => {
+    const hidden = finding("[hidden]", { state: "[hidden]" as RunFinding["state"] });
+    let reads = 0;
+    fakeDaemon({
+      [FINDINGS]: () => json(200, { findings: ++reads === 1 ? [finding("c1"), finding("c2")] : [settled("c1"), finding("c2")] }),
+      [`POST ${SETTLE}`]: () => json(200, { findings: [hidden, hidden], unreadable: true }),
+    });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem").map((i) => i.textContent)).toEqual(["c2src/a.rs:7the c2 text"]));
+    expect(screen.queryByText(DONE)).toBeNull();
+  });
+
+  it("offers Settle only with a finding picked and a reason that is not blank", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1")) });
+    await peek(stuck());
+    await block();
+    const button = screen.getByRole("button", { name: "Settle" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    pick(/c1/);
+    because("   ");
+    expect(button.disabled).toBe(true);
+    because("known");
+    expect(button.disabled).toBe(false);
+    pick(/c1/);
+    expect(button.disabled).toBe(true);
+  });
+
+  it("shows a refusal's message and keeps the typed reason", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1")), [`POST ${SETTLE}`]: () => json(422, { field: "ids", error: "not an open finding of this run's pull request: c1" }) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    expect((await screen.findByRole("alert")).textContent).toBe("not an open finding of this run's pull request: c1");
+    expect((screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value).toBe("known");
+  });
+
+  it("reads the findings again after a refusal, and never sends one settled meanwhile", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: () => json(422, { field: "ids", error: "no" }) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    pick(/c2/);
+    because("known");
+    daemon.answer(FINDINGS, says(settled("c1"), finding("c2")));
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+    daemon.answer(`POST ${SETTLE}`, says(settled("c1"), settled("c2")));
+    press();
+    expect(await screen.findByText(DONE)).toBeDefined();
+    expect(daemon.reads.filter((c) => c.method === "POST").at(-1)?.body).toEqual({ ids: ["c2"], reason: "known" });
+  });
+
+  it("shows no block for a run with no council finding", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says() });
+    await peek(stuck());
+    await waitFor(() => expect(daemon.reads.some((c) => c.url === FINDINGS)).toBe(true));
+    expect(screen.queryByRole("region", { name: "Council findings" })).toBeNull();
+  });
+
+  it("shows no block for a run with no ledger, and says so when the findings cannot be read", async () => {
+    fakeDaemon({ [FINDINGS]: () => json(404, { error: "no ledger" }) });
+    await peek(stuck());
+    await act(async () => {});
+    expect(screen.queryByRole("region", { name: "Council findings" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    cleanup();
+    fakeDaemon({ [FINDINGS]: () => json(500, { error: "the store is busy" }) });
+    await peek(stuck());
+    expect((await screen.findByRole("alert")).textContent).toBe("The council findings could not be read: the store is busy");
+  });
+
+  it("reads no findings for a run that is not stuck", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1")) });
+    await peek(stuck("needs_info"));
+    await act(async () => {});
+    expect(daemon.reads.some((c) => c.url === FINDINGS)).toBe(false);
+  });
+
+  it("shows the findings and says to update an acting coordinator that takes no settle, in place of the button", async () => {
+    const taking = (council_settle?: boolean) => ({
+      here: ME,
+      machines: [studio, { ...elsewhere, acting: true }],
+      state: { ...emptyState, synced: true, capabilities: { m2: { machine_settings: true, hosts: true, council_settle } } },
+    });
+    fakeDaemon({ [FINDINGS]: says(finding("c1")) });
+    await peek(stuck(), { fleet: taking() });
+    const older = within(await block());
+    expect(older.getAllByRole("listitem")).toHaveLength(1);
+    expect(older.getByText("foundry-mini runs an older Foundry. Update it to settle findings from here.")).toBeDefined();
+    expect(older.queryByRole("button", { name: "Settle" })).toBeNull();
+    expect(older.queryByRole("checkbox")).toBeNull();
+    cleanup();
+    await peek(stuck(), { fleet: taking(true) });
+    expect(within(await block()).getByRole("button", { name: "Settle" })).toBeDefined();
+    expect(screen.queryByText(/runs an older Foundry/)).toBeNull();
   });
 });
 
