@@ -5643,3 +5643,17 @@ mod machine_sample_by_key {
         );
     }
 }
+
+mod over_limit_index {
+    use super::*;
+
+    #[test]
+    fn the_over_limit_read_seeks_its_own_index_and_scans_no_other_row() {
+        let (_dir, store) = open();
+        let steps = plan(&store, factory::OVER_LIMIT_SLOTS).join("\n");
+        assert!(
+            steps.contains("factory_records_schedule_event_name") && !steps.contains("SCAN"),
+            "over_limit_trails_since plan: {steps}"
+        );
+    }
+}
