@@ -110,6 +110,18 @@ Click a run's card or a workspace's card to select it and open its peek: a panel
 
 `Esc` or the close button closes the peek, and the card stays selected. `⌘`-click a card (`Ctrl`-click on Windows and Linux) to open its terminal without the peek. An **Up next** card opens its issue on GitHub in a new tab, and an alert card does what its first button does.
 
+## What holds work back
+
+Press `W`, or the header of **Up next**, to see why issues are not moving. The view lists every issue that others wait on, with the number of issues behind it, where it is now, and the whole chain it holds back.
+
+- **You can move these** comes first: runs that need you, pull requests ready for merge and postponed issues. Then what is under way, what is in the queue, and what has no card on the board.
+- Inside each, the one that holds back the most comes first.
+- Click a blocker to go to its card. Click an issue behind it to open it on GitHub.
+- **High priority** moves a queued blocker up its project's queue, and **Release** takes a postponed one off hold.
+- Issues that wait on each other are listed apart, since none of them can start.
+
+`W` or `Esc` goes back to the board.
+
 ## What changed since you looked
 
 The board remembers how you left it. When cards have moved since, a bar at the bottom left says how many and what became of them, such as "5 changes in 26m · 2 need you · 1 ready for merge · 2 merged". It shows nothing on your first visit, and nothing while the board is as you left it.
@@ -129,7 +141,7 @@ With a card selected and the keyboard not in a field, the palette or a dialog:
 - `Enter` opens the card's most urgent terminal.
 - `J` and `K` move the selection down and up through the cards, column by column.
 
-With or without a card selected, `A` goes through [what needs you](#when-something-needs-you), one card at a time, and `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing).
+With or without a card selected, `A` goes through [what needs you](#when-something-needs-you), one card at a time, `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing), and `W` shows [what holds work back](#what-holds-work-back).
 
 With the keyboard on the steps in a peek (`Tab` reaches them), `←` and `→` go a step back and forward, `Home` goes to the first and `End` to the latest.
 
@@ -263,7 +275,7 @@ On a phone, the columns stack in the order **Need you**, **Ready for merge**, **
 ![The Flow board on a phone: the slots strip, the Need you column with its cards, and the bottom bar with Flow, Machines and Settings](images/board-narrow.png)
 
 - The slots strip shows the slots in use as a row of small bars, without the machines. Under it, a strip counts each column (**Need you**, **Merge**, **Up next**, **Building**, **Gate**); tap one to scroll to that column. A count that could not be read shows `!`.
-- **Up next** leaves out the issues that wait on other issues. A dashed row, such as **3 blocked** "waiting on other issues", after the columns opens a **Blocked** view that lists them grouped by the issue they wait for, under `AFTER #N`. Tap one to open it on GitHub. The back arrow, or the browser's Back, returns to the board.
+- **Up next** leaves out the issues that wait on other issues. A dashed row, such as **3 blocked** "waiting on other issues", after the columns opens a **Blocked** view that lists [what holds work back](#what-holds-work-back): each issue others wait for, where it is now, and the issues behind it under `AFTER #N`. Tap the first to go to its card, or one behind it to open it on GitHub. The back arrow, or the browser's Back, returns to the board.
 - A bar at the bottom has **Flow**, **Machines** and **Settings**, and the page you are on is marked. **Flow** carries the count of cards in **Need you**, **Machines** a red dot while a machine is offline, and **Settings** a dot while a release is waiting. The bar hides while a terminal is open.
 - Tap a card to peek at it. The peek covers the board.
 - Toasts appear at the top.

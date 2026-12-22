@@ -1,5 +1,4 @@
 import { type ReactNode, useEffect, useRef } from "react";
-import type { Project } from "../api";
 import { BlockedRow, BlockedView } from "./BlockedView";
 import { PHONE_ORDER } from "./columnInView";
 import { PhoneColumns } from "./PhoneColumns";
@@ -21,9 +20,7 @@ export function FlowBody({
   notices,
   opens,
   counts,
-  names,
-  projects,
-  onOpen,
+  blockedList,
 }: {
   board: FlowBoard;
   phone: boolean;
@@ -39,9 +36,7 @@ export function FlowBody({
   notices: Partial<Record<Column, boolean>>;
   opens: { whole: boolean; remembering: boolean; full: boolean; room: boolean };
   counts: Record<Column, number>;
-  names: Record<Column, string>;
-  projects: Project[];
-  onOpen: (card: FlowCard) => void;
+  blockedList: ReactNode;
 }) {
   const blocked = upNextGroups(board.columns.next).waiting;
   const row = useRef<HTMLButtonElement>(null);
@@ -52,7 +47,9 @@ export function FlowBody({
   return (
     <>
       {blockedOpen ? (
-        <BlockedView blocked={blocked} board={board} projects={projects} names={names} onBack={() => onBlocked(false)} onOpen={onOpen} />
+        <BlockedView count={blocked.length} onBack={() => onBlocked(false)}>
+          {blockedList}
+        </BlockedView>
       ) : (
         <>
           {slots}

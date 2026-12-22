@@ -44,6 +44,15 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
     keys: [
       [["A"], "Go through what needs you, one card at a time"],
       [["S"], "Show or hide what each slot is doing"],
+      [["W"], "What holds work back: the issues others wait on, the most held back first"],
+    ],
+  },
+  {
+    where: "What holds work back",
+    keys: [
+      [["J", "K"], "The next issue others wait on, or the one before"],
+      [["Enter"], "Go to its card"],
+      [["W", "Esc"], "Back to the board"],
     ],
   },
   {

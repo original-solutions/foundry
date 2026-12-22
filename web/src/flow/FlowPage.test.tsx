@@ -796,6 +796,45 @@ const manualView = (id: string, name: string, state: "idle" | "working" = "idle"
   ...extra,
 });
 
+describe("what holds work back", () => {
+  const next = () => screen.getByRole("region", { name: "Up next" });
+  const view = () => screen.queryByRole("dialog", { name: "WHAT HOLDS WORK BACK" });
+  const chain = () => fleet({ factory: { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: [ready(10), ready(11, [1]), ready(12, [11]), ready(13, [10])] }) } });
+
+  it("opens from the Up next header and with W, and goes back to the board with W or Esc", async () => {
+    await showFlow(chain());
+    fireEvent.click(within(next()).getByRole("button", { name: "What holds work back" }));
+    expect(within(view()!).getByText("3 issues wait on 2 others")).toBeDefined();
+    fireEvent.keyDown(document.activeElement!, { key: "w" });
+    expect(view()).toBeNull();
+    fireEvent.keyDown(document.body, { key: "w" });
+    expect(view()).not.toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(view()).toBeNull();
+  });
+
+  it("goes to the card of the run that holds the work back, with its peek open", async () => {
+    await showFlow(chain());
+    fireEvent.keyDown(document.body, { key: "w" });
+    fireEvent.click(within(view()!).getByRole("button", { name: /one.*holds back 2/ }));
+    expect((await screen.findByRole("complementary", { name: "Peek" })).textContent).toContain("o__r__1__1");
+    expect(view()).toBeNull();
+  });
+
+  it("is not offered while every entry only waits for a slot", async () => {
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10)] }) } }));
+    expect(within(next()).queryByRole("button", { name: "What holds work back" })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "w" });
+    expect(view()).toBeNull();
+  });
+
+  it("is offered when the factory gives a ready entry another reason to wait, and says it", async () => {
+    await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [{ ...ready(10), reason: "the pool is low" }] }) } }));
+    fireEvent.click(within(next()).getByRole("button", { name: "What holds work back" }));
+    expect(within(view()!).getByText(/the pool is low/)).toBeDefined();
+  });
+});
+
 describe("flow cards", () => {
   const column = (name: string) => screen.getByRole("region", { name });
   const cards = (name: string) => within(column(name)).queryAllByRole("article");
@@ -2078,21 +2117,23 @@ describe("flow board on a phone", () => {
       expect(heading.parentElement?.textContent).toContain("4");
     });
 
-    it("groups the blocked cards by their first blocker, in the order of each group's first card", async () => {
+    it("groups the blocked cards by what they wait for: under way first, then what is not on the board, the most held back first", async () => {
       await openBlocked();
       const groups = screen.getAllByRole("group");
-      expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual(["After #7", "After #3", "After o/other#3"]);
-      expect(within(groups[0]).getAllByRole("button").map((b) => b.textContent)).toEqual([expect.stringContaining("#10"), expect.stringContaining("#12")]);
-      expect(within(groups[0]).getByText("AFTER")).toBeDefined();
-      expect(within(groups[0]).getByText("#7")).toBeDefined();
+      expect(groups.map((g) => g.getAttribute("aria-label"))).toEqual(["After #3", "After #7", "After o/other#3"]);
+      expect(within(groups[1]).getAllByRole("button").map((b) => b.textContent)).toEqual([expect.stringContaining("#10"), expect.stringContaining("#12")]);
+      expect(within(groups[1]).getByText("AFTER")).toBeDefined();
+      expect(within(groups[1]).getByText("#7")).toBeDefined();
       expect(within(groups[2]).getByText("o/other#3")).toBeDefined();
     });
 
-    it("names the column of a run card on the board for the blocker's issue, only when the blocker has no repo", async () => {
+    it("shows a blocker's own card and where it is, and a press on it goes to that card", async () => {
       await openBlocked();
-      const [, here, there] = screen.getAllByRole("group");
-      expect(within(here).getByText("building").className).toContain("text-(--flow-accent-text)");
-      expect(within(there).queryByText("building")).toBeNull();
+      const blocker = within(screen.getByRole("region", { name: "UNDER WAY" })).getByRole("button", { name: /three/ });
+      expect(blocker.textContent).toContain("Building");
+      fireEvent.click(blocker);
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Blocked" })).toBeNull());
+      expect((await screen.findByRole("complementary", { name: "Peek" })).textContent).toContain("o__r__3__1");
     });
 
     it("shows each row's issue and title, and opens its issue like a card click", async () => {

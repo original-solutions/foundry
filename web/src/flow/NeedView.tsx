@@ -29,7 +29,7 @@ export function WalkButton({ onWalk }: { onWalk: () => void }) {
       <span aria-hidden className="md:hidden">
         Go through them one by one
       </span>
-      <span aria-hidden className="invisible absolute top-2.5 right-2.5 flex items-center gap-1.5 rounded-md bg-(--flow-accent) px-2 py-1 text-[11px] leading-[normal] font-semibold text-(--flow-on-accent) group-focus-within/need:visible group-hover/need:visible max-md:hidden pointer-coarse:visible">
+      <span aria-hidden className="invisible absolute top-2.5 right-2.5 flex items-center gap-1.5 rounded-md bg-(--flow-accent) px-2 py-1 text-[11px] leading-[normal] font-semibold text-(--flow-on-accent) group-focus-within/column:visible group-hover/column:visible max-md:hidden pointer-coarse:visible">
         One by one
         <kbd className="font-flow-mono text-[10px] font-normal opacity-70 pointer-coarse:hidden">A</kbd>
       </span>

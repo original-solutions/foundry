@@ -3,6 +3,7 @@ import type { AttentionItem } from "../attention/attention";
 import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
 import { type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
+import type { IssueRef } from "../generated/wire";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
 
@@ -262,19 +263,18 @@ export function upNextGroups(next: FlowCard[]): UpNextGroups {
   };
 }
 
-export function blockersOf(card: FlowCard, projects: Project[]): Set<string> {
+export function blockerKeys(card: FlowCard, ref: IssueRef, projects: Project[]): string[] {
   const repoOf = (project: string | undefined) => {
     const repo = githubRepo(projects.find((p) => p.id === project)?.repo ?? "");
     return repo && `${repo.owner}/${repo.repo}`.toLowerCase();
   };
-  const own = repoOf(card.project);
-  return new Set(
-    (card.ready?.blocked_by ?? []).flatMap((b) => {
-      const repo = b.repo?.toLowerCase();
-      if (!repo || repo === own) return [`${card.project}#${b.number}`];
-      return projects.filter((p) => repoOf(p.id) === repo).map((p) => `${p.id}#${b.number}`);
-    }),
-  );
+  const repo = ref.repo?.toLowerCase();
+  if (!repo || repo === repoOf(card.project)) return [`${card.project}#${ref.number}`];
+  return projects.filter((p) => repoOf(p.id) === repo).map((p) => `${p.id}#${ref.number}`);
+}
+
+export function blockersOf(card: FlowCard, projects: Project[]): Set<string> {
+  return new Set((card.ready?.blocked_by ?? []).flatMap((ref) => blockerKeys(card, ref, projects)));
 }
 
 export function unlocks(next: FlowCard[], projects: Project[]): Map<string, number> {

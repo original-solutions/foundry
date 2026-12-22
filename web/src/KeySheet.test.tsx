@@ -90,10 +90,11 @@ describe("keyGroups", () => {
     ]);
   });
 
-  it("lists A for what needs you and S for the slots under the Flow board, which need no card selected", () => {
+  it("lists A for what needs you, S for the slots and W for what holds work back under the Flow board, which need no card selected", () => {
     expect(keyGroups.find((g) => g.where === "The Flow board")?.keys).toEqual([
       [["A"], "Go through what needs you, one card at a time"],
       [["S"], "Show or hide what each slot is doing"],
+      [["W"], "What holds work back: the issues others wait on, the most held back first"],
     ]);
   });
 

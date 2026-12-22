@@ -9,7 +9,7 @@ import { ME, settings } from "../test-fixtures";
 import { withBoard, withFleet } from "../test-utils";
 import { TerminalActions } from "../TerminalMenu";
 import { forgetLabels } from "./labels";
-import type { FlowBoard, FlowCard } from "./place";
+import type { FlowCard } from "./place";
 import { useBoard } from "./useFlowBoard";
 import { showGroup, UpNext, upNextOrder } from "./UpNext";
 
@@ -45,15 +45,12 @@ const after = (...numbers: number[]): { blocked_by: IssueRef[] } => ({ blocked_b
 
 const claimable = (count: number, from = 1) => Array.from({ length: count }, (_, at) => entry(from + at));
 
-const boardOf = (next: FlowCard[]): FlowBoard => ({ columns: { need: [], next, building: [], gate: [], merge: [] }, offBoard: [] });
-
 type Opts = { phone?: boolean; open?: boolean; onOpen?: () => void; selected?: string; onPick?: (card: FlowCard) => void; wrap?: (ui: ReactNode) => ReactNode };
 
 function ui(cards: FlowCard[], opts: Opts = {}) {
   const queue = (
     <UpNext
       cards={cards}
-      board={boardOf(cards)}
       projects={projects}
       machines={[studio]}
       phone={opts.phone ?? false}
@@ -186,7 +183,7 @@ describe("Up next queue", () => {
 
     it("leaves waiting entries out of the J and K order even when the Waiting group is shown", () => {
       const cards = [entry(1), entry(2, { postponed: true }), entry(3, after(1))];
-      const keys = (phone: boolean) => upNextOrder(cards, boardOf(cards), { phone, open: false, shown: { postponed: true, waiting: true } }).map((c) => c.key);
+      const keys = (phone: boolean) => upNextOrder(cards, { phone, open: false, shown: { postponed: true, waiting: true } }).map((c) => c.key);
       expect(keys(true)).toEqual(["p1#1", "p1#2"]);
       expect(keys(false)).toEqual(["p1#1", "p1#2", "p1#3"]);
     });
@@ -203,7 +200,7 @@ describe("Up next queue", () => {
               localStorage.setItem("flow.upnext.waiting", waiting ? "shown" : "hidden");
               show(cards, { phone, open });
               const drawn = Array.from(document.querySelectorAll("article[data-card]")).map((node) => node.getAttribute("data-card"));
-              const walked = upNextOrder(cards, boardOf(cards), { phone, open, shown: { postponed, waiting } }).map((card) => card.key);
+              const walked = upNextOrder(cards, { phone, open, shown: { postponed, waiting } }).map((card) => card.key);
               expect({ phone, open, postponed, waiting, walked }).toEqual({ phone, open, postponed, waiting, walked: drawn });
               cleanup();
             }
@@ -400,7 +397,7 @@ describe("Up next queue", () => {
 
     function Queue() {
       const board = useBoard();
-      return <UpNext cards={board.columns.next} board={board} projects={projects} machines={[studio]} phone={false} open={false} onOpen={() => {}} selected={undefined} onPick={() => {}} />;
+      return <UpNext cards={board.columns.next} projects={projects} machines={[studio]} phone={false} open={false} onOpen={() => {}} selected={undefined} onPick={() => {}} />;
     }
 
     function tree(ready: FactoryWaiting[]) {

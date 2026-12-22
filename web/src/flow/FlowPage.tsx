@@ -14,6 +14,8 @@ import { holdBoardFocus, releaseBoardFocus } from "../panes";
 import { useShell } from "../pages";
 import { FlowCard, focusCard, leadOf } from "./FlowCard";
 import { FlowBody } from "./FlowBody";
+import { waitsFor } from "./holds";
+import { HoldsButton, HoldsList, HoldsView } from "./HoldsView";
 import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, setFlowFilter, useFlowFilter } from "./filter";
 import { LucideChevronDown } from "./icons";
 import { idOf, lookAt, useChanges } from "./changes";
@@ -24,6 +26,7 @@ import { NeedView, WalkButton } from "./NeedView";
 import { type Column, COLUMN_NAMES, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
+import { NO_RUN_SLOT } from "../generated/limits";
 import { slow } from "./lanes";
 import { slotsQualifier, SlotsStrip } from "./SlotsStrip";
 import { SLOTS_VIEW, SlotsView, useSlotsView } from "./SlotsView";
@@ -182,9 +185,12 @@ export function FlowPage({
   const shownGroups = useShownGroups();
   const waiting = new Set(upNextGroups(board.columns.next).waiting);
   const anyBlocked = waiting.size > 0;
+  const anyHeld = anyBlocked || waitsFor(board.columns.next).some(({ reason }) => reason !== NO_RUN_SLOT);
+  const [holdsOpen, setHoldsOpen] = useState(false);
+  if (holdsOpen && (phone || launchpad)) setHoldsOpen(false);
   const drawn = (id: Column) => (phone && id === "next" ? board.columns.next.filter((c) => !waiting.has(c)) : board.columns[id]);
   const cut = (id: Column) => {
-    if (id === "next") return upNextOrder(board.columns.next, board, { phone, open: opened.has(id), shown: shownGroups });
+    if (id === "next") return upNextOrder(board.columns.next, { phone, open: opened.has(id), shown: shownGroups });
     const cards = drawn(id);
     const shown = LOOK[id].shown;
     return shown === undefined || opened.has(id) ? cards : cards.slice(0, shown);
@@ -297,6 +303,12 @@ export function FlowPage({
       walkNeeds();
       return;
     }
+    if (event.key.toLowerCase() === "w" && !launchpad) {
+      event.preventDefault();
+      if (phone && anyBlocked) openBlocked();
+      else if (!phone && anyHeld) setHoldsOpen(true);
+      return;
+    }
     if (event.key.toLowerCase() === "s" && !launchpad) {
       event.preventDefault();
       setSlotsOpen(!slotsOpen);
@@ -393,7 +405,7 @@ export function FlowPage({
             </>
           )
         }
-        walk={id === "need" && cards.length > 0 && <WalkButton onWalk={walkNeeds} />}
+        walk={(id === "need" && cards.length > 0 && <WalkButton onWalk={walkNeeds} />) || (id === "next" && anyHeld && <HoldsButton onOpen={() => setHoldsOpen(true)} />)}
         shown={look.shown}
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
         open={opened.has(id)}
@@ -401,7 +413,7 @@ export function FlowPage({
         notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
         {id === "next"
-          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} board={board} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} onPick={pick} />] : [])
+          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} onPick={pick} />] : [])
           : cards.map((card) => (
               <FlowCard
                 key={card.key}
@@ -416,6 +428,21 @@ export function FlowPage({
             ))}
       </FlowColumn>
     );
+  };
+  const holds = {
+    waiting: [...waiting],
+    board: all,
+    factory,
+    projects: settings.projects,
+    machines,
+    now,
+    onGo: (card: string) => {
+      setHoldsOpen(false);
+      void navigate({ to: ".", search: (s) => ({ ...s, card }), state: { focusCard: true } });
+    },
+    onIssue: (card: Placed) => {
+      if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
+    },
   };
   const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} onLost={focusFirst} />;
   return (
@@ -473,11 +500,7 @@ export function FlowPage({
             opens={{ whole: !stale && statusesIn && (attention !== undefined || attentionError !== null), remembering, full: slotsOpen, room: changes.length > 0 }}
             notices={{ need: attentionError !== null, next: overview.isError }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
-            names={COLUMN_NAMES}
-            projects={settings.projects}
-            onOpen={(card) => {
-              if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
-            }}
+            blockedList={<HoldsList {...holds} all />}
           />
           {changes.length > 0 && (!phone || blockedOpen || launchpad) && <div aria-hidden className="h-14 shrink-0" />}
         </div>
@@ -498,6 +521,15 @@ export function FlowPage({
               setChosen(facing);
               setStepped({ key: facing });
             } else focusFirst();
+          }}
+        />
+      )}
+      {holdsOpen && (
+        <HoldsView
+          {...holds}
+          onClose={() => {
+            setHoldsOpen(false);
+            focusCard(page.current, selected?.key);
           }}
         />
       )}

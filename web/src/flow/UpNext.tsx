@@ -9,7 +9,7 @@ import { ChangeFlag } from "./ChangeFlag";
 import { Head, INNER, titleOf } from "./FlowCard";
 import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labels";
 import { BUTTON, look } from "./NeedYou";
-import { type FlowBoard, type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
+import { type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
 
 export type QueueGroup = "postponed" | "waiting";
 
@@ -50,7 +50,7 @@ type Queue = {
   waiting: { cards: FlowCard[]; groups: Group[] } | undefined;
 };
 
-function upNextQueue(cards: FlowCard[], board: FlowBoard, opts: QueueOpts): Queue {
+function upNextQueue(cards: FlowCard[], opts: QueueOpts): Queue {
   const groups = upNextGroups(cards);
   const [next, ...rest] = groups.claimable;
   const until = (opts.phone ? PHONE_UNTIL : THEN_UNTIL) - 1;
@@ -60,12 +60,12 @@ function upNextQueue(cards: FlowCard[], board: FlowBoard, opts: QueueOpts): Queu
     then: more > 0 ? rest.slice(0, until) : rest,
     more,
     postponed: { cards: groups.postponed, rows: opts.shown.postponed ? groups.postponed : [] },
-    waiting: opts.phone ? undefined : { cards: groups.waiting, groups: opts.shown.waiting ? groupsOf(groups.waiting, board) : [] },
+    waiting: opts.phone ? undefined : { cards: groups.waiting, groups: opts.shown.waiting ? groupsOf(groups.waiting) : [] },
   };
 }
 
-export function upNextOrder(cards: FlowCard[], board: FlowBoard, opts: QueueOpts): FlowCard[] {
-  const queue = upNextQueue(cards, board, opts);
+export function upNextOrder(cards: FlowCard[], opts: QueueOpts): FlowCard[] {
+  const queue = upNextQueue(cards, opts);
   return [...(queue.next === undefined ? [] : [queue.next]), ...queue.then, ...queue.postponed.rows, ...(queue.waiting?.groups ?? []).flatMap((group) => group.cards)];
 }
 
@@ -235,7 +235,6 @@ function GroupRow({ name, count, line, shown, onToggle }: { name: string; count:
 
 export function UpNext({
   cards,
-  board,
   projects,
   machines,
   phone,
@@ -245,7 +244,6 @@ export function UpNext({
   onPick,
 }: {
   cards: FlowCard[];
-  board: FlowBoard;
   projects: Project[];
   machines: MachineView[];
   phone: boolean;
@@ -258,7 +256,7 @@ export function UpNext({
   const { alert } = useLabels();
   const [picked, setPicked] = useState<Set<string>>();
   const [busy, setBusy] = useState(false);
-  const { next, then, more, postponed, waiting } = upNextQueue(cards, board, { phone, open, shown });
+  const { next, then, more, postponed, waiting } = upNextQueue(cards, { phone, open, shown });
   const selecting = picked !== undefined;
   useEffect(() => {
     if (!selecting) return;
