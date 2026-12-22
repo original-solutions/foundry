@@ -74,15 +74,15 @@
 //! worktree and keeps the branch. A refusal at the first check changes nothing; a refusal at the
 //! second leaves the terminals closed and the worktree as it is. Only a forced archive passes
 //! `--force` to git. The removal does not wait for the worktree's files to go: its folder is moved
-//! to `<data dir>/removing/<workspace id>`, git forgets the worktree, and the folder is deleted in
-//! the background. With the folder moved, git no longer reads it, so the second check is the last
+//! to `<data dir>/removing/<workspace id>`, git forgets the worktree, the record is stored as
+//! archived, and the folder is renamed and deleted in the background. With the folder moved, git no longer reads it, so the second check is the last
 //! one; it reads what git's own check reads and refuses any checked-out submodule. A refusal from
 //! git, such as of a locked worktree, puts the folder back. A folder left in `removing/`, by a
-//! daemon that stopped before the delete ended or before the record said archived, is deleted by
-//! the next start only when its workspace's record is archived or gone; a live workspace's folder
-//! is put back where its worktree belongs. The same start removes a folder of `files/`, the
-//! files sent to a workspace, that an archive left, when its workspace's record is archived; a
-//! folder whose workspace has no record is left, as a store made again holds none.
+//! daemon that stopped before the delete ended or before the record said archived, or by a delete
+//! that failed, is deleted by the next start or tidy only when its workspace's record is archived
+//! or gone; a live workspace's folder is put back where its worktree belongs. A start removes a
+//! folder of `files/`, the files sent to a workspace, that an archive left, when its workspace's
+//! record is archived; one whose workspace has no record is left, as a store made again holds none.
 //!
 //! A create that dies after making its worktree and before writing its record leaves a worktree
 //! no record names. At start, [`Workspaces::sweep`] removes each worktree no live record names,
@@ -128,6 +128,7 @@ mod create;
 mod git;
 mod pr;
 mod restore;
+mod settle;
 mod sweep;
 #[cfg(test)]
 mod tests;
@@ -454,6 +455,11 @@ pub enum WorkspaceError {
     Interrupted(#[from] tokio::task::JoinError),
     #[error("this machine cannot run a review round: {0}")]
     ReviewNotReady(String),
+    #[error(
+        "the folder workspace {workspace} left when it was archived could not be cleared, so \
+         nothing was changed: {why}"
+    )]
+    Unsettled { workspace: WorkspaceId, why: String },
 }
 
 /// Work an archive would take out of the worktree or leave only on this machine, and the
@@ -1219,7 +1225,7 @@ impl Workspaces {
     /// stopped in, and leaves the rest for the next start.
     /// It first deletes the index copies of reads a stopped daemon left ([`READS`]), then
     /// settles what an archive moved aside and did not finish with
-    /// ([`Inner::delete_moved_aside`]), within the same deadline. It also removes the `files/`
+    /// ([`Workspaces::settle_removing`]), within the same deadline. It also removes the `files/`
     /// folder of each workspace whose record is archived, and never one that has no record.
     pub async fn sweep(&self) -> Result<(), WorkspaceError> {
         self.inner.sweep(SWEEP_WITHIN).await
@@ -1733,8 +1739,8 @@ async fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Deletes `folder`, a worktree or build cache in `removing/` or a workspace's folder of `files/`,
-/// in the background. One that cannot be deleted is logged and stays where it is for the next
+/// Deletes `folder`, an archived workspace's folder of `files/`, in the
+/// background. One that cannot be deleted is logged and stays where it is for the next
 /// start to try again.
 fn delete_in_background(folder: PathBuf) {
     tokio::spawn(async move {
