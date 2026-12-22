@@ -59,7 +59,7 @@ export function land(root: HTMLElement, spot: Spot): HTMLElement | undefined {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
   const box = target.closest<HTMLElement>("[data-row]") ?? target;
   box.scrollIntoView?.({ block: "center", behavior: still ? "auto" : "smooth" });
-  const control = target.matches("input, select, button") ? target : (target.querySelector<HTMLElement>("input[type=password]") ?? target.querySelector<HTMLElement>("input, select, button:not(:disabled)"));
+  const control = target.matches("input, select, button") ? target : (target.querySelector<HTMLElement>("input[type=password]") ?? target.querySelector<HTMLElement>("input, select, button:not(:disabled):not([data-term])"));
   if (control) control.focus({ preventScroll: true });
   else {
     if (!target.hasAttribute("tabindex")) target.tabIndex = -1;

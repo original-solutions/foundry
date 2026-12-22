@@ -6,6 +6,7 @@ import type { ArchiveRefused } from "./generated/wire";
 import { FleetViewProvider, useFleetView } from "./FleetView";
 import { claimsPaused, effectiveFactory } from "./factoryReadout";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
+import { GENERATION } from "./Term";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
 import { FakeSocket, json, renderApp } from "./test-utils";
 
@@ -78,6 +79,14 @@ async function show(answer: FactoryOverview, records: AnyRecord[] = [], given: S
 
 const project = async (region: HTMLElement, name: string) => within(region).findByRole("region", { name });
 
+const describedBy = (el: HTMLElement) =>
+  (el.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .map((id) => document.getElementById(id)?.textContent ?? "")
+    .join(" ");
+
+const lineOf = (scope: HTMLElement, text: string) => [...scope.querySelectorAll("p, span")].find((el) => el.textContent === text);
+
 describe("SettingsFactoryStatus", () => {
   it("lands on the project a link names, scrolling its status into view and giving it focus", async () => {
     const scrollIntoView = Element.prototype.scrollIntoView;
@@ -104,13 +113,13 @@ describe("SettingsFactoryStatus", () => {
     }
   });
 
-  it("is a read-only region named Status, with a Status heading", async () => {
+  it("is a read-only region named Status, with a Status heading, whose only buttons define a term", async () => {
     const region = await show(overview({ name: "foundry" }));
     expect(within(region).getByRole("heading", { name: "Status" })).toBeDefined();
     await project(region, "foundry");
     expect(within(region).queryByRole("textbox")).toBeNull();
     expect(within(region).queryByRole("checkbox")).toBeNull();
-    expect(within(region).queryByRole("button")).toBeNull();
+    expect(within(region).getAllByRole("button").map((b) => b.textContent)).toEqual(["generation"]);
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
   });
 
@@ -175,14 +184,14 @@ describe("SettingsFactoryStatus", () => {
   it("shows the lease and idle lines", async () => {
     const region = await show(overview({ name: "foundry", status: status({ idle: "no issue is ready" }) }));
     const foundry = await project(region, "foundry");
-    expect(within(foundry).getByText("Holds the lease at generation 7, on studio")).toBeDefined();
+    expect(lineOf(foundry, "Holds the lease at generation 7, on studio")).toBeDefined();
     expect(within(foundry).getByText("Idle: no issue is ready")).toBeDefined();
   });
 
   it("shows the idle line of a machine that does not hold the lease, naming the holder", async () => {
     const region = await show(overview({ name: "foundry", status: status({ holds: false, not_holding: { kind: "held_by", machine: OTHER, generation: 9 } }) }));
     const foundry = await project(region, "foundry");
-    expect(within(foundry).getByText("Idle here: laptop holds the lease at generation 9")).toBeDefined();
+    expect(lineOf(foundry, "Idle here: laptop holds the lease at generation 9")).toBeDefined();
   });
 
   it("shows the factory.owner note only when the repo sets it", async () => {
@@ -357,6 +366,22 @@ describe("SettingsFactoryStatus", () => {
   });
 });
 
+describe("the word generation in the Status list", () => {
+  it("is a term that carries its definition on a held lease, a lease held elsewhere and a running row", async () => {
+    const region = await show(
+      overview(
+        { name: "held", status: status({ idle: "no issue is ready" }) },
+        { name: "elsewhere", status: status({ holds: false, not_holding: { kind: "held_by", machine: OTHER, generation: 9 } }) },
+        { name: "running", status: status({ credential: APP, pool: { state: "free" } }) },
+      ),
+    );
+    for (const name of ["held", "elsewhere", "running"]) {
+      const term = within(await project(region, name)).getByRole("button", { name: "generation" });
+      expect(describedBy(term)).toBe(GENERATION);
+    }
+  });
+});
+
 describe("the Status list's groups", () => {
   const running = (extra: Partial<FactoryStatus> = {}) => status({ credential: APP, pool: { state: "free" }, ...extra });
 
@@ -370,7 +395,7 @@ describe("the Status list's groups", () => {
     expect(names).toEqual(["foundry", "blog", "shop"]);
     const foundry = await project(region, "foundry");
     expect(foundry.querySelector("details")).toBeNull();
-    expect(within(foundry).getByText("generation 7")).toBeDefined();
+    expect(lineOf(foundry, "generation 7")).toBeDefined();
     expect(foundry.textContent).not.toContain("on studio");
     expect(within(region).getByRole("link", { name: "studio" }).getAttribute("href")).toBe(`/settings/machines/${ME}`);
     expect(within(region).getByRole("link", { name: "laptop" }).getAttribute("href")).toBe(`/settings/machines/${OTHER}`);
@@ -396,7 +421,7 @@ describe("the Status list's groups", () => {
   it("names a machine the page does not know as machine and the start of its id, unlinked, with the whole id on hover", async () => {
     const stranger = "5a0c9e2e-0000-4000-8000-00000000beef";
     const region = await show(overview({ name: "shop", writer: stranger, status: running() }, { name: "docs", status: running({ holds: false, not_holding: { kind: "held_by", machine: stranger, generation: 9 }, credential: null }) }));
-    expect(within(await project(region, "docs")).getByText("Idle here: machine 5a0c9e2e holds the lease at generation 9")).toBeDefined();
+    expect(lineOf(await project(region, "docs"), "Idle here: machine 5a0c9e2e holds the lease at generation 9")).toBeDefined();
     const label = within(region).getByText("machine 5a0c9e2e", { selector: "span" });
     expect(label.getAttribute("title")).toBe(stranger);
     expect(within(region).queryByRole("link", { name: "machine 5a0c9e2e" })).toBeNull();

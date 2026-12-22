@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { leaseHolder } from "./factory";
 import type { Shown } from "./factoryReadout";
 import { projectSpot } from "./landing";
+import { Defined } from "./Term";
 
 export function Dotted({ lines, className = "" }: { lines: string[]; className?: string }) {
   return (
@@ -9,7 +10,9 @@ export function Dotted({ lines, className = "" }: { lines: string[]; className?:
       {lines.map((line, i) => (
         <span key={line} className="flex gap-x-1.5">
           {i > 0 && <span aria-hidden>·</span>}
-          <span>{line}</span>
+          <span>
+            <Defined text={line} />
+          </span>
         </span>
       ))}
     </p>

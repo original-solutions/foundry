@@ -7,6 +7,7 @@ import { useTelemetry } from "./FleetView";
 import { projectSpot, readStatusSpot, STATUS_SPOT, useLanding } from "./landing";
 import { Section } from "./SettingsRow";
 import { Dotted, OffNames, RunningMap, sharedLines } from "./StatusFleet";
+import { Defined } from "./Term";
 
 export function List({ label, children, quiet = false, cards = false, level = 3 }: { label: string; children: ReactNode; quiet?: boolean; cards?: boolean; level?: 3 | 4 | 5 | 6 }) {
   const Heading = `h${level}` as const;
@@ -93,7 +94,9 @@ function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => str
           {problem.line && (
             <p className={`flex items-baseline gap-2 text-sm text-(--set-text) ${problem.todo.act ? "font-medium" : ""}`}>
               <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px rounded-full ${problem.todo.act ? "bg-(--set-warn)" : "bg-(--set-dim)"}`} />
-              {problem.line}
+              <span>
+                <Defined text={problem.line} />
+              </span>
             </p>
           )}
           {problem.list === "to_remove" && status && <ToRemove items={status.to_remove ?? []} level={6} />}
