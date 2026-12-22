@@ -236,6 +236,7 @@ struct Kept {
     /// When a `pr-open` run's pull request was last read and found open, on the clock.
     pull_request: Option<Duration>,
     conflicting: bool,
+    council_start: Option<Duration>,
 }
 
 /// What one read about an issue found, kept with the issue's `updatedAt` in the snapshot it was
@@ -338,6 +339,17 @@ impl RunReads {
             kept.pull_request = None;
             kept.conflicting = false;
         }
+    }
+
+    pub(super) fn council_start_holds(&self, run: &RunId, now: Duration, every: Duration) -> bool {
+        self.runs
+            .get(run)
+            .and_then(|kept| kept.council_start)
+            .is_some_and(|at| now.saturating_sub(at) < every)
+    }
+
+    pub(super) fn keep_council_start(&mut self, run: &RunId, now: Duration) {
+        self.runs.entry(run.clone()).or_default().council_start = Some(now);
     }
 
     pub(crate) fn conflicting(&self, run: &RunId) -> bool {

@@ -381,6 +381,8 @@ pub const ARCHIVE_TRIES: u32 = 3;
 /// that could not run.
 pub const UNSEEN_PASSES: u32 = 6;
 
+pub const COUNCIL_START_EVERY: Duration = Duration::from_secs(5 * 60);
+
 /// The public reason of a run whose pull request head kept moving until no retry was left.
 pub const HEAD_KEPT_MOVING: &str = "the pull request's head kept moving, so the gate could not settle on a commit within gate_retries";
 

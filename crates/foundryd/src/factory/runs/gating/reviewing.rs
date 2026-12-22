@@ -3,7 +3,6 @@ use super::{
     Mode, Req, ReqKind, SavedRound, end_call, end_session_in, end_surfacing_refusal_in, live,
     session_shown, stop_council_in,
 };
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use foundry_proto::factory::RunId;
@@ -144,8 +143,10 @@ fn summary(saved: &Saved, findings: &[String]) -> String {
     text
 }
 
-fn store_unread() -> RunError {
-    RunError::Invalid("the review's verdict waits: the secret store could not be read".into())
+const REVIEW_VERDICT: &str = "the review's verdict";
+
+fn store_unread(waits: &str) -> RunError {
+    RunError::Invalid(format!("{waits} waits: the secret store could not be read"))
 }
 
 impl Gate<'_, '_> {
@@ -534,23 +535,15 @@ impl Gate<'_, '_> {
 
     fn council_paused(&self, machine: &str) -> Option<GateStep> {
         let machine = parse_machine(machine)?;
-        if !placing::paused(self.shared).contains(&machine) {
-            return None;
-        }
-        let could_but_for_the_pause = placing::could_take(
-            self.ctx.view,
-            &BTreeSet::new(),
-            &self.ctx.project.fleet_login,
-            placing::Need::Council,
-        )
-        .contains(&machine);
-        could_but_for_the_pause.then(|| GateStep::Waiting {
-            reason: format!(
-                "{}{}: paused",
-                placing::MACHINES_PAUSED,
-                self.ctx.target_name(Target::Machine(machine))
-            ),
-        })
+        placing::paused(self.shared)
+            .contains(&machine)
+            .then(|| GateStep::Waiting {
+                reason: format!(
+                    "{}{}: paused",
+                    placing::MACHINES_PAUSED,
+                    self.ctx.target_name(Target::Machine(machine))
+                ),
+            })
     }
 
     fn council_on_record(&self) -> Result<council::Record, RunError> {
@@ -676,6 +669,7 @@ impl Gate<'_, '_> {
                 Some(req.attempt),
             )?;
         }
+        self.keep_council_start();
         match ctx.worker()?.start_council(workspace, start) {
             Ok(()) => {
                 self.write(
@@ -688,6 +682,12 @@ impl Gate<'_, '_> {
             Err(WorkerError::Unreachable(_)) => self.session_machine_gone(req, log),
             Err(error) => could_not(&self.council_refused(error)),
         }
+    }
+
+    fn keep_council_start(&self) {
+        self.ctx
+            .reads()
+            .keep_council_start(self.run, self.ctx.clock.now());
     }
 
     fn council_refused(&self, error: WorkerError) -> String {
@@ -712,10 +712,22 @@ impl Gate<'_, '_> {
         if let Some(step) = self.council_paused(&req.machine) {
             return Ok(step);
         }
+        if self.ctx.reads().council_start_holds(
+            self.run,
+            self.ctx.clock.now(),
+            super::COUNCIL_START_EVERY,
+        ) {
+            return Ok(GateStep::Waiting { reason });
+        }
+        self.keep_council_start();
         let start = match self.council_start(req) {
             Ok(Ok(start)) => start,
             Ok(Err(why)) => return could_not(&why),
-            Err(RunError::Tracker(_)) => return Ok(GateStep::Waiting { reason }),
+            Err(RunError::Tracker(error)) => {
+                let error = self.ctx.hide(&error.to_string());
+                tracing::warn!(run = %self.run, k = req.k, %error, "a waiting council was not started again");
+                return Ok(GateStep::Waiting { reason });
+            }
             Err(error) => return Err(error),
         };
         match self.ctx.worker()?.start_council(workspace, start) {
@@ -867,7 +879,7 @@ impl Gate<'_, '_> {
                         Ok(council::Finding {
                             id: council::FindingId::Known(found.id),
                             site: council::site_of(found.site.as_ref()),
-                            text: self.hidden(&found.text)?,
+                            text: self.hidden(&found.text, REVIEW_VERDICT)?,
                         })
                     })
                     .collect::<Result<_, RunError>>()?,
@@ -1078,14 +1090,14 @@ impl Gate<'_, '_> {
                         passed: council.clean(),
                     },
                     &|text| {
-                        self.hidden(text).unwrap_or_else(|_| {
+                        self.hidden(text, REVIEW_VERDICT).unwrap_or_else(|_| {
                             unread.set(true);
                             String::new()
                         })
                     },
                 );
                 if unread.get() {
-                    return Err(store_unread());
+                    return Err(store_unread(REVIEW_VERDICT));
                 }
                 match poster.post(repo, self.pr, &text, &marker) {
                     Ok(comment) => comment,
@@ -1725,16 +1737,16 @@ impl Gate<'_, '_> {
             .unwrap_or_default())
     }
 
-    fn hidden(&self, text: &str) -> Result<String, RunError> {
+    pub(super) fn hidden(&self, text: &str, waits: &str) -> Result<String, RunError> {
         let hidden = self.ctx.hide(text);
         if hidden == crate::secrets::HIDDEN_UNREADABLE && text != hidden {
-            return Err(store_unread());
+            return Err(store_unread(waits));
         }
         Ok(hidden)
     }
 
     pub(super) fn review_text(&self, tail: &str) -> Result<String, RunError> {
-        let hidden = self.hidden(tail)?;
+        let hidden = self.hidden(tail, REVIEW_VERDICT)?;
         let start = if hidden.starts_with("commit: ") {
             Some(0)
         } else {

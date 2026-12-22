@@ -531,6 +531,40 @@ mod paused {
     }
 
     #[test]
+    fn a_paused_machine_that_could_not_take_the_council_anyway_waits_too() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        let login = std::mem::replace(
+            &mut flow.rig.project.fleet_login,
+            "a-login-it-does-not-hold".into(),
+        );
+        flow.settings.paused.insert(machine());
+        waits(&flow);
+        assert!(flow.starts().is_empty());
+        assert!(flow.could_not().is_empty());
+
+        flow.rig.project.fleet_login = login;
+        let k = flow.k;
+        view_at(
+            &mut flow.rig,
+            &flow.run,
+            SessionState::Idle,
+            Some((k, SessionState::Finished)),
+            Some(gate::MACHINE_GONE_AFTER - Duration::from_secs(1)),
+            1,
+        );
+        waits(&flow);
+        assert!(flow.starts().is_empty());
+        assert!(flow.could_not().is_empty());
+
+        flow.settings.paused.clear();
+        flow.gate_is(SessionState::Finished);
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.starts().len(), 1);
+    }
+
+    #[test]
     fn a_machine_that_is_gone_could_not_run_the_council() {
         let mut flow = begin(Review::Council);
         flow.requested();
@@ -747,15 +781,116 @@ mod state {
         }
     }
 
+    fn due(flow: &Flow) {
+        flow.rig.clock.advance(COUNCIL_START_EVERY);
+    }
+
+    fn comment_reads(flow: &Flow) -> usize {
+        flow.rig
+            .fake
+            .calls()
+            .iter()
+            .filter(|(op, _)| *op == Op::TypedComments)
+            .count()
+    }
+
+    #[test]
+    fn a_council_that_waits_is_started_again_only_once_its_time_has_passed() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        let pass = Duration::from_secs(30);
+        let between = COUNCIL_START_EVERY.as_secs() / pass.as_secs() - 1;
+        for round in 1..=3 {
+            let read = comment_reads(&flow);
+            for _ in 0..between {
+                flow.rig.clock.advance(pass);
+                assert_eq!(waits(&flow), at_its_limit());
+            }
+            assert_eq!(flow.starts().len(), round);
+            assert_eq!(comment_reads(&flow), read);
+            flow.rig.clock.advance(pass);
+            assert_eq!(waits(&flow), at_its_limit());
+            assert_eq!(flow.starts().len(), round + 1);
+        }
+        assert!(flow.could_not().is_empty());
+    }
+
+    #[test]
+    fn a_council_start_that_github_did_not_answer_waits_its_time_and_is_logged() {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        due(&flow);
+        flow.rig.fake.fail(Op::TypedComments, 1);
+        let logged = crate::test_log::Logged::default();
+        let guard = logged.capture();
+        assert_eq!(waits(&flow), at_its_limit());
+        assert_eq!(waits(&flow), at_its_limit());
+        drop(guard);
+        let text = logged.text();
+        assert_eq!(
+            text.matches("a waiting council was not started again")
+                .count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(flow.starts().len(), 1);
+        due(&flow);
+        assert_eq!(waits(&flow), at_its_limit());
+        assert_eq!(flow.starts().len(), 2);
+    }
+
+    #[test]
+    fn a_refused_start_is_recorded_with_its_secret_hidden() {
+        let refusal = || Err(WorkerError::Failed("no workspace for hunter2".into()));
+        let hiding = || {
+            let mut flow = begin(Review::Council);
+            let fake = flow.rig.fake.clone();
+            flow.rig.tracker = Hiding::new(
+                fake.clone(),
+                Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+            )
+            .with_poster(poster())
+            .with_council_poster(fake.council_posting());
+            flow
+        };
+        let hidden = |flow: &Flow| {
+            assert_eq!(
+                flow.could_not(),
+                ["the council could not be started: no workspace for [hidden]"]
+            );
+            assert!(
+                !flow.steps().iter().any(|step| step.contains("hunter2")),
+                "{:?}",
+                flow.steps()
+            );
+        };
+
+        let mut first = hiding();
+        first.requested();
+        first.gate_is(SessionState::Finished);
+        first.rig.worker.on_start_council(refusal());
+        first.go();
+        hidden(&first);
+
+        let mut again = hiding();
+        again.started();
+        due(&again);
+        again.rig.worker.on_start_council(refusal());
+        waits(&again);
+        hidden(&again);
+    }
+
     #[test]
     fn a_council_that_waits_is_started_again_and_goes_on_once_its_account_is_free() {
         let mut flow = begin(Review::Council);
         flow.started();
+        due(&flow);
         assert_eq!(waits(&flow), at_its_limit());
         flow.rig.fake.set_tip(REPO, "main", MOVED);
         flow.rig
             .fake
             .put_file(REPO, ".dw/config.yml", MOVED, DEFAULT_CONFIG);
+        due(&flow);
         assert_eq!(waits(&flow), at_its_limit());
         let starts = flow.starts();
         assert_eq!(starts.len(), 3);
@@ -778,8 +913,10 @@ mod state {
         flow.rig
             .worker
             .on_start_council(Err(WorkerError::Unreachable("no route".into())));
+        due(&flow);
         assert_eq!(waits(&flow), at_its_limit());
         flow.rig.fake.fail(Op::TypedComments, 1);
+        due(&flow);
         assert_eq!(waits(&flow), at_its_limit());
         assert_eq!(flow.steps(), before);
         assert_eq!(flow.starts().len(), 2);
@@ -792,6 +929,7 @@ mod state {
         flow.rig
             .worker
             .on_start_council(Err(WorkerError::Failed("no such workspace".into())));
+        due(&flow);
         waits(&flow);
         assert_eq!(
             flow.could_not(),
@@ -805,6 +943,7 @@ mod state {
         let mut flow = begin(Review::Council);
         flow.started();
         flow.settings.paused.insert(machine());
+        due(&flow);
         let step = waits(&flow);
         let GateStep::Waiting { reason } = &step else {
             panic!("{step:?}");
