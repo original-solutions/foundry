@@ -1921,19 +1921,80 @@ describe("resume a scheduled session its limit stopped", () => {
     expect(hrefOf(card, "Open")).toBe("/terminals/t1");
   });
 
-  it("offers one Resume for each of two sessions stopped in one workspace", async () => {
+  it("names the session on each Resume when two sessions stopped in one workspace", async () => {
     const resumed: string[] = [];
     fakeDaemon({
       "POST /api/sessions/:id/unsettle": (_, url) => {
         resumed.push(url);
-        return json(200, { terminal: "t9" });
+        return new Promise<Response>(() => {});
       },
     });
-    const machine = fleetWith([settled(), settled({ id: "s8", terminal: "t8", name: "weekly-deps" })]);
+    const machine = fleetWith([settled(), settled({ id: "s8", terminal: "t8", name: "weekly-deps", since: NOW - 3 * HOUR })]);
     const { card } = await show(workspaceCard(machine, [over(), over("s8")]), machine);
-    expect(actionsOf(card)).toEqual(["Resume", "Resume"]);
-    fireEvent.click(within(card).getAllByRole("button", { name: "Resume" })[1]);
-    await waitFor(() => expect(resumed).toHaveLength(1));
+    expect(actionsOf(card)).toEqual(["Resume nightly-deps", "Resume weekly-deps"]);
+    expect(within(card).getByRole("button", { name: "Resume weekly-deps" }).title).toBe("weekly-deps, ended 3h ago");
+    fireEvent.click(within(card).getByRole("button", { name: "Resume weekly-deps" }));
+    await waitFor(() => expect(actionsOf(card)).toEqual(["Resume nightly-deps"]));
+    expect(resumed).toHaveLength(1);
     expect(resumed[0]).toContain("/api/sessions/s8/unsettle");
+  });
+
+  it("numbers two stopped sessions that share a name", async () => {
+    fakeDaemon({});
+    const machine = fleetWith([settled({ name: "nightly" }), settled({ id: "s8", terminal: "t8", name: "nightly" })]);
+    const { card } = await show(workspaceCard(machine, [over(), over("s8")]), machine);
+    expect(actionsOf(card)).toEqual(["Resume nightly 1", "Resume nightly 2"]);
+  });
+
+  it("resumes the session when the body of its alert is clicked", async () => {
+    const resumed: string[] = [];
+    fakeDaemon({
+      "POST /api/sessions/:id/unsettle": (_, url) => {
+        resumed.push(url);
+        return json(200, { terminal: "t8" });
+      },
+    });
+    const machine = fleetWith([settled({ workspaceId: "w-gone", archived: true })]);
+    const { card, onOpen } = await show(alertCard(over()), machine);
+    fireEvent.click(within(card).getByText("Scheduled session over its limit"));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t8"));
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]).toContain("/api/sessions/s7/unsettle");
+  });
+
+  it("gives the focus back to Resume when the daemon refuses", async () => {
+    let answer: (r: Response) => void = () => {};
+    const reply = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => reply });
+    const machine = fleetWith([settled()]);
+    const { card } = await show(workspaceCard(machine, [over()]), machine);
+    const button = within(card).getByRole("button", { name: "Resume" });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Resume" })).toBeNull());
+    expect(document.activeElement).toBe(document.body);
+    answer(json(409, { code: "conflict", error: "the workspace is gone" }));
+    await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Resume" })));
+  });
+
+  it("leaves the focus where the person moved it while a refused Resume ran", async () => {
+    let answer: (r: Response) => void = () => {};
+    const reply = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => reply });
+    const working = sessionCard("working", [over()]);
+    const { card } = await show(working, { ...working.workspaces[0].machine!, settled: [settled()] });
+    const button = within(card).getByRole("button", { name: "Resume" });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Resume" })).toBeNull());
+    const open = within(card).getByRole("link", { name: "Open" });
+    open.focus();
+    answer(json(409, { code: "conflict", error: "the workspace is gone" }));
+    await waitFor(() => expect(within(card).getByRole("button", { name: "Resume" })).toBeDefined());
+    expect(document.activeElement).toBe(open);
   });
 });
