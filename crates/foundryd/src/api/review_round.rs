@@ -76,8 +76,16 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
 }
 
 pub(crate) enum RoundKey {
-    Issued { round: String, key: String },
-    Static { round: String, key: String },
+    Issued {
+        round: String,
+        base_url: String,
+        key: String,
+    },
+    Static {
+        round: String,
+        base_url: String,
+        key: String,
+    },
 }
 
 impl RoundKey {
@@ -92,15 +100,21 @@ impl RoundKey {
             RoundKey::Issued { key, .. } | RoundKey::Static { key, .. } => key,
         }
     }
+
+    pub(crate) fn base_url(&self) -> &str {
+        match self {
+            RoundKey::Issued { base_url, .. } | RoundKey::Static { base_url, .. } => base_url,
+        }
+    }
 }
 
 const ROUND_KEY_MIN_TTL: u64 = 3600;
 
-pub(crate) fn round_choice(
+pub(crate) fn round_choice<T>(
     why: &Refusal,
     allowed: bool,
-    gateway_secret: impl FnOnce() -> Result<String, String>,
-) -> Result<String, String> {
+    gateway_secret: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     if !allowed {
         return Err(refusal_sentence(why).to_owned());
     }
@@ -171,6 +185,7 @@ fn issue_round(found: RoundKeys, round: String) -> Result<Option<RoundKey>, Stri
         Ok(key) => {
             return Ok(Some(RoundKey::Issued {
                 round,
+                base_url,
                 key: key.expose().to_owned(),
             }));
         }
@@ -179,17 +194,20 @@ fn issue_round(found: RoundKeys, round: String) -> Result<Option<RoundKey>, Stri
     tracing::warn!(%refused, "the gateway did not issue a review round's key");
     keys.start_failed(&round, &refused.why);
     let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
-    let key = round_choice(&refused.why, allowed, || {
+    let gateway = round_choice(&refused.why, allowed, || {
         stored_gateway(install, secrets.as_deref())
             .map_err(|missing| {
                 tracing::warn!("{}", missing.log);
                 missing.said
             })?
-            .map(|gateway| gateway.key)
             .ok_or_else(|| refusal_sentence(&refused.why).to_owned())
     })?;
     keys.static_key_began(&round);
-    Ok(Some(RoundKey::Static { round, key }))
+    Ok(Some(RoundKey::Static {
+        round,
+        base_url: gateway.base_url,
+        key: gateway.key,
+    }))
 }
 
 struct HeldKey {
@@ -201,6 +219,10 @@ struct HeldKey {
 impl HeldKey {
     fn value(&self) -> Option<&str> {
         self.key.as_ref().map(RoundKey::value)
+    }
+
+    fn base_url(&self) -> Option<&str> {
+        self.key.as_ref().map(RoundKey::base_url)
     }
 }
 
@@ -610,10 +632,11 @@ async fn run(job: Job) {
     let mut tokenless: Vec<(String, String)> = env
         .iter()
         .filter(|(key, _)| key != REVIEW_TOKEN_VAR)
-        .filter(|(key, _)| held.value().is_none() || key != MODEL_KEY_VAR)
+        .filter(|(key, _)| held.value().is_none() || (key != MODEL_KEY_VAR && key != BASE_URL_VAR))
         .cloned()
         .collect();
-    if let Some(key) = held.value() {
+    if let (Some(base_url), Some(key)) = (held.base_url(), held.value()) {
+        tokenless.push((BASE_URL_VAR.to_owned(), base_url.to_owned()));
         tokenless.push((MODEL_KEY_VAR.to_owned(), key.to_owned()));
     }
     let watcher = Watcher {
@@ -848,6 +871,7 @@ impl Pinned {
 
 const STDERR_KEPT: usize = 4096;
 const MODEL_KEY_VAR: &str = "ANTHROPIC_AUTH_TOKEN";
+const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
 
 async fn child(
     program: &Path,
@@ -1096,10 +1120,12 @@ mod tests {
                 issued_keys::Keying::Static => Ok(None),
                 issued_keys::Keying::Issued => Ok(Some(RoundKey::Issued {
                     round,
+                    base_url: "https://gw.example".to_owned(),
                     key: issued_keys::ISSUED.to_owned(),
                 })),
                 issued_keys::Keying::StaticAllowed => Ok(Some(RoundKey::Static {
                     round,
+                    base_url: "https://gw.example".to_owned(),
                     key: issued_keys::GATEWAY_SECRET.to_owned(),
                 })),
                 issued_keys::Keying::Refused(said) => Err(said.clone()),
@@ -1147,9 +1173,10 @@ mod tests {
             std::fs::write(
                 &program,
                 format!(
-                    "#!/bin/sh\n[ -n \"$4\" ] && mkdir -p \"$4\"\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" >> {keys}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
+                    "#!/bin/sh\n[ -n \"$4\" ] && mkdir -p \"$4\"\nprintf '%s|%s|%s\\n' \"$*\" \"$(pwd)\" \"${{GITHUB_TOKEN-unset}}\" >> {log}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_AUTH_TOKEN-unset}}\" >> {keys}\nprintf '%s=%s\\n' \"$2\" \"${{ANTHROPIC_BASE_URL-unset}}\" >> {urls}\n[ \"$2\" = prepare ] && exit {prepare_exit}\nif [ \"$2\" = review ]; then\n  while [ ! -e {release} ]; do sleep 0.02; done\n  : > {survived}\n  [ -e {kill} ] && kill -9 $$\n  exit 10\nfi\nexit 0\n",
                     log = log.display(),
                     keys = dir.path().join("keys.txt").display(),
+                    urls = dir.path().join("urls.txt").display(),
                     release = release.display(),
                     kill = kill.display(),
                     survived = dir.path().join("survived").display(),
@@ -2520,7 +2547,7 @@ mod tests {
 
         #[test]
         fn a_rounds_choice_with_the_static_key_not_allowed_refuses_with_the_sentence() {
-            let chosen = round_choice(&Refusal::Revoked, false, || {
+            let chosen = round_choice::<String>(&Refusal::Revoked, false, || {
                 panic!("the gateway secret was read for a refused round")
             });
             assert_eq!(chosen.unwrap_err(), SENTENCE);
@@ -2633,6 +2660,7 @@ mod tests {
         pub(in super::super) struct Live {
             mode: KeysMode,
             url: Option<String>,
+            env_url: Option<String>,
             keys: Arc<SessionKeys>,
             secrets: Arc<MemorySecrets>,
         }
@@ -2651,7 +2679,12 @@ mod tests {
                 if self.mode == KeysMode::Static || self.url.is_none() {
                     return Vec::new();
                 }
+                let base_url = self.env_url.clone().or_else(|| self.url.clone());
                 vec![
+                    (
+                        "ANTHROPIC_BASE_URL".to_owned(),
+                        base_url.unwrap_or_default(),
+                    ),
                     (MODEL_KEY_VAR.to_owned(), String::new()),
                     ("ANTHROPIC_API_KEY".to_owned(), String::new()),
                 ]
@@ -2670,6 +2703,7 @@ mod tests {
             let live = Live {
                 mode,
                 url: url.map(str::to_owned),
+                env_url: None,
                 keys,
                 secrets,
             };
@@ -2682,6 +2716,14 @@ mod tests {
             let keys = live.keys.clone();
             *rig.host.keying.lock().unwrap() = Keying::Live(live);
             (rig, issuer, keys)
+        }
+
+        fn urls_seen(rig: &Rig) -> Vec<String> {
+            std::fs::read_to_string(rig.dir.path().join("urls.txt"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
         }
 
         fn keys_seen(rig: &Rig) -> Vec<String> {
@@ -2742,6 +2784,34 @@ mod tests {
                     "prepare=".to_owned(),
                     format!("review={}", minted[0]),
                     "post=".to_owned(),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rounds_review_child_is_sent_to_the_gateway_that_issued_its_key() {
+            const EARLIER: &str = "http://127.0.0.1:9/earlier-gateway";
+            let rig = Rig::new(0);
+            let (mut live, issuer) = live(KeysMode::Issued, Some(URL));
+            live.env_url = Some(EARLIER.to_owned());
+            *rig.host.keying.lock().unwrap() = Keying::Live(live);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+
+            assert!(
+                issuer.calls().iter().all(|(url, _)| url.starts_with(URL)),
+                "{:?}",
+                issuer.calls()
+            );
+            assert_eq!(issuer.minted().len(), 1);
+            assert_eq!(
+                urls_seen(&rig),
+                [
+                    format!("prepare={EARLIER}"),
+                    format!("review={URL}"),
+                    format!("post={EARLIER}"),
                 ]
             );
         }
@@ -2938,6 +3008,7 @@ mod tests {
             assert_eq!(key.value(), issuer.minted()[0]);
             let again = RoundKey::Issued {
                 round: round.clone(),
+                base_url: key.base_url().to_owned(),
                 key: key.value().to_owned(),
             };
             let_go(live.found(), key);
