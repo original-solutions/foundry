@@ -1362,6 +1362,16 @@ mod tests {
                 host_workspace(4).body,
                 super::accounts::account(5).body,
                 super::director::director(6).body,
+                FactoryBody::ResumeAsk(foundry_proto::factory::ResumeAsk {
+                    run: foundry_proto::factory::RunId::new("acme/widgets", 7, 1).unwrap(),
+                    generation: 1,
+                    session: SessionId::random(),
+                    asked_by: foundry_proto::factory::ResumeAsker::Card {
+                        machine: MachineId::random(),
+                    },
+                    message: None,
+                    state: foundry_proto::factory::ResumeState::Starting,
+                }),
             ];
             let refused =
                 serde_json::from_value::<FactoryBody>(serde_json::json!({"kind": "", "body": {}}))
