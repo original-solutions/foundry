@@ -3485,6 +3485,7 @@ mod tests {
                 false,
                 None,
                 KeysMode::Static,
+                |_| None,
                 None,
                 None,
                 None,
