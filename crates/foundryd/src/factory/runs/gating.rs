@@ -1881,6 +1881,8 @@ impl Log {
             | Step::RulingSecretPosted { .. }
             | Step::CouncilFinding { .. }
             | Step::CouncilSaved { .. }
+            | Step::CouncilShadowAsked { .. }
+            | Step::CouncilShadowStarted { .. }
             | Step::CouncilShadow { .. } => {}
             Step::RulingGateRequested {
                 attempt,

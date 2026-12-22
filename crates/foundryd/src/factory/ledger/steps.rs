@@ -177,6 +177,17 @@ pub(crate) fn council_number(id: &str) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
+const NONE_GIVEN: &str = "-";
+
+fn shadow_given(text: &str) -> Option<Vec<String>> {
+    if text == NONE_GIVEN {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|id| council_number(id).map(|_| id.to_owned()))
+        .collect()
+}
+
 fn council_pr(text: &str) -> Option<u64> {
     canonical::<u64>(text).filter(|pr| *pr > 0)
 }
@@ -458,6 +469,15 @@ pub enum Step {
     CouncilPosted {
         k: u32,
         comment: u64,
+    },
+    CouncilShadowAsked {
+        k: u32,
+        workspace: String,
+        base: String,
+        given: Vec<String>,
+    },
+    CouncilShadowStarted {
+        k: u32,
     },
     CouncilShadow {
         k: u32,
@@ -1436,6 +1456,24 @@ fn parse_gate(text: &str) -> Option<Step> {
                 comment: canonical::<u64>(comment).filter(|comment| *comment > 0)?,
             })
         }
+        ("council-shadow-asked", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [k, workspace, base, given] = part[..] else {
+                return None;
+            };
+            if workspace.is_empty() || !is_commit_id(base) {
+                return None;
+            }
+            Some(Step::CouncilShadowAsked {
+                k: canonical(k)?,
+                workspace: workspace.to_owned(),
+                base: base.to_owned(),
+                given: shadow_given(given)?,
+            })
+        }
+        ("council-shadow-started", Some(k)) => {
+            Some(Step::CouncilShadowStarted { k: canonical(k)? })
+        }
         ("council-shadow", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [k, head, outcome, comment] = part[..] else {
@@ -1981,6 +2019,20 @@ impl fmt::Display for Step {
                 write!(f, "council-ended {k} {json}")
             }
             Step::CouncilPosted { k, comment } => write!(f, "council-posted {k} {comment}"),
+            Step::CouncilShadowAsked {
+                k,
+                workspace,
+                base,
+                given,
+            } => {
+                let given = if given.is_empty() {
+                    NONE_GIVEN.to_owned()
+                } else {
+                    given.join(",")
+                };
+                write!(f, "council-shadow-asked {k} {workspace} {base} {given}")
+            }
+            Step::CouncilShadowStarted { k } => write!(f, "council-shadow-started {k}"),
             Step::CouncilShadow {
                 k,
                 head,
@@ -2219,6 +2271,8 @@ mod tests {
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
                 Step::CouncilPosted { .. } => "CouncilPosted",
+                Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
+                Step::CouncilShadowStarted { .. } => "CouncilShadowStarted",
                 Step::CouncilShadow { .. } => "CouncilShadow",
                 Step::Unknown(_) => "Unknown",
             }
@@ -2230,7 +2284,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 118);
+            assert_eq!(distinct.len(), 120);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2329,6 +2383,19 @@ mod tests {
                     base: "b".repeat(40),
                 },
                 Step::CouncilStarted { k: 3 },
+                Step::CouncilShadowAsked {
+                    k: 3,
+                    workspace: "workspace".into(),
+                    base: "b".repeat(40),
+                    given: vec!["c1".into(), "c12".into()],
+                },
+                Step::CouncilShadowAsked {
+                    k: 3,
+                    workspace: "workspace".into(),
+                    base: "b".repeat(40),
+                    given: Vec::new(),
+                },
+                Step::CouncilShadowStarted { k: 3 },
                 Step::CouncilShadow {
                     k: 3,
                     head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
@@ -2831,7 +2898,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 118);
+            assert_eq!(named.len(), 120);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -3588,6 +3655,8 @@ mod tests {
                             | Step::CouncilStarted { .. }
                             | Step::CouncilEnded { .. }
                             | Step::CouncilPosted { .. }
+                            | Step::CouncilShadowAsked { .. }
+                            | Step::CouncilShadowStarted { .. }
                             | Step::CouncilShadow { .. }
                             | Step::Unknown(_)
                     ),
@@ -5209,6 +5278,8 @@ pub(crate) mod council_forms {
         "CouncilStarted",
         "CouncilEnded",
         "CouncilPosted",
+        "CouncilShadowAsked",
+        "CouncilShadowStarted",
         "CouncilShadow",
     ];
 
@@ -5247,6 +5318,15 @@ pub(crate) mod council_forms {
             r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":null,"diff_facts_failed":"the diff's facts were too large to keep"}"#,
         ),
         ("CouncilPosted", r#"council-posted 2 99"#),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb c1,c12"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -"#,
+        ),
+        ("CouncilShadowStarted", r#"council-shadow-started 2"#),
         (
             "CouncilShadow",
             r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99"#,
@@ -5305,6 +5385,41 @@ pub(crate) mod council_forms {
             "CouncilRequested",
             r#"council-requested 01 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace 1"#,
         ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 02 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace main -"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb c1,"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb c01"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb f1"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 1"#,
+        ),
+        ("CouncilShadowStarted", r#"council-shadow-started"#),
+        ("CouncilShadowStarted", r#"council-shadow-started 02"#),
+        ("CouncilShadowStarted", r#"council-shadow-started 2 3"#),
         (
             "CouncilShadow",
             r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 done 99"#,
