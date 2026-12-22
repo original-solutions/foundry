@@ -238,6 +238,11 @@ impl RoundHost for LiveHost {
     ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
         let workspaces = self.workspaces.clone();
         Box::pin(async move {
+            if !review.base_sha.is_empty()
+                && let Err(why) = workspaces.fetch_base(workspace, &review.base_sha).await
+            {
+                tracing::warn!(%workspace, base = %redact(&review.base_sha), why = %why, "the review's base commit could not be fetched");
+            }
             let writer = workspaces.clone();
             workspaces
                 .start_in(workspace, move |worktree| async move {
@@ -2874,6 +2879,98 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    mod review_base_fetch {
+        use super::*;
+        use crate::api::council_review::review_base_fetch::{Gate, MISSING};
+
+        fn review(base_sha: &str) -> ReviewSetup {
+            ReviewSetup {
+                repo: "acme/repo".into(),
+                pr: 12,
+                issue: 9,
+                attempt: 1,
+                k: 1,
+                base: "main".into(),
+                base_sha: base_sha.into(),
+                head: HEAD.into(),
+                title: "a title".into(),
+                body: "a body".into(),
+                poster: "bot".into(),
+                token: TOKEN.into(),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_base_that_landed_after_the_workspace_was_made_is_fetched_before_prepare() {
+            let gate = Gate::new().await;
+            let base = gate.moved_main();
+            assert!(!gate.holds(&base));
+            let host = LiveHost::new(gate.workspaces.clone(), gate.sessions.clone());
+
+            let prepared = host.prepare(gate.workspace, review(&base)).await;
+
+            assert_eq!(prepared.unwrap(), gate.worktree);
+            assert!(gate.holds(&base));
+        }
+
+        #[tokio::test]
+        async fn an_empty_base_sha_fetches_nothing() {
+            let gate = Gate::new().await;
+            let base = gate.moved_main();
+            let fetched = gate.workspaces.fetches_of(gate.project);
+            let host = LiveHost::new(gate.workspaces.clone(), gate.sessions.clone());
+
+            let prepared = host.prepare(gate.workspace, review("")).await;
+
+            assert_eq!(prepared.unwrap(), gate.worktree);
+            assert_eq!(gate.workspaces.fetches_of(gate.project), fetched);
+            assert!(!gate.holds(&base));
+        }
+
+        #[tokio::test]
+        async fn a_base_the_remote_does_not_hold_warns_without_the_token_and_prepare_carries_on() {
+            let gate = Gate::new().await;
+            let host = LiveHost::new(gate.workspaces.clone(), gate.sessions.clone());
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+
+            let prepared = host.prepare(gate.workspace, review(MISSING)).await;
+
+            assert_eq!(prepared.unwrap(), gate.worktree);
+            let warnings = logged.warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains("base") && w.contains(MISSING)),
+                "{warnings:?}"
+            );
+            assert!(!logged.text().contains(TOKEN));
+        }
+
+        #[tokio::test]
+        async fn a_base_fetch_git_refuses_warns_with_its_stderr_redacted_and_prepare_carries_on() {
+            let gate = Gate::refusing_fetches().await;
+            let base = gate.moved_main();
+            let host = LiveHost::new(gate.workspaces.clone(), gate.sessions.clone());
+            let logged = crate::test_log::Logged::default();
+            let _capture = logged.capture();
+
+            let prepared = host.prepare(gate.workspace, review(&base)).await;
+
+            assert_eq!(prepared.unwrap(), gate.worktree);
+            let warnings = logged.warnings();
+            assert!(
+                warnings.iter().any(|w| w
+                    .contains("the review's base commit could not be fetched")
+                    && w.contains("https://***@example.com")),
+                "{warnings:?}"
+            );
+            assert!(!logged.text().contains("hunter2"), "{}", logged.text());
+            assert!(!logged.text().contains(TOKEN));
+            assert!(!gate.holds(&base));
         }
     }
 }
