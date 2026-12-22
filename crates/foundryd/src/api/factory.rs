@@ -4017,6 +4017,20 @@ mod review_session {
         fn end(&self, _: WorkspaceId) -> BoxFuture<'static, ()> {
             Box::pin(async {})
         }
+
+        fn issue(
+            &self,
+            _: String,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<Option<crate::api::review_round::RoundKey>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     fn owned(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {
@@ -4703,6 +4717,20 @@ mod arbiter {
         fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {
             Box::pin(async {})
         }
+
+        fn issue(
+            &self,
+            _: String,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<Option<crate::api::review_round::RoundKey>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     pub(super) fn held(dir: &std::path::Path) -> (Api, Arc<Held>, WorkspaceId) {

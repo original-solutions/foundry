@@ -7245,6 +7245,20 @@ mod prepare_ends_with_a_saved_round {
             self.ended.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {})
         }
+
+        fn issue(
+            &self,
+            _: String,
+        ) -> futures::future::BoxFuture<
+            'static,
+            Result<Option<crate::api::review_round::RoundKey>, String>,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn key_done(&self, _: crate::api::review_round::RoundKey) {}
+
+        fn round_stopped(&self, _: String) {}
     }
 
     async fn round(host: Arc<Saved>) -> ReviewRead {

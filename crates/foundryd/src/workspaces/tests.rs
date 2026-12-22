@@ -12005,6 +12005,108 @@ mod review_session_setup {
             assert!(env_has(&env, "ANTHROPIC_BASE_URL", "https://gw.example"));
         }
     }
+
+    mod issued_keys {
+        use super::*;
+        use foundry_proto::factory::KeysMode;
+
+        fn in_mode(secrets: Arc<MemorySecrets>, mode: KeysMode) -> Setup {
+            let mut setup = Setup::with_secrets(secrets);
+            let inner = Arc::get_mut(&mut setup.workspaces.inner).unwrap();
+            inner.gateway_url = Some("https://gw.example".into());
+            inner.keys_mode = mode;
+            setup
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_names_the_gateway_and_holds_no_model_key() {
+            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic] {
+                let secrets = Arc::new(MemorySecrets::default());
+                secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+                let setup = in_mode(secrets, mode);
+
+                let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+                for (key, value) in [
+                    ("GITHUB_TOKEN", REVIEW_TOKEN),
+                    ("ANTHROPIC_BASE_URL", "https://gw.example"),
+                    ("ANTHROPIC_AUTH_TOKEN", ""),
+                    ("ANTHROPIC_API_KEY", ""),
+                ] {
+                    assert!(env_has(&env, key, value), "no {key}={value} in {mode:?}");
+                }
+                assert!(
+                    !env.iter().any(|(_, value)| value.contains(GATEWAY_KEY)),
+                    "the gateway key reached the review env in {mode:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_needs_no_stored_gateway_key() {
+            let setup = in_mode(Arc::new(MemorySecrets::default()), KeysMode::Issued);
+
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+            assert!(env_has(&env, "ANTHROPIC_BASE_URL", "https://gw.example"));
+            assert!(env_has(&env, "ANTHROPIC_AUTH_TOKEN", ""));
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_static_mode_is_as_before() {
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+            let setup = in_mode(secrets, KeysMode::Static);
+
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+            assert!(env_has(&env, "ANTHROPIC_AUTH_TOKEN", GATEWAY_KEY));
+            assert!(!env.iter().any(|(key, _)| key == "ANTHROPIC_API_KEY"));
+        }
+
+        struct NoUrlReads(MemorySecrets);
+
+        impl Secrets for NoUrlReads {
+            fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+                if name == crate::secrets::GATEWAY_URL {
+                    return Err(crate::secrets::SecretsError::Unreadable {
+                        path: PathBuf::from("/data/secrets.json"),
+                    });
+                }
+                self.0.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), crate::secrets::SecretsError> {
+                self.0.set(name, value)
+            }
+            fn update(
+                &self,
+                name: &str,
+                edit: crate::secrets::Edit<'_>,
+            ) -> Result<(), crate::secrets::SecretsError> {
+                self.0.update(name, edit)
+            }
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_whose_gateway_url_cannot_be_read_is_not_ready() {
+            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic] {
+                let secrets = NoUrlReads(MemorySecrets::default());
+                secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+                let mut setup = Setup::with_secrets(Arc::new(secrets));
+                let inner = Arc::get_mut(&mut setup.workspaces.inner).unwrap();
+                inner.gateway_url = None;
+                inner.keys_mode = mode;
+
+                let error = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap_err();
+
+                assert!(
+                    matches!(&error, WorkspaceError::ReviewNotReady(said) if said.contains(crate::secrets::GATEWAY_URL)),
+                    "{error:?} in {mode:?}"
+                );
+                assert!(!format!("{error:?}").contains(GATEWAY_KEY));
+            }
+        }
+    }
 }
 
 mod review_session {

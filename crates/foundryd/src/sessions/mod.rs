@@ -10,11 +10,9 @@
 //! working with no hook and no output for [`STUCK_AFTER`] is stuck.
 //!
 //! A session's record is written whenever its state changes, under the session's own lock, so
-//! one session's writes never cross. The gateway key is read from the secret store at each start
-//! and reaches the child's environment; it is in no log line, and [`Gateway`](crate::gateway::Gateway)'s `Debug` hides
-//! it. The one file that holds it, with `GH_TOKEN` and two inherited Anthropic credentials, is the
-//! `{id}.given` file, `0600`, which lives as long as the session's other files and lets a daemon
-//! that adopts the session go on hiding what the session was given after the store has changed.
+//! one session's writes never cross. No log line holds a key. The
+//! `{id}.given` file, `0600`, holds what the start was given, so a daemon that adopts the session
+//! goes on hiding it after the store has changed.
 //!
 //! A daemon that starts again takes up the sessions the one before it left running
 //! ([`Sessions::adopt`]): the terminal holders outlive the daemon, so their sessions go on, and
@@ -28,7 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::Router;
-use axum::routing::post;
+use axum::routing::{get, post};
 use bytes::Bytes;
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
@@ -39,10 +37,13 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::gateway::{Gateway, gateway_key, stored_gateway};
+use foundry_proto::factory::KeysMode;
+
+use crate::gateway::{Gateway, gateway_key, stored_gateway, url_now};
 use crate::lock::lock;
 use crate::sandbox::SandboxCheck;
 use crate::secrets::{GATEWAY, Secrets};
+use crate::session_keys::{IssuedKey, Refusal, SessionKeys};
 #[cfg(test)]
 use crate::store::Op;
 use crate::store::{SharedStore, Store, StoreError};
@@ -191,7 +192,7 @@ pub struct Config {
     pub claude_json: PathBuf,
     /// The loopback port [`Sessions::router`] is served on.
     pub hook_port: u16,
-    /// `FOUNDRY_GATEWAY_URL`, when set. The key is read from the secret store at each start.
+    /// `FOUNDRY_GATEWAY_URL`, when set; unset, the stored `gateway-url` secret is used.
     pub gateway_url: Option<String>,
     pub sandbox: Option<SandboxCheck>,
 }
@@ -225,6 +226,7 @@ struct Inner {
     folders: OnceLock<FolderOf>,
     tailscale: OnceLock<PathBuf>,
     wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
+    session_keys: OnceLock<(KeysMode, Arc<SessionKeys>)>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
@@ -250,9 +252,8 @@ struct Live {
     id: SessionId,
     /// What the session's hooks present as a bearer token.
     token: String,
-    /// What the session was given and the store may since have let go of: the gateway key, the two
-    /// inherited Anthropic credentials, and on a factory session `GH_TOKEN`. Read back from the
-    /// given file when a daemon takes the session up. Never logged.
+    /// What the session was given and the store may since have let go of. Read back from the given
+    /// file when a daemon takes the session up. Never logged.
     given: Vec<String>,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.
@@ -317,6 +318,7 @@ impl Sessions {
                     config.gateway_url.clone(),
                 )),
                 config,
+                session_keys: OnceLock::new(),
                 trust: Mutex::new(()),
                 live: Mutex::default(),
                 unsettle: Mutex::default(),
@@ -339,6 +341,15 @@ impl Sessions {
         self.inner.login.set_secrets(secrets.clone());
         let _ = self.inner.secrets.set(secrets);
         self
+    }
+
+    pub fn with_session_keys(self, mode: KeysMode, keys: Arc<SessionKeys>) -> Self {
+        let _ = self.inner.session_keys.set((mode, keys));
+        self
+    }
+
+    pub(crate) fn round_keys(&self) -> Option<RoundKeys> {
+        self.inner.round_keys()
     }
 
     pub fn login(&self) -> Arc<claude::Login> {
@@ -487,6 +498,7 @@ impl Sessions {
     pub fn router(&self) -> Router {
         Router::new()
             .route("/hooks/{session}", post(hooks::hook))
+            .route("/hooks/{session}/key", get(hooks::key))
             .with_state(self.inner.clone())
     }
 
@@ -617,36 +629,47 @@ impl Inner {
             Kind::Resume(resume) => (None, false, Some(resume), &PLAIN),
             Kind::FactoryResume(launch, resume) => (Some(launch), false, Some(resume), &PLAIN),
         };
-        // The key is read now, so one stored since the daemon started is used, and a start with
-        // a URL and none, or with no login, stops before it writes anything.
-        let gateway = self.gateway_now().await?;
-        let (bound, account) = match (&gateway, resume) {
-            (Some(_), _) => (None, None),
-            (
-                None,
-                Some(Resume {
-                    account: Some(bound),
-                    ..
-                }),
-            ) => (Some(bound.clone()), self.login.resume(bound).await?),
-            (None, Some(_)) => {
-                self.login.check().await?;
-                (None, None)
-            }
-            (None, None) => self
-                .login
-                .choose(choice.account.as_ref(), choice.try_again)
-                .await?
-                .map_or((None, None), |chosen| {
-                    (Some(chosen.account), chosen.config_dir)
-                }),
-        };
         let id = factory.map_or_else(SessionId::random, |f| f.id);
-        let (prompt, prompt_body) = match prompt {
-            Some(text) if factory.is_none() => {
-                let (line, body) = self.typed_first(id, text).await?;
-                (Some(line), body)
+        let gateway = self.issue_now(id).await?;
+        let chosen = async {
+            Ok::<_, SessionError>(match (&gateway, resume) {
+                (Some(_), _) => (None, None),
+                (
+                    None,
+                    Some(Resume {
+                        account: Some(bound),
+                        ..
+                    }),
+                ) => (Some(bound.clone()), self.login.resume(bound).await?),
+                (None, Some(_)) => {
+                    self.login.check().await?;
+                    (None, None)
+                }
+                (None, None) => self
+                    .login
+                    .choose(choice.account.as_ref(), choice.try_again)
+                    .await?
+                    .map_or((None, None), |chosen| {
+                        (Some(chosen.account), chosen.config_dir)
+                    }),
+            })
+        }
+        .await;
+        let (bound, account) = match chosen {
+            Ok(chosen) => chosen,
+            Err(error) => {
+                self.end_keys(id).await;
+                return Err(error);
             }
+        };
+        let (prompt, prompt_body) = match prompt {
+            Some(text) if factory.is_none() => match self.typed_first(id, text).await {
+                Ok((line, body)) => (Some(line), body),
+                Err(error) => {
+                    self.end_keys(id).await;
+                    return Err(error);
+                }
+            },
             text => (text.map(str::to_owned), None),
         };
         let shared = match self.on_store(|store| store.settings_shared()).await {
@@ -681,9 +704,15 @@ impl Inner {
             .flat_map(|f| f.env.iter())
             .find(|(name, _)| name == crate::git_auth::GH_TOKEN_VAR)
             .map(|(_, value)| value.clone());
-        let key = gateway.as_ref().map(|gateway| gateway.key.clone());
-        let inherited =
-            claude::inherited_credentials(gateway.is_some(), |name| self.inherited(name));
+        let key = gateway.as_ref().and_then(Credential::static_key);
+        let helper = gateway
+            .as_ref()
+            .and_then(Credential::helper)
+            .map(|base_url| (self.keycurl(id), base_url.to_owned()));
+        let inherited = match helper {
+            Some(_) => Vec::new(),
+            None => claude::inherited_credentials(gateway.is_some(), |name| self.inherited(name)),
+        };
         let given_json = claude::given_json(key.as_deref(), gh_token.as_deref(), &inherited);
         let given_values: Vec<String> = key
             .into_iter()
@@ -693,6 +722,7 @@ impl Inner {
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
+            let key_url = format!("{url}/key");
             let data = self.data.clone();
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
@@ -760,6 +790,10 @@ impl Inner {
                 if let Some((path, _)) = &prompt_body {
                     claude::allow_read(&mut json, path);
                 }
+                if let Some((keycurl, base_url)) = &helper {
+                    claude::write_key_curl(keycurl, &key_url, &token)?;
+                    claude::key_helper(&mut json, keycurl, base_url);
+                }
                 let mut lessons_prompt = None;
                 if let Some(seen) = &seen {
                     claude::hub_permissions(&mut json, seen, &worktree);
@@ -775,8 +809,6 @@ impl Inner {
                     lessons_prompt = Some(crate::lessons::lessons_prompt(&resolved));
                 }
                 claude::write_settings(&settings, &json)?;
-                // The one file that holds the key, 0600, as #376 and spec S8 ask: an adopting
-                // daemon reads it back to go on hiding what the session was given.
                 claude::write_new_private(&given, given_json.to_string().as_bytes())?;
                 if let Some((path, body)) = &prompt_body {
                     claude::write_new_private(path, body.as_bytes())?;
@@ -1226,15 +1258,17 @@ impl Inner {
     /// [`Inner::event`] writes the record and removes its files. A write the store does not
     /// take is tried again in a task of the session's own until it holds.
     async fn end(self: &Arc<Self>, session: Session, code: Option<i32>) {
-        let (_, curl, given) = self.files(session.id);
-        let (real, given) = blocking(move || {
+        let (settings, curl, given) = self.files(session.id);
+        let (real, given, helper) = blocking(move || {
             (
                 claude::curl_token(&curl),
                 claude::read_given(&given).unwrap_or_default(),
+                claude::helper_base_url(&settings),
             )
         })
         .await
         .unwrap_or_default();
+        self.track(session.id, helper);
         // The child is gone, so no hook can come: nobody holds this token.
         let live = self.adopted(
             session,
@@ -1258,17 +1292,30 @@ impl Inner {
     /// one, so the hooks reach this daemon on whatever port it took.
     async fn take_up(self: &Arc<Self>, session: Session, cursor: u64) {
         let (id, terminal) = (session.id, session.terminal);
-        let (_, curl, given) = self.files(id);
+        let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
-        let token = blocking(move || {
-            let token = claude::curl_token(&curl)?;
-            Some((claude::rewrite_curl_config(&curl, &url, &token), token))
+        let keycurl = self.keycurl(id);
+        let (helper, token) = blocking(move || {
+            let helper = claude::helper_base_url(&settings);
+            let Some(token) = claude::curl_token(&curl) else {
+                return (helper, None);
+            };
+            if helper.is_some()
+                && let Err(error) = claude::rewrite_key_curl(&keycurl, &format!("{url}/key"), &token)
+            {
+                tracing::warn!(session = %id, %error, "the session's key curl config was not written again, so its key helper may not reach this daemon");
+            }
+            (helper, Some((claude::rewrite_curl_config(&curl, &url, &token), token)))
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or_default();
+        let helped = helper.is_some();
+        self.track(id, helper);
+        if self.issued_mode() && !helped {
+            self.count_static(id, given.clone()).await;
+        }
         // What the session was given, so it stays hidden though the store has since changed.
-        let secrets = self.secrets.get().cloned();
+        let secrets = self.secrets.get().cloned().filter(|_| !helped);
         let given = blocking(move || given_or_write(&id, &given, secrets.as_deref()))
             .await
             .unwrap_or_default();
@@ -1363,6 +1410,39 @@ impl Inner {
         files(&self.dir, id)
     }
 
+    async fn count_static(&self, id: SessionId, given: PathBuf) {
+        let Some((_, keys)) = self.session_keys() else {
+            return;
+        };
+        let counted = blocking(move || {
+            let on_static = claude::given_the_static_key(&given).unwrap_or_else(|| {
+                tracing::warn!(session = %id, "the session's given file cannot be read and it has no key helper, so it is counted as on the static gateway key");
+                true
+            });
+            if on_static {
+                keys.static_key_began(&id.to_string());
+            }
+        })
+        .await;
+        if let Err(error) = counted {
+            tracing::warn!(session = %id, %error, "the session's static key was not counted");
+        }
+    }
+
+    fn keycurl(&self, id: SessionId) -> PathBuf {
+        keycurl_file(&self.dir, id)
+    }
+
+    async fn end_keys(&self, id: SessionId) {
+        end_keys(self.session_keys().map(|(_, keys)| keys), id).await;
+    }
+
+    fn track(&self, id: SessionId, gateway: Option<String>) {
+        if let (Some((_, keys)), Some(gateway)) = (self.session_keys(), gateway) {
+            keys.track(&gateway, &id.to_string());
+        }
+    }
+
     fn inherited(&self, name: &str) -> Option<String> {
         #[cfg(test)]
         if let Some(vars) = self.inherited.get() {
@@ -1374,10 +1454,18 @@ impl Inner {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }
 
-    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL` and no stored URL readable,
-    /// else the URL and key held now, so either stored since the daemon started counts. A key
-    /// missing or unreadable under a URL is [`SessionError::Refused`] with the text [`gateway`] says.
-    async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
+    fn session_keys(&self) -> Option<(KeysMode, Arc<SessionKeys>)> {
+        self.session_keys
+            .get()
+            .map(|(mode, keys)| (*mode, keys.clone()))
+    }
+
+    fn issued_mode(&self) -> bool {
+        self.session_keys()
+            .is_some_and(|(mode, _)| mode != KeysMode::Static)
+    }
+
+    async fn stored_now(&self) -> Result<Option<Gateway>, SessionError> {
         let install = self.config.gateway_url.clone();
         let secrets = self.secrets.get().cloned();
         blocking(move || stored_gateway(install, secrets.as_deref()))
@@ -1386,6 +1474,28 @@ impl Inner {
                 tracing::warn!("{}", missing.log);
                 SessionError::Refused(missing.said)
             })
+    }
+
+    async fn issue_now(&self, id: SessionId) -> Result<Option<Credential>, SessionError> {
+        let Some(keys) = self.round_keys() else {
+            return Ok(self.stored_now().await?.map(Credential::Static));
+        };
+        let granted = blocking(move || keys.credential(&id.to_string(), None))
+            .await?
+            .map_err(SessionError::Refused)?;
+        Ok(granted.map(|granted| match granted {
+            Granted::Issued { base_url, .. } => Credential::Issued { base_url },
+            Granted::Static(gateway) => Credential::Static(gateway),
+        }))
+    }
+
+    fn round_keys(&self) -> Option<RoundKeys> {
+        let (mode, keys) = self.session_keys()?;
+        (mode != KeysMode::Static).then(|| RoundKeys {
+            keys,
+            install: self.config.gateway_url.clone(),
+            secrets: self.secrets.get().cloned(),
+        })
     }
 
     /// Starts the terminal, and gives it with the highest version this machine has written
@@ -1397,7 +1507,7 @@ impl Inner {
         workspace: WorkspaceId,
         worktree: &Path,
         model: &str,
-        gateway: Option<&Gateway>,
+        gateway: Option<&Credential>,
         factory: Option<&FactoryLaunch>,
         lessons_prompt: Option<String>,
         skill_stage: Option<&Path>,
@@ -1427,7 +1537,7 @@ impl Inner {
         if let Some(effort) = effort {
             argv.extend(["--effort".into(), effort.to_owned()]);
         }
-        let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
+        let mut env: Vec<(String, String)> = gateway.map(Credential::env).unwrap_or_default();
         if let Some(dir) = account {
             env.push((
                 crate::claude_auth::CONFIG_DIR_VAR.into(),
@@ -1601,12 +1711,14 @@ impl Inner {
                 let job = self.harvest(live.id, body.workspace, hider);
                 let (harvesting, wait, id) =
                     (live.harvesting.clone(), self.harvest_wait(), live.id);
-                let (data, dir, secrets) = (
+                let (data, dir, secrets, keys) = (
                     self.data.clone(),
                     self.dir.clone(),
                     self.secrets.get().cloned(),
+                    self.session_keys().map(|(_, keys)| keys),
                 );
                 tokio::spawn(async move {
+                    end_keys(keys, id).await;
                     harvesting.ended(wait, id).await;
                     if let Some(job) = job
                         && tokio::time::timeout(wait, job.run_logged("session-end"))
@@ -1682,6 +1794,7 @@ impl Inner {
     }
 
     async fn discard(&self, id: SessionId) {
+        self.end_keys(id).await;
         self.end_skills(id).await;
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
@@ -1756,6 +1869,135 @@ impl Inner {
 async fn end_skills(data: &Path, id: SessionId) {
     let data = data.to_path_buf();
     let _ = blocking(move || crate::skills::end(&data, id)).await;
+}
+
+pub(crate) enum Credential {
+    Issued { base_url: String },
+    Static(Gateway),
+}
+
+pub(crate) const HELPER_TTL_VAR: &str = "CLAUDE_CODE_API_KEY_HELPER_TTL_MS";
+
+pub(crate) const HELPER_TTL_MS: &str = "300000";
+
+impl Credential {
+    pub(crate) fn env(&self) -> Vec<(String, String)> {
+        match self {
+            Self::Issued { base_url } => claude::issued_env(base_url),
+            Self::Static(gateway) => gateway.env().to_vec(),
+        }
+    }
+
+    pub(crate) fn helper(&self) -> Option<&str> {
+        match self {
+            Self::Issued { base_url } => Some(base_url),
+            Self::Static(_) => None,
+        }
+    }
+
+    fn static_key(&self) -> Option<String> {
+        match self {
+            Self::Issued { .. } => None,
+            Self::Static(gateway) => Some(gateway.key.clone()),
+        }
+    }
+}
+
+pub(crate) struct RoundKeys {
+    pub(crate) keys: Arc<SessionKeys>,
+    pub(crate) install: Option<String>,
+    pub(crate) secrets: Option<Arc<dyn Secrets>>,
+}
+
+pub(crate) enum Granted {
+    Issued { base_url: String, key: IssuedKey },
+    Static(Gateway),
+}
+
+impl RoundKeys {
+    pub(crate) fn credential(
+        self,
+        id: &str,
+        min_ttl: Option<u64>,
+    ) -> Result<Option<Granted>, String> {
+        let Self {
+            keys,
+            install,
+            secrets,
+        } = self;
+        let url = url_now(install.clone(), secrets.as_deref()).map_err(|error| {
+            tracing::warn!(session = %id, %error, "the gateway URL cannot be read, so no session or review round starts");
+            refusal_sentence(&Refusal::Failed { status: None }).to_owned()
+        })?;
+        let Some((base_url, _)) = url else {
+            return Ok(None);
+        };
+        let refused = match keys.start(&base_url, id, min_ttl) {
+            Ok(key) => return Ok(Some(Granted::Issued { base_url, key })),
+            Err(refused) => refused,
+        };
+        tracing::warn!(session = %id, %refused, "the gateway did not issue a session key");
+        off_the_runtime({
+            let (keys, id, refused) = (keys.clone(), id.to_owned(), refused.clone());
+            move || keys.start_failed(&id, &refused)
+        });
+        let gateway = refused_choice(&refused.why, keys.static_key_allowed(&refused.why), || {
+            stored_gateway(install, secrets.as_deref())
+                .map_err(|missing| {
+                    tracing::warn!("{}", missing.log);
+                    missing.said
+                })?
+                .ok_or_else(|| refusal_sentence(&refused.why).to_owned())
+        })?;
+        keys.static_key_began(id);
+        Ok(Some(Granted::Static(gateway)))
+    }
+}
+
+pub(crate) fn off_the_runtime(done: impl FnOnce() + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => drop(runtime.spawn_blocking(done)),
+        Err(_) => done(),
+    }
+}
+
+pub(crate) fn refusal_sentence(why: &Refusal) -> &'static str {
+    match why {
+        Refusal::NotEnrolled => {
+            "sessions cannot start: this machine is not enrolled with the gateway (run `foundryd keys show` and enroll it)"
+        }
+        Refusal::Revoked => "sessions cannot start: the gateway has revoked this machine",
+        Refusal::StaleRequest => {
+            "sessions cannot start: this machine's clock is more than 2 minutes off the gateway's"
+        }
+        _ => "sessions cannot start: the gateway did not issue a session key; see the daemon log",
+    }
+}
+
+pub(crate) fn refused_choice<T>(
+    why: &Refusal,
+    allowed: bool,
+    static_key: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    if !allowed {
+        return Err(refusal_sentence(why).to_owned());
+    }
+    static_key()
+}
+
+async fn end_keys(keys: Option<Arc<SessionKeys>>, id: SessionId) {
+    let Some(keys) = keys else {
+        return;
+    };
+    let session = id.to_string();
+    let ended = blocking(move || {
+        keys.end(&session);
+        keys.static_key_ended(&session);
+    })
+    .await;
+    if let Err(error) = ended {
+        tracing::warn!(session = %id, %error, "the session's key was not ended");
+    }
 }
 
 async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) {
@@ -2171,7 +2413,7 @@ const RESUMED: &str = ".resumed";
 
 const TEMP: &str = ".tmp";
 
-fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
+fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 6] {
     let (settings, curl, given) = files(dir, id);
     [
         settings,
@@ -2179,8 +2421,15 @@ fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
         given,
         prompt_file(dir, id),
         at_rest_file(dir, id),
+        keycurl_file(dir, id),
     ]
 }
+
+fn keycurl_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}{KEYCURL}"))
+}
+
+const KEYCURL: &str = ".keycurl";
 
 fn resumed_file(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(format!("{id}{RESUMED}"))
@@ -2279,11 +2528,8 @@ fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(format!("{id}{PROMPT}"))
 }
 
-/// The values a taken-up session `id` was given, from its given file at `path`. A session that
-/// a release before the given file started has none: one is written from the key the store
-/// holds now, which is the key the session started with unless it was replaced since, and the
-/// session's `GH_TOKEN` is left out, since a session's record does not say which login it
-/// acts as. A file that cannot be read is warned of, naming the session and never a value.
+/// The values a taken-up session `id` was given, from its given file at `path`. A file that cannot
+/// be read is warned of, naming the session and never a value.
 fn given_or_write(id: &SessionId, path: &Path, secrets: Option<&dyn Secrets>) -> Vec<String> {
     match claude::read_given(path) {
         Ok(values) => values,
