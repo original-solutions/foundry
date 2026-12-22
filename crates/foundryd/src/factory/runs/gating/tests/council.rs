@@ -87,11 +87,11 @@ pub(super) fn publish(rig: &mut Rig, head: &str) {
 }
 
 pub(super) fn begin(review: Review) -> Flow {
-    begin_speaking(review, foundry_proto::messages::COUNCIL_REVIEW_SINCE)
-}
-
-pub(super) fn begin_speaking(review: Review, protocol: u16) -> Flow {
-    let (mut rig, run, hub) = on_in(built_on(Rig::on_fake()), gate_machine(), protocol);
+    let (mut rig, run, hub) = on_in(
+        built_on(Rig::on_fake()),
+        gate_machine(),
+        foundry_proto::messages::SANDBOX_SINCE,
+    );
     rig.tracker = tracker(&rig.fake, poster());
     rig.fake.put_issue(
         REPO,
@@ -342,7 +342,7 @@ impl Flow {
                 Some("main"),
             ),
             gate_machine(),
-            foundry_proto::messages::COUNCIL_REVIEW_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         );
         rig.tracker = tracker(&rig.fake, poster());
         publish(&mut rig, head);
