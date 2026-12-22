@@ -177,12 +177,12 @@ struct Start {
     provider: String,
 }
 
-fn refused(sign_ins: &SignIns, id: &str) -> Option<Response> {
+pub(super) fn refused(me: MachineId, id: &str) -> Option<Response> {
     let id = match parse_id(id, "machine", MachineId) {
         Ok(id) => id,
         Err(not_found) => return Some(not_found.into_response()),
     };
-    if id != sign_ins.me() {
+    if id != me {
         return Some(error(
             StatusCode::MISDIRECTED_REQUEST,
             format!("this call names machine {id}, not this one, and is not carried on"),
@@ -196,7 +196,7 @@ async fn start(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    if let Some(answer) = refused(&sign_ins, &id) {
+    if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
     let claude = serde_json::from_slice::<Start>(&body).is_ok_and(|start| start.provider == CLAUDE);
@@ -226,7 +226,7 @@ async fn outcome(
     State(sign_ins): State<Arc<SignIns>>,
     Path((id, sign_in)): Path<(String, String)>,
 ) -> Response {
-    if let Some(answer) = refused(&sign_ins, &id) {
+    if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
     let sign_in = match parse_id(&sign_in, "sign-in", AccountId) {
