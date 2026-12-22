@@ -241,7 +241,10 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "usage"]
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
-        | ["machines", id, "accounts", "sign-in", _] => {
+        | ["machines", id, "accounts", "sign-in", _]
+        | ["machines", id, "github", "sign-in"]
+        | ["machines", id, "github", "sign-in", _]
+        | ["machines", id, "github", "sign-in", _, "cancel"] => {
             Some(Target::Machine(MachineId(id.parse().ok()?)))
         }
         ["factory", "workspaces"] => Some(Target::Worker(Worker::Create)),
@@ -331,7 +334,9 @@ fn target(path: &str) -> Option<Target> {
 }
 
 pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) -> Response {
-    if request.method() != Method::POST || request.headers().contains_key(CARRIED) {
+    let github_sign_in = is_github_sign_in(request.uri().path());
+    let reads = github_sign_in && request.method() == Method::GET;
+    if !(reads || request.method() == Method::POST) || request.headers().contains_key(CARRIED) {
         return next.run(request).await;
     }
     let Some(target) = target(request.uri().path()) else {
@@ -390,14 +395,33 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .call(owner, carried_path(&parts.uri), content_type, &body)
         .await
     {
+        Ok(answer) if github_sign_in && untaken(&answer) => {
+            older_for_github(&machine_name(&api, owner).await)
+        }
         Ok(answer) => answered(warned(answer, warning)),
         Err(refused) => not_carried(&refused),
     }
 }
 
 fn is_github_sign_in(path: &str) -> bool {
-    let _ = path;
-    false
+    path.strip_prefix("/api/machines/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(_, rest)| rest == "github/sign-in" || rest.starts_with("github/sign-in/"))
+}
+
+fn untaken(answer: &Answer) -> bool {
+    answer.status == 400
+        && serde_json::from_slice::<serde_json::Value>(&answer.body).is_ok_and(|body| {
+            body.get("reason")
+                .is_some_and(|reason| reason == "not_carried")
+        })
+}
+
+fn older_for_github(name: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("{name} runs an older Foundry, which cannot sign in with GitHub: update {name}"),
+    )
 }
 
 fn starts(path: &str) -> bool {

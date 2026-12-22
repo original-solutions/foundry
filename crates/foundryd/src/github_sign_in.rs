@@ -6,17 +6,38 @@ use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, TerminalId};
 use foundry_proto::settings::Project;
+use futures::StreamExt as _;
 use serde::Serialize;
+use serde_yaml_ng::Value;
 use uuid::Uuid;
 
-use crate::accounts::TOO_LATE;
-use crate::factory::github::app::{Http, Reply, Request};
+use crate::accounts::{SAY_FIRST, TOO_LATE, Watch, private_folder, remove, watch};
+use crate::factory::github::app::{Http, Method, Reply, Request};
+use crate::factory::github_repo;
+use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
 use crate::lock::lock;
-use crate::secrets::{GITHUB_PREFIX, Secrets};
+use crate::process::output_within;
+use crate::secrets::{GITHUB_PREFIX, Secrets, store_value};
 use crate::store::Store;
+use crate::sync::on_store;
 use crate::terminals::{TerminalError, Terminals};
 
 const FOLDER: &str = "github-sign-ins";
+
+const HOST: &str = "github.com";
+
+const GH_CONFIG_DIR_VAR: &str = "GH_CONFIG_DIR";
+
+const NO_EXPIRING: &str = "--no-expiring";
+
+const EXPIRING_KEYS: [&str; 4] = [
+    "refreshable_oauth_token",
+    "refresh_token",
+    "expires_at",
+    "expires_in",
+];
+
+const ASKED_AT_ONCE: usize = 8;
 
 pub const WHICH_ACCOUNT: &str = "GitHub signs in the account your browser is signed in to. To use a different account, open the link in a private window.";
 
@@ -112,7 +133,13 @@ enum Credential {
 }
 
 pub fn sweep(home: &Path) {
-    let _ = home;
+    let dir = home.join(FOLDER);
+    match std::fs::remove_dir_all(&dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            tracing::warn!(folder = %dir.display(), %error, "the GitHub sign-in folders left behind were not deleted");
+        }
+        _ => {}
+    }
 }
 
 impl SignIns {
@@ -145,17 +172,69 @@ impl SignIns {
     }
 
     pub async fn start(&self) -> Result<(Uuid, TerminalId), SignInError> {
-        Err(SignInError::NoGh)
+        let id = Uuid::new_v4();
+        let dir = self.inner.dir.join(id.to_string());
+        let made = dir.clone();
+        tokio::task::spawn_blocking(move || private_folder(&made))
+            .await
+            .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+            .map_err(|error| SignInError::Folder(error.kind()))?;
+        let terminal = match self.inner.open(&dir).await {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                remove(dir).await;
+                return Err(error);
+            }
+        };
+        lock(&self.inner.entries).insert(
+            id,
+            Entry {
+                terminal,
+                outcome: Outcome::Pending,
+                cancelled: false,
+            },
+        );
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let deadline = inner.timing.deadline;
+            let outcome = match watch(inner.terminals.as_ref(), terminal, deadline).await {
+                Watch::Ended => inner.finish(id, dir).await,
+                Watch::Late => {
+                    remove(dir).await;
+                    failed(TOO_LATE)
+                }
+            };
+            if let Some(entry) = lock(&inner.entries).get_mut(&id) {
+                entry.outcome = outcome;
+            }
+            tokio::time::sleep(inner.timing.kept).await;
+            lock(&inner.entries).remove(&id);
+        });
+        Ok((id, terminal))
     }
 
     pub fn outcome(&self, id: Uuid) -> Option<Outcome> {
-        let _ = id;
-        None
+        lock(&self.inner.entries)
+            .get(&id)
+            .map(|entry| entry.outcome.clone())
     }
 
     pub async fn cancel(&self, id: Uuid) -> bool {
-        let _ = id;
-        false
+        let terminal = match lock(&self.inner.entries).get_mut(&id) {
+            None => return false,
+            Some(entry) if entry.outcome != Outcome::Pending => return true,
+            Some(entry) => {
+                entry.cancelled = true;
+                entry.terminal
+            }
+        };
+        match self.inner.terminals.close(terminal).await {
+            Ok(()) | Err(TerminalError::Unknown(_)) => {}
+            Err(error) => {
+                tracing::warn!(%terminal, %error, "the GitHub sign-in's terminal could not be closed");
+            }
+        }
+        true
     }
 }
 
@@ -166,13 +245,266 @@ fn failed(reason: &str) -> Outcome {
 }
 
 fn sign_in_argv(gh: &Path, no_expiring: bool) -> Vec<String> {
-    let _ = (gh, no_expiring);
-    Vec::new()
+    let gh = gh.display().to_string();
+    let mut argv: Vec<String> = [
+        "sh",
+        "-c",
+        SAY_FIRST,
+        WHICH_ACCOUNT,
+        "env",
+        "-u",
+        GH_TOKEN_VAR,
+        "-u",
+        "GITHUB_TOKEN",
+        "-u",
+        "GH_DEBUG",
+        "-u",
+        "DEBUG",
+        gh.as_str(),
+        "auth",
+        "login",
+        "--hostname",
+        HOST,
+        "--git-protocol",
+        "https",
+        "--web",
+        "--skip-ssh-key",
+        "--scopes",
+        "workflow",
+        "--insecure-storage",
+    ]
+    .map(str::to_owned)
+    .into();
+    if no_expiring {
+        argv.push(NO_EXPIRING.to_owned());
+    }
+    argv
+}
+
+fn expires(value: &Value) -> bool {
+    match value {
+        Value::Mapping(held) => held.iter().any(|(key, value)| {
+            key.as_str().is_some_and(|key| EXPIRING_KEYS.contains(&key)) || expires(value)
+        }),
+        Value::Sequence(held) => held.iter().any(expires),
+        _ => false,
+    }
 }
 
 fn credential(text: &str) -> Credential {
-    let _ = text;
-    Credential::Missing
+    let Ok(hosts) = serde_yaml_ng::from_str::<Value>(text) else {
+        return Credential::Unreadable;
+    };
+    let Some(host) = hosts.get(HOST) else {
+        return Credential::Missing;
+    };
+    if expires(host) {
+        return Credential::Expiring;
+    }
+    let Some(login) = host.get("user").and_then(Value::as_str) else {
+        return Credential::Missing;
+    };
+    let token = host.get("oauth_token").or_else(|| {
+        host.get("users")
+            .and_then(|users| users.get(login))
+            .and_then(|user| user.get("oauth_token"))
+    });
+    match token.and_then(Value::as_str) {
+        Some(token) if !token.is_empty() => Credential::Token {
+            login: login.to_owned(),
+            token: token.into(),
+        },
+        _ => Credential::Missing,
+    }
+}
+
+fn read_credential(dir: &Path) -> Credential {
+    match std::fs::read_to_string(dir.join("hosts.yml")) {
+        Ok(text) => credential(&text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Credential::Missing,
+        Err(_) => Credential::Unreadable,
+    }
+}
+
+fn field<T>(body: &str, read: impl FnOnce(&serde_json::Value) -> Option<T>) -> Option<T> {
+    serde_json::from_str(body).ok().and_then(|body| read(&body))
+}
+
+fn on_github(project: &Project) -> Option<Repo> {
+    if !github_page(&project.repo) {
+        return None;
+    }
+    github_repo(&project.repo).map(|repo| Repo {
+        project: project.name.clone(),
+        repo,
+    })
+}
+
+impl Inner {
+    async fn open(&self, dir: &Path) -> Result<TerminalId, SignInError> {
+        let mut help = tokio::process::Command::new(&self.gh);
+        help.args(["auth", "login", "--help"])
+            .env(GH_CONFIG_DIR_VAR, dir)
+            .stdin(std::process::Stdio::null());
+        gh_without_prompts(help.as_std_mut());
+        let env: Vec<(String, String)> = help
+            .as_std()
+            .get_envs()
+            .filter_map(|(name, value)| {
+                Some((
+                    name.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        let no_expiring = match output_within(&mut help, self.timing.help).await {
+            Some(Ok(help)) => [help.stdout, help.stderr]
+                .iter()
+                .any(|text| String::from_utf8_lossy(text).contains(NO_EXPIRING)),
+            Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(SignInError::NoGh);
+            }
+            Some(Err(error)) => return Err(SignInError::Gh(error.kind())),
+            None => false,
+        };
+        let argv = sign_in_argv(&self.gh, no_expiring);
+        Ok(self.terminals.hold(&argv, &env).await?)
+    }
+
+    fn cancelled(&self, id: Uuid) -> bool {
+        lock(&self.entries)
+            .get(&id)
+            .is_none_or(|entry| entry.cancelled)
+    }
+
+    async fn ask(&self, path: String, bearer: Arc<str>) -> Result<Reply, String> {
+        let http = self.http.clone();
+        tokio::task::spawn_blocking(move || {
+            http.send(&Request {
+                method: Method::Get,
+                path,
+                bearer: bearer.as_ref().to_owned(),
+                body: None,
+            })
+        })
+        .await
+        .unwrap_or_else(|_| Err("the call did not finish".to_owned()))
+    }
+
+    async fn finish(&self, id: Uuid, dir: PathBuf) -> Outcome {
+        let from = dir.clone();
+        let read = tokio::task::spawn_blocking(move || read_credential(&from)).await;
+        remove(dir).await;
+        match read.unwrap_or(Credential::Unreadable) {
+            Credential::Missing => {
+                if self.cancelled(id) || self.ask("/meta".to_owned(), "".into()).await.is_ok() {
+                    failed(NOT_FINISHED)
+                } else {
+                    failed(UNREACHABLE)
+                }
+            }
+            Credential::Unreadable => {
+                tracing::warn!(sign_in = %id, "the login gh wrote could not be read");
+                failed(NOT_CHECKED)
+            }
+            Credential::Expiring => failed(EXPIRING),
+            Credential::Token { login, token } => self
+                .signed_in(id, &login, token)
+                .await
+                .unwrap_or_else(failed),
+        }
+    }
+
+    async fn signed_in(
+        &self,
+        id: Uuid,
+        written: &str,
+        token: Arc<str>,
+    ) -> Result<Outcome, &'static str> {
+        let user = self
+            .ask("/user".to_owned(), token.clone())
+            .await
+            .map_err(|error| {
+                tracing::warn!(sign_in = %id, %error, "GitHub could not be asked who signed in");
+                UNREACHABLE
+            })?;
+        let login = field(&user.body, |body| {
+            body.get("login")?.as_str().map(str::to_owned)
+        })
+        .filter(|login| user.status == 200 && login.eq_ignore_ascii_case(written));
+        let Some(login) = login else {
+            tracing::warn!(sign_in = %id, status = user.status, "GitHub did not confirm who signed in");
+            return Err(NOT_CHECKED);
+        };
+        let settings = on_store(&self.store, |store| store.settings())
+            .await
+            .map_err(|error| {
+                tracing::warn!(sign_in = %id, %error, "the projects to check could not be read");
+                NOT_CHECKED
+            })?;
+        if self.cancelled(id) {
+            return Err(NOT_FINISHED);
+        }
+        let (secrets, value) = (self.secrets.clone(), token.clone());
+        let stored = tokio::task::spawn_blocking(move || {
+            store_value(secrets.as_ref(), &format!("{GITHUB_PREFIX}{login}"), &value)
+        })
+        .await;
+        let name = match stored {
+            Ok(Ok(name)) => name,
+            Ok(Err(error)) => {
+                let cause = std::error::Error::source(&error).map(ToString::to_string);
+                tracing::warn!(sign_in = %id, %error, cause, "the login's token could not be stored");
+                return Err(NOT_STORED);
+            }
+            Err(_) => return Err(NOT_STORED),
+        };
+        let repos = settings.projects.iter().filter_map(on_github).collect();
+        let (no_push, unchecked) = self.access(repos, token).await;
+        Ok(Outcome::SignedIn {
+            login: name.trim_start_matches(GITHUB_PREFIX).to_owned(),
+            no_push,
+            unchecked,
+        })
+    }
+
+    async fn access(&self, repos: Vec<Repo>, token: Arc<str>) -> (Vec<Repo>, Vec<Repo>) {
+        let until = tokio::time::Instant::now() + self.timing.repos;
+        let paths: Vec<String> = repos
+            .iter()
+            .map(|repo| format!("/repos/{}", repo.repo))
+            .collect();
+        let mut asked = futures::stream::iter(paths)
+            .enumerate()
+            .map(|(at, path)| {
+                let answer = self.can_push(path, token.clone());
+                async move { (at, answer.await) }
+            })
+            .buffer_unordered(ASKED_AT_ONCE);
+        let mut answers = HashMap::new();
+        while let Ok(Some((at, answer))) = tokio::time::timeout_at(until, asked.next()).await {
+            answers.insert(at, answer);
+        }
+        let (mut no_push, mut unchecked) = (Vec::new(), Vec::new());
+        for (at, repo) in repos.into_iter().enumerate() {
+            match answers.get(&at).copied().flatten() {
+                Some(true) => {}
+                Some(false) => no_push.push(repo),
+                None => unchecked.push(repo),
+            }
+        }
+        (no_push, unchecked)
+    }
+
+    async fn can_push(&self, path: String, token: Arc<str>) -> Option<bool> {
+        let reply = self.ask(path, token).await.ok()?;
+        if reply.status != 200 {
+            return None;
+        }
+        field(&reply.body, |body| {
+            body.get("permissions")?.get("push")?.as_bool()
+        })
+    }
 }
 
 #[cfg(test)]
