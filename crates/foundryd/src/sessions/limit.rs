@@ -296,14 +296,12 @@ impl Inner {
     }
 
     fn age(&self, live: &Live, one: &Owned, trail: &[ScheduleEvent]) -> Option<u64> {
-        match live.begun {
-            Some(begun) => Some(
-                u64::try_from(self.clock_now().saturating_sub(begun).as_millis())
-                    .unwrap_or(u64::MAX),
-            ),
-            None => started(trail, one.body.id)
-                .map(|started| self.wall_now().saturating_sub(started.at.0)),
-        }
+        let started = started(trail, one.body.id)?;
+        Some(match live.begun {
+            Some(begun) => u64::try_from(self.clock_now().saturating_sub(begun).as_millis())
+                .unwrap_or(u64::MAX),
+            None => self.wall_now().saturating_sub(started.at.0),
+        })
     }
 
     async fn stop_again(&self, live: &Live, one: &Owned) {

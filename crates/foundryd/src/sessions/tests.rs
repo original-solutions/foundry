@@ -9674,20 +9674,50 @@ mod limit {
         archive(&run.f, run.f.record(run.id).unwrap().body.workspace);
         pass(&run).await;
         assert_eq!(count(&run, |e| matches!(e, TrailEvent::Archived)), 1);
+        prune_the_trail(&run, T0 + 1);
+        pass(&run).await;
+        assert_eq!(trail(&run), []);
+    }
+
+    fn prune_the_trail(run: &Run, before: u64) {
         note(
             &run.f,
             ScheduleId::random(),
             run.slot,
-            T0 + 1_000,
+            before,
             TrailEvent::Prompted,
         );
         run.f
             .store
             .lock()
             .unwrap()
-            .forget_away_records_before(EpochMs(T0 + 1))
+            .forget_away_records_before(EpochMs(before))
             .unwrap();
+        assert_eq!(trail(run), []);
+    }
+
+    #[tokio::test]
+    async fn a_session_a_person_prompted_is_not_stopped_once_the_prune_has_deleted_its_trail() {
+        let run = scheduled().await;
+        working(&run).await;
+        note(&run.f, run.schedule, run.slot, T0 + 1, TrailEvent::Prompted);
+        pass_time(&run, 91 * 24 * 60 * MINUTE);
+        prune_the_trail(&run, T0 + 2);
+        pass(&run).await;
         assert_eq!(trail(&run), []);
+        assert_eq!(tried(&run), 0);
+        assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+    }
+
+    #[tokio::test]
+    async fn a_session_reported_under_notify_is_not_reported_again_after_the_prune() {
+        let run = scheduled_with(ALIVE, Some((None, Some(OnLimit::Notify)))).await;
+        working(&run).await;
+        pass_time(&run, 120 * MINUTE);
+        pass(&run).await;
+        assert_eq!(overs(&run).len(), 1);
+        pass_time(&run, 91 * 24 * 60 * MINUTE);
+        prune_the_trail(&run, T0 + 121 * MINUTE_MS);
         pass(&run).await;
         assert_eq!(trail(&run), []);
     }
