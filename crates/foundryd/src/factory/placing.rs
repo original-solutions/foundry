@@ -33,11 +33,12 @@ use foundry_proto::messages::{
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
-use crate::factory::held::{SANDBOX_NOT_SAID, SANDBOX_REASON};
+use crate::factory::held::SANDBOX_NOT_SAID;
 use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
 use crate::placement;
+use crate::sandbox::SANDBOX_REASON;
 use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING};
 
 /// The runs placed on each machine, each counting its machine one session fuller for every

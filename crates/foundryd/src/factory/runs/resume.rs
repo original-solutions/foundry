@@ -317,7 +317,6 @@ use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::ledger::steps::{RoundKind, Step};
 use crate::factory::lifecycle::State;
-use crate::factory::lifecycle::result_line::{self, SessionResult};
 use crate::factory::messages::{
     self, CANNOT_CONFIRM, LAUNCH_FAILED, Message, ResumeFrom, SESSION_GONE, prepare_output_tail,
     prepare_session_text,
@@ -325,6 +324,7 @@ use crate::factory::messages::{
 use crate::factory::text;
 use crate::factory::worker::{self, CreateWorkspace, FleetView, Target, WorkerError};
 use crate::sessions::factory::BODY_PATH;
+use crate::sessions::result_line::{self, SessionResult};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 /// The public reason of a run whose session's machine stayed unreachable.

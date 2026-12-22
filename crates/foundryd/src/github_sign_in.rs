@@ -12,9 +12,9 @@ use serde_yaml_ng::Value;
 use uuid::Uuid;
 
 use crate::accounts::{GITHUB_SIGN_INS, SAY_FIRST, TOO_LATE, Watch, private_folder, remove, watch};
-use crate::factory::github::app::{Http, Method, Reply, Request};
 use crate::factory::github_repo;
 use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
+use crate::github_http::{Http, Method, Reply, Request};
 use crate::lock::lock;
 use crate::process::output_within;
 use crate::secrets::{Secrets, store_confirmed};
