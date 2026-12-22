@@ -28186,6 +28186,66 @@ mod a_starting_ask {
             assert!(ended(&rig, &next), "{:?}", names(&rig, &next));
         }
 
+        fn just_found_offline(rig: &mut Rig) {
+            rig.view = StoreView::builder()
+                .online(me())
+                .unreachable(builder_machine(), Duration::ZERO)
+                .build();
+        }
+
+        #[test]
+        fn the_first_look_that_finds_the_machine_offline_does_not_end_the_minute() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            let next = next_run(&run);
+            passes(&mut rig);
+            rig.clock.advance(Duration::from_secs(60));
+            just_found_offline(&mut rig);
+            passes(&mut rig);
+            assert_untouched(&rig, &next);
+        }
+
+        #[test]
+        fn a_single_pass_with_the_machine_offline_starts_the_minute_again() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            let next = next_run(&run);
+            passes(&mut rig);
+            rig.clock.advance(Duration::from_secs(30));
+            just_found_offline(&mut rig);
+            passes(&mut rig);
+            the_view_shows_neither(&mut rig);
+            for seconds in [30, 59] {
+                rig.clock.advance(Duration::from_secs(seconds));
+                passes(&mut rig);
+                assert_untouched(&rig, &next);
+            }
+            rig.clock.advance(Duration::from_secs(1));
+            passes(&mut rig);
+            assert!(ended(&rig, &next), "{:?}", names(&rig, &next));
+        }
+
+        #[test]
+        fn a_machine_taken_out_of_the_fleet_has_fifteen_minutes_and_no_longer() {
+            let mut rig = Rig::new();
+            let run = started(&mut rig, None);
+            the_view_shows_neither(&mut rig);
+            passes(&mut rig);
+            let next = next_run(&run);
+            rig.view = StoreView::builder().online(me()).build();
+            passes(&mut rig);
+            rig.clock.advance(Duration::from_secs(15 * 60 - 1));
+            passes(&mut rig);
+            assert_untouched(&rig, &next);
+            rig.clock.advance(Duration::from_secs(1));
+            passes(&mut rig);
+            assert!(ended(&rig, &next), "{:?}", names(&rig, &next));
+        }
+
         #[test]
         fn a_session_and_workspace_shown_again_start_the_wait_afresh() {
             let mut rig = Rig::new();
