@@ -4366,6 +4366,7 @@ mod tests {
                         claude: None,
                         hub: None,
                         skipped: Vec::new(),
+                        notify_webhook: None,
                     }),
                 },
                 me,

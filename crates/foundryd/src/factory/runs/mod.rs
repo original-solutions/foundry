@@ -1472,22 +1472,42 @@ pub fn go_stuck(
     go_stuck_after(ctx, issue, at, code, stop, after_stop, Ending::Stop)
 }
 
-fn read_decision(seen: &Seen) -> Option<serde_json::Result<StuckStop>> {
-    seen.stuck_stop.as_deref().map(serde_json::from_str)
+pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, RunError> {
+    seen.stuck_stop
+        .as_deref()
+        .map(|raw| {
+            serde_json::from_str::<StuckStop>(raw)
+                .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))
+        })
+        .transpose()
 }
 
-pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, RunError> {
-    read_decision(seen)
-        .transpose()
-        .map_err(|error| RunError::Invalid(format!("the stuck decision of {run}: {error}")))
+fn readable_decision(seen: &Seen) -> Option<StuckStop> {
+    seen.stuck_stop
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
 }
 
 pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
-    Some(read_decision(seen)?.ok()?.code)
+    readable_decision(seen).map(|decision| decision.code)
+}
+
+pub fn council_stopped(seen: &Seen, findings: &[String]) -> bool {
+    let Some(decision) = readable_decision(seen) else {
+        return false;
+    };
+    let said = match decision.code {
+        StuckCode::ReviewRoundsSpent | StuckCode::ReviewNoProgress | StuckCode::ReviewNoChange => {
+            Some(decision.stop.reason.as_str())
+        }
+        StuckCode::SessionStuck => seen.stuck.as_deref(),
+        _ => None,
+    };
+    said.is_some_and(|said| !crate::factory::arbiter::disputed(said, findings).is_empty())
 }
 
 pub fn stopped_for_sandbox(seen: &Seen) -> bool {
-    matches!(read_decision(seen), Some(Ok(decision)) if decision.stop.sandbox)
+    readable_decision(seen).is_some_and(|decision| decision.stop.sandbox)
 }
 
 pub fn finish_decision(

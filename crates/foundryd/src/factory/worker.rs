@@ -291,6 +291,7 @@ pub struct CouncilSeatStart {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum CouncilFindingState {
     Open,
     Settled,

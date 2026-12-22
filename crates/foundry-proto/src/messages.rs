@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = COUNCIL_REVIEW_SINCE;
+pub const PROTOCOL: u16 = COUNCIL_SETTLE_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -89,6 +89,7 @@ pub const FACTORY_RUN_SINCE: u16 = 40;
 pub const FACTORY_RESUME_SINCE: u16 = 41;
 pub const AWAY_SINCE: u16 = 42;
 pub const COUNCIL_REVIEW_SINCE: u16 = 43;
+pub const COUNCIL_SETTLE_SINCE: u16 = 44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -186,6 +187,9 @@ pub struct Capabilities {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub start_choices: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub council_settle: bool,
 }
 
 impl Capabilities {
@@ -194,6 +198,7 @@ impl Capabilities {
             machine_settings: protocol >= MACHINE_SETTINGS_SINCE,
             hosts: protocol >= HOSTS_SINCE,
             start_choices: protocol >= ACCOUNTS_SINCE,
+            council_settle: protocol >= COUNCIL_SETTLE_SINCE,
         }
     }
 }
@@ -855,7 +860,33 @@ mod tests {
         #[test]
         fn a_council_review_needs_the_protocol_after_the_away_settings_and_this_build_speaks_it() {
             assert_eq!(COUNCIL_REVIEW_SINCE, AWAY_SINCE + 1);
-            assert_eq!(PROTOCOL, COUNCIL_REVIEW_SINCE);
+            const { assert!(PROTOCOL >= COUNCIL_REVIEW_SINCE) };
+        }
+    }
+
+    mod settle_from_foundry {
+        use super::super::*;
+
+        #[test]
+        fn a_council_settle_needs_the_protocol_after_the_council_review_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_SETTLE_SINCE, COUNCIL_REVIEW_SINCE + 1);
+            assert_eq!(PROTOCOL, COUNCIL_SETTLE_SINCE);
+        }
+
+        #[test]
+        fn a_machine_takes_a_council_settle_from_the_council_settle_protocol() {
+            assert!(!Capabilities::of(COUNCIL_SETTLE_SINCE - 1).council_settle);
+            assert!(Capabilities::of(COUNCIL_SETTLE_SINCE).council_settle);
+        }
+
+        #[test]
+        fn council_settle_is_sent_only_when_taken_and_parses_when_absent() {
+            let older = serde_json::to_value(Capabilities::of(COUNCIL_SETTLE_SINCE - 1)).unwrap();
+            assert!(older.get("council_settle").is_none(), "{older}");
+            let newer = serde_json::to_value(Capabilities::of(COUNCIL_SETTLE_SINCE)).unwrap();
+            assert_eq!(newer["council_settle"], serde_json::json!(true), "{newer}");
+            let parsed: Capabilities = serde_json::from_value(older).unwrap();
+            assert!(!parsed.council_settle);
         }
     }
 
@@ -1181,6 +1212,7 @@ mod tests {
             machine_settings,
             hosts,
             start_choices: false,
+            council_settle: false,
         };
         assert_eq!(Capabilities::of(6), both(false, false));
         assert_eq!(
@@ -1193,6 +1225,7 @@ mod tests {
             Capabilities::of(PROTOCOL),
             Capabilities {
                 start_choices: true,
+                council_settle: true,
                 ..both(true, true)
             }
         );
@@ -1311,6 +1344,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                notify_webhook: None,
                 session_keys: None,
                 claude: None,
                 hub: None,
