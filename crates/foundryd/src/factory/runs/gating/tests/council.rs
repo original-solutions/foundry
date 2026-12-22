@@ -1269,6 +1269,20 @@ mod settle_from_foundry {
     }
 
     #[test]
+    fn a_finding_settled_by_a_comment_and_from_foundry_is_settled_once_with_the_foundry_reason() {
+        let mut flow = begin(Review::Council);
+        flow.sent_back(&["c1"]);
+        flow.pushes(NEXT);
+        flow.started();
+        let at = flow.after_now();
+        flow.says("tom", "User", at, "settle c1: the comment's reason");
+        settles(&flow, "c1");
+        flow.rig.worker.on_council_state(Ok(holds(&["c1"])));
+        flow.go();
+        assert_eq!(last_saved(&flow), (Vec::new(), vec![by_a_person("c1")]));
+    }
+
+    #[test]
     fn a_project_whose_only_instructor_is_its_factory_login_settles_from_foundry_alone() {
         let mut flow = begin(Review::Council);
         flow.rig.config.instructors = vec![LOGIN.into()];

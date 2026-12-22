@@ -511,6 +511,7 @@ describe("settle_from_foundry", () => {
   const finding = (id: string, extra: Partial<RunFinding> = {}): RunFinding => ({ id, text: `the ${id} text`, path: "src/a.rs", line: 7, state: "open", ...extra });
   const settled = (id: string) => finding(id, { state: "settled" });
   const says = (...findings: RunFinding[]) => () => json(200, { findings } satisfies RunFindings);
+  const over = (...findings: RunFinding[]) => () => json(200, { findings, council_stop: true } satisfies RunFindings);
   const stuck = (stop: Partial<HeldUp> = {}, retryable = true): Placed => {
     const item = heldUp({ run: RUN, code: "review-no-progress", ...stop });
     const kind = item.kind === "stuck" ? "run_stuck" : "run_needs_info";
@@ -545,7 +546,7 @@ describe("settle_from_foundry", () => {
   });
 
   it("says every finding is settled once none is open, with no list, reason or button", async () => {
-    fakeDaemon({ [FINDINGS]: says(finding("c1")), [`POST ${SETTLE}`]: says(settled("c1")) });
+    fakeDaemon({ [FINDINGS]: over(finding("c1")), [`POST ${SETTLE}`]: over(settled("c1")) });
     await peek(stuck());
     await block();
     pick(/c1/);
@@ -557,31 +558,37 @@ describe("settle_from_foundry", () => {
     expect(screen.queryByRole("button", { name: "Settle" })).toBeNull();
   });
 
-  it.each([
-    ["review-rounds-spent", "the review rounds are used up"],
-    ["review-no-progress", "the review found the same findings again"],
-    ["review-no-change", "the commit did not change"],
-    ["session-stuck", "the session stopped and said it was stuck\n\nI dispute C3: the lock is already held."],
-  ])("says Retry reviews again on a %s stop whose findings were settled before the peek opened", async (code, reason) => {
-    fakeDaemon({ [FINDINGS]: says(settled("c1"), settled("c3")) });
-    await peek(stuck({ code, reason }));
+  it("says Retry reviews again when the daemon says the council's findings stopped the run, whatever part of the reason was sent", async () => {
+    fakeDaemon({ [FINDINGS]: over(settled("c1"), settled("c3")) });
+    await peek(stuck({ code: "session-stuck", reason: "the session stopped and said it was stuck\n\nI went through the review and" }));
     expect(within(await block()).getByText(DONE)).toBeDefined();
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
   });
 
   it.each([
-    ["the gate", { code: "gate-retries-used-up", reason: "gate red three times after c3" }, true],
-    ["the time limit", { code: "time-limit" }, true],
-    ["a session that names another finding", { code: "session-stuck", reason: "the session stopped and said it was stuck\n\nI dispute c30 and abc3." }, true],
-    ["a build too old to say why", { code: undefined }, true],
-    ["a review that Retry is not offered for", { code: "review-no-progress" }, false],
-  ])("shows no block when only settled findings are left and the stop came from %s", async (_, stop, retryable) => {
-    const daemon = fakeDaemon({ [FINDINGS]: says(settled("c3")) });
+    ["the stop was a rejected acceptance receipt", { code: "review-rounds-spent", reason: "the acceptance receipt was rejected and the review rounds are spent" }, says, true],
+    ["the daemon does not say the findings caused the stop", { code: "review-no-progress", reason: "the same findings, open findings c3" }, says, true],
+    ["Retry is not offered", { code: "review-no-progress" }, over, false],
+  ] as const)("shows no block when only settled findings are left and %s", async (_, stop, answer, retryable) => {
+    const daemon = fakeDaemon({ [FINDINGS]: answer(settled("c3")) });
     await peek(stuck(stop, retryable));
     await waitFor(() => expect(daemon.reads.some((c) => c.url === FINDINGS)).toBe(true));
-    await act(async () => {});
+    await act(() => new Promise((done) => setTimeout(done, 20)));
     expect(screen.queryByText(DONE)).toBeNull();
     expect(screen.queryByRole("region", { name: "Council findings" })).toBeNull();
+  });
+
+  it("takes the block away, with no word of Retry, when the last finding is settled on a stop the findings did not cause", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1")), [`POST ${SETTLE}`]: says(settled("c1")) });
+    await peek(stuck({ code: "time-limit" }));
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Council findings" })).toBeNull());
+    expect(daemon.reads.filter((c) => c.method === "POST").map((c) => [c.url, c.body])).toEqual([[SETTLE, { ids: ["c1"], reason: "known" }]]);
+    expect(screen.queryByText(DONE)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("lists the open findings whatever stopped the run", async () => {
@@ -642,7 +649,7 @@ describe("settle_from_foundry", () => {
     daemon.answer(FINDINGS, says(settled("c1"), finding("c2")));
     press();
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
-    daemon.answer(`POST ${SETTLE}`, says(settled("c1"), settled("c2")));
+    daemon.answer(`POST ${SETTLE}`, over(settled("c1"), settled("c2")));
     press();
     expect(await screen.findByText(DONE)).toBeDefined();
     expect(daemon.reads.filter((c) => c.method === "POST").at(-1)?.body).toEqual({ ids: ["c2"], reason: "known" });

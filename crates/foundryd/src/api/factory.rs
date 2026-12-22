@@ -10249,6 +10249,7 @@ mod view_tests {
         use super::*;
         use crate::factory::ledger::events::Outcome;
         use crate::factory::ledger::steps::{CouncilKind, CouncilSettle, CouncilSite, Step};
+        use crate::factory::runs::{Stop, StuckCode, StuckStop, recorded_reason};
         use crate::factory::worker::{LeaseLost, Lost};
 
         const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -10307,6 +10308,10 @@ mod view_tests {
         }
 
         fn stuck_after(machine: &Served, more: &[Step]) {
+            stuck_saying(machine, more, None);
+        }
+
+        fn stuck_saying(machine: &Served, more: &[Step], reason: Option<String>) {
             machine.hold(LeaseState::Held { generation: 3 }, Arc::new(AlwaysHeld(3)));
             building_run(machine, 3);
             write(
@@ -10339,6 +10344,16 @@ mod view_tests {
             );
             for later in more {
                 step(machine, later);
+            }
+            if let Some(reason) = reason {
+                write(
+                    machine,
+                    &Event::Stuck {
+                        reason,
+                        branch: None,
+                        commits_ahead: None,
+                    },
+                );
             }
             machine
                 .ledger(3)
@@ -10414,6 +10429,93 @@ mod view_tests {
                     { "id": "c3", "text": "Wrong name.", "path": "src/b.rs", "line": 1, "state": "settled" },
                 ] })
             );
+        }
+
+        async fn stopped(code: StuckCode, reason: &str, session: Option<&str>) -> Vec<Served> {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            configured(&fleet[0], "council");
+            let stop = |session_text: Option<&str>| Stop {
+                reason: reason.to_owned(),
+                session_text: session_text.map(str::to_owned),
+                ..Stop::default()
+            };
+            let decision = StuckStop {
+                code,
+                stop: stop(None),
+            };
+            stuck_saying(
+                &fleet[0],
+                &[Step::StuckStop {
+                    decision: serde_json::to_string(&decision).unwrap(),
+                }],
+                Some(recorded_reason(&stop(session))),
+            );
+            fleet
+        }
+
+        async fn council_stop(machine: &Served) -> Value {
+            let (status, answer) = machine.get(&path("findings")).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["findings"].as_array().unwrap().len(), 3, "{answer}");
+            answer["council_stop"].clone()
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_stop_over_the_councils_findings_is_said_with_them_and_with_a_settles_answer() {
+            let late = format!("{} I dispute c2: it is covered.", "x".repeat(400));
+            for (code, reason, session) in [
+                (
+                    StuckCode::ReviewRoundsSpent,
+                    "the rounds ran out, open findings c1, c2",
+                    None,
+                ),
+                (
+                    StuckCode::ReviewNoProgress,
+                    "no progress, open findings c1, c2",
+                    None,
+                ),
+                (
+                    StuckCode::ReviewNoChange,
+                    "no change, open findings c2",
+                    None,
+                ),
+                (
+                    StuckCode::SessionStuck,
+                    "the session stopped and said it was stuck",
+                    Some(late.as_str()),
+                ),
+            ] {
+                let fleet = stopped(code.clone(), reason, session).await;
+                assert_eq!(council_stop(&fleet[0]).await, json!(true), "{code:?}");
+                let ask = json!({ "ids": ["c1", "c2"], "reason": "fine" });
+                let (status, answer) = fleet[0].post(&path("settle"), Some(ask)).await;
+                assert_eq!(status, 200, "{code:?}: {answer}");
+                assert_eq!(answer["council_stop"], json!(true), "{code:?}: {answer}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_stop_the_councils_findings_did_not_cause_is_not_said_to_be_theirs() {
+            for (code, reason, session) in [
+                (
+                    StuckCode::ReviewRoundsSpent,
+                    "the acceptance receipt was rejected and the review rounds are spent",
+                    Some("criterion c1 has no test"),
+                ),
+                (
+                    StuckCode::GateRetriesUsedUp,
+                    "the gate failed after c1 was fixed",
+                    None,
+                ),
+                (
+                    StuckCode::SessionStuck,
+                    "the session stopped and said it was stuck",
+                    Some("I dispute c11 and abc1."),
+                ),
+            ] {
+                let fleet = stopped(code.clone(), reason, session).await;
+                assert_eq!(council_stop(&fleet[0]).await, Value::Null, "{reason}");
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
