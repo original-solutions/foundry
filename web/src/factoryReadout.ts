@@ -98,7 +98,7 @@ function standing(on: boolean, status: FactoryStatus | undefined, poolShared: bo
   return "running";
 }
 
-const GITHUB_SPENT = " is spent until ";
+export const GITHUB_SPENT = " is spent until ";
 
 function idleTodo(reason: string): Todo {
   if (reason.includes(GITHUB_SPENT)) return wait("Nothing to do: the factory starts again on its first pass after GitHub's limit resets.");
@@ -117,10 +117,13 @@ function leaseTodo(entry: Entry, status: FactoryStatus | undefined, first: boole
   if (!status) return wait("Wait for the factory's first pass. If this stays, check that a machine that coordinates is on.");
   if (status.holds) return first ? undefined : idleTodo(status.idle ?? "");
   const why = status.not_holding;
-  if (why?.kind === "no_token") return act("Run ", { code: `foundryd secret set github:${why.login}` }, " on ", entry.writer ? { machine: entry.writer } : "the machine that coordinates", ".");
+  if (why?.kind === "no_token") {
+    const reporter = entry.status?.not_holding?.kind === "no_token" ? entry.writer : null;
+    return act("Run ", { code: `foundryd secret set github:${why.login}` }, " on ", reporter ? { machine: reporter } : "the machine that coordinates", ".");
+  }
   if (why?.kind === "held_by") return wait("Nothing to do here while ", { machine: why.machine }, " runs it. If its runs stall, check that it is on and can reach GitHub.");
   if (status.idle) return idleTodo(status.idle);
-  return act("Check that the machine holding the lease is on and can reach GitHub.");
+  return act("Check that a machine that coordinates is on and can reach GitHub.");
 }
 
 function credentialTodo(status: FactoryStatus | undefined): Todo | undefined {
@@ -153,12 +156,14 @@ export interface Reading {
 export function readFactory(overview: FactoryOverview | undefined, live: Record<string, FactoryStatus> | undefined, settings: SharedSettings, name: (id: string) => string): Reading {
   const projects = overview?.projects ?? [];
   const mode = overview?.settings.pool ?? "ignore";
-  const statuses = projects.map((entry) => live?.[entry.id] ?? entry.status ?? undefined);
-  const shared = sharedPool(statuses, mode);
-  const shown = projects.map((entry, i) => {
-    const factory = effectiveFactory(entry, settings);
-    const status = statuses[i];
-    return { entry, status, factory, standing: standing(factory.on, status, !!shared), facts: readout({ entry, status, factory }, mode, !!shared, name) };
+  const read = projects.map((entry) => ({ entry, status: live?.[entry.id] ?? entry.status ?? undefined, factory: effectiveFactory(entry, settings) }));
+  const shared = sharedPool(
+    read.filter(({ factory }) => factory.on).map(({ status }) => status),
+    mode,
+  );
+  const shown = read.map(({ entry, status, factory }) => {
+    const poolShared = !!shared && !!status?.pool && poolLine(status.pool, mode) === shared.line;
+    return { entry, status, factory, standing: standing(factory.on, status, poolShared), facts: readout({ entry, status, factory }, mode, poolShared, name) };
   });
   return { shown, mode, pool: shared && { line: shared.line, todo: poolTodo(poolState(shared.pool), mode) } };
 }

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Defined, GENERATION, Term } from "./Term";
 
 const describedBy = (el: HTMLElement) =>
@@ -10,6 +10,8 @@ const describedBy = (el: HTMLElement) =>
 
 const term = () => screen.getByRole("button", { name: "generation" });
 const shown = () => screen.queryByRole("tooltip");
+
+afterEach(() => vi.useRealTimers());
 
 function tap(target: Element) {
   fireEvent.pointerDown(target, { pointerType: "touch" });
@@ -29,10 +31,27 @@ describe("Term", () => {
   });
 
   it("shows its definition while a mouse hovers it", () => {
+    vi.useFakeTimers();
     render(<Term word="generation" definition={GENERATION} />);
     fireEvent.pointerEnter(term(), { pointerType: "mouse" });
     expect(shown()?.textContent).toBe(GENERATION);
     fireEvent.pointerLeave(term(), { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(shown()).toBeNull();
+  });
+
+  it("stays while the mouse moves from the word onto the definition, and goes when it leaves that", () => {
+    vi.useFakeTimers();
+    render(<Term word="generation" definition={GENERATION} />);
+    fireEvent.pointerEnter(term(), { pointerType: "mouse" });
+    fireEvent.pointerLeave(term(), { pointerType: "mouse" });
+    fireEvent.pointerEnter(shown()!, { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(1000));
+    fireEvent.pointerDown(shown()!, { pointerType: "mouse" });
+    expect(shown()?.textContent).toBe(GENERATION);
+    expect(shown()?.className).not.toContain("pointer-events-none");
+    fireEvent.pointerLeave(shown()!, { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(1000));
     expect(shown()).toBeNull();
   });
 

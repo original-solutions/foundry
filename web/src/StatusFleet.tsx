@@ -4,14 +4,14 @@ import type { Shown } from "./factoryReadout";
 import { projectSpot } from "./landing";
 import { Defined } from "./Term";
 
-export function Dotted({ lines, className = "" }: { lines: string[]; className?: string }) {
+export function Dotted({ lines, className = "", tabStop }: { lines: string[]; className?: string; tabStop?: boolean }) {
   return (
     <p className={`flex flex-wrap gap-x-1.5 text-xs text-(--set-dim) ${className}`}>
       {lines.map((line, i) => (
         <span key={line} className="flex gap-x-1.5">
           {i > 0 && <span aria-hidden>·</span>}
           <span>
-            <Defined text={line} />
+            <Defined text={line} tabStop={tabStop} />
           </span>
         </span>
       ))}
@@ -64,7 +64,9 @@ function HolderLabel({ id, count, name, known }: { id: string | null; count: num
 
 export function RunningMap({ running, name, known }: { running: Shown[] } & Names) {
   const shared = sharedLines(running);
-  return byHolder(running).map((holder) => (
+  const holders = byHolder(running);
+  const first = holders[0]?.shown[0];
+  return holders.map((holder) => (
     <div key={holder.id ?? ""} className="border-t border-(--set-border) px-3 pt-2 pb-1.5 first:border-t-0">
       <HolderLabel id={holder.id} count={holder.shown.length} name={name} known={known} />
       <div className="mt-1 grid gap-x-8 sm:grid-cols-2">
@@ -72,7 +74,7 @@ export function RunningMap({ running, name, known }: { running: Shown[] } & Name
           <section key={s.entry.id} aria-label={s.entry.name} data-land={projectSpot(s.entry.id)} className="flex min-w-0 flex-wrap items-center gap-x-2.5 py-1 text-sm">
             <span aria-hidden className="size-2 shrink-0 rounded-full bg-(--set-ok)" />
             <h5 className="min-w-0 truncate text-(--set-text)">{s.entry.name}</h5>
-            <Dotted lines={[`generation ${s.status?.generation ?? ""}`, ...extras(s).filter((line) => !shared.includes(line))]} className="ml-auto justify-end" />
+            <Dotted lines={[`generation ${s.status?.generation ?? ""}`, ...extras(s).filter((line) => !shared.includes(line))]} className="ml-auto justify-end" tabStop={s === first} />
           </section>
         ))}
       </div>

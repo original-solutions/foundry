@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FactoryOverview, FactoryStatus, ProjectFactory } from "./api";
-import { readFactory, todoCount } from "./factoryReadout";
+import { GITHUB_SPENT, readFactory, todoCount } from "./factoryReadout";
 import { ME, OTHER, settings } from "./test-fixtures";
 
 const ON: ProjectFactory = { on: true, logins: ["bot"], login: "bot", paused: false, priority: "normal" };
@@ -30,5 +32,29 @@ describe("todoCount", () => {
   it("counts a fleet pool with no enabled accounts once", () => {
     const empty = status({ pool: { state: "no_accounts" } });
     expect(count(overview(empty, empty))).toBe(1);
+  });
+
+  it("does not count, or call shared, a pool that only projects with their factory off report", () => {
+    const answer = overview(status({ pool: { state: "no_accounts" } }), status({ pool: { state: "no_accounts" } }));
+    const off = { ...answer, projects: answer.projects.map((p) => ({ ...p, factory: { ...ON, on: false } })) };
+    const reading = readFactory(off, undefined, settings({}), (id) => id);
+    expect(reading.pool).toBeUndefined();
+    expect(todoCount(reading)).toBe(0);
+  });
+
+  it("keeps the pool line of a project that is off when it differs from the one the running projects share", () => {
+    const answer = overview(status({ pool: { state: "free" } }), status({ pool: { state: "free" } }), status({ pool: { state: "spent" } }));
+    answer.projects[2].factory = { ...ON, on: false };
+    const reading = readFactory(answer, undefined, settings({}), (id) => id);
+    expect(reading.pool?.line).toContain("Model pool: free");
+    expect(reading.shown[0].facts.routine.join()).not.toContain("Model pool");
+    expect(reading.shown[2].facts.routine.join()).toContain("Model pool: spent");
+  });
+});
+
+describe("GITHUB_SPENT", () => {
+  it("is the text the daemon writes into an idle reason while GitHub's limit is spent", () => {
+    const daemon = readFileSync(join(import.meta.dirname, "../../crates/foundryd/src/factory/status.rs"), "utf8");
+    expect(/pub const SPENT_UNTIL: &str = "([^"]*)";/.exec(daemon)?.[1]).toBe(GITHUB_SPENT);
   });
 });

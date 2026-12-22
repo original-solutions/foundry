@@ -136,7 +136,8 @@ function Fleet({ line, todo, name, known }: { line: string; todo: Todo | undefin
       <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${todo ? `text-(--set-text) ${todo.act ? "font-medium" : ""}` : "text-(--set-muted)"}`}>
         <span className="text-[0.6875rem] font-medium tracking-wide text-(--set-dim) uppercase">Fleet</span>
         {todo && <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px self-center rounded-full ${todo.act ? "bg-(--set-warn)" : "bg-(--set-dim)"}`} />}
-        <span>{line}</span>
+        <span className={todo?.act ? "max-sm:order-1" : ""}>{line}</span>
+        {todo?.act && <span className="ml-auto shrink-0 text-xs font-medium text-(--set-warn)">1 to do</span>}
       </p>
       {todo && (
         <div className="sm:pl-[2.875rem]">

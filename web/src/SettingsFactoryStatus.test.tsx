@@ -4,7 +4,7 @@ import type { AnyRecord, FactoryOverview, FactorySettings, FactoryStatus, PoolLi
 import { emptyState, fleet } from "./fleet";
 import type { ArchiveRefused } from "./generated/wire";
 import { FleetViewProvider, useFleetView } from "./FleetView";
-import { claimsPaused, effectiveFactory } from "./factoryReadout";
+import { claimsPaused, effectiveFactory, readFactory, todoCount } from "./factoryReadout";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { GENERATION } from "./Term";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
@@ -380,6 +380,13 @@ describe("the word generation in the Status list", () => {
       expect(describedBy(term)).toBe(GENERATION);
     }
   });
+
+  it("is one tab stop for all the running rows, however many there are", async () => {
+    const fine = () => status({ credential: APP, pool: { state: "free" } });
+    const region = await show(overview({ name: "one", status: fine() }, { name: "two", writer: OTHER, status: fine() }, { name: "three", status: fine() }));
+    const stops = within(region).getAllByRole("button", { name: "generation" }).map((b) => b.tabIndex);
+    expect(stops).toEqual([0, -1, -1]);
+  });
 });
 
 describe("the Status list's groups", () => {
@@ -425,6 +432,13 @@ describe("the Status list's groups", () => {
     const label = within(region).getByText("machine 5a0c9e2e", { selector: "span" });
     expect(label.getAttribute("title")).toBe(stranger);
     expect(within(region).queryByRole("link", { name: "machine 5a0c9e2e" })).toBeNull();
+  });
+
+  it("groups a running project under Lease holder not known when its live generation is not the overview's", async () => {
+    const region = await show(overview({ id: "p1", name: "foundry", status: running() }), [], shared, { p1: running({ generation: 8 }) });
+    expect(within(region).getByText("Lease holder not known")).toBeDefined();
+    expect(lineOf(await project(region, "foundry"), "generation 8")).toBeDefined();
+    expect(within(region).queryByRole("link", { name: "studio" })).toBeNull();
   });
 
   it("lays the projects that are off out as one list of names, each still a region reading Factory off", async () => {
@@ -528,6 +542,20 @@ describe("what each problem asks of the reader", () => {
     expect(within(foundry).getByText("1 to do")).toBeDefined();
   });
 
+  it("names no machine for a missing token while the overview has yet to catch up with the live status", async () => {
+    const noToken = running({ holds: false, not_holding: { kind: "no_token", login: "site-bot" }, credential: null });
+    const region = await show(overview({ id: "p1", name: "foundry", status: running() }), [], shared, { p1: noToken });
+    const foundry = await project(region, "foundry");
+    expect(foundry.textContent).toContain("Run foundryd secret set github:site-bot on the machine that coordinates.");
+    expect(within(foundry).queryByRole("link")).toBeNull();
+  });
+
+  it("asks for a machine that coordinates when the status gives no reason", async () => {
+    const foundry = await card({ holds: false, not_holding: null, idle: null });
+    expect(within(foundry).getByText("Idle")).toBeDefined();
+    expect(within(foundry).getByText("Check that a machine that coordinates is on and can reach GitHub.")).toBeDefined();
+  });
+
   it("asks nothing of the reader while another machine holds the lease, and does not count that machine's credential against it", async () => {
     const foundry = await card({ holds: false, not_holding: { kind: "held_by", machine: OTHER, generation: 9 }, credential: null });
     expect(foundry.textContent).toContain("Nothing to do here while laptop runs it. If its runs stall, check that it is on and can reach GitHub.");
@@ -599,5 +627,17 @@ describe("what each problem asks of the reader", () => {
       .map((r) => r.getAttribute("aria-label"));
     expect(names).toEqual(["busy", "waiting"]);
     expect(within(await project(region, "busy")).getByText("2 to do")).toBeDefined();
+  });
+
+  it("shows to-do counts that add up to the settings menu's, the Fleet pool line's included", async () => {
+    const empty = { state: "no_accounts" as const };
+    const answer = overview({ name: "foundry", status: running({ pool: empty }) }, { name: "shop", status: running({ pool: empty, owner_ignored: true }) });
+    const region = await show(answer);
+    expect(within(region).getByText("Enable an account on the gateway of the machine holding the lease.")).toBeDefined();
+    const counts = within(region)
+      .getAllByText(/^\d+ to do$/)
+      .map((el) => parseInt(el.textContent ?? "", 10));
+    expect(counts).toEqual([1, 1]);
+    expect(todoCount(readFactory(answer, undefined, shared, (id) => id))).toBe(2);
   });
 });
