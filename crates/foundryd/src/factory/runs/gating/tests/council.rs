@@ -87,11 +87,11 @@ fn publish(rig: &mut Rig, head: &str) {
 }
 
 fn begin(review: Review) -> Flow {
-    let (mut rig, run, hub) = on_in(
-        built_on(Rig::on_fake()),
-        gate_machine(),
-        foundry_proto::messages::REVIEW_SESSION_SINCE,
-    );
+    begin_speaking(review, foundry_proto::messages::COUNCIL_REVIEW_SINCE)
+}
+
+fn begin_speaking(review: Review, protocol: u16) -> Flow {
+    let (mut rig, run, hub) = on_in(built_on(Rig::on_fake()), gate_machine(), protocol);
     rig.tracker = tracker(&rig.fake, poster());
     rig.fake.put_issue(
         REPO,
@@ -331,7 +331,7 @@ impl Flow {
                 Some("main"),
             ),
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::COUNCIL_REVIEW_SINCE,
         );
         rig.tracker = tracker(&rig.fake, poster());
         publish(&mut rig, head);
@@ -596,6 +596,23 @@ mod paused {
 
 mod start {
     use super::*;
+
+    #[test]
+    fn a_council_on_a_gate_machine_below_the_council_review_protocol_could_not_run() {
+        let below = foundry_proto::messages::COUNCIL_REVIEW_SINCE - 1;
+        let mut flow = begin_speaking(Review::Council, below);
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        flow.go();
+        assert_eq!(
+            flow.could_not(),
+            [format!(
+                "the gate's machine speaks protocol {below}, below COUNCIL_REVIEW_SINCE"
+            )]
+        );
+        assert!(flow.starts().is_empty());
+        assert!(!flow.has("council-started "));
+    }
 
     #[test]
     fn a_first_review_starts_with_no_finding_and_what_the_factory_read() {
