@@ -191,7 +191,14 @@ describe("the log kept while the page is open", () => {
     const again = await readLog(ME, () => log);
     expect(ids(logRows(again))).toEqual([...ids(first), 40]);
     expect(reads).toHaveLength(3);
+    expect(again.oldest).toBe(101);
     expect(ids(logRows(absorb(again, span(100, 1))))).toEqual(ids(span(200, 1)));
+  });
+
+  it("asks no more when the first answer holds every row", async () => {
+    const { reads } = daemon(span(50, 41), () => []);
+    await readLog(ME, () => ({ ...emptyLog, open: [row(40, { state: "failed" })] }));
+    expect(reads).toHaveLength(1);
   });
 
   it("keeps rows that Show older brought while the read was on its way", async () => {
