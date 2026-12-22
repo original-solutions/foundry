@@ -897,8 +897,9 @@ steps:
         let codex = Codex::new("no-value");
         codex.profile("foundry-s1", &["SessionStart"]);
         let script = "- print: a step ran\n- hook: {event: SessionStart}\n";
-        for (args, flag) in [
+        for (script, args, flag) in [
             (
+                Some(script),
                 vec![
                     "-p",
                     "foundry-s1",
@@ -911,13 +912,14 @@ steps:
                 "-m",
             ),
             (
+                Some(script),
                 vec!["-p", "--no-daemon", "--dangerously-bypass-hook-trust"],
                 "-p",
             ),
-            (vec!["-p", "foundry-s1", "-m"], "-m"),
-            (vec!["--script", "-p", "foundry-s1"], "--script"),
+            (Some(script), vec!["-p", "foundry-s1", "-m"], "-m"),
+            (None, vec!["--script", "-p", "foundry-s1"], "--script"),
         ] {
-            let output = codex.run(Some(script), &args, "");
+            let output = codex.run(script, &args, "");
 
             assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
             let stderr = String::from_utf8_lossy(&output.stderr);

@@ -468,10 +468,10 @@ impl CodexCli {
                 "--script" => set_once(&mut cli.script, flag, &mut args)?,
                 "-p" => set_once(&mut cli.profile, flag, &mut args)?,
                 "-m" => set_once(&mut cli.model, flag, &mut args)?,
-                "--no-daemon" => cli.no_daemon = true,
-                "--dangerously-bypass-hook-trust" => cli.bypass_hook_trust = true,
-                "--device-auth" => cli.device_auth = true,
-                "--version" => cli.version = true,
+                "--no-daemon" => set_flag(&mut cli.no_daemon, flag)?,
+                "--dangerously-bypass-hook-trust" => set_flag(&mut cli.bypass_hook_trust, flag)?,
+                "--device-auth" => set_flag(&mut cli.device_auth, flag)?,
+                "--version" => set_flag(&mut cli.version, flag)?,
                 "--" => {
                     let [prompt] = args.as_slice() else {
                         return Err("-- takes exactly one prompt".to_string());
@@ -503,11 +503,20 @@ fn set_once<T: for<'a> From<&'a String>>(
     match (slot.is_some(), args.next()) {
         (true, _) => Err(format!("{flag} is given twice")),
         (false, None) => Err(format!("{flag} needs a value")),
+        (false, Some(value)) if value.starts_with('-') => Err(format!("{flag} needs a value")),
         (false, Some(value)) => {
             *slot = Some(T::from(value));
             Ok(())
         }
     }
+}
+
+fn set_flag(slot: &mut bool, flag: &str) -> Result<(), String> {
+    if *slot {
+        return Err(format!("{flag} is given twice"));
+    }
+    *slot = true;
+    Ok(())
 }
 
 fn codex(args: &[String]) -> Result<u8, String> {
