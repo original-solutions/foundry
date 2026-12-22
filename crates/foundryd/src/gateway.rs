@@ -361,7 +361,7 @@ pub struct Reader {
     pending: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Option<Kept>>>>,
     /// `None` until the first read ends.
     health: Mutex<Option<(Health, Duration)>>,
-    pool_reading: Mutex<Option<PoolReading>>,
+    pool_reading: Mutex<Option<(String, PoolReading)>>,
     pool_source: Option<PoolSource>,
     clock: Arc<dyn Clock>,
 }
@@ -405,10 +405,19 @@ impl Reader {
         self.pool_reading
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .map(|(_, reading)| reading.clone())
     }
 
-    fn keep_reading(&self, reading: Option<PoolReading>) {
+    pub fn pool_epoch(&self) -> Option<(String, u64)> {
+        self.pool_reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(url, reading)| (url.clone(), reading.keys_epoch))
+    }
+
+    fn keep_reading(&self, reading: Option<(String, PoolReading)>) {
         *self
             .pool_reading
             .lock()
@@ -531,7 +540,7 @@ impl Reader {
         let health = match read {
             Ok((reading, health)) => {
                 let keys_epoch = reading.keys_epoch;
-                self.keep_reading(Some(reading));
+                self.keep_reading(Some((url.to_owned(), reading)));
                 source
                     .session_keys
                     .pool_read(url, keys_epoch, read_at + STALE_AFTER);
@@ -2131,7 +2140,7 @@ mod tests {
                 _: &[(&'static str, String)],
                 _: &[u8],
             ) -> Result<Answer, Unreached> {
-                let answer = self.0.lock().unwrap().take().expect("an answer set");
+                let answer = self.0.lock().unwrap().clone().expect("an answer set");
                 answer.map(|(status, body)| Answer {
                     status,
                     retry_after: None,
@@ -2186,7 +2195,7 @@ mod tests {
                 self.keys.start(URL, "s-1", None).unwrap_err().why
             }
 
-            fn issued(&self) {
+            fn answers_a_key_at_epoch_one(&self) {
                 let body = serde_json::json!({
                     "key": format!("fsk_{}", "a".repeat(43)),
                     "expires_at": "2026-12-22T12:00:00Z",
@@ -2194,6 +2203,10 @@ mod tests {
                     "epoch": 1,
                 });
                 *self.answers.0.lock().unwrap() = Some(Ok((200, body.to_string())));
+            }
+
+            fn issued(&self) {
+                self.answers_a_key_at_epoch_one();
                 self.clock.advance(BACK_OFF);
                 self.keys.start(URL, "s-1", None).unwrap();
             }
@@ -2260,6 +2273,26 @@ mod tests {
                 for hidden in ["pass-word-9c1", "gw.example", "body-text-4e", "unheard-of"] {
                     assert!(!shown.contains(hidden), "{shown}");
                 }
+            }
+        }
+
+        #[test]
+        fn a_key_from_before_the_last_revoke_names_the_revoke_and_the_daemon_log() {
+            let rig = rig();
+            rig.keys
+                .pool_read(URL, 2, rig.clock.now() + Duration::from_secs(3600));
+            rig.answers_a_key_at_epoch_one();
+            let why = rig.keys.start(URL, "s-1", None).unwrap_err().why;
+            assert_eq!(why, Refusal::BelowEpoch);
+            let items = rig.items();
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].kind, Kind::GatewayRefusesKeys);
+            let detail = items[0].detail.clone().unwrap();
+            assert!(detail.contains("before the last revoke"), "{detail}");
+            assert!(items[0].todo.contains("daemon log"), "{}", items[0].todo);
+            let shown = serde_json::to_string(&items).unwrap();
+            for hidden in ["clock", "fsk_", "pass-word-9c1", "gw.example"] {
+                assert!(!shown.contains(hidden), "{hidden}: {shown}");
             }
         }
 
@@ -2873,6 +2906,7 @@ mod tests {
             rig.store.set(GATEWAY_URL, &refusing()).unwrap();
             assert!(matches!(rig.read().await, Health::Unanswered(_)));
             assert_eq!(rig.reader.pool_reading(), None);
+            assert_eq!(rig.reader.pool_epoch(), None);
         }
 
         #[tokio::test]

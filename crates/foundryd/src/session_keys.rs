@@ -2360,6 +2360,24 @@ mod tests {
             (transport, clock)
         }
 
+        #[test]
+        fn a_held_key_that_expires_while_its_renewal_fails_is_never_answered() {
+            for (waits, holds) in [(899, true), (900, false)] {
+                let data = tempfile::tempdir().unwrap();
+                let stub = Stub::answering(vec![issued('a', 1800), Err(Unreached::TimedOut)]);
+                let (transport, clock) = late(&stub, KeysMode::Issued, data.path());
+                let keys = transport.keys.get().unwrap();
+                keys.start(GATEWAY, "s-1", None).unwrap();
+                clock.advance(Duration::from_secs(900));
+                let slow = clock.clone();
+                *transport.meanwhile.lock().unwrap() =
+                    Some(Box::new(move |_| slow.advance(Duration::from_secs(waits))));
+                let answered = keys.key(GATEWAY, "s-1");
+                assert_eq!(answered.is_ok(), holds, "{waits}");
+                assert_eq!(stub.count(), 2, "{waits}");
+            }
+        }
+
         fn a_revoke_outlives_the_key_asked_for_before_it(meanwhile: Meanwhile, stub: &Arc<Stub>) {
             let data = tempfile::tempdir().unwrap();
             let (transport, clock) = late(stub, KeysMode::IssuedOrStatic, data.path());

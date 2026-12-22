@@ -237,7 +237,7 @@ pub(crate) async fn run_with(
             claude.clone(),
             search.clone(),
         );
-        let epoch = reader.pool_reading().map(|reading| reading.keys_epoch);
+        let epoch = reader.pool_epoch();
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
                 probed.and_then(|probed| {
@@ -360,7 +360,7 @@ fn check(
     install: Option<&str>,
     keys: KeysMode,
     refused: impl Fn(&str) -> Option<String>,
-    epoch: Option<u64>,
+    epoch: Option<(String, u64)>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
 ) -> Result<MachineHeld, HeldError> {
@@ -368,7 +368,9 @@ fn check(
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
     let session_keys = gateway.as_ref().map(|(url, _)| SessionKeys {
         mode: keys,
-        epoch,
+        epoch: epoch
+            .filter(|(from, _)| from == url)
+            .map(|(_, epoch)| epoch),
         refused: refused(url),
     });
     let url = gateway.map_or(GatewayUrlSource::None, |(_, source)| source);
@@ -2503,7 +2505,7 @@ mod tests {
         use super::*;
         use crate::gateway::Reader;
         use crate::join::Keys;
-        use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, MemorySecrets};
+        use crate::secrets::{GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL, MemorySecrets};
 
         const URL: &str = "http://gateway.test";
 
@@ -2572,7 +2574,7 @@ mod tests {
                 install,
                 mode,
                 |_| None,
-                epoch,
+                epoch.map(|epoch| (URL.to_owned(), epoch)),
                 None,
                 None,
             )
@@ -2655,14 +2657,11 @@ mod tests {
             }
         }
 
-        #[tokio::test]
-        async fn the_record_follows_a_higher_epoch_on_a_machine_that_issues_no_key() {
-            let epoch = Arc::new(AtomicUsize::new(3));
-            let served = epoch.clone();
+        async fn pool_at(epoch: Arc<AtomicUsize>) -> String {
             let app = Router::new().route(
                 "/v0/foundry/pool",
                 get(move || {
-                    let epoch = served.load(Ordering::SeqCst);
+                    let epoch = epoch.load(Ordering::SeqCst);
                     async move {
                         axum::Json(json!({
                             "version": 1,
@@ -2676,61 +2675,117 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        }
 
-            let secrets = Arc::new(MemorySecrets::default());
-            let clock = Arc::new(FakeClock::new());
-            let keys = Keys::open(secrets.clone()).unwrap();
-            let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
-                clock.clone(),
-                Arc::new(crate::session_keys::Http),
-                keys.clone(),
-            ));
-            let reader = Arc::new(Reader::new(Some(url.clone()), secrets.clone()).with_keys(
-                KeysMode::Issued,
-                keys,
-                session_keys,
-            ));
-            let dir = tempfile::tempdir().unwrap();
-            let store = Arc::new(Mutex::new(
-                Store::open(dir.path().join("foundry.db")).unwrap(),
-            ));
-            let me = MachineId::random();
-            tokio::time::pause();
-            let task = tokio::spawn(run_with(
-                store.clone(),
-                me,
-                secrets,
-                Some(url),
-                keys_in(KeysMode::Issued),
-                reader.clone(),
-                None,
-                None,
-                Vec::new(),
-                None,
-                clock.clone(),
-            ));
-            let reported = || {
-                let store = store.lock().unwrap_or_else(PoisonError::into_inner);
-                let held = store.held(me).unwrap()?;
+        struct Watching {
+            _dir: tempfile::TempDir,
+            store: Arc<Mutex<Store>>,
+            me: MachineId,
+            reader: Arc<Reader>,
+            clock: Arc<FakeClock>,
+            task: Option<tokio::task::JoinHandle<()>>,
+        }
+
+        impl Watching {
+            fn of(install: Option<String>, secrets: &Arc<MemorySecrets>) -> Self {
+                let clock = Arc::new(FakeClock::new());
+                let keys = Keys::open(secrets.clone()).unwrap();
+                let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
+                    clock.clone(),
+                    Arc::new(crate::session_keys::Http),
+                    keys.clone(),
+                ));
+                let reader = Arc::new(Reader::new(install, secrets.clone()).with_keys(
+                    KeysMode::Issued,
+                    keys,
+                    session_keys,
+                ));
+                let dir = tempfile::tempdir().unwrap();
+                let store = Store::open(dir.path().join("foundry.db")).unwrap();
+                Self {
+                    _dir: dir,
+                    store: Arc::new(Mutex::new(store)),
+                    me: MachineId::random(),
+                    reader,
+                    clock,
+                    task: None,
+                }
+            }
+
+            async fn begin(&mut self, install: Option<String>, secrets: &Arc<MemorySecrets>) {
+                tokio::time::pause();
+                self.task = Some(tokio::spawn(run_with(
+                    self.store.clone(),
+                    self.me,
+                    secrets.clone(),
+                    install,
+                    keys_in(KeysMode::Issued),
+                    self.reader.clone(),
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    self.clock.clone(),
+                )));
+                wait_for(|| self.reported().is_some()).await;
+            }
+
+            fn reported(&self) -> Option<Option<u64>> {
+                let store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+                let held = store.held(self.me).unwrap()?;
                 Some(held.session_keys.unwrap().epoch)
-            };
-            wait_for(|| reported().is_some()).await;
-            assert_eq!(reported(), Some(None));
-            for expected in [3, 4] {
-                epoch.store(expected, Ordering::SeqCst);
-                reader.read_once().await;
-                let expected = Some(Some(expected as u64));
+            }
+
+            async fn reports(&self, expected: Option<u64>) {
                 for _ in 0..100 {
-                    clock.advance(CHECK_EVERY);
+                    self.clock.advance(CHECK_EVERY);
                     tokio::time::advance(CHECK_EVERY).await;
-                    if reported() == expected {
+                    if self.reported() == Some(expected) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                assert_eq!(reported(), expected);
+                assert_eq!(self.reported(), Some(expected));
             }
-            task.abort();
+        }
+
+        impl Drop for Watching {
+            fn drop(&mut self) {
+                if let Some(task) = &self.task {
+                    task.abort();
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn the_record_follows_a_higher_epoch_on_a_machine_that_issues_no_key() {
+            let epoch = Arc::new(AtomicUsize::new(3));
+            let url = pool_at(epoch.clone()).await;
+            let secrets = Arc::new(MemorySecrets::default());
+            let mut watching = Watching::of(Some(url.clone()), &secrets);
+            watching.begin(Some(url), &secrets).await;
+            assert_eq!(watching.reported(), Some(None));
+            for expected in [3, 4] {
+                epoch.store(expected, Ordering::SeqCst);
+                watching.reader.read_once().await;
+                watching.reports(Some(expected as u64)).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_changed_gateway_url_reports_no_epoch_of_the_gateway_before_it() {
+            let before = pool_at(Arc::new(AtomicUsize::new(7))).await;
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(GATEWAY_URL, &before).unwrap();
+            let mut watching = Watching::of(None, &secrets);
+            watching.reader.read_once().await;
+            watching.begin(None, &secrets).await;
+            assert_eq!(watching.reported(), Some(Some(7)));
+            secrets.set(GATEWAY_URL, URL).unwrap();
+            watching.reports(None).await;
+            secrets.set(GATEWAY_URL, &before).unwrap();
+            watching.reports(Some(7)).await;
         }
     }
 
