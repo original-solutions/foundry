@@ -150,6 +150,10 @@ const MIGRATIONS: &[&str] = &[
          tries INTEGER NOT NULL,
          error TEXT
      );",
+    "CREATE TABLE own_thread_count (
+         only INTEGER PRIMARY KEY CHECK (only = 1),
+         count INTEGER NOT NULL
+     );",
     "CREATE INDEX factory_records_schedule_event_name
          ON factory_records (
              CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END,
@@ -234,6 +238,8 @@ pub enum StoreError {
         i64::MAX
     )]
     TooLarge { what: &'static str, value: u64 },
+    #[error("store: a Director thread entry was refused beside the record it reports: {0:?}")]
+    ThreadEntry(Applied),
 }
 
 pub const USAGE_ROLLUP_STEP: i64 = 900;
@@ -324,6 +330,7 @@ pub(crate) enum Op {
     SessionTurn,
     SessionsOf,
     Since,
+    ThreadEntry,
     Workspace,
 }
 
