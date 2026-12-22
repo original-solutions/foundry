@@ -42,7 +42,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [settings-factory](settings-factory.md): set how the factory claims, which model and effort it uses, how many runs and gates at once, and how often it looks.
 - [settings-director](settings-director.md): pause the Director, the kinds it may answer, rulings on disputed findings, how many answers it gives an issue, and each project's learnings.
 - [settings-schedules](settings-schedules.md): list, pause, resume, run now, edit and remove scheduled tasks.
-- [settings-skills](settings-skills.md): the fleet's skill library: add skills, copy a skill's command, remove it, and review lessons.
+- [settings-skills](settings-skills.md): every machine's hub skills: find a skill, copy its command, and review lessons.
 - [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.
 - [settings-accounts](settings-accounts.md): the model and effort new sessions start with, signing Claude accounts in on a machine, and a machine's model gateway switch.
 - [settings-integrations](settings-integrations.md): the hosts runs can build on besides the fleet, and Vims's login, vCPU limit and relay.

@@ -542,11 +542,24 @@ mod skills {
 
         #[test]
         fn the_hub_is_sent_after_the_body_and_before_turn_1_whatever_the_settings_hold() {
-            use crate::skills::deliver::fixture::{bundle, hold, live};
+            use foundry_proto::ids::SkillId;
+            use foundry_proto::settings::Skill;
             let rig = hubbed();
-            let data = tempfile::tempdir().unwrap();
-            let held = hold(data.path(), &bundle("review", "# Review", &[]));
-            live(&rig.store, &[&held]);
+            {
+                let mut store = crate::lock::lock(&rig.store);
+                let mut next = store.settings().unwrap();
+                next.seq += 1;
+                let held = Skill {
+                    id: SkillId::random(),
+                    name: "review".into(),
+                    description: "Checks the review chores.".into(),
+                    digest: "a".repeat(64),
+                    size: 1,
+                    files: 1,
+                };
+                next.skills.insert(held.id, held);
+                assert!(store.apply_settings(next).unwrap());
+            }
             say(&rig, "exec", MARKER, OP_SKILLS);
             say(&rig, "operation show", "op_skills", SKILLS_DONE);
             turn_1(&rig);
