@@ -26532,7 +26532,7 @@ mod a_starting_ask {
                 workspace,
                 project: project_id(),
                 turn: 0,
-                prompts: 1,
+                prompts: 0,
                 question: false,
             })
             .build();
@@ -26876,5 +26876,46 @@ mod a_starting_ask {
         assert_eq!(resume_calls(&rig).len(), 1);
         assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
         assert_eq!(rig.ledger.next_attempt(REPO, 7).unwrap(), 3);
+    }
+
+    fn sends_to(
+        rig: &Rig,
+        session: SessionId,
+    ) -> Vec<(crate::factory::messages::Message, Option<u64>)> {
+        rig.worker
+            .inner
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::factory::worker::Call::Send {
+                    session: to,
+                    message,
+                    only_if_prompts,
+                } if to == session => Some((message, only_if_prompts)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_launch_resend_does_not_type_factory_build() {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, Some("take the other approach"));
+        replacement_runs(&mut rig, 7, SessionState::Idle);
+        for _ in 0..3 {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+        }
+        let sent = sends_to(&rig, replacement());
+        assert_eq!(
+            sent,
+            vec![(
+                crate::factory::messages::resume_first(Some("take the other approach")),
+                Some(0)
+            )],
+            "{sent:?} on {:?} {:?}",
+            names(&rig, &next_run(&run)),
+            rig.pass()
+        );
     }
 }
