@@ -146,6 +146,7 @@ use foundry_proto::factory::{
     VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
 use foundry_proto::settings::{
     CouncilLens, EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
@@ -1589,7 +1590,12 @@ impl View {
     /// means nothing was done.
     async fn readable(&self) -> Result<(), ApiError> {
         let probe = "the secret store is read";
-        if self.hide(probe.to_owned()).await == secrets::HIDDEN_UNREADABLE {
+        self.hidden_text(probe.to_owned()).await.map(|_| ())
+    }
+
+    async fn hidden_text(&self, text: String) -> Result<String, ApiError> {
+        let hidden = self.hide(text.clone()).await;
+        if hidden == secrets::HIDDEN_UNREADABLE && text != hidden {
             return Err(ApiError::Rejected(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the secret store could not be read, so nothing was done: the answer must have \
@@ -1597,7 +1603,7 @@ impl View {
                     .to_owned(),
             ));
         }
-        Ok(())
+        Ok(hidden)
     }
 
     /// The answer to a write that was made, as a value: `value` hidden with `"unreadable":
@@ -2049,6 +2055,30 @@ async fn council_configured(view: &View, project: ProjectId, repo: &str) -> Resu
     Err(unprocessable_field(why, "review"))
 }
 
+async fn fleet_settles(view: &View, run: &RunId) -> Result<(), ApiError> {
+    let me = view.peers.me();
+    let behind = on_store(&view.store, move |store| {
+        let Some((machine, speaks)) = store.fleet_behind(me, COUNCIL_SETTLE_SINCE)? else {
+            return Ok(None);
+        };
+        Ok(Some((store.settings()?.machine_name(machine), speaks)))
+    })
+    .await?;
+    let Some((name, speaks)) = behind else {
+        return Ok(());
+    };
+    let why = match speaks {
+        Some(speaks) => format!(
+            "machine {name} speaks protocol {speaks}, below {COUNCIL_SETTLE_SINCE}, so no \
+             finding of run {run} is settled: update that machine"
+        ),
+        None => format!(
+            "the protocol of machine {name} is not known, so no finding of run {run} is settled"
+        ),
+    };
+    Err(conflict(view.hide(why).await))
+}
+
 async fn settle_here(
     view: &View,
     run: RunId,
@@ -2083,7 +2113,8 @@ async fn settle_here(
             ));
         }
     };
-    let reason = council::settle_reason(&view.hide(ask.reason.trim().to_owned()).await);
+    fleet_settles(view, &run).await?;
+    let reason = council::settle_reason(&view.hidden_text(ask.reason.trim().to_owned()).await?);
     let secrets = view.secrets.clone();
     let hide: crate::factory::ledger::Hide =
         Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));

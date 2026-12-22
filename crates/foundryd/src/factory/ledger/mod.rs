@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(test)]
 use foundry_proto::factory::FactoryRecord;
-use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, RunEvent, RunId};
+use foundry_proto::factory::{CouncilSettleRecord, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
@@ -367,19 +367,36 @@ impl Ledger {
 
     pub fn settle_council(&self, asked: &[CouncilSettleRecord]) -> Result<usize, StoreError> {
         let mut store = self.lock();
-        let mut written = 0;
+        let issues: BTreeSet<(&str, u64)> = asked
+            .iter()
+            .map(|settle| (settle.run.repo(), settle.run.issue()))
+            .collect();
+        let mut held = Vec::new();
+        for (repo, issue) in issues {
+            held.extend(store.council_settles_of_issue(repo, issue)?);
+        }
+        let mut fresh: Vec<CouncilSettleRecord> = Vec::new();
         for settle in asked {
-            let held = store
-                .council_settles_of_issue(settle.run.repo(), settle.run.issue())?
+            if !held
                 .iter()
-                .any(|held| held.pr == settle.pr && held.finding == settle.finding);
-            if !held {
-                store.write_own_factory(self.me, FactoryBody::CouncilSettle(settle.clone()))?;
-                written += 1;
+                .chain(&fresh)
+                .any(|other| same_finding(other, settle))
+            {
+                fresh.push(settle.clone());
             }
         }
-        Ok(written)
+        if fresh.is_empty() {
+            return Ok(0);
+        }
+        Ok(store.write_own_council_settles(self.me, fresh)?.len())
     }
+}
+
+fn same_finding(one: &CouncilSettleRecord, other: &CouncilSettleRecord) -> bool {
+    one.run.repo() == other.run.repo()
+        && one.run.issue() == other.run.issue()
+        && one.pr == other.pr
+        && one.finding == other.finding
 }
 
 /// The attempt of `event` when it is a `gate_command` that reads whole as its typed event, as

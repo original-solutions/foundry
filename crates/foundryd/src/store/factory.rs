@@ -584,6 +584,21 @@ impl Store {
         })
     }
 
+    pub fn write_own_council_settles(
+        &mut self,
+        owner: MachineId,
+        settles: Vec<CouncilSettleRecord>,
+    ) -> Result<Vec<(u64, Applied)>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        self.db.write(Touched::Fleet, |tx| {
+            settles
+                .into_iter()
+                .map(|settle| write_own_in_tx(tx, owner, FactoryBody::CouncilSettle(settle)))
+                .collect()
+        })
+    }
+
     pub fn runs_with_event(&self, repo: &str, event: &str) -> Result<BTreeSet<RunId>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(BTreeSet::new());
