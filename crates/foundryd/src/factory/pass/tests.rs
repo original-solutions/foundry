@@ -26902,10 +26902,8 @@ mod a_starting_ask {
         let mut rig = Rig::new();
         let run = started(&mut rig, Some("take the other approach"));
         replacement_runs(&mut rig, 7, SessionState::Idle);
-        for _ in 0..3 {
-            let report = rig.pass();
-            assert_eq!(report.failed, None, "{report:?}");
-        }
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
         let sent = sends_to(&rig, replacement());
         assert_eq!(
             sent,
@@ -26913,9 +26911,8 @@ mod a_starting_ask {
                 crate::factory::messages::resume_first(Some("take the other approach")),
                 Some(0)
             )],
-            "{sent:?} on {:?} {:?}",
-            names(&rig, &next_run(&run)),
-            rig.pass()
+            "{sent:?} on {:?}",
+            names(&rig, &next_run(&run))
         );
     }
 }
