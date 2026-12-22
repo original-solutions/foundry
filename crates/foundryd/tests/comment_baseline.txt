@@ -58,9 +58,8 @@ crates/foundryd/src/factory/lifecycle/approval.rs 26
 crates/foundryd/src/factory/lifecycle/base.rs 6
 crates/foundryd/src/factory/lifecycle/depends_on.rs 16
 crates/foundryd/src/factory/lifecycle/mod.rs 5
-crates/foundryd/src/factory/lifecycle/result_line.rs 40
 crates/foundryd/src/factory/lifecycle/state.rs 47
-crates/foundryd/src/factory/messages.rs 309
+crates/foundryd/src/factory/messages.rs 299
 crates/foundryd/src/factory/mod.rs 365
 crates/foundryd/src/factory/pass.rs 556
 crates/foundryd/src/factory/placing.rs 130

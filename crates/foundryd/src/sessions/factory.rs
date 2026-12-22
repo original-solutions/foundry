@@ -28,8 +28,8 @@ use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 use foundry_proto::state::SessionState;
 
+use super::message::Message;
 use super::{Inner, Live, SessionError, Sessions, blocking, claude, has_ended, lock, turns};
-use crate::factory::messages::Message;
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
 use crate::terminals::TerminalError;

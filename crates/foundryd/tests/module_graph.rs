@@ -6,22 +6,15 @@ mod lex;
 
 use lex::{Kind, lex};
 
-const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
-    (
-        "factory",
-        "sessions",
-        "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
-    ),
-    (
-        "factory",
-        "skills",
-        "the factory's Vims worker delivers skills, and skills builds the vims exec that carries them, as P5's Delivery places skills::vims_exec",
-    ),
-];
+const KNOWN_CYCLES: &[(&str, &str, &str)] = &[(
+    "factory",
+    "skills",
+    "the factory's Vims worker delivers skills, and skills builds the vims exec that carries them, as P5's Delivery places skills::vims_exec",
+)];
 
 const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[(
     &["factory", "lessons", "sessions", "skills"],
-    "the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
+    "skills builds the vims exec from the factory's, and the factory reaches skills through sessions and lessons",
 )];
 
 const API_IMPORTERS: &[(&str, &str)] = &[
@@ -177,6 +170,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "coordinator",
         "sync",
         "the coordinator sends over sync, and a link hands settings, edits and answers to sync's Coordinates port",
+    ),
+    (
+        "factory",
+        "sessions",
+        "the factory starts sessions, and sessions owns what a session is sent and the result line its last message ends on, so sessions never name the factory",
     ),
     (
         "join",
@@ -1925,7 +1923,7 @@ mod github_web {
             "the turn-on refusal names the origin a factory's repo URL must start with",
         ),
         (
-            "factory/lifecycle/result_line.rs",
+            "sessions/result_line.rs",
             "a pull request URL is the origin, owner, name and number",
         ),
         ("factory/mod.rs", "github_repo, pull_url and issue_url"),

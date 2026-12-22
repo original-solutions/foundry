@@ -3899,7 +3899,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn refused_saying(flow: Flow, why: &str) {
                         let shown = format!(
                             "{}; no ruling was asked: {why}",
-                            crate::factory::lifecycle::result_line::SAID_STUCK
+                            crate::sessions::result_line::SAID_STUCK
                         );
                         let flow = stuck_as_before_the_arbiter(flow);
                         says_reason(&flow.rig, &shown);
@@ -7086,7 +7086,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 mod ruling_stop {
                     use super::*;
                     use crate::factory::arbiter::RULING_STOPPED;
-                    use crate::factory::lifecycle::result_line::SAID_STUCK;
+                    use crate::sessions::result_line::SAID_STUCK;
                     use foundry_proto::messages::RULING_STOP_SINCE;
 
                     const PAUSED: &str = "the Director was paused";
@@ -8071,8 +8071,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     mod secret_wait {
                         use super::*;
-                        use crate::factory::lifecycle::result_line::SAID_STUCK;
                         use crate::factory::placing::Slots;
+                        use crate::sessions::result_line::SAID_STUCK;
                         use foundry_proto::factory::RunActivity;
 
                         const MISSING: &str =
@@ -8790,7 +8790,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         pub(super) fn said(rest: &str) -> String {
                             format!(
                                 "Reason: {}; {rest}",
-                                crate::factory::lifecycle::result_line::SAID_STUCK
+                                crate::sessions::result_line::SAID_STUCK
                             )
                         }
 

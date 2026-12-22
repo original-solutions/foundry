@@ -9,13 +9,13 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::*;
-use crate::factory::lifecycle::result_line::{
-    self, NEEDS_INFO_LINE, STUCK_LINE, SessionResult, split_last_line,
-};
 use crate::factory::text::for_comment;
 use crate::factory::vims::Exec;
 use crate::factory::vims::relay::scripts::{self, Caller, Kind, Owner};
 use crate::sessions::claude;
+use crate::sessions::result_line::{
+    self, NEEDS_INFO_LINE, STUCK_LINE, SessionResult, split_last_line,
+};
 use crate::sessions::state::Hook;
 
 const REPO: &str = "acme/widgets";

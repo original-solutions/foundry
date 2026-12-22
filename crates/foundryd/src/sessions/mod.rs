@@ -54,6 +54,8 @@ pub mod claude;
 pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
+pub mod message;
+pub mod result_line;
 pub mod state;
 #[cfg(test)]
 mod tests;

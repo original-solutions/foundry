@@ -18,12 +18,12 @@ use foundry_proto::state::SessionState;
 
 use super::ends::{Came, Rounds, attempt_of, key_at, no_vims_id};
 use super::*;
-use crate::factory::lifecycle::result_line::{self, SessionResult, split_last_line};
 use crate::factory::messages::{host_token_sentence, token_sentence};
 use crate::factory::vims::turns as scripts;
 use crate::factory::vims::turns::{Probe, TurnResult};
 use crate::lessons;
 use crate::sessions::factory::BODY_PATH;
+use crate::sessions::result_line::{self, SessionResult, split_last_line};
 use crate::skills;
 
 /// Why a session is not started while the secret store cannot be read, as the fleet's start
