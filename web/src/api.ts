@@ -37,6 +37,7 @@ import type {
   SharedSettings,
   Skill,
   SkillId,
+  Stamp,
   Terminal,
   TerminalState,
   UiMessage,
@@ -52,6 +53,8 @@ import type {
   Changes,
   Chosen,
   Commit,
+  DirectorThreadEntry,
+  DirectorWorkShown,
   FactoryOverview,
   FileChange,
   FoundIssue,
@@ -123,6 +126,8 @@ export type {
   Changes,
   Chosen,
   Commit,
+  DirectorThreadEntry,
+  DirectorWorkShown,
   FactoryOverview,
   FileChange,
   FoundIssue,
@@ -542,4 +547,38 @@ export async function setProjectHost(project: string, host: ProjectHostEdit): Pr
   const { status, json } = await post(`/api/projects/${project}/host`, { kind: "vims", ...host });
   if (status !== 200) throw refused(status, json);
   return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
+}
+
+export async function directorThread(): Promise<DirectorThreadEntry[]> {
+  const json = await get("/api/director/thread");
+  return Array.isArray(json.entries) ? (json.entries as DirectorThreadEntry[]) : [];
+}
+
+export const WORK_WAIT_MS = 30_000;
+
+export async function directorWork(machine: string, stamp: Stamp, signal?: AbortSignal): Promise<DirectorWorkShown> {
+  signal?.throwIfAborted();
+  const stop = new AbortController();
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    stop.abort();
+  }, WORK_WAIT_MS);
+  const follow = () => stop.abort(signal?.reason);
+  signal?.addEventListener("abort", follow, { once: true });
+  try {
+    const { status, json } = await post(`/api/machines/${encodeURIComponent(machine)}/director/work`, { stamp }, { signal: stop.signal });
+    if (status !== 200) throw refused(status, json);
+    return json as DirectorWorkShown;
+  } catch (error) {
+    if (late && !signal?.aborted) throw new Error(`no answer in ${WORK_WAIT_MS / 1000} s`, { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", follow);
+  }
+}
+
+export function isOffline(error: unknown): boolean {
+  return error instanceof ApiError && error.reason === "offline";
 }
