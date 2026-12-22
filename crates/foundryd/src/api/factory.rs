@@ -140,9 +140,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use foundry_proto::factory::{
-    FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings, POLL_SECONDS_MAX,
-    POLL_SECONDS_MIN, PoolMode, Priority, ProjectFactory, ProjectHost, RunId, VimsOptions,
-    VimsSettings,
+    CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind, HostOptions, HostSettings,
+    POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority, ProjectFactory, ProjectHost, RunId,
+    VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{
@@ -159,11 +159,13 @@ use super::{
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
+use crate::factory::council;
 use crate::factory::file_read::{Git, ReadError, file_read};
 use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
 use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
+use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
@@ -176,9 +178,9 @@ use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::{
-    CouncilReviewRead, CouncilReviewStart, DirectorRead, DirectorStart, DirectorState, FactoryFile,
-    FileRead, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState, RulingStop,
-    RulingStopRead,
+    CouncilFindingHeld, CouncilFindingState, CouncilReviewRead, CouncilReviewStart, DirectorRead,
+    DirectorStart, DirectorState, FactoryFile, FileRead, Guard, ReviewRead, ReviewStart,
+    RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
 };
 use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -1322,6 +1324,8 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory", get(overview))
         .route("/api/factory/runs/{id}", get(run_events))
         .route("/api/factory/runs/{id}/stop", post(stop_run))
+        .route("/api/factory/runs/{id}/findings", get(run_findings))
+        .route("/api/factory/runs/{id}/settle", post(settle_run))
         .route("/api/factory/runs/{id}/merge", post(merge_run))
         .route(
             "/api/factory/runs/{id}/resolve-conflicts",
@@ -1788,6 +1792,249 @@ async fn stop_run(
         },
     )
     .await
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct RunFindings {
+    findings: Vec<RunFinding>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct RunFinding {
+    id: String,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    line: Option<u32>,
+    state: CouncilFindingState,
+}
+
+impl From<CouncilFindingHeld> for RunFinding {
+    fn from(held: CouncilFindingHeld) -> RunFinding {
+        let (path, line) = held.site.map(|site| (site.path, site.line)).unzip();
+        RunFinding {
+            id: held.id,
+            text: held.text,
+            path,
+            line,
+            state: held.state,
+        }
+    }
+}
+
+struct Reviewed {
+    pr: Option<u64>,
+    findings: Vec<CouncilFindingHeld>,
+    settled_here: Vec<String>,
+}
+
+impl Reviewed {
+    fn answer(self) -> Result<Value, ApiError> {
+        to_json(&RunFindings {
+            findings: self.findings.into_iter().map(RunFinding::from).collect(),
+        })
+    }
+
+    fn refused(&self, ids: &[String]) -> Vec<String> {
+        ids.iter()
+            .filter(|id| {
+                let open = self
+                    .findings
+                    .iter()
+                    .any(|held| held.id == **id && held.state == CouncilFindingState::Open);
+                !open && !self.settled_here.contains(id)
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+async fn reviewed(view: &View, run: &RunId) -> Result<Reviewed, ApiError> {
+    let read = run.clone();
+    let found = on_store(&view.store, move |store| {
+        let events = crate::factory::ledger::read::events(store, &read)?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+        let Some(pull) = read_progress(&events).last_pr else {
+            return Ok(Some(Reviewed {
+                pr: None,
+                findings: Vec::new(),
+                settled_here: Vec::new(),
+            }));
+        };
+        let history =
+            crate::factory::ledger::read::council_history(store, read.repo(), read.issue())?;
+        let record = council::Record::of(&history, pull.pr, CouncilKind::Review);
+        Ok(Some(Reviewed {
+            pr: Some(pull.pr),
+            findings: record.standing(),
+            settled_here: history
+                .1
+                .into_iter()
+                .filter(|settle| settle.pr == pull.pr)
+                .map(|settle| settle.finding)
+                .collect(),
+        }))
+    })
+    .await?;
+    found.ok_or_else(|| ApiError::NotFound(format!("no run {run} here")))
+}
+
+async fn run_findings(
+    State(view): State<Arc<View>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    let findings = reviewed(&view, &run).await?.answer()?;
+    view.answer(findings).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettleAsk {
+    ids: Vec<String>,
+    reason: String,
+}
+
+async fn settle_run(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    let held =
+        view.leases
+            .of_repo(run.repo())
+            .and_then(|(project, leased): (ProjectId, Leased)| {
+                leased
+                    .holding()
+                    .map(|(guard, generation)| (project, guard, generation))
+            });
+    if let Some((project, guard, generation)) = held {
+        view.readable().await?;
+        let ask = read_fields(&body, "`ids` and `reason`")?;
+        return settle_here(&view, run, project, guard, generation, ask).await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/settle"),
+            content_type: Some("application/json"),
+            body: &body,
+            not_done: "the settle was not written",
+            holder_does: "writes it",
+            project: None,
+        },
+    )
+    .await
+}
+
+async fn council_configured(view: &View, project: ProjectId, repo: &str) -> Result<(), ApiError> {
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let config = on_tracker(
+        view,
+        &settings,
+        project,
+        repo,
+        "the settle was not written",
+        |tracker, repo| {
+            let branch = tracker.default_branch(repo)?;
+            let head = tracker.branch_tip(repo, &branch)?;
+            Ok(config::read_at(tracker, repo, &branch, &head)?)
+        },
+    )
+    .await?;
+    let why = match config {
+        Ok(config) if config.review == config::Review::Council => return Ok(()),
+        Ok(_) => "this project's `review` is not `council`, so there is no finding to settle here"
+            .to_owned(),
+        Err(why) => view.hide(why).await,
+    };
+    Err(unprocessable_field(why, "review"))
+}
+
+async fn settle_here(
+    view: &View,
+    run: RunId,
+    project: ProjectId,
+    guard: Arc<dyn Guard>,
+    generation: u64,
+    ask: SettleAsk,
+) -> Result<Response, ApiError> {
+    reviewed(view, &run).await?;
+    if ask.ids.is_empty() {
+        return Err(unprocessable_field(
+            "pick at least one finding to settle".to_owned(),
+            "ids",
+        ));
+    }
+    if ask.reason.trim().is_empty() {
+        return Err(unprocessable_field(
+            "give a reason for the settle".to_owned(),
+            "reason",
+        ));
+    }
+    council_configured(view, project, run.repo()).await?;
+    let seen = reviewed(view, &run).await?;
+    let refused = seen.refused(&ask.ids);
+    let pr = match seen.pr {
+        Some(pr) if refused.is_empty() => pr,
+        _ => {
+            let named = view.hide(refused.join(", ")).await;
+            return Err(unprocessable_field(
+                format!("not an open finding of this run's pull request: {named}"),
+                "ids",
+            ));
+        }
+    };
+    let reason = council::settle_reason(&view.hide(ask.reason.trim().to_owned()).await);
+    let secrets = view.secrets.clone();
+    let hide: crate::factory::ledger::Hide =
+        Arc::new(move |text: &str| secrets::hide_known(text, &*secrets));
+    let ledger = Ledger::new(view.store.clone(), view.peers.me(), generation, hide);
+    let ms = ledger.now_ms();
+    let asked: Vec<CouncilSettleRecord> = ask
+        .ids
+        .into_iter()
+        .map(|finding| CouncilSettleRecord {
+            run: run.clone(),
+            repo: run.repo().to_owned(),
+            pr,
+            finding,
+            reason: reason.clone(),
+            ms,
+        })
+        .collect();
+    let written = blocking(move || guard.check().map(|_| ledger.settle_council(&asked))).await?;
+    match written {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            return Err(ApiError::Rejected(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                view.hide(format!("the settle could not be recorded: {e}"))
+                    .await,
+            ));
+        }
+        Err(lost) => {
+            return Err(conflict(
+                view.hide(format!(
+                    "the lease was lost before the settle was written, so it was not: {lost}"
+                ))
+                .await,
+            ));
+        }
+    }
+    let findings = reviewed(view, &run).await?.answer()?;
+    view.answer_made(findings).await
 }
 
 struct Carry<'a> {

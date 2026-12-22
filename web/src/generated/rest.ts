@@ -24,6 +24,8 @@ export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
 
+export type CouncilFindingState = "open" | "settled";
+
 export type CouncilSaved = { settings: CouncilSettings, };
 
 export type DirectorCount = { decided: number, unchanged: number, };
@@ -93,6 +95,10 @@ export type Resumed = { terminal: TerminalId, };
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "paused" } | { "kind": "unknown" };
+
+export type RunFinding = { id: string, text: string, path?: string, line?: number, state: CouncilFindingState, };
+
+export type RunFindings = { findings: Array<RunFinding>, };
 
 export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, };
 
