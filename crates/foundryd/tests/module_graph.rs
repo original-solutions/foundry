@@ -8,11 +8,6 @@ use lex::{Kind, lex};
 
 const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
     (
-        "daemon",
-        "service",
-        "service makes the data directory through daemon::make_home, and the daemon names service's launchd log to move it aside at start on macOS",
-    ),
-    (
         "factory",
         "sessions",
         "the factory starts sessions, and sessions reads factory messages and result lines, as the P2 plan places sessions/factory.rs",
@@ -24,16 +19,10 @@ const KNOWN_CYCLES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[
-    (
-        &["daemon", "service"],
-        "service makes the data directory through daemon::make_home, and the daemon names service's launchd log to move it aside at start on macOS",
-    ),
-    (
-        &["factory", "lessons", "sessions", "skills"],
-        "the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
-    ),
-];
+const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[(
+    &["factory", "lessons", "sessions", "skills"],
+    "the factory and sessions reach each other through these modules; each change that moves a helper out of one drops it from this list",
+)];
 
 const API_IMPORTERS: &[(&str, &str)] = &[
     ("daemon.rs", "the daemon serves the api"),
@@ -112,6 +101,11 @@ fn components_are_the_strongly_connected_groups_of_two_or_more() {
 }
 
 const CUT_EDGES: &[(&str, &str, &str)] = &[
+    (
+        "daemon",
+        "service",
+        "the daemon moves the service's launchd log aside at start on macOS, and both make the data directory through home, so the service never names the daemon",
+    ),
     (
         "api",
         "factory",

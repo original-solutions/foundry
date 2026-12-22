@@ -36,7 +36,7 @@ crates/foundryd/src/attention.rs 286
 crates/foundryd/src/base64.rs 12
 crates/foundryd/src/clock.rs 29
 crates/foundryd/src/coordinator.rs 496
-crates/foundryd/src/daemon.rs 58
+crates/foundryd/src/daemon.rs 53
 crates/foundryd/src/dashboard.rs 8
 crates/foundryd/src/factory/config.rs 33
 crates/foundryd/src/factory/cutoff.rs 55
