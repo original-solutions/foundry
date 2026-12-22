@@ -2780,6 +2780,19 @@ pub(crate) mod testing {
         }
     }
 
+    pub const SANDBOX_LAST_WAIT: u64 = 15 * 60 * 1000;
+
+    pub const SANDBOX_REFUSAL: &str = "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces; bwrap: No permissions to create new namespace";
+
+    pub fn clocked(rig: &mut Rig) -> Arc<std::sync::atomic::AtomicU64> {
+        let cell = Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
+        let read = cell.clone();
+        rig.ledger = rig.ledger.clone().with_wall(Arc::new(move || {
+            read.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        cell
+    }
+
     impl Rig {
         pub fn new() -> Self {
             let (dir, store) = open_store();

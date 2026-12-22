@@ -1901,17 +1901,6 @@ mod foundry {
         use super::*;
         use crate::factory::held::SANDBOX_REASON;
 
-        const LAST_WAIT: u64 = 15 * 60 * 1000;
-
-        fn clocked(rig: &mut Rig) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-            let cell = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
-            let read = cell.clone();
-            rig.ledger = rig.ledger.clone().with_wall(std::sync::Arc::new(move || {
-                read.load(std::sync::atomic::Ordering::SeqCst)
-            }));
-            cell
-        }
-
         #[test]
         fn a_resume_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
             let (mut rig, run) = archived_and_waiting_for_a_machine();
@@ -1919,9 +1908,9 @@ mod foundry {
             let cell = clocked(&mut rig);
             let refuse = |rig: &Rig| {
                 rig.worker
-                    .on_start_session(Err(WorkerError::Held("a peer's words".into())));
+                    .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
             };
-            for after in [0, LAST_WAIT - 1] {
+            for after in [0, SANDBOX_LAST_WAIT - 1] {
                 cell.fetch_add(after, Ordering::SeqCst);
                 refuse(&rig);
                 assert!(advance(&rig.ctx(), &run).is_err());
@@ -1934,6 +1923,9 @@ mod foundry {
                     reason: SANDBOX_REASON.into()
                 }
             );
+            let events = rig.events(&run);
+            let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+            assert_eq!(stuck.data["reason"], SANDBOX_REFUSAL);
         }
     }
 

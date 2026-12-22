@@ -3357,18 +3357,6 @@ mod the_launch {
             use super::*;
             use crate::factory::held::SANDBOX_REASON;
 
-            const LAST_WAIT: u64 = 15 * 60 * 1000;
-
-            fn clocked(rig: &mut Rig) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-                let cell =
-                    std::sync::Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
-                let read = cell.clone();
-                rig.ledger = rig.ledger.clone().with_wall(std::sync::Arc::new(move || {
-                    read.load(std::sync::atomic::Ordering::SeqCst)
-                }));
-                cell
-            }
-
             #[test]
             fn a_launch_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
                 let mut rig = Rig::new();
@@ -3379,9 +3367,9 @@ mod the_launch {
                 let cell = clocked(&mut rig);
                 let refuse = |rig: &Rig| {
                     rig.worker
-                        .on_start_session(Err(WorkerError::Held("a peer's words".into())));
+                        .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
                 };
-                for after in [0, LAST_WAIT / 2, LAST_WAIT / 2 - 1] {
+                for after in [0, SANDBOX_LAST_WAIT / 2, SANDBOX_LAST_WAIT / 2 - 1] {
                     cell.fetch_add(after, Ordering::SeqCst);
                     refuse(&rig);
                     assert!(advance(&rig.ctx(), &run).is_err());
@@ -3398,7 +3386,10 @@ mod the_launch {
                 assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
                 let events = rig.events(&run);
                 let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
-                assert_eq!(stuck.data["reason"], SANDBOX_REASON);
+                assert_eq!(stuck.data["reason"], SANDBOX_REFUSAL);
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains(SANDBOX_REASON), "{comment}");
+                assert!(!comment.contains("No permissions"), "{comment}");
                 let waiting = events
                     .iter()
                     .filter(|e| e.data["step"] == "sandbox-waiting")
@@ -5922,6 +5913,7 @@ mod the_launch {
             pr: Option<u64>,
             reason: &'a str,
             interrupted: Option<(bool, Option<&'a str>)>,
+            sandbox_waiting: bool,
             questions: bool,
         }
 
@@ -5963,6 +5955,9 @@ mod the_launch {
                         ended_in_pass: 2,
                     },
                 );
+            }
+            if e.sandbox_waiting {
+                rig.step(&run, "sandbox-waiting");
             }
             if e.questions {
                 rig.write(
@@ -6103,6 +6098,152 @@ mod the_launch {
             pass(&rig, &run);
             assert_eq!(first_create(&rig).checkout, on_branch("fac/own"));
             assert_eq!(lookups(&rig), vec!["fac/own"]);
+        }
+
+        mod after_a_sandbox_wait {
+            use super::*;
+
+            fn refused_resume() -> Earlier<'static> {
+                Earlier {
+                    launched: Some("fac/8-1"),
+                    interrupted: Some((false, Some("fac/8-1"))),
+                    sandbox_waiting: true,
+                    reason: StuckCode::ResumeLaunchFailed.as_str(),
+                    ..Earlier::default()
+                }
+            }
+
+            fn never_launched(rig: &Rig, attempt: u32, steps: &[&str]) {
+                let run = run_id(attempt);
+                let end = Cause::new(CauseStep::Watch, StuckCode::LaunchFailed.as_str());
+                rig.step(&run, &format!("approved {LABELED_AT}"));
+                rig.moved(&run, State::Ready, State::Triage);
+                for step in steps {
+                    rig.step(&run, step);
+                }
+                rig.ledger
+                    .write(
+                        &run,
+                        &Event::Stuck {
+                            reason: SANDBOX_REFUSAL.into(),
+                            branch: None,
+                            commits_ahead: None,
+                        },
+                        &end,
+                    )
+                    .unwrap();
+                rig.moved(&run, State::Triage, State::Stuck);
+                rig.ledger
+                    .finish(&run, Outcome::Stuck, None, None, &end, None)
+                    .unwrap();
+            }
+
+            #[test]
+            fn of_a_resume_continues_from_the_interrupted_sessions_branch() {
+                let mut rig = rig_for_second_attempt();
+                earlier(&rig, 1, &refused_resume());
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                show_second(&mut rig, "fac/8-2");
+                pass(&rig, &run);
+                match &start_sessions(&rig)[..] {
+                    [Call::StartSession { first, .. }] => assert_eq!(
+                        first,
+                        &messages::resumed(
+                            REPO,
+                            ISSUE,
+                            LOGIN,
+                            &ResumeFrom::Sandbox {
+                                run: run_id(1),
+                                branch: "fac/8-1".into()
+                            },
+                            None,
+                            BODY_PATH
+                        )
+                    ),
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            #[test]
+            fn of_a_resume_falls_back_to_the_branch_the_run_itself_continued() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), Some("fac/8-1")));
+                earlier(
+                    &rig,
+                    2,
+                    &Earlier {
+                        launched: Some("fac/8-2"),
+                        resumed_from: Some((run_id(1), "fac/8-1")),
+                        interrupted: Some((false, Some("fac/8-2"))),
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                assert_eq!(lookups(&rig), vec!["fac/8-2", "fac/8-1"]);
+            }
+
+            #[test]
+            fn before_a_first_session_continues_from_the_branch_that_launch_was_to_continue() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), Some("fac/8-1")));
+                never_launched(&rig, 2, &["launch-resuming fac/8-1", "sandbox-waiting"]);
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                assert_eq!(run, run_id(3));
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+            }
+
+            #[test]
+            fn of_a_first_launch_from_base_starts_from_base() {
+                let rig = rig_for_second_attempt();
+                never_launched(&rig, 1, &["sandbox-waiting"]);
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+                assert!(lookups(&rig).is_empty());
+            }
+
+            #[test]
+            fn is_what_makes_a_failed_resume_launch_continue() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        sandbox_waiting: false,
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+                assert!(lookups(&rig).is_empty());
+            }
+
+            #[test]
+            fn does_not_continue_a_run_that_stopped_for_another_reason() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        reason: "session-ended-badly",
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+            }
         }
 
         mod after_a_session_api_error {

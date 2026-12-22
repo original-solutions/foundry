@@ -5543,18 +5543,6 @@ mod tests {
             use super::*;
             use crate::factory::held::SANDBOX_REASON;
 
-            const LAST_WAIT: u64 = 15 * 60 * 1000;
-
-            fn clocked(rig: &mut Rig) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-                let cell =
-                    std::sync::Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
-                let read = cell.clone();
-                rig.ledger = rig.ledger.clone().with_wall(std::sync::Arc::new(move || {
-                    read.load(std::sync::atomic::Ordering::SeqCst)
-                }));
-                cell
-            }
-
             #[test]
             fn a_round_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
                 let mut world = World::reviewed();
@@ -5567,9 +5555,9 @@ mod tests {
                     world
                         .rig
                         .worker
-                        .on_start_session(Err(WorkerError::Held("a peer's words".into())));
+                        .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
                 };
-                for after in [0, LAST_WAIT - 1] {
+                for after in [0, SANDBOX_LAST_WAIT - 1] {
                     cell.fetch_add(after, Ordering::SeqCst);
                     refuse(&world);
                     assert!(world.try_go().is_err());
@@ -5579,10 +5567,13 @@ mod tests {
                 assert_eq!(
                     world.go(),
                     FeedbackStep::Stuck {
-                        reason: SANDBOX_REASON.into()
+                        reason: SANDBOX_REFUSAL.into()
                     }
                 );
                 assert_eq!(world.labels(), ["factory:stuck"]);
+                let comments = format!("{:?}", world.comments());
+                assert!(comments.contains(SANDBOX_REASON), "{comments}");
+                assert!(!comments.contains("No permissions"), "{comments}");
             }
         }
 

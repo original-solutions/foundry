@@ -607,7 +607,11 @@ pub(super) fn start_first(
                     if u128::from(ctx.ledger.now_ms().saturating_sub(since))
                         >= SANDBOX_WAIT.as_millis() =>
                 {
-                    return Ok(Err(Stop::new(SANDBOX_REASON)));
+                    return Ok(Err(Stop {
+                        reason: SANDBOX_REASON.into(),
+                        detail: Some(what),
+                        ..Stop::default()
+                    }));
                 }
                 Some(_) => {}
             }

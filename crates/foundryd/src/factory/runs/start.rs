@@ -33,6 +33,7 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
+use super::building::sandbox_waiting_since;
 use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
 };
@@ -1175,7 +1176,7 @@ fn record_turn_mode(
 /// What a launch continues from.
 #[derive(Clone, Debug)]
 enum Resumed {
-    /// The branch of an earlier attempt that hit its time limit or an API error, or was relaunched.
+    /// The branch of an earlier attempt that [`continuation`] says is continued.
     Earlier {
         run: RunId,
         branch: String,
@@ -1194,6 +1195,7 @@ enum After {
     TimeLimit,
     Interrupted,
     ApiError,
+    Sandbox,
 }
 
 impl Resumed {
@@ -1240,6 +1242,14 @@ impl Resumed {
                 branch,
                 after: After::ApiError,
             } => ResumeFrom::ApiError {
+                run: run.clone(),
+                branch: branch.clone(),
+            },
+            Resumed::Earlier {
+                run,
+                branch,
+                after: After::Sandbox,
+            } => ResumeFrom::Sandbox {
                 run: run.clone(),
                 branch: branch.clone(),
             },
@@ -1422,10 +1432,10 @@ struct Continuation {
 }
 
 /// What the attempt before the new one left to continue from: its session's branch, then its own
-/// `resumed_from` for when origin lacks the first (a resumed session pushes there). `None`
-/// unless it hit its time limit or an API error (which win) or was relaunched, and
-/// after `needs-info`: its questions end it. Their branch is the `session_launched` line's, else
-/// the `stuck` line's.
+/// `resumed_from` for when origin lacks the first. `None` unless it hit its time limit or an API
+/// error (which win: the `session_launched` line's branch, else the `stuck` line's), had a launch
+/// refused for the sandbox until it was stuck (its last session's branch, else the one that launch
+/// was to continue) or was relaunched, and after `needs-info`: its questions end it.
 fn continuation(events: &[RunEvent]) -> Option<Continuation> {
     let needs_info = events.iter().any(|event| {
         event.event == names::FINISHED
@@ -1487,6 +1497,15 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
             .find_map(|event| branch_on(names::STUCK, event));
         return with_resumed(launched.or(recorded), after);
     }
+    let launch_failed = stuck_under(StuckCode::LaunchFailed.as_str())
+        || stuck_under(StuckCode::ResumeLaunchFailed.as_str());
+    if launch_failed && sandbox_waiting_since(events).is_some() {
+        let branch = seen
+            .last_branch
+            .clone()
+            .or(seen.launch_resumed_from.clone());
+        return with_resumed(branch, After::Sandbox);
+    }
     let relaunch = seen.interruption.as_ref()?;
     if !relaunch.relaunch {
         return None;
@@ -1497,8 +1516,8 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
 /// What the new attempt `run` continues from. First the issue's open pull request, if an earlier
 /// attempt left one ([`existing_pull_request`]): it is the work, and a start from `base` beside
 /// it would open a second. Then the branch of an attempt that hit its time limit or an API
-/// error, or was relaunched ([`continuation`]). `None` is a plain start from `base`. `origin`
-/// is the only source of the work.
+/// error, waited too long for the sandbox, or was relaunched ([`continuation`]). `None` is a
+/// plain start from `base`. `origin` is the only source of the work.
 fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<Resumed>, RunError> {
     let issue = run.issue();
     let earlier = earlier_runs(ctx, run)?;
