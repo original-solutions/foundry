@@ -231,6 +231,7 @@ use super::runs::progress::{
 use super::runs::resume::{self, ResumeStep};
 use super::runs::resumed;
 use super::runs::ruling;
+use super::runs::shadow;
 use super::runs::start::{self, ClaimOutcome, StartStep};
 use super::runs::stop::{self, ReconcileStep, StopStep};
 use super::runs::{
@@ -611,7 +612,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // A step that ran before the panic may have recorded a run that holds a slot: the
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
-            finish_from_ledger(world, ticket);
+            finish_from_ledger(world, memo, ticket);
             // The panic's own text is left out: it may quote what a call answered.
             failed(
                 world,
@@ -632,7 +633,7 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     failed(world, memo, PassReport::default(), pass, error.into())
 }
 
-fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
+fn finish_from_ledger(world: &World<'_>, memo: &Memo, ticket: Ticket) {
     let drafting = directing::count_drafting(&directing::records_read(
         &world.ledger.director_records(),
         &world.project.repo,
@@ -642,6 +643,7 @@ fn finish_from_ledger(world: &World<'_>, ticket: Ticket) {
         ticket,
         drafting,
         known_of(world.ledger, &world.project.repo),
+        memo.shadows_made(),
     );
 }
 
@@ -650,6 +652,7 @@ fn finish_book(
     ticket: Ticket,
     drafting: u32,
     known: Result<Vec<Known>, StoreError>,
+    shadows: BTreeSet<String>,
 ) {
     let held = known.and_then(|known| {
         Ok(Pass::holding(
@@ -659,6 +662,7 @@ fn finish_book(
             Some(world.worker),
             drafting,
             resume_asks::count_starting(world.ledger, &world.project.repo)?,
+            shadows,
         ))
     });
     match held {
@@ -670,8 +674,8 @@ fn finish_book(
     }
 }
 
-fn refresh_book(world: &World<'_>, ticket: Ticket, pass: u64) {
-    finish_from_ledger(world, ticket);
+fn refresh_book(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
+    finish_from_ledger(world, memo, ticket);
     world.book.prune(ticket, pass);
 }
 
@@ -680,7 +684,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let project = world.project.id;
     if matches!(world.lease, LeaseState::NoToken) {
         world.book.stop_waiting(ticket);
-        refresh_book(world, ticket, pass);
+        refresh_book(world, memo, ticket, pass);
         let why = NotHolding::NoToken {
             login: world.project.fleet_login.clone(),
         };
@@ -710,7 +714,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         memo.failures = 0;
         memo.failed = None;
         world.book.stop_waiting(ticket);
-        refresh_book(world, ticket, pass);
+        refresh_book(world, memo, ticket, pass);
         not_holding(world, &mut report, pass);
         return report;
     };
@@ -794,6 +798,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                 ticket,
                 directing::count_drafting(&one.drafts.borrow()),
                 known_of(one.ledger, &world.project.repo),
+                one.memo.shadows_made(),
             );
             let mut report = one.report;
             report.lease_lost = true;
@@ -809,10 +814,21 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                 ticket,
                 directing::count_drafting(&one.drafts.borrow()),
                 known_of(one.ledger, &world.project.repo),
+                one.memo.shadows_made(),
             );
             let Pass { report, memo, .. } = one;
             failed(world, memo, report, pass, error)
         }
+    }
+}
+
+impl Memo {
+    fn shadows_made(&self) -> BTreeSet<String> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shadows
+            .made()
     }
 }
 
@@ -1238,6 +1254,7 @@ pub fn seed(
         None,
         0,
         resume_asks::count_starting(ledger, repo)?,
+        BTreeSet::new(),
     );
     held.queued = known
         .iter()
@@ -1340,6 +1357,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(self.world.worker),
             directing::count_drafting(&self.drafts.borrow()),
             resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
+            self.memo.shadows_made(),
         );
         self.world.book.update(self.ticket, held);
         Ok(())
@@ -1370,6 +1388,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         worker: Option<&dyn Worker>,
         drafting: u32,
         starting: u32,
+        shadows: BTreeSet<String>,
     ) -> Held {
         let place = |k: &Known| worker.and_then(|worker| k.place(worker));
         Held {
@@ -1387,6 +1406,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     .count()
                     + usize::try_from(drafting).unwrap_or(usize::MAX),
             ),
+            shadows,
             placing: known
                 .iter()
                 .map(|k| {
@@ -1465,6 +1485,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Some(world.worker),
             directing::count_drafting(&self.drafts.borrow()),
             resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
+            self.memo.shadows_made(),
         );
         let ticket = self.ticket;
         // Every pick of the pass, a claim's, a resume's or a feedback round's, counts what the
@@ -1601,6 +1622,14 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
+        let room = Queueing {
+            book: world.book,
+            ticket,
+            pass: self.results.pass,
+        };
+        if let Err(error) = shadow::drive(&self.ctx(self.config), world.shared, &room, world.me) {
+            ending(error)?;
+        }
         self.host_idle();
 
         // 8. What the status says. Nothing is written after its read of the ledger, so the book
@@ -1615,6 +1644,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 Some(world.worker),
                 directing::count_drafting(&self.drafts.borrow()),
                 resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
+                self.memo.shadows_made(),
             ),
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
