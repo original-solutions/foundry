@@ -393,6 +393,9 @@ pub(super) const RUNS_CHANGED: &str = "SELECT factory_records.id FROM json_each(
      AND json_extract(record, '$.body.ms') >= 0 \
      THEN json_extract(record, '$.body.ms') END END IS NULL";
 
+const PAGE_OF_SLOTS: &str = "SELECT COUNT(*), MAX(id) FROM (SELECT id FROM factory_records \
+     WHERE kind = 'schedule_event' AND id > ?1 ORDER BY id LIMIT ?2)";
+
 const EVENTS_OF_RUN: &str = "SELECT id, record FROM factory_records \
      WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 ORDER BY version, owner";
 
@@ -1461,10 +1464,7 @@ impl Store {
         from: EpochMs,
         page: u32,
     ) -> Result<ChangedSlots, StoreError> {
-        let mut bound = self.db.read(
-            "SELECT COUNT(*), MAX(id) FROM (SELECT id FROM factory_records
-             WHERE kind = 'schedule_event' AND id > ?1 ORDER BY id LIMIT ?2)",
-        )?;
+        let mut bound = self.db.read(PAGE_OF_SLOTS)?;
         let (read, last) = bound.query_row(params![after, page], |row| {
             Ok((row.get::<_, u32>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
