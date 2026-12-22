@@ -132,7 +132,7 @@ impl HandOff {
             },
         };
         self.failed_at = None;
-        match self.step(running, store, now, wall, sessions) {
+        match self.step(running, store, days_kept, now, wall, sessions) {
             Ok(running) => self.running = running,
             Err(reason) => {
                 let reason = (self.hide)(&reason);
@@ -152,6 +152,7 @@ impl HandOff {
         &self,
         mut running: Running,
         store: &Arc<Mutex<Store>>,
+        days_kept: DaysKept,
         now: u64,
         wall: &WallClock,
         sessions: &dyn ThreadSessions,
@@ -168,6 +169,15 @@ impl HandOff {
             self.end(&part.session, sessions);
             running.so_far = Some(answer?);
             running.done += 1;
+        }
+        if running.done > 0
+            && !still_due(&running, store, days_kept, now)
+                .map_err(|error| format!("the Director thread could not be read: {error}"))?
+        {
+            tracing::info!(
+                "the Director's hand-off was dropped: what it was given is no longer due"
+            );
+            return Ok(None);
         }
         if running.done < running.parts.len() {
             return begin(running, store, wall, sessions);
@@ -279,6 +289,23 @@ fn progress(part: &UnderWay, now: u64, sessions: &dyn ThreadSessions) -> Progres
     Progress::Waiting
 }
 
+fn still_due(
+    running: &Running,
+    store: &Arc<Mutex<Store>>,
+    days_kept: DaysKept,
+    now: u64,
+) -> Result<bool, StoreError> {
+    let due: HashSet<Stamp> = due(store, days_kept, now)?
+        .into_iter()
+        .map(|given| given.stamp)
+        .collect();
+    Ok(running
+        .parts
+        .iter()
+        .flatten()
+        .all(|given| due.contains(&given.stamp)))
+}
+
 fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<Given>, StoreError> {
     let thread = lock(store).director_thread()?;
     let kept = u64::from(days_kept.get()) * DAY_MS;
@@ -319,7 +346,11 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
     Ok(thread
         .iter()
         .filter_map(|entry| match entry {
-            FactoryBody::DirectorEvent(event) if past(&event.at) => Some(given_event(event)),
+            FactoryBody::DirectorEvent(event)
+                if event.event != DirectorEventKind::Unknown && past(&event.at) =>
+            {
+                Some(given_event(event))
+            }
             FactoryBody::DirectorMessage(message) if pair_past(&message.id) => {
                 Some(given_message(message))
             }
@@ -868,6 +899,7 @@ mod tests {
         wall: WallClock,
         sessions: FakeSessions,
         hand_off: HandOff,
+        days: u8,
         versions: BTreeMap<MachineId, u64>,
     }
 
@@ -910,6 +942,7 @@ mod tests {
                 wall: Arc::new(move || told.load(Ordering::SeqCst)),
                 sessions: FakeSessions::default(),
                 hand_off: HandOff::new(machine(ME), hide),
+                days: 7,
                 versions: BTreeMap::new(),
             };
             for entry in entries {
@@ -944,7 +977,7 @@ mod tests {
         fn tick_while(&mut self, paused: bool) {
             self.hand_off.tick(
                 &self.store,
-                DaysKept::new(7).unwrap(),
+                DaysKept::new(self.days).unwrap(),
                 paused,
                 &self.wall,
                 &self.sessions,
@@ -1328,10 +1361,14 @@ mod tests {
     }
 
     fn in_two_parts() -> Rig {
+        in_two_parts_of(20)
+    }
+
+    fn in_two_parts_of(days: u64) -> Rig {
         Rig::holding(vec![
-            event_of(place(1, 1), 20, Some(FOUNDRY), &"a".repeat(240_000)),
-            event_of(place(2, 2), 20, Some(FOUNDRY), &"b".repeat(140_000)),
-            event_of(place(3, 1), 20, Some(ACME), &"c".repeat(240_000)),
+            event_of(place(1, 1), days, Some(FOUNDRY), &"a".repeat(240_000)),
+            event_of(place(2, 2), days, Some(FOUNDRY), &"b".repeat(140_000)),
+            event_of(place(3, 1), days, Some(ACME), &"c".repeat(240_000)),
         ])
     }
 
@@ -1381,6 +1418,80 @@ mod tests {
         assert_eq!(written[0].learnings[1].project, project(ACME));
         assert_eq!(rig.held(), vec![written[0].place]);
         assert_eq!((rig.started(), rig.ended()), (2, 2));
+    }
+
+    #[test]
+    fn an_event_of_a_kind_this_build_does_not_know_is_neither_given_nor_discarded() {
+        let mut unknown = event(place(1, 1), 20);
+        let FactoryBody::DirectorEvent(event_here) = &mut unknown else {
+            unreachable!()
+        };
+        event_here.event = DirectorEventKind::Unknown;
+        let mut rig = Rig::holding(vec![unknown]);
+        rig.tick();
+        assert_eq!(rig.sessions.0.lock().unwrap().asked_for, vec![]);
+        rig.put(event(place(2, 1), 20));
+        rig.tick();
+        rig.says(NONE_PROPOSED);
+        assert_eq!(rig.summaries()[0].covers, vec![place(2, 1)]);
+        assert_eq!(rig.held(), vec![place(1, 1), rig.summaries()[0].place]);
+    }
+
+    #[test]
+    fn days_kept_raised_while_a_session_reads_keeps_the_events_and_is_no_failure() {
+        let mut rig = Rig::holding(vec![event(place(1, 1), 9)]);
+        rig.tick();
+        rig.days = 14;
+        rig.says(NONE_PROPOSED);
+        rig.failed(1);
+        assert_eq!(rig.held(), vec![place(1, 1)]);
+        rig.tick();
+        assert_eq!(rig.started(), 1);
+        rig.days = 7;
+        rig.tick();
+        assert_eq!(rig.started(), 2);
+        rig.says(NONE_PROPOSED);
+        assert_eq!(rig.summaries()[0].covers, vec![place(1, 1)]);
+    }
+
+    #[test]
+    fn a_summary_another_coordinator_stored_while_a_session_reads_is_the_only_one() {
+        let mut rig = Rig::holding(vec![event(place(1, 1), 9)]);
+        rig.tick();
+        rig.put(summary(place(5, 2), 0, vec![]));
+        rig.says(NONE_PROPOSED);
+        assert_eq!(rig.summaries().len(), 1);
+        assert_eq!(rig.summaries()[0].place, place(5, 2));
+        assert_eq!((rig.started(), rig.ended()), (1, 1));
+        rig.pass(2 * 60 * MINUTE);
+        rig.tick();
+        assert_eq!(rig.started(), 1);
+    }
+
+    #[test]
+    fn a_part_that_waited_does_not_start_once_another_coordinators_summary_is_here() {
+        let mut rig = in_two_parts();
+        rig.tick();
+        rig.sessions.0.lock().unwrap().full = true;
+        rig.says(NONE_PROPOSED);
+        rig.put(summary(place(5, 2), 0, vec![]));
+        rig.sessions.0.lock().unwrap().full = false;
+        rig.tick();
+        assert_eq!((rig.started(), rig.ended()), (1, 1));
+        assert_eq!(rig.summaries().len(), 1);
+    }
+
+    #[test]
+    fn a_part_that_waited_does_not_start_once_days_kept_was_raised() {
+        let mut rig = in_two_parts_of(9);
+        rig.tick();
+        rig.sessions.0.lock().unwrap().full = true;
+        rig.says(NONE_PROPOSED);
+        rig.days = 14;
+        rig.sessions.0.lock().unwrap().full = false;
+        rig.tick();
+        rig.failed(3);
+        assert_eq!(rig.started(), 1);
     }
 
     #[test]
