@@ -69,6 +69,7 @@ Preconditions:
 - `Settings` is also a link inside a fleet alert. Scope it to role `banner` too.
 - The `Attach files` button is a hidden file input. Click the `Attach files` label (the paperclip); the inner button is covered and the click times out.
 - `Start` is disabled with no task text, even with files attached.
+- `Start` is also disabled when the machine menu is set to a named machine, this machine or Vims, and the task starts with `/<name>` for a skill some machine's hub holds but that machine's hub lacks. The line under the box reads `<machine name> has no <name> skill. Pick a machine that has it, or let Foundry choose.`: the session would open on `Unknown command`, so pick a machine whose hub has the skill or choose `let Foundry choose`, which places it on one. Skill suggestions then list only that machine's hub. It needs a second machine with a different hub, so it is not driven here; it follows the component tests of #2080.
 - `Start 3` keeps you on the Flow board. Every other start moves to the new terminal.
 - A skill task's workspace is named from the whole command, `foundry:weekly-deps bump everything`, on branch `foundry-weekly-deps-bump-everything`.
 - The jump palette's option uses curly quotes: `New task “<words>”`.

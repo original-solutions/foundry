@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: approved by Tom 2026-12-20, version 4. Brainstormed with Tom on 2026-12-20. Reviewed by council over four rounds (claude, gemini, grok, astra, glmu): rounds 3 and 4 had no blocking item from any seat, and all five approve version 4; its round-4 fixes (the frontmatter alias, the placing host on the run, the drain pin) are folded in. It replaces P5's library and delivery ([P5-skills.md](P5-skills.md)) and P6's write-back ([P6-skill-lessons.md](P6-skill-lessons.md), §4), and keeps P6's capture. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom 2026-12-20, version 4; version 5 amends MS15 for issue #2080. Brainstormed with Tom on 2026-12-20. Reviewed by council over four rounds (claude, gemini, grok, astra, glmu): rounds 3 and 4 had no blocking item from any seat, and all five approve version 4; its round-4 fixes (the frontmatter alias, the placing host on the run, the drain pin) are folded in. It replaces P5's library and delivery ([P5-skills.md](P5-skills.md)) and P6's write-back ([P6-skill-lessons.md](P6-skill-lessons.md), §4), and keeps P6's capture. See [docs/specs/README.md](README.md) for build status.
 
 Pending amendments: [council.md](council.md) (approved) adds council seats to the sessions MS1 and MS9 leave out.
 
@@ -27,6 +27,8 @@ Version 3 changes:
 - the composer reads every machine's hub, and the page's filter and nav move into issue A.
 
 Version 4 changes: a skill's identity is its folder name, with P5's frontmatter names mapped on migration; both Vims shapes mark their folder trusted; a local factory build re-checks `factory-build` before launch; the placing host owns a Vims run's first delivery; the drain exception covers only the session's own repo; issue A leaves the Vims bundle path alone until B; wording left over from version 2 is fixed.
+
+Version 5 changes: MS15's suggestions follow the machine the New task box is set to, a named machine, this machine or Vims keeps **Start** off for a skill its hub lacks, and placement passes over a machine whose hub lacks the skill a prompt names (issue #2080).
 
 ## Why
 
@@ -179,7 +181,10 @@ Two machines with the switch on can each append the same lesson to different sou
 
 **MS15. The composer and schedules.** Built in issue A, with the change that drops the `foundry` plugin, so nothing runs in between with the old form:
 
-- The New task box's slash suggestions (`web/src/slashSkills.ts`, `Composer.tsx`) come from the union of every machine's `hub` names, read from `state.held` in `FleetViewContext` as `NewSession.tsx` does, and insert `/<name> `.
+- The New task box's slash suggestions (`web/src/slashSkills.ts`, `Composer.tsx`) read every machine's `hub` names from `state.held` in `FleetViewContext` as `NewSession.tsx` does, and insert `/<name> `. With **let Foundry choose**, or with **Repeat** set, they are the union of every machine's hub. With a named machine they are that machine's hub, and with this machine or Vims they are this machine's hub (`listMachines().me`); Vims takes this machine's hub (MS6). A machine that has reported no hub suggests none.
+- A prompt names a skill when it matches `^/([a-z0-9-]+)(\s|$)` and the name is a skill in at least one machine's hub (`namedSkill` in `web/src/slashSkills.ts`, `named_skill` in `crates/foundryd/src/placement.rs`). Any other prompt, such as `/code-review`, `/loop 5m`, a plugin command, `/Users/x` or plain text, is never checked.
+- With a named machine, this machine or Vims, a prompt naming a skill that machine's hub lacks keeps **Start** off, with the line `<machine name> has no <name> skill. Pick a machine that has it, or let Foundry choose.` under the box (`noSkill` in `web/src/composerPlan.ts`). **let Foundry choose** is never kept off by it.
+- Placement (`place` in `crates/foundryd/src/placement.rs`), for a task you let Foundry choose a machine for and for a scheduled run, passes over a machine whose hub lacks the named skill, or that has reported no hub, with the reason `<machine>: no <name> skill`. A direct API create on a named machine is not checked.
 - On the acting coordinator's first pass of `schedule::run` after it starts, after its hold and before any schedule fires, it rewrites each held schedule whose prompt starts with `/foundry:<name>` to start with `/<folder>`, through the existing schedule edit. `<folder>` is the folder name of a hub skill on any machine whose `alias` is `<name>` (P5 named skills by frontmatter), and `<name>` itself when a hub skill has that folder name. A prompt whose `<name>` matches no machine's hub skill or alias is left as it is. While such a prompt is left and some machine has reported no hub, or while the coordinator refused a rewrite, each later pass tries again, so a machine that reports after the first pass still gets its skill mapped. Once every machine has reported a hub and every rewrite was taken, or after a day of passes (5760 at 15 s), the rewrite stops until the next start, and a schedule edited by a person in the meantime is rewritten then. The day bounds the tries because a machine with no hub, or a retired machine whose held record stays, reports `None` (MS4) as a machine that has not reported yet does, so neither can be told apart.
 
 ### Removal and migration
