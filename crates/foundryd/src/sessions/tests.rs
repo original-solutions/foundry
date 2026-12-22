@@ -7942,4 +7942,67 @@ mod scheduled {
         assert!(theirs.iter().all(|owner| *owner == f.me), "{theirs:?}");
         assert_eq!(theirs.len(), every_event(&f.store).len());
     }
+
+    fn started(f: &Fixture) -> Vec<TrailEvent> {
+        trail(f)
+            .into_iter()
+            .filter(|e| matches!(e, TrailEvent::Started { .. }))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_started_that_cannot_be_written_is_written_once_the_store_answers() {
+        let f = Fixture::new("- wait_input\n").await;
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 2);
+        let id = start_scheduled(&f).await;
+
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+        settle().await;
+        assert_eq!(f.store.lock().unwrap().failing(Op::ApplyFactory), 0);
+        assert_eq!(
+            started(&f),
+            [TrailEvent::Started {
+                session: id,
+                limit_minutes: 45,
+                on_limit: OnLimit::Notify,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ended_that_cannot_be_written_is_written_once_the_store_answers() {
+        let f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 2);
+        f.enter(id).await;
+
+        until_trail(&f, "ended", |t| {
+            t.iter().any(|e| matches!(e, TrailEvent::Ended { .. }))
+        })
+        .await;
+        until("its files to go", || f.files_gone(id)).await;
+        settle().await;
+        assert_eq!(f.store.lock().unwrap().failing(Op::ApplyFactory), 0);
+        assert_eq!(ends(&f), [TrailEvent::Ended { code: Some(0) }]);
+    }
+
+    #[tokio::test]
+    async fn an_ended_whose_trail_cannot_be_read_is_read_again_before_it_is_written() {
+        let mut f = Fixture::new("- wait_input\n- exit: 0\n").await;
+        let id = start_scheduled(&f).await;
+        f.enter(id).await;
+        until("its files to go", || f.files_gone(id)).await;
+        assert_eq!(ends(&f), [TrailEvent::Ended { code: Some(0) }]);
+
+        std::fs::write(f.settings_file(id), "{}").unwrap();
+        f.store.lock().unwrap().fail(Op::SlotEvents, 1);
+        restart(&mut f).await;
+        until("its files to go again", || f.files_gone(id)).await;
+        settle().await;
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::SlotEvents), 0);
+        assert_eq!(ends(&f), [TrailEvent::Ended { code: Some(0) }]);
+    }
 }

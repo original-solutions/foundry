@@ -977,17 +977,17 @@ impl Inner {
         }
         let origin = body.origin;
         drop(body);
-        self.note(
-            origin,
-            TrailEvent::Started {
-                session: id,
-                limit_minutes: choice
-                    .limit_minutes
-                    .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
-                on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
-            },
-        )
-        .await;
+        let started = TrailEvent::Started {
+            session: id,
+            limit_minutes: choice
+                .limit_minutes
+                .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
+            on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
+        };
+        if self.trail(origin, started.clone()).await.is_err() {
+            let inner = self.clone();
+            tokio::spawn(async move { inner.trail_until_written(origin, started).await });
+        }
 
         let first = FirstPrompt::new(prompt.as_deref()).tied_to(live.first_pending.clone());
         self.run(&live, terminal, floor, first);
@@ -1588,14 +1588,21 @@ impl Inner {
         let _ = self.trail(origin, event).await;
     }
 
-    async fn ended(&self, origin: Option<Origin>, code: Option<i32>) {
-        let written = self
-            .slot_holds(origin, |event| matches!(event, TrailEvent::Ended { .. }))
-            .await
-            .unwrap_or(false);
-        if !written {
-            self.note(origin, TrailEvent::Ended { code }).await;
+    async fn trail_until_written(&self, origin: Option<Origin>, event: TrailEvent) {
+        let mut backoff = Backoff::new();
+        while self.trail(origin, event.clone()).await.is_err() {
+            tokio::time::sleep(backoff.next_wait()).await;
         }
+    }
+
+    async fn ended(&self, origin: Option<Origin>, code: Option<i32>) -> Result<(), SessionError> {
+        if self
+            .slot_holds(origin, |event| matches!(event, TrailEvent::Ended { .. }))
+            .await?
+        {
+            return Ok(());
+        }
+        self.trail(origin, TrailEvent::Ended { code }).await
     }
 
     fn waiting_for(live: &Live) -> Option<String> {
@@ -1690,7 +1697,7 @@ impl Inner {
         if next.is_ended()
             && let Event::Exited(code) = event
         {
-            self.ended(body.origin, code).await;
+            self.ended(body.origin, code).await?;
         }
         if matches!(
             event,
