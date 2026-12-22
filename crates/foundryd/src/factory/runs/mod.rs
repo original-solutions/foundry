@@ -235,6 +235,12 @@ struct Unanswered {
     since: Duration,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct NotShown {
+    online: bool,
+    since: Duration,
+}
+
 /// What one run keeps.
 #[derive(Debug, Default)]
 struct Kept {
@@ -245,7 +251,7 @@ struct Kept {
     /// When a `pr-open` run's pull request was last read and found open, on the clock.
     pull_request: Option<Duration>,
     conflicting: bool,
-    not_shown: Option<Duration>,
+    not_shown: Option<NotShown>,
     council_start: Option<Duration>,
     council_fault: Option<String>,
 }
@@ -287,9 +293,14 @@ impl RunReads {
         self.runs.retain(|run, _| keep(run));
     }
 
-    pub(super) fn not_shown_for(&mut self, run: &RunId, now: Duration) -> Duration {
+    pub(super) fn not_shown_for(&mut self, run: &RunId, online: bool, now: Duration) -> Duration {
         let kept = self.runs.entry(run.clone()).or_default();
-        now.saturating_sub(*kept.not_shown.get_or_insert(now))
+        let wait = kept
+            .not_shown
+            .filter(|wait| wait.online == online)
+            .unwrap_or(NotShown { online, since: now });
+        kept.not_shown = Some(wait);
+        now.saturating_sub(wait.since)
     }
 
     pub(super) fn is_shown(&mut self, run: &RunId) {
