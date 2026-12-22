@@ -26600,22 +26600,6 @@ mod a_starting_ask {
         stuck_after_a_pull_request_with(rig, issue, Vec::new())
     }
 
-    fn owing_a_gate_failure() -> Vec<Event> {
-        vec![
-            Event::StepChanged {
-                step: "gate-failing 1 conflict".into(),
-            },
-            Event::SessionInterrupted {
-                resumes: 1,
-                relaunch: false,
-                run_ordinal: None,
-                branch: None,
-                t3_error: None,
-                ended_in_pass: 1,
-            },
-        ]
-    }
-
     fn stuck_after_a_pull_request_with(rig: &Rig, issue: u64, extra: Vec<Event>) -> RunId {
         rig.hub.issue(issue, &["factory:stuck"]);
         let run = rig.run_in(issue, 1, State::Building);
@@ -27220,25 +27204,325 @@ mod a_starting_ask {
         );
     }
 
-    #[test]
-    fn a_gate_failure_owed_to_run_n_is_in_the_resume_first_prompt() {
-        let mut rig = Rig::new();
-        let run = stuck_after_a_pull_request_with(&rig, 7, owing_a_gate_failure());
-        rig.hub.lock().pulls.insert(12, "fac/7-1".into());
-        ask_with(&rig, &run, Some("carry on"));
-        replacement_runs(&mut rig, 7, SessionState::Working);
-        rig.worker.inner.on_resume_session(resumed());
-        let report = rig.pass();
-        assert_eq!(report.failed, None, "{report:?}");
+    mod the_failure_run_n_could_not_send {
+        use super::*;
+        use crate::factory::ledger::steps::Step;
+        use crate::factory::messages::{Message, resume_first};
+        use crate::factory::runs::{Stop, StuckCode, StuckStop};
+        use crate::sessions::factory::{BODY_PATH, SendRefused};
 
-        let firsts = resume_calls(&rig);
-        assert_eq!(firsts.len(), 1, "{firsts:?}");
-        let body = firsts[0].body.clone().unwrap_or_default();
-        assert!(
-            body.contains(crate::factory::messages::GATE_FAILED_AFTER_END)
-                && body.starts_with("carry on"),
-            "{body}"
-        );
+        fn ended_with(code: StuckCode) -> Vec<Event> {
+            let decision = StuckStop {
+                code,
+                stop: Stop::new("the session ended"),
+            };
+            vec![
+                Event::StepChanged {
+                    step: "gate-failing 1 conflict".into(),
+                },
+                Event::StepChanged {
+                    step: Step::StuckStop {
+                        decision: serde_json::to_string(&decision).unwrap(),
+                    }
+                    .to_string(),
+                },
+            ]
+        }
+
+        fn started_after(rig: &mut Rig, code: StuckCode, message: Option<&str>) -> RunId {
+            let run = stuck_after_a_pull_request_with(rig, 7, ended_with(code));
+            rig.hub.lock().pulls.insert(12, "fac/7-1".into());
+            ask_with(rig, &run, message);
+            replacement_runs(rig, 7, SessionState::Working);
+            rig.worker.inner.on_resume_session(resumed());
+            run
+        }
+
+        fn done() -> TurnText {
+            TurnText {
+                message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                question: None,
+                api_error: None,
+            }
+        }
+
+        fn passes(rig: &mut Rig) {
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+        }
+
+        fn ended_turn(rig: &mut Rig, state: SessionState, turn: u64) {
+            replacement_runs_at(rig, 7, state, turn);
+            rig.worker.inner.on_turn(Ok(done()));
+            passes(rig);
+        }
+
+        fn gated(rig: &Rig, run: &RunId) -> bool {
+            rig.ledger
+                .read(run)
+                .unwrap()
+                .iter()
+                .filter_map(|event| event.data["step"].as_str())
+                .any(|step| step.starts_with("gate"))
+        }
+
+        fn assert_the_conflict(sent: &[(Message, Option<u64>)], counts: &[u64]) {
+            let under: Vec<_> = sent.iter().map(|(_, count)| *count).collect();
+            assert_eq!(
+                under,
+                counts.iter().copied().map(Some).collect::<Vec<_>>(),
+                "{sent:?}"
+            );
+            for (message, _) in sent {
+                let body = message.body.as_deref().unwrap_or_default();
+                assert!(message.line.contains(BODY_PATH), "{message:?}");
+                assert!(body.contains("conflicts with"), "{message:?}");
+            }
+        }
+
+        #[test]
+        fn the_first_prompt_carries_the_persons_words_alone() {
+            for message in [None, Some("carry on")] {
+                let mut rig = Rig::new();
+                started_after(&mut rig, StuckCode::GateFailureUnsent, message);
+                passes(&mut rig);
+                assert_eq!(resume_calls(&rig), [resume_first(message)]);
+                assert_eq!(sends_to(&rig, replacement()), []);
+            }
+        }
+
+        #[test]
+        fn a_failure_an_interruption_followed_is_not_in_the_first_prompt_and_is_sent_after_it() {
+            let mut rig = Rig::new();
+            let mut ended = ended_with(StuckCode::GateFailureUnsent);
+            ended.insert(
+                1,
+                Event::SessionInterrupted {
+                    resumes: 1,
+                    relaunch: false,
+                    run_ordinal: None,
+                    branch: None,
+                    t3_error: None,
+                    ended_in_pass: 1,
+                },
+            );
+            let run = stuck_after_a_pull_request_with(&rig, 7, ended);
+            rig.hub.lock().pulls.insert(12, "fac/7-1".into());
+            ask_with(&rig, &run, Some("carry on"));
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            rig.worker.inner.on_resume_session(resumed());
+            passes(&mut rig);
+            assert_eq!(resume_calls(&rig), [resume_first(Some("carry on"))]);
+            rig.worker.inner.on_send(Ok(2));
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            assert_the_conflict(&sends_to(&rig, replacement()), &[1]);
+        }
+
+        #[test]
+        fn the_first_prompt_sent_again_by_count_carries_the_persons_words_alone() {
+            let mut rig = Rig::new();
+            started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+            replacement_runs(&mut rig, 7, SessionState::Idle);
+            passes(&mut rig);
+            assert_eq!(
+                sends_to(&rig, replacement()),
+                [(resume_first(None), Some(0))]
+            );
+        }
+
+        #[test]
+        fn it_is_sent_after_the_first_turn_and_before_that_turns_done_line_is_acted_on() {
+            let mut rig = Rig::new();
+            let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+            passes(&mut rig);
+            rig.worker.inner.on_send(Ok(2));
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            assert_the_conflict(&sends_to(&rig, replacement()), &[1]);
+            let next = next_run(&run);
+            assert!(!gated(&rig, &next));
+            passes(&mut rig);
+            assert!(!gated(&rig, &next));
+            assert_the_conflict(&sends_to(&rig, replacement()), &[1]);
+
+            ended_turn(&mut rig, SessionState::Idle, 2);
+            assert!(gated(&rig, &next));
+            assert_the_conflict(&sends_to(&rig, replacement()), &[1]);
+        }
+
+        #[test]
+        fn a_send_whose_answer_was_lost_is_settled_by_the_turn_that_followed_it() {
+            let mut rig = Rig::new();
+            let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+            passes(&mut rig);
+            rig.worker.inner.on_send(Err(SendRefused::Failed {
+                reason: "no answer".into(),
+                prompts: Some(1),
+            }));
+            replacement_runs_at(&mut rig, 7, SessionState::Idle, 1);
+            rig.worker.inner.on_turn(Ok(done()));
+            rig.pass();
+            assert_the_conflict(&sends_to(&rig, replacement()), &[1]);
+            let next = next_run(&run);
+            assert!(!gated(&rig, &next));
+
+            ended_turn(&mut rig, SessionState::Idle, 2);
+            assert!(gated(&rig, &next));
+            assert_the_conflict(&sends_to(&rig, replacement()), &[1]);
+        }
+
+        #[test]
+        fn a_send_whose_answer_was_lost_is_made_again_under_its_count_while_no_turn_followed() {
+            let mut rig = Rig::new();
+            let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+            passes(&mut rig);
+            rig.worker.inner.on_send(Err(SendRefused::Failed {
+                reason: "no answer".into(),
+                prompts: Some(1),
+            }));
+            replacement_runs_at(&mut rig, 7, SessionState::Idle, 1);
+            rig.worker.inner.on_turn(Ok(done()));
+            rig.pass();
+            rig.worker.inner.on_send(Ok(2));
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            assert_the_conflict(&sends_to(&rig, replacement()), &[1, 1]);
+            assert!(!gated(&rig, &next_run(&run)));
+        }
+
+        #[test]
+        fn a_session_that_ended_on_a_done_line_before_it_was_sent_is_resumed_and_not_gated() {
+            for state in [SessionState::Finished, SessionState::Failed] {
+                let mut rig = Rig::new();
+                let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+                passes(&mut rig);
+                replacement_runs_at(&mut rig, 7, state, 1);
+                rig.worker.inner.on_turn(Ok(done()));
+                rig.worker.inner.on_turn(Ok(done()));
+                rig.pass();
+                let next = next_run(&run);
+                assert!(!gated(&rig, &next), "{state:?}");
+                assert!(
+                    names(&rig, &next)
+                        .iter()
+                        .any(|name| name == "session_interrupted"),
+                    "{state:?}: {:?}",
+                    names(&rig, &next)
+                );
+            }
+        }
+
+        #[test]
+        fn a_run_that_went_stuck_for_another_reason_owes_nothing() {
+            let mut rig = Rig::new();
+            let run = started_after(&mut rig, StuckCode::SessionStuck, None);
+            passes(&mut rig);
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            assert_eq!(sends_to(&rig, replacement()), []);
+            assert!(gated(&rig, &next_run(&run)));
+        }
+
+        #[test]
+        fn a_session_gone_when_it_is_sent_sticks_the_run_as_gone() {
+            let mut rig = Rig::new();
+            let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+            passes(&mut rig);
+            rig.worker.inner.on_send(Err(SendRefused::NoSuchSession));
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            let seen = crate::factory::runs::progress::read_progress(
+                &rig.ledger.read(&next_run(&run)).unwrap(),
+            );
+            assert_eq!(
+                crate::factory::runs::recorded_code(&seen),
+                Some(StuckCode::SessionGone)
+            );
+        }
+
+        #[test]
+        fn a_failure_run_n_plus_one_never_sent_goes_to_run_n_plus_two() {
+            let mut rig = Rig::new();
+            let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+            passes(&mut rig);
+            rig.worker.inner.on_send(Err(SendRefused::NoSuchSession));
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            let next = next_run(&run);
+            let sent = sends_to(&rig, replacement()).len();
+            assert_eq!(rig.hub.labels(7), vec!["factory:stuck".to_string()]);
+
+            ask_with(&rig, &next, None);
+            replacement_runs(&mut rig, 7, SessionState::Working);
+            rig.worker.inner.on_resume_session(resumed());
+            passes(&mut rig);
+            assert!(!launched_of(&rig, &next_run(&next)).is_empty());
+            rig.worker.inner.on_send(Ok(2));
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            assert_the_conflict(&sends_to(&rig, replacement())[sent..], &[1]);
+            assert!(!gated(&rig, &next_run(&next)));
+        }
+
+        #[test]
+        fn a_send_typed_before_a_crash_is_not_made_again_and_that_turns_done_line_is_not_gated() {
+            let mut rig = Rig::new();
+            let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+            passes(&mut rig);
+            let next = next_run(&run);
+            let key = "owed-gate-failure 1".to_string();
+            for step in [
+                Step::SendIntent {
+                    key: key.clone(),
+                    count: 1,
+                },
+                Step::SendTyped { key },
+            ] {
+                rig.ledger
+                    .write(
+                        &next,
+                        &Event::StepChanged {
+                            step: step.to_string(),
+                        },
+                        &Cause::new(CauseStep::Advance, "test"),
+                    )
+                    .unwrap();
+            }
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            assert!(!gated(&rig, &next));
+            assert_eq!(sends_to(&rig, replacement()), []);
+
+            ended_turn(&mut rig, SessionState::Idle, 2);
+            assert!(gated(&rig, &next));
+            assert_eq!(sends_to(&rig, replacement()), []);
+        }
+
+        #[test]
+        fn a_send_refused_as_not_idle_is_made_again() {
+            let mut rig = Rig::new();
+            let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+            passes(&mut rig);
+            rig.worker.inner.on_send(Err(SendRefused::NotIdle));
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            assert!(!gated(&rig, &next_run(&run)));
+            rig.worker.inner.on_send(Ok(2));
+            ended_turn(&mut rig, SessionState::Idle, 1);
+            assert_the_conflict(&sends_to(&rig, replacement()), &[1, 1]);
+            assert!(!gated(&rig, &next_run(&run)));
+        }
+
+        #[test]
+        fn a_send_foundry_can_never_make_sticks_the_run_with_the_failure_still_unsent() {
+            for refused in [SendRefused::BodyWithoutPath, SendRefused::SecretsUnreadable] {
+                let mut rig = Rig::new();
+                let run = started_after(&mut rig, StuckCode::GateFailureUnsent, None);
+                passes(&mut rig);
+                rig.worker.inner.on_send(Err(refused.clone()));
+                ended_turn(&mut rig, SessionState::Idle, 1);
+                let seen = crate::factory::runs::progress::read_progress(
+                    &rig.ledger.read(&next_run(&run)).unwrap(),
+                );
+                assert_eq!(
+                    crate::factory::runs::recorded_code(&seen),
+                    Some(StuckCode::GateFailureUnsent),
+                    "{refused:?}"
+                );
+            }
+        }
     }
 
     #[test]
