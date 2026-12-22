@@ -94,7 +94,8 @@ pub const DIRECTOR_THREAD_SINCE: u16 = 45;
 pub const RESUME_COMMENTS_SINCE: u16 = 46;
 pub const STORAGE_SINCE: u16 = 47;
 pub const SANDBOX_SINCE: u16 = 48;
-pub const COUNCIL_MERGE_SINCE: u16 = 49;
+pub const SCHEDULED_STARTS_SINCE: u16 = 49;
+pub const COUNCIL_MERGE_SINCE: u16 = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -895,10 +896,18 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn the_council_merge_needs_the_protocol_after_the_session_sandbox_and_this_build_speaks_it()
-        {
-            assert_eq!(COUNCIL_MERGE_SINCE, SANDBOX_SINCE + 1);
+        fn the_council_merge_needs_the_protocol_after_a_scheduled_start_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_MERGE_SINCE, SCHEDULED_STARTS_SINCE + 1);
             assert_eq!(PROTOCOL, COUNCIL_MERGE_SINCE);
+        }
+    }
+
+    mod scheduled_starts {
+        use super::super::*;
+
+        #[test]
+        fn a_scheduled_start_needs_the_protocol_after_the_sandbox() {
+            assert_eq!(SCHEDULED_STARTS_SINCE, SANDBOX_SINCE + 1);
         }
     }
 
