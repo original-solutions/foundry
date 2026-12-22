@@ -1,9 +1,11 @@
+import { useParams } from "@tanstack/react-router";
 import { createContext, useContext, useMemo } from "react";
 import type { When } from "./api";
 import { DirectorPage } from "./DirectorPage";
 import { liveMachines } from "./fleet";
 import { useFleetView, useTelemetry } from "./FleetView";
 import { MachinesPage } from "./Machines";
+import { MachineStoragePage } from "./MachineStorage";
 import { SettingsPage } from "./SettingsPage";
 import type { PageProps } from "./SettingsRow";
 import type { History } from "./samples";
@@ -44,6 +46,7 @@ export function MachinesRoute() {
       settings={state.settings}
       hostWorkspaces={state.hostWorkspaces}
       hostSessions={state.hostSessions}
+      protocols={state.protocols}
     />
   );
 }
@@ -51,6 +54,13 @@ export function MachinesRoute() {
 export function DirectorRoute() {
   const { machines, connected } = useFleetView();
   return <DirectorPage machines={machines} connected={connected} />;
+}
+
+export function StorageRoute() {
+  const { state } = useFleetView();
+  const { machine } = useParams({ strict: false });
+  if (!state.synced || machine === undefined) return null;
+  return <MachineStoragePage key={machine} id={machine} />;
 }
 
 export function SettingsRoute() {

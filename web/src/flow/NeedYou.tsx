@@ -24,7 +24,7 @@ interface Need {
   tone: Tone;
 }
 
-type Goes = "factory" | "machine" | "fleet" | "machines" | "settings_machines";
+type Goes = "factory" | "machine" | "storage" | "fleet" | "machines" | "settings_machines";
 
 interface Row {
   tone: Tone;
@@ -49,7 +49,7 @@ const NEED: Record<AttentionKind, Row> = {
   director_token_missing: { tone: "warn", word: "project", goes: "settings_machines" },
   machine_offline: { tone: "err", word: "machine", goes: "machine" },
   disk_low: { tone: "warn", word: "machine", goes: "machine" },
-  cleanup_failed: { tone: "warn", word: "machine", goes: "machine" },
+  cleanup_failed: { tone: "warn", word: "machine", goes: "storage" },
   update_refused: { tone: "warn", word: "machine", goes: "machine" },
   claude_logged_out: { tone: "err", word: "machine", goes: "machine" },
   gateway_unhealthy: { tone: "err", word: "machine", goes: "machine" },
@@ -223,6 +223,12 @@ function cardActs(card: Placed, shown: HeldDraft | undefined): Offered[] {
 
 function GoesLink({ goes, machine, project, className, primary, onClick }: { goes: Goes; machine: string; project: string | null; className: string; primary: boolean; onClick: () => void }) {
   const mark = primary || undefined;
+  if (goes === "storage")
+    return (
+      <Link to="/machines/$machine/storage" params={{ machine }} onClick={onClick} className={className} data-primary={mark}>
+        Open Storage
+      </Link>
+    );
   if (goes === "factory")
     return (
       <Link to="/settings/$category" params={{ category: "factory" }} hash={project === null ? undefined : projectSpot(project)} onClick={onClick} className={className} data-primary={mark}>
