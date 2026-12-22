@@ -175,6 +175,18 @@ impl CouncilHost for LiveCouncil {
         let workspaces = self.workspaces.clone();
         let copies = self.copies.join(workspace.to_string());
         Box::pin(async move {
+            if !files.base.is_empty() {
+                let fetched = match workspaces.factory_project(workspace) {
+                    Some(project) => workspaces
+                        .fetch_unless_held(project, &files.base)
+                        .await
+                        .map_err(|error| redact(&error.to_string())),
+                    None => Err("the workspace is not the factory's".to_owned()),
+                };
+                if let Err(why) = fetched {
+                    tracing::warn!(%workspace, base = %redact(&files.base), why = %why, "the council's base commit could not be fetched");
+                }
+            }
             workspaces
                 .start_in(workspace, move |worktree| async move {
                     match prepare_in(&copies, &worktree, &files, FACTS_LIMIT).await {
