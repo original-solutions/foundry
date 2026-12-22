@@ -37,6 +37,14 @@ fn plant_marks(home: &Path) {
     }
 }
 
+fn whole_marks() -> [String; 3] {
+    [
+        format!("{PROJECT}\nbuild\n"),
+        "director\nconversation\n".to_owned(),
+        PROJECT.to_owned(),
+    ]
+}
+
 fn marks(home: &Path) -> [String; 3] {
     [BUILD, CONVERSATION, EARLIER].map(|session| {
         let mark = home.join("sessions").join(session).join("factory");
@@ -49,7 +57,10 @@ fn marks(home: &Path) -> [String; 3] {
 }
 
 fn stopped_with_current_at(version: &str) -> [String; 3] {
-    let mut ready = Ready::start();
+    stopped(Ready::start(), version)
+}
+
+fn stopped(mut ready: Ready, version: &str) -> [String; 3] {
     plant_marks(ready.home.path());
     let link = ready.home.path().join("current");
     fs::remove_file(&link).unwrap();
@@ -72,15 +83,28 @@ fn a_daemon_stopped_for_an_earlier_version_leaves_marks_that_version_reads() {
 #[test]
 fn a_daemon_stopped_for_its_own_or_a_later_version_leaves_its_marks_alone() {
     for version in [VERSION, "999.0.0"] {
-        assert_eq!(
-            stopped_with_current_at(version),
-            [
-                &format!("{PROJECT}\nbuild\n"),
-                "director\nconversation\n",
-                PROJECT
-            ],
-            "{version}"
-        );
+        assert_eq!(stopped_with_current_at(version), whole_marks(), "{version}");
+    }
+}
+
+#[test]
+fn a_daemon_stopped_for_an_earlier_version_that_reads_the_kind_leaves_its_marks_alone() {
+    let ready = Ready::start();
+    let versions = ready.home.path().join("versions");
+    let earlier = versions.join("0.0.1");
+    fs::create_dir(&earlier).unwrap();
+    for file in fs::read_dir(versions.join(VERSION)).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), earlier.join(file.file_name())).unwrap();
+    }
+    assert_eq!(stopped(ready, "0.0.1"), whole_marks());
+}
+
+#[test]
+fn a_daemon_that_does_not_run_from_current_leaves_the_marks_alone() {
+    for exe in ["elsewhere/foundryd", "versions/0.0.2/foundryd"] {
+        let ready = Ready::start_at(exe, "0.0.1");
+        assert_eq!(stopped(ready, "0.0.1"), whole_marks(), "{exe}");
     }
 }
 
@@ -186,6 +210,10 @@ impl Drop for Ready {
 
 impl Ready {
     fn start() -> Self {
+        Self::start_at("current/foundryd", VERSION)
+    }
+
+    fn start_at(exe: &str, current: &str) -> Self {
         // A terminal's socket path is at most about 100 bytes, which the system's own
         // temporary folder on macOS would take most of.
         let home = tempfile::Builder::new()
@@ -203,10 +231,15 @@ impl Ready {
         fs::write(next.join("foundryd"), "new").unwrap();
         fs::write(next.join("foundry-holder"), "new").unwrap();
         symlink(
-            Path::new("versions").join(VERSION),
+            Path::new("versions").join(current),
             home.path().join("current"),
         )
         .unwrap();
+        let exe = home.path().join(exe);
+        if !exe.exists() {
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::copy(env!("CARGO_BIN_EXE_foundryd"), &exe).unwrap();
+        }
         fs::write(home.path().join("update.json"), r#"{"ready":"v999.0.0"}"#).unwrap();
         // A stand-in for the Tailscale CLI that answers as a stopped Tailscale does.
         let tailscale = user.path().join("tailscale");
@@ -223,7 +256,7 @@ impl Ready {
             .port();
         let log = user.path().join("daemon.log");
 
-        let child = Command::new(home.path().join("current/foundryd"))
+        let child = Command::new(&exe)
             .arg("run")
             .env("FOUNDRY_HOME", home.path())
             .env("FOUNDRY_PORT", port.to_string())

@@ -433,8 +433,16 @@ pub fn runs_from_current(home: &Path) -> bool {
     std::env::current_exe().is_ok_and(|exe| from_current(home, &exe, env!("CARGO_PKG_VERSION")))
 }
 
-pub fn went_back(home: &Path) -> bool {
+const READS_MARK_KINDS: &str = "reads-mark-kinds";
+
+pub fn note_mark_kinds(home: &Path) -> io::Result<()> {
+    let version = home.join("versions").join(env!("CARGO_PKG_VERSION"));
+    fs::write(version.join(READS_MARK_KINDS), "")
+}
+
+pub fn went_back_before_mark_kinds(home: &Path) -> bool {
     current_version(home).is_some_and(|version| above(env!("CARGO_PKG_VERSION"), &version))
+        && !home.join("current").join(READS_MARK_KINDS).is_file()
 }
 
 /// Waits for `healthy` to be set, looking every `poll`. False once `deadline` has passed.
