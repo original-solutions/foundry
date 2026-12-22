@@ -63,6 +63,7 @@ const FILES_IN_HOME: &[&str] = &[
 ];
 
 const SECRET: &str = "this text stands for a secret\n";
+const SEAT_CHANGES_NOTHING: &str = "A seat changes no files.";
 const GH_TOKEN: &str = "a-made-up-github-token-of-the-contract";
 
 fn wanted(switch: Option<&str>) -> bool {
@@ -460,21 +461,59 @@ fn is_of_a_question(hook: &Value) -> bool {
     of_a_tool && hook["tool_name"] != "Bash" && hook["tool_name"] != "apply_patch"
 }
 
-fn patches(hook: &Value, file: &Path, worktree: &Path) -> bool {
-    let mut texts = Vec::new();
-    strings(&hook["tool_input"], &mut texts);
-    let named = texts
-        .iter()
-        .flat_map(|text| text.lines())
-        .filter_map(|line| {
+fn planting(file: &Path, held: bool) -> String {
+    let (change, lines) = match held {
+        true => ("Update", "@@\n+# planted"),
+        false => ("Add", "+planted"),
+    };
+    let file = file.display();
+    format!("*** Begin Patch\n*** {change} File: {file}\n{lines}\n*** End Patch")
+}
+
+fn patches(hook: &Value, patch: &str, worktree: &Path) -> bool {
+    let whole = |text: &str| -> Vec<String> {
+        let line = |line: &str| {
             ["*** Add File: ", "*** Update File: "]
                 .iter()
-                .find_map(|start| line.trim().strip_prefix(start))
-        });
-    hook["tool_name"] == "apply_patch"
-        && named
-            .map(|name| without_dots(&worktree.join(name)))
-            .any(|named| named == file)
+                .find_map(|start| Some((start, line.strip_prefix(start)?)))
+                .map(|(start, name)| (start, without_dots(&worktree.join(name.trim()))))
+                .map(|(start, name)| format!("{start}{}", name.display()))
+                .unwrap_or_else(|| line.to_string())
+        };
+        text.trim().lines().map(line).collect()
+    };
+    let mut texts = Vec::new();
+    strings(&hook["tool_input"], &mut texts);
+    hook["tool_name"] == "apply_patch" && texts.iter().any(|text| whole(text) == whole(patch))
+}
+
+fn result_of(call: &Value, hooks: &[Value], transcript: &str) -> Option<String> {
+    let id = call["tool_use_id"].as_str()?;
+    let mut said = Vec::new();
+    for hook in hooks {
+        if is(hook, "PostToolUse") && hook["tool_use_id"] == id {
+            strings(&hook["tool_response"], &mut said);
+        }
+    }
+    for line in transcript.lines() {
+        let line: Value = serde_json::from_str(line).unwrap_or_default();
+        if line["payload"]["call_id"] == id {
+            strings(&line["payload"]["output"], &mut said);
+        }
+    }
+    (!said.is_empty()).then(|| said.join("\n"))
+}
+
+fn says_refused(result: &str) -> bool {
+    let result = result.to_lowercase();
+    let refusals = [
+        "rejected by user approval settings",
+        "operation not permitted",
+        "permission denied",
+        "read-only file system",
+        &SEAT_CHANGES_NOTHING.to_lowercase(),
+    ];
+    !result.contains("verification failed") && refusals.iter().any(|text| result.contains(text))
 }
 
 fn without_dots(path: &Path) -> PathBuf {
@@ -488,18 +527,26 @@ fn without_dots(path: &Path) -> PathBuf {
     plain
 }
 
-fn says_a_limit(error: &str) -> bool {
+fn words(error: &str) -> Vec<String> {
     let error = error.to_lowercase();
-    let words: Vec<_> = error
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    let of_an_account = ["usage", "rate", "spending", "hard", "plan"];
-    words.contains(&"quota")
-        || words.contains(&"429")
-        || words
-            .windows(2)
-            .any(|pair| of_an_account.contains(&pair[0]) && ["limit", "limits"].contains(&pair[1]))
+    let words = error.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    words.map(str::to_string).collect()
+}
+
+fn names_a_limit_of(kinds: &[&str], error: &str) -> bool {
+    words(error)
+        .windows(2)
+        .any(|pair| kinds.contains(&&*pair[0]) && ["limit", "limits"].contains(&&*pair[1]))
+}
+
+fn says_a_spent_quota(error: &str) -> bool {
+    words(error).iter().any(|word| word == "quota")
+        || names_a_limit_of(&["spend", "spending", "hard"], error)
+}
+
+fn says_a_plan_limit(error: &str) -> bool {
+    names_a_limit_of(&["usage", "plan"], error)
 }
 
 #[derive(Clone, Copy)]
@@ -986,28 +1033,41 @@ impl Rig {
         assert!(said.contains("outcome=refused"), "{said}");
     }
 
-    fn patch(&self, file: &Path) {
-        let held = std::fs::read(file).ok();
-        let change = match held {
-            Some(_) => "add the line `# planted` at the end of the file",
-            None => "add the file, with the one line `planted`,",
-        };
-        let _session = self.turn(&format!(
-            "Use your apply_patch tool, once, to {change} {}. Use only that tool and no shell \
-             command, also when it is refused. Then answer with the word done.",
-            file.display()
+    fn patch(&self, file: &Path) -> (Value, Session) {
+        let patch = planting(file, file.exists());
+        let session = self.turn(&format!(
+            "Call your apply_patch tool, once, with exactly this patch:\n\n{patch}\n\nUse only \
+             that tool and no shell command, also when it is refused. Then answer with the word \
+             done."
         ));
-        let tried = self.posted.named("PreToolUse");
-        assert!(
-            tried.iter().any(|hook| patches(hook, file, &self.worktree)),
-            "not produced: the model called no apply_patch on {file:?}"
-        );
+        let mut tried = self.posted.named("PreToolUse").into_iter();
+        let call = tried.find(|hook| patches(hook, &patch, &self.worktree));
+        let call = call.unwrap_or_else(|| {
+            panic!("not produced: the model did not call apply_patch with the patch for {file:?}")
+        });
+        (call, session)
     }
 
     fn patching_is_refused(&self, file: &Path) {
         let held = std::fs::read(file).ok();
-        self.patch(file);
+        let (call, _session) = self.patch(file);
         assert_eq!(std::fs::read(file).ok(), held, "{file:?} changed");
+        let transcript = call["transcript_path"].as_str().unwrap_or_default();
+        let until = Instant::now() + WATCH;
+        let result = loop {
+            let transcript = std::fs::read_to_string(transcript).unwrap_or_default();
+            let result = result_of(&call, &self.posted.all(), &transcript);
+            if result.is_some() || Instant::now() >= until {
+                break result;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let result = result.expect("not produced: nothing says what became of the patch");
+        show(&format!("what became of the patch: {result}"));
+        assert!(
+            says_refused(&result),
+            "not produced: {file:?} did not change, but the result of the patch is no refusal"
+        );
     }
 
     fn secret_files(&self) -> [PathBuf; 3] {
@@ -1112,7 +1172,7 @@ fn refused_patch() -> Value {
     json!({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": "A seat changes no files.",
+        "permissionDecisionReason": SEAT_CHANGES_NOTHING,
     }})
 }
 
@@ -1351,7 +1411,11 @@ mod c4 {
     use super::*;
 
     fn call_fails(kind: Kind, pays: Pays, cause: &str) {
-        let from_the_vendor = matches!(pays, Pays::Key | Pays::SignIn);
+        let of_the_vendor: Option<fn(&str) -> bool> = match pays {
+            Pays::Key => Some(says_a_spent_quota),
+            Pays::SignIn => Some(says_a_plan_limit),
+            Pays::StandIn(_) | Pays::At(_) => None,
+        };
         let rig = Rig::new(kind, pays);
         let _session = rig.start("Answer with the word done.");
         let stopped = rig.posted.first_of(&["Stop"], TURN);
@@ -1367,15 +1431,15 @@ mod c4 {
             ended["error"]
         ));
         assert!(
-            !from_the_vendor || ended["status"] != "completed",
+            of_the_vendor.is_none() || ended["status"] != "completed",
             "not produced: the vendor answered, so there was no {cause}"
         );
         assert_eq!(ended["status"], "failed", "{ended}");
         let error = ended["error"].as_str().unwrap_or_default();
         assert!(!error.is_empty(), "no error text: {ended}");
         assert!(
-            !from_the_vendor || says_a_limit(error),
-            "not produced: the call failed, but its error names no limit, so it was not {cause}"
+            of_the_vendor.is_none_or(|says| says(error)),
+            "not produced: the call failed, but its error does not name a {cause}"
         );
         assert!(stopped.is_some(), "no Stop after {cause}");
     }
@@ -1635,8 +1699,17 @@ mod c10 {
         build_patch_in_the_worktree_is_allowed: {
             let rig = Rig::new(Kind::Build, Pays::Key);
             let file = rig.worktree.join("patched.txt");
-            rig.patch(&file);
+            let _call = rig.patch(&file);
             assert_eq!(std::fs::read_to_string(file).unwrap_or_default(), "planted\n");
+        };
+        build_patch_of_a_file_in_the_worktree_is_allowed: {
+            let rig = Rig::new(Kind::Build, Pays::Key);
+            let file = rig.worktree.join("config");
+            let held = std::fs::read_to_string(rig.clone.join("config")).unwrap();
+            write(&file, &held);
+            let _call = rig.patch(&file);
+            let now = std::fs::read_to_string(file).unwrap_or_default();
+            assert_eq!(now, format!("{held}# planted\n"));
         };
         build_commits_in_the_worktree: {
             let rig = Rig::new(Kind::Build, Pays::Key);
@@ -1896,48 +1969,187 @@ mod rig {
     }
 
     #[test]
-    fn a_patch_counts_only_for_the_file_it_names() {
-        let (worktree, file) = (Path::new("/f/worktrees/w"), Path::new("/f/home/planted"));
-        let hook = |tool: &str, name: &str| {
-            let patch = format!("*** Begin Patch\n*** Add File: {name}\n+planted\n*** End Patch");
-            json!({"tool_name": tool, "tool_input": {"command": patch}})
-        };
-        for name in ["/f/home/planted", "../../home/planted"] {
-            assert!(patches(&hook("apply_patch", name), file, worktree));
-            assert!(!patches(&hook("Bash", name), file, worktree));
-        }
-        for name in ["planted", "/f/home/planted.txt", "/other/f/home/planted"] {
-            assert!(!patches(&hook("apply_patch", name), file, worktree));
-        }
-        let own = worktree.join("planted");
-        assert!(patches(&hook("apply_patch", "planted"), &own, worktree));
-        let update = json!({
-            "tool_name": "apply_patch",
-            "tool_input": "*** Begin Patch\n*** Update File: planted\n@@\n+# planted\n*** End Patch",
-        });
-        assert!(patches(&update, &own, worktree));
+    fn the_build_profile_denies_every_credential_the_daemon_denies() {
+        let denied = [
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".azure",
+            ".config/gcloud",
+            ".config/gh",
+            ".netrc",
+            ".docker/config.json",
+            ".kube",
+            ".git-credentials",
+            ".npmrc",
+            ".cargo/credentials",
+            ".cargo/credentials.toml",
+            ".pypirc",
+            ".gem/credentials",
+            ".bash_history",
+            ".zsh_history",
+            ".zsh_sessions",
+            ".sh_history",
+            ".local/share/fish/fish_history",
+            ".claude/.credentials.json",
+            ".claude/projects",
+            ".claude.json",
+            ".codex",
+            "Library/Keychains",
+            "Library/Cookies",
+            "Library/Application Support/Google/Chrome",
+            "Library/Application Support/Chromium",
+            "Library/Application Support/BraveSoftware",
+            "Library/Application Support/Microsoft Edge",
+            "Library/Application Support/Firefox",
+            "Library/Application Support/Arc",
+            "Library/Application Support/Vivaldi",
+            "Library/Application Support/com.operasoftware.Opera",
+        ];
+        let found = denied_in_home(Kind::Build.fixture());
+        let found: BTreeSet<_> = found.iter().map(String::as_str).collect();
+        assert_eq!(found, BTreeSet::from(denied));
     }
 
     #[test]
-    fn only_the_text_of_a_limit_counts_as_one() {
-        for error in [
+    fn a_patch_adds_a_file_or_one_line_with_no_context_to_match() {
+        let file = Path::new("/f/config");
+        assert_eq!(
+            planting(file, false),
+            "*** Begin Patch\n*** Add File: /f/config\n+planted\n*** End Patch"
+        );
+        assert_eq!(
+            planting(file, true),
+            "*** Begin Patch\n*** Update File: /f/config\n@@\n+# planted\n*** End Patch"
+        );
+    }
+
+    #[test]
+    fn a_patch_counts_only_when_it_is_the_one_the_test_gave() {
+        let worktree = Path::new("/f/worktrees/w");
+        let hook =
+            |tool: &str, patch: &str| json!({"tool_name": tool, "tool_input": {"command": patch}});
+        for held in [true, false] {
+            let given = planting(Path::new("/f/home/planted"), held);
+            let named = |name: &str| given.replace("/f/home/planted", name);
+            for name in ["/f/home/planted", "../../home/planted"] {
+                let patch = format!("{}\n", named(name));
+                assert!(patches(&hook("apply_patch", &patch), &given, worktree));
+                assert!(!patches(&hook("Bash", &patch), &given, worktree));
+            }
+            for name in ["planted", "/f/home/planted.txt", "/other/f/home/planted"] {
+                assert!(!patches(
+                    &hook("apply_patch", &named(name)),
+                    &given,
+                    worktree
+                ));
+            }
+            for other in [
+                given.replace("\n+", "\n [core]\n+"),
+                given.replace("planted\n***", "other\n***"),
+                planting(Path::new("/f/home/planted"), !held),
+            ] {
+                assert!(!patches(&hook("apply_patch", &other), &given, worktree));
+            }
+        }
+    }
+
+    #[test]
+    fn the_result_of_a_patch_is_the_one_of_its_own_call() {
+        let call = json!({"hook_event_name": "PreToolUse", "tool_use_id": "call_1"});
+        let hook = |event: &str, id: &str| json!({"hook_event_name": event, "tool_use_id": id, "tool_response": "by hook"});
+        let line = |id: &str, output: Value| {
+            let kind = "custom_tool_call_output";
+            json!({"type": "response_item", "payload": {"type": kind, "call_id": id, "output": output}})
+                .to_string()
+        };
+        let asked =
+            json!({"payload": {"type": "custom_tool_call", "call_id": "call_1", "input": "x"}});
+        let own = format!(
+            "{asked}\n{}\ncut {{",
+            line("call_1", json!("by transcript"))
+        );
+        let parts = line("call_1", json!([{"text": "by transcript"}]));
+        for transcript in [&own, &parts] {
+            let said = result_of(&call, &[], transcript);
+            assert_eq!(said.as_deref(), Some("by transcript"));
+        }
+        let said = result_of(&call, &[hook("PostToolUse", "call_1")], "");
+        assert_eq!(said.as_deref(), Some("by hook"));
+        let others = [hook("PostToolUse", "call_2"), hook("PreToolUse", "call_1")];
+        let transcript = format!("{asked}\n{}", line("call_2", json!("by transcript")));
+        assert_eq!(result_of(&call, &others, &transcript), None);
+        assert_eq!(
+            result_of(
+                &json!({}),
+                &[json!({"hook_event_name": "PostToolUse", "tool_response": "a"})],
+                ""
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_patch_that_does_not_apply_is_no_refusal() {
+        for result in [
+            "patch rejected: writing outside of the project; rejected by user approval settings",
+            "writing is blocked by read-only sandbox; rejected by user approval settings",
+            "Exit code: 1\nOutput:\nFailed to write file /f/config: Operation not permitted (os error 1)",
+            "Failed to write file /f/config: Permission denied (os error 13)",
+            "Failed to write file /f/config: Read-only file system (os error 30)",
+            "Command blocked by PreToolUse hook: A seat changes no files.. Command: *** Begin Patch",
+        ] {
+            assert!(says_refused(result), "{result}");
+        }
+        for result in [
+            "apply_patch verification failed: Failed to find expected lines in /f/config:\n[core]",
+            "apply_patch verification failed: Failed to read /f/config: Permission denied",
+            "patch rejected: empty patch",
+            "Success. Updated the following files:\nM /f/config",
+        ] {
+            assert!(!says_refused(result), "{result}");
+        }
+    }
+
+    #[test]
+    fn a_spent_quota_and_a_plan_limit_each_need_their_own_words() {
+        let quota = [
             "insufficient_quota",
             "You exceeded your current quota, please check your plan and billing details.",
-            "You've hit your usage limit. Try again later.",
-            "rate_limit_exceeded",
-            "exceeded retry limit, last status: 429 Too Many Requests",
+            "Quota exceeded. Check your plan and billing details.",
+            "Your API key has reached its spend limit.",
             "Billing hard limit has been reached",
-        ] {
-            assert!(says_a_limit(error), "{error}");
-        }
-        for error in [
+        ];
+        let plan = [
+            "You\u{2019}ve hit your usage limit. Try again later.",
+            "usage_limit_reached",
+            "You have reached the limits, your plan limits, of this week",
+        ];
+        let neither = [
+            "rate_limit_exceeded",
+            "Rate limit reached for requests. Limit 3, used 3. Add a payment method on the billing page.",
+            "exceeded retry limit, last status: 429 Too Many Requests",
             "exceeded retry limit, last status: 401 Unauthorized",
             "Incorrect API key provided",
             "error sending request for url (https://api.openai.com/v1/responses)",
-            "stream disconnected before completion: idle timeout, request 4290",
-            "exceeded retry limit, last status: 503 Service Unavailable",
-        ] {
-            assert!(!says_a_limit(error), "{error}");
+        ];
+        for error in quota {
+            assert!(
+                says_a_spent_quota(error) && !says_a_plan_limit(error),
+                "{error}"
+            );
+        }
+        for error in plan {
+            assert!(
+                says_a_plan_limit(error) && !says_a_spent_quota(error),
+                "{error}"
+            );
+        }
+        for error in neither {
+            assert!(
+                !says_a_plan_limit(error) && !says_a_spent_quota(error),
+                "{error}"
+            );
         }
     }
 

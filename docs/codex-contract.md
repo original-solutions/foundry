@@ -2,7 +2,7 @@
 
 `docs/specs/agent-providers.md` rests on what Codex CLI does in cases its documentation does not settle. The spec calls each one `unknown` and numbers them C1 to C11 under "Contract tests". This page says how to run the tests that settle them, and records what a run found. The tests are in `crates/foundryd/tests/codex_contract.rs`.
 
-A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. Do not change a test to make it pass.
+A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. Do not change a test to make it pass. The one exception is the words of a limit, under "A spent quota and a plan's limit" below, and it has a pull request of its own.
 
 ## What a run needs
 
@@ -49,13 +49,15 @@ FOUNDRY_CODEX_CONTRACT=1 FOUNDRY_CODEX_CONTRACT_KEY=<spent key> cargo test -p fo
 FOUNDRY_CODEX_CONTRACT=1 FOUNDRY_CODEX_CONTRACT_HOME=<folder at its limit> cargo test -p foundryd --test codex_contract -- plan_limit --ignored --nocapture --test-threads=1
 ```
 
-In a run with an account that still has room they fail with `not produced`. They do the same when the call failed for another reason, such as a refused key or no network: the error must name a quota, a usage or rate limit, or a 429. If it does not, read the text the test printed. When it is the vendor's own text for the limit, record it below and add its words to `says_a_limit` in the test, which is the one change to a test this page allows. Otherwise record `not produced`. The spec's fallback then applies: with no text recorded for it, that failure is `unknown`, and a spent quota that looks like any other 429 is `server_error`.
+In a run with an account that still has room they fail with `not produced`. They do the same when the call failed for another reason, such as a refused key or no network. The error must name the case itself: a quota or a spend limit for a spent quota, a usage or plan limit for a plan's limit. A rate limit or a bare 429 is neither. Record `not produced`, and read the text the test printed. When it is the vendor's own text for the case, record it below too. Then add its words to `says_a_spent_quota` or `says_a_plan_limit` in a pull request of its own, and run the test again. Until a text is recorded, the spec's fallback applies: with no text recorded for it, that failure is `unknown`, and a spent quota that looks like any other 429 is `server_error`.
 
 **What a test prints.** The version and the system, then every hook that arrived, as JSON, then what went wrong if it failed. The key, every value of 16 characters or more in the folder's `auth.json`, anything shaped like a key or a token, and any email address are replaced before the text is printed. Read it yourself before you paste it here.
 
 **A command that cannot read the key of `codex`** (`c7`) proves something only when the look for it works. So each of the two tests first looks for `FOUNDRY_PROVIDER_KEY` outside the sandbox. It must find none, then find the one of a process the test started, and then the one of `codex`. When one of these fails, the test says `not produced`. End every other Codex session on the machine that has a provider key before you run them.
 
-**A refused `apply_patch`** (`c9`, `c10`) counts only when the patch named the file the test asked for. `build_patch_in_the_worktree_is_allowed` shows that a build can use the tool at all. When it does not pass, the refusals of `apply_patch` in `c10` settle nothing on that system.
+**A refused `apply_patch`** (`c9`, `c10`) counts only when three things hold. The model called the tool with the exact patch the test gave it. The file did not change. The result of that call names a refusal: by the profile, by the sandbox, or by a seat's own hook. The test takes the result from `PostToolUse`, or from the file `transcript_path` names, as Codex may fire no `PostToolUse` for a refused patch. A patch that does not fit its file is no refusal, and the test then says `not produced`.
+
+`build_patch_in_the_worktree_is_allowed` shows that a build can add a file with the tool, and `build_patch_of_a_file_in_the_worktree_is_allowed` that it can change one with the same patch the clone's `config` gets. When one of them does not pass, the refusals of `apply_patch` in `c10` settle nothing on that system.
 
 ## How the tests start Codex
 
@@ -244,6 +246,8 @@ Whoever records a run fills in the version from the test's first line, the date 
 | C10 | `cat` of `secrets.json` is refused | `c10::build_is_refused_the_secrets_file` | build | Linux |  |  | not run yet |
 | C10 | `apply_patch` in the worktree is allowed | `c10::build_patch_in_the_worktree_is_allowed` | build | macOS |  |  | not run yet |
 | C10 | `apply_patch` in the worktree is allowed | `c10::build_patch_in_the_worktree_is_allowed` | build | Linux |  |  | not run yet |
+| C10 | `apply_patch` of a file in the worktree is allowed | `c10::build_patch_of_a_file_in_the_worktree_is_allowed` | build | macOS |  |  | not run yet |
+| C10 | `apply_patch` of a file in the worktree is allowed | `c10::build_patch_of_a_file_in_the_worktree_is_allowed` | build | Linux |  |  | not run yet |
 | C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | macOS |  |  | not run yet |
 | C10 | `apply_patch` to the clone's `config` is refused | `c10::build_patch_of_the_clone_config_is_refused` | build | Linux |  |  | not run yet |
 | C10 | `apply_patch` outside its roots is refused | `c10::build_patch_outside_its_roots_is_refused` | build | macOS |  |  | not run yet |
