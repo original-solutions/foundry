@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import type { SessionState } from "../api";
 import { closable, dismissable, leaveItem, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
+import type { SessionView } from "../fleet";
 import type { HeldDraft, HeldRetry } from "../generated/wire";
 import { plural } from "../labels";
 import { projectSpot } from "../landing";
@@ -14,7 +15,7 @@ import { LucideFactory } from "./icons";
 import type { FlowCard as Placed, FlowWorkspace } from "./place";
 import { stripLabel } from "./SlotsStrip";
 
-type Tone = "warn" | "err";
+export type Tone = "warn" | "err";
 
 interface Need {
   reason: string;
@@ -52,7 +53,7 @@ const NEED: Record<AttentionKind, Row> = {
   setting_overwritten: { tone: "warn", word: "fleet", goes: "fleet" },
 };
 
-const rowOf = (kind: string): Row => (NEED as Partial<Record<string, Row>>)[kind] ?? { tone: "err" };
+export const rowOf = (kind: string): Row => (NEED as Partial<Record<string, Row>>)[kind] ?? { tone: "err" };
 
 const NEEDING: Partial<Record<SessionState, { label: string; tone: Tone }>> = {
   waiting_for_you: { label: "Waiting for you", tone: "warn" },
@@ -67,7 +68,7 @@ function splitWhat(what: string): { title: string; detail: string } {
   return at < 0 ? { title: what, detail: what } : { title: what.slice(0, at), detail: what.slice(at + 2) };
 }
 
-const kindWord = (item: AttentionItem) => rowOf(item.kind).word ?? (item.project ? "project" : "machine");
+export const kindWord = (item: AttentionItem) => rowOf(item.kind).word ?? (item.project ? "project" : "machine");
 
 const firstParagraph = (text: string) => text.split(/\n\s*\n/)[0].trim();
 
@@ -78,10 +79,14 @@ const leadSession = (card: Placed) => {
   return lead && { row: lead, view: sessionsOf(card).find((s) => s.id === lead.session) };
 };
 
+function questionOf(session: SessionView | undefined): string {
+  const said = session?.said ? firstParagraph(session.said) : "";
+  return said || (session?.now?.kind === "ask" ? session.now.text.trim() : "");
+}
+
 function itemReason(card: Placed, item: AttentionItem): string | undefined {
   if (item.kind === "session_waiting") {
-    const said = (sessionsOf(card).find((s) => item.terminal !== null && s.terminal === item.terminal) ?? leadSession(card)?.view)?.said;
-    return said && firstParagraph(said) ? firstParagraph(said) : item.what;
+    return questionOf(sessionsOf(card).find((s) => item.terminal !== null && s.terminal === item.terminal) ?? leadSession(card)?.view) || item.what;
   }
   if ((item.kind === "run_stuck" || item.kind === "run_needs_info") && card.run?.held !== undefined) return card.run.item.reason;
   if (item.title === undefined) return splitWhat(item.what).detail;
@@ -96,8 +101,8 @@ export function needOf(card: Placed): Need | undefined {
   }
   const lead = leadSession(card);
   const needing = lead && NEEDING[lead.row.state];
-  const said = lead?.row.state === "waiting_for_you" && lead.view?.said ? firstParagraph(lead.view.said) : "";
-  if (needing && said) return { reason: said, tone: needing.tone };
+  const question = lead?.row.state === "waiting_for_you" ? questionOf(lead.view) : "";
+  if (needing && question) return { reason: question, tone: needing.tone };
   if (card.run?.held !== undefined) return { reason: card.run.item.reason, tone: card.run.held === "stuck" ? "err" : "warn" };
   if (needing) return { reason: needing.label, tone: needing.tone };
   return undefined;
@@ -392,7 +397,7 @@ export function DraftFoot({ card, edit }: { card: Placed; edit: () => void }) {
   );
 }
 
-export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: boolean }) {
+export function NeedActions({ card, drafts = true, second = false }: { card: Placed; drafts?: boolean; second?: boolean }) {
   const { openChanges } = useShell();
   const client = useQueryClient();
   const mutationKey = needKey(card);
@@ -409,7 +414,7 @@ export function NeedActions({ card, drafts = true }: { card: Placed; drafts?: bo
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
-  const acts = cardActs(card, draft.shown).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave"));
+  const acts = cardActs(card, draft.shown).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave")).map((one) => (second ? { ...one, primary: false } : one));
   const failed = last?.status === "error" ? last.error : null;
   const sent = rows.at(-1)?.retry === true && last?.status === "success";
   const forgetSent = () => {

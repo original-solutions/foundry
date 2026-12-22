@@ -90,8 +90,11 @@ describe("keyGroups", () => {
     ]);
   });
 
-  it("lists S for the slots under the Flow board, which needs no card selected", () => {
-    expect(keyGroups.find((g) => g.where === "The Flow board")?.keys).toEqual([[["S"], "Show or hide what each slot is doing"]]);
+  it("lists A for what needs you and S for the slots under the Flow board, which need no card selected", () => {
+    expect(keyGroups.find((g) => g.where === "The Flow board")?.keys).toEqual([
+      [["A"], "Go through what needs you, one card at a time"],
+      [["S"], "Show or hide what each slot is doing"],
+    ]);
   });
 
   it("lists ⌘, for Settings under Anywhere", () => {

@@ -20,6 +20,7 @@ import { idOf, lookAt, useChanges } from "./changes";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
 import { bringCard, pageInView } from "./PhoneColumns";
+import { NeedView, WalkButton } from "./NeedView";
 import { type Column, COLUMN_NAMES, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
@@ -173,6 +174,7 @@ export function FlowPage({
   const [chosen, setChosen] = useState<string>();
   const [stepped, setStepped] = useState<{ key: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
+  const [facing, setFacing] = useState<string>();
   const phone = !useMediaQuery(MD, true);
   const [slotsOpen, setSlotsOpen] = useSlotsView();
   const slotsToggle = useRef<HTMLButtonElement>(null);
@@ -200,6 +202,7 @@ export function FlowPage({
   }, [reveal]);
   if (asked !== took && !remembering) {
     setTook(asked);
+    if (asked !== undefined) setFacing(undefined);
     const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => all.columns[id]).find((c) => c.key === asked);
     if (card && !lift && !matches(card, filter)) setLift(true);
     if (card && phone && card.column === "next" && card.blocked && card.ready?.postponed !== true) {
@@ -253,7 +256,8 @@ export function FlowPage({
     setChosen(undefined);
     setPeekOpen(false);
   }
-  const peeked = peekOpen && selected !== undefined && hasPeek(selected) ? idOf(selected) : undefined;
+  const faced = facing === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === facing);
+  const peeked = faced ? idOf(faced) : peekOpen && selected !== undefined && hasPeek(selected) ? idOf(selected) : undefined;
   const { changes } = useChanges();
   useEffect(() => {
     if (peeked !== undefined && changes.some((one) => one.id === peeked)) lookAt([peeked]);
@@ -280,8 +284,19 @@ export function FlowPage({
     setChosen(card.key);
     setPeekOpen(true);
   };
+  const walkNeeds = () => {
+    const need = board.columns.need;
+    if (need.length === 0) return;
+    setPeekOpen(false);
+    setFacing(selected?.column === "need" ? selected.key : need[0].key);
+  };
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (!boardKey(event) || blockedOpen) return;
+    if (event.key.toLowerCase() === "a" && !launchpad) {
+      event.preventDefault();
+      walkNeeds();
+      return;
+    }
     if (event.key.toLowerCase() === "s" && !launchpad) {
       event.preventDefault();
       setSlotsOpen(!slotsOpen);
@@ -378,6 +393,7 @@ export function FlowPage({
             </>
           )
         }
+        walk={id === "need" && cards.length > 0 && <WalkButton onWalk={walkNeeds} />}
         shown={look.shown}
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
         open={opened.has(id)}
@@ -466,6 +482,25 @@ export function FlowPage({
           {changes.length > 0 && (!phone || blockedOpen || launchpad) && <div aria-hidden className="h-14 shrink-0" />}
         </div>
       </div>
+      {facing !== undefined && (
+        <NeedView
+          board={board}
+          next={all.columns.next}
+          at={facing}
+          projects={settings.projects}
+          machines={machines}
+          here={here}
+          now={now}
+          onGo={setFacing}
+          onClose={() => {
+            setFacing(undefined);
+            if (faced !== undefined) {
+              setChosen(facing);
+              setStepped({ key: facing });
+            } else focusFirst();
+          }}
+        />
+      )}
       {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}
     </div>
   );

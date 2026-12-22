@@ -15,7 +15,6 @@ import { pollEvery } from "../poll";
 import { newId } from "../projectApi";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
-import { TerminalPane } from "../TerminalPane";
 import { usePeekEscape } from "../usePeekEscape";
 import { ArbiterPart } from "./ArbiterPart";
 import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
@@ -40,12 +39,10 @@ import {
   LucideX,
 } from "./icons";
 import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
+import { onThis, PeekTerminal } from "./PeekTerminal";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
 import { StepsPart } from "./StepsPart";
-import type { MachineView } from "../fleet";
-
-const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
 
 const relayed = (card: Placed, workspace: string) => card.terminals.some((t) => t.kind === "session" && t.relay === true && t.workspace === workspace);
 
@@ -203,7 +200,6 @@ function TerminalRows({ card, here, gating, open, onOpen }: { card: Placed; here
       {card.terminals.map((terminal) => {
         const look = rowLook(terminal, card, now);
         const expanded = terminal.terminal === open;
-        const local = terminal.kind !== "session" || terminal.relay !== true;
         return (
           <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
             <button type="button" aria-expanded={expanded} onClick={() => onOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
@@ -219,17 +215,7 @@ function TerminalRows({ card, here, gating, open, onOpen }: { card: Placed; here
             </button>
             {expanded && (
               <>
-                <TerminalPane
-                  id={terminal.terminal}
-                  running={terminal.kind === "shell" ? terminal.state === "running" : undefined}
-                  name={look.name}
-                  command={terminal.kind === "shell"}
-                  here={local && onThis(terminal.machine, here)}
-                  workspace={local && terminal.kind === "session" ? terminal.workspace : undefined}
-                  changesOf={local ? terminal.workspace : undefined}
-                  look="flow"
-                  readOnly={gating}
-                />
+                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} />
                 <TerminalControls id={terminal.terminal} gating={gating} />
               </>
             )}

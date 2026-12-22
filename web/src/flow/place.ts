@@ -262,13 +262,25 @@ export function upNextGroups(next: FlowCard[]): UpNextGroups {
   };
 }
 
+export function blockersOf(card: FlowCard, projects: Project[]): Set<string> {
+  const repoOf = (project: string | undefined) => {
+    const repo = githubRepo(projects.find((p) => p.id === project)?.repo ?? "");
+    return repo && `${repo.owner}/${repo.repo}`.toLowerCase();
+  };
+  const own = repoOf(card.project);
+  return new Set(
+    (card.ready?.blocked_by ?? []).flatMap((b) => {
+      const repo = b.repo?.toLowerCase();
+      if (!repo || repo === own) return [`${card.project}#${b.number}`];
+      return projects.filter((p) => repoOf(p.id) === repo).map((p) => `${p.id}#${b.number}`);
+    }),
+  );
+}
+
 export function unlocks(next: FlowCard[], projects: Project[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const card of next) {
-    const repo = githubRepo(projects.find((p) => p.id === card.project)?.repo ?? "");
-    const own = repo && `${repo.owner}/${repo.repo}`.toLowerCase();
-    const named = new Set((card.ready?.blocked_by ?? []).filter((b) => b.repo === undefined || b.repo === "" || b.repo.toLowerCase() === own).map((b) => `${card.project}#${b.number}`));
-    for (const key of named) if (next.some((c) => c.key === key && c !== card)) counts.set(key, (counts.get(key) ?? 0) + 1);
+    for (const key of blockersOf(card, projects)) if (key.startsWith(`${card.project}#`) && next.some((c) => c.key === key && c !== card)) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;
 }
@@ -407,12 +419,17 @@ function oldest(now: number, times: number[], text: (ms: number) => string): { q
   return times.length === 0 ? {} : { qualifier: `oldest ${text(now - Math.min(...times))}` };
 }
 
+export function waitedSince(card: FlowCard): number | undefined {
+  const times = [
+    ...(card.run?.held !== undefined && card.run.item.held_since !== undefined ? [card.run.item.held_since] : []),
+    ...sessionsOf(card).flatMap((t) => (NEEDING.includes(t.state) && t.since !== undefined ? [t.since] : [])),
+  ];
+  return times.length === 0 ? undefined : Math.min(...times);
+}
+
 export function headers(board: FlowBoard, now: number, maxGates?: number): Record<Column, Header> {
   const { need, next, building, gate, merge } = board.columns;
-  const waited = need.flatMap((c) => [
-    ...(c.run?.held !== undefined && c.run.item.held_since !== undefined ? [c.run.item.held_since] : []),
-    ...sessionsOf(c).flatMap((t) => (NEEDING.includes(t.state) && t.since !== undefined ? [t.since] : [])),
-  ]);
+  const waited = need.flatMap((c) => waitedSince(c) ?? []);
   const groups = upNextGroups(next);
   const queued = [groups.postponed.length > 0 && `${groups.postponed.length} postponed`, groups.waiting.length > 0 && `${groups.waiting.length} blocked`].filter(Boolean).join(" · ");
   const minutesUsed = building.flatMap(liveOf).map((r) => r.minutes_used);

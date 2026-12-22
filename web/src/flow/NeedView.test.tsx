@@ -1,0 +1,220 @@
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Project, SessionState } from "../api";
+import type { AttentionItem } from "../attention/attention";
+import type { MachineView, WorkspaceView } from "../fleet";
+import { Shell, type ShellValue } from "../pages";
+import { heldUp, ME, OTHER, waitingIssue } from "../test-fixtures";
+import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
+import { NeedView } from "./NeedView";
+import type { FlowBoard, FlowCard, FlowTerminal } from "./place";
+
+vi.mock("../TerminalPane", () => ({ TerminalPane: ({ id }: { id: string }) => <div data-testid={`terminal ${id}`} className="xterm" tabIndex={0} /> }));
+
+const NOW = 1_800_000_000_000;
+const MIN = 60_000;
+const projects: Project[] = [{ id: "p0", name: "shop", repo: "https://github.com/o/r" }];
+
+const shell: ShellValue = {
+  openJump: () => {},
+  openCreate: () => {},
+  openSchedule: () => {},
+  openChanges: () => {},
+  openSteps: () => {},
+  started: () => {},
+  notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
+};
+
+const item = (kind: string, extra: Partial<AttentionItem> = {}): AttentionItem => ({ id: kind, kind, project: null, machine: ME, machine_name: "studio", what: "what", todo: "", terminal: null, issue_url: null, pr_url: null, retryable: false, ...extra });
+
+const base = (extra: Partial<FlowCard>): FlowCard => ({ key: "k", kind: "manual", column: "need", project: "p0", title: "", workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, ...extra });
+
+function manual(key: string, state: SessionState, extra: Partial<FlowCard> = {}, on = ME): FlowCard {
+  const workspace: WorkspaceView = { id: key, name: key, branch: key, base: "main", project: "shop", projectId: "p0", sessions: [{ id: `s-${key}`, model: "opus", name: "claude", state, terminal: `t-${key}` }], shells: [] };
+  const machine: MachineView = { id: on, name: "studio", listed: true, status: "online", sample: null, workspaces: [workspace] };
+  const lead: FlowTerminal = { kind: "session", terminal: `t-${key}`, session: `s-${key}`, state, since: NOW - 34 * MIN, machine, workspace: key };
+  return base({ key, title: key, workspaces: [{ workspace, machine }], terminals: [lead], lead, ...extra });
+}
+
+const asks = (): FlowCard => {
+  const run = heldUp({ run: "o__r__7__1", kind: "needs_info", reason: "Keep the password?", title: "Sign in with a passkey", held_since: NOW - 47 * MIN });
+  return base({ key: run.run, kind: "run", issue: 7, issueUrl: "https://github.com/o/r/issues/7", title: "Sign in with a passkey", run: { item: run, held: "needs_info" }, items: [item("run_needs_info", { todo: "Answer them in a comment on the issue" })] });
+};
+const stuck = (): FlowCard => {
+  const run = heldUp({ run: "o__r__9__1", kind: "stuck", reason: "The gate failed 3 times", title: "Retry webhooks" });
+  return base({ key: run.run, kind: "run", issue: 9, issueUrl: "https://github.com/o/r/issues/9", title: "Retry webhooks", run: { item: run, held: "stuck" }, items: [item("run_stuck", { id: "run_stuck:9", retryable: true, todo: "Fix the cause" })] });
+};
+const waiting = () => manual("login", "waiting_for_you", { items: [item("session_waiting", { terminal: "t-login", what: "login waits", todo: "Open its terminal and answer it" })] });
+const blocked = (issue: number, by: number): FlowCard => base({ key: `p0#${issue}`, kind: "ready", column: "next", issue, title: `issue ${issue}`, blocked: true, ready: waitingIssue({ issue, title: `issue ${issue}`, blocked_by: [{ number: by }] }) });
+
+const boardOf = (need: FlowCard[], rest: Partial<FlowBoard["columns"]> = {}): FlowBoard => ({ columns: { need, next: [], building: [], gate: [], merge: [], ...rest }, offBoard: [] });
+
+const closed = vi.fn();
+const held: { set?: (board: FlowBoard) => void } = {};
+const setBoard = (board: FlowBoard) => held.set!(board);
+const hold = (set: (board: FlowBoard) => void) => {
+  held.set = set;
+};
+
+function Host({ first, start }: { first: FlowBoard; start: string }) {
+  const [board, set] = useState(first);
+  const [at, setAt] = useState(start);
+  useEffect(() => hold(set), []);
+  return <NeedView board={board} next={board.columns.next} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={setAt} onClose={closed} />;
+}
+
+async function show(board: FlowBoard, start = board.columns.need[0].key, routes: Parameters<typeof fakeDaemon>[0] = {}) {
+  const daemon = fakeDaemon(routes);
+  await renderApp(
+    withFleet(
+      <Shell.Provider value={shell}>
+        <Host first={board} start={start} />
+      </Shell.Provider>,
+    ),
+  );
+  return daemon;
+}
+
+const view = () => screen.getByRole("dialog", { name: "NEED YOU" });
+const title = () => within(view()).getByRole("heading", { level: 3, name: /^(login|Sign in with a passkey|Retry webhooks|idle-one)$/ }).textContent;
+const key = (name: string) => fireEvent.keyDown(document.activeElement!, { key: name });
+
+beforeEach(() => {
+  closed.mockReset();
+  FakeSocket.install();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("going through what needs you", () => {
+  it("shows one card whole: why, for how long, what to do about it and what it holds back", async () => {
+    await show(boardOf([asks()], { next: [blocked(11, 7), blocked(12, 7), blocked(13, 9)] }));
+    expect(title()).toBe("Sign in with a passkey");
+    expect(within(view()).getByText("Keep the password?")).toBeDefined();
+    expect(within(view()).getByText("for 47m")).toBeDefined();
+    expect(within(view()).getByText("Answer them in a comment on the issue")).toBeDefined();
+    expect(within(view()).getByRole("heading", { name: "HOLDS BACK 2" })).toBeDefined();
+    expect(within(view()).getByText("issue 12")).toBeDefined();
+    expect(within(view()).queryByText("issue 13")).toBeNull();
+  });
+
+  it("links questions to their issue, first among the buttons, and leaves a run Retry can send on to Retry", async () => {
+    await show(boardOf([asks(), stuck()]));
+    expect(within(view()).getByRole("link", { name: "Answer on #7" }).getAttribute("href")).toBe("https://github.com/o/r/issues/7");
+    key("j");
+    expect(within(view()).queryByRole("link", { name: "Open #9" })).toBeNull();
+    expect(within(view()).getByRole("button", { name: "Retry" }).hasAttribute("data-primary")).toBe(true);
+  });
+
+  it("goes along with J, K and the arrows, says where it is, and stops at the ends", async () => {
+    await show(boardOf([waiting(), asks(), stuck()]));
+    expect(within(view()).getByText("1 of 3")).toBeDefined();
+    expect(within(view()).getByRole("button", { name: "Previous" })).toHaveProperty("disabled", true);
+    key("j");
+    expect(title()).toBe("Sign in with a passkey");
+    key("ArrowRight");
+    expect(within(view()).getByText("3 of 3")).toBeDefined();
+    key("j");
+    expect(title()).toBe("Retry webhooks");
+    key("k");
+    key("ArrowLeft");
+    expect(title()).toBe("login");
+  });
+
+  it("lists every card beside it, and goes to the one pressed", async () => {
+    await show(boardOf([waiting(), asks(), stuck()], { next: [blocked(11, 9)] }));
+    const rows = within(within(view()).getByRole("list", { name: "What needs you" })).getAllByRole("button");
+    expect(rows).toHaveLength(3);
+    expect(rows[0].getAttribute("aria-current")).toBe("true");
+    expect(rows[0].textContent).toContain("Waiting for you34m");
+    expect(rows[2].textContent).toContain("holds back 1");
+    fireEvent.click(rows[2]);
+    expect(title()).toBe("Retry webhooks");
+  });
+
+  it("puts a waiting session's terminal under its question, and leaves J to it while it has the keyboard", async () => {
+    await show(boardOf([waiting(), asks()]));
+    const terminal = within(view()).getByTestId("terminal t-login");
+    terminal.focus();
+    key("j");
+    expect(title()).toBe("login");
+    expect(within(view()).queryByRole("textbox")).toBeNull();
+  });
+
+  it("closes on Esc, and the Esc never reaches the terminal", async () => {
+    await show(boardOf([waiting()]));
+    const terminal = within(view()).getByTestId("terminal t-login");
+    const reached = vi.fn();
+    terminal.addEventListener("keydown", reached);
+    fireEvent.keyDown(terminal, { key: "Escape" });
+    expect(closed).toHaveBeenCalled();
+    expect(reached).not.toHaveBeenCalled();
+  });
+});
+
+describe("a card dealt with", () => {
+  it("stays on screen, says where it went, and Next goes to the card now in its place", async () => {
+    const [login, passkey, webhooks] = [waiting(), asks(), stuck()];
+    await show(boardOf([login, passkey, webhooks]), passkey.key);
+    act(() => setBoard(boardOf([login, webhooks], { building: [{ ...passkey, column: "building" }] })));
+    expect(title()).toBe("Sign in with a passkey");
+    expect(within(view()).getByText("It no longer needs you. It is in Building now.")).toBeDefined();
+    expect(within(view()).getByText("2 left")).toBeDefined();
+    expect(within(view()).queryByRole("link", { name: "Answer on #7" })).toBeNull();
+    key("j");
+    expect(title()).toBe("Retry webhooks");
+  });
+
+  it("says when it left the board, and when nothing is left", async () => {
+    const card = stuck();
+    await show(boardOf([card]));
+    act(() => setBoard(boardOf([])));
+    expect(title()).toBe("Retry webhooks");
+    expect(within(view()).getByText("It no longer needs you, and it has left the board.")).toBeDefined();
+    expect(within(view()).getByText("Nothing needs you")).toBeDefined();
+    expect(within(view()).getByRole("button", { name: "Next" })).toHaveProperty("disabled", true);
+  });
+
+  it("retries a stuck run from here and says it was sent", async () => {
+    const daemon = await show(boardOf([stuck()]), undefined, { "POST /api/attention/:id/retry": () => new Response(null, { status: 204 }), "GET /api/attention": () => json(200, { items: [] }) });
+    fireEvent.click(within(view()).getByRole("button", { name: "Retry" }));
+    expect(await within(view()).findByText("Retry sent. The factory takes the issue up on its next pass.")).toBeDefined();
+    expect(daemon.reads.filter((call) => call.method === "POST" && call.url.endsWith("/retry"))).toHaveLength(1);
+  });
+});
+
+describe("a workspace that stopped", () => {
+  it("says why it is here and takes a reply, which goes to its terminal", async () => {
+    await show(boardOf([manual("idle-one", "idle"), asks()]));
+    expect(within(view()).getByText("Nothing runs here, and no pull request is ready for review.")).toBeDefined();
+    const box = within(view()).getByRole("textbox", { name: "Reply to idle-one" });
+    act(() => box.focus());
+    key("j");
+    expect(title()).toBe("idle-one");
+    fireEvent.change(box, { target: { value: "Open a pull request" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const socket = FakeSocket.last();
+    expect(socket.url).toContain("/api/terminals/t-idle-one");
+    act(() => socket.open());
+    expect(new TextDecoder().decode(socket.sent[0] as Uint8Array)).toContain("Open a pull request");
+    expect(await within(view()).findByText("Sent.")).toBeDefined();
+  });
+
+  it("keeps an unsent reply when Esc is pressed in it, and only then leaves", async () => {
+    await show(boardOf([manual("idle-one", "idle")]));
+    const box = within(view()).getByRole("textbox", { name: "Reply to idle-one" });
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "half a thought" } });
+    key("Escape");
+    expect(closed).not.toHaveBeenCalled();
+    expect(box).toHaveProperty("value", "half a thought");
+    expect(document.activeElement).toBe(view());
+    key("Escape");
+    expect(closed).toHaveBeenCalled();
+  });
+
+  it("takes no reply for a session on another machine", async () => {
+    await show(boardOf([manual("idle-one", "idle", {}, OTHER)]));
+    expect(within(view()).queryByRole("textbox")).toBeNull();
+  });
+});

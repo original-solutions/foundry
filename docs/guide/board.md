@@ -129,7 +129,7 @@ With a card selected and the keyboard not in a field, the palette or a dialog:
 - `Enter` opens the card's most urgent terminal.
 - `J` and `K` move the selection down and up through the cards, column by column.
 
-With or without a card selected, `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing).
+With or without a card selected, `A` goes through [what needs you](#when-something-needs-you), one card at a time, and `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing).
 
 With the keyboard on the steps in a peek (`Tab` reaches them), `←` and `→` go a step back and forward, `Home` goes to the first and `End` to the latest.
 
@@ -208,6 +208,8 @@ Come back to the page after two minutes or more, in another tab or app, or after
 ## When something needs you
 
 What needs you is the **Need you** column, the first on the board. Its count is the same number the **Flow** link carries on other pages. `⌘J` (`Ctrl J`) opens the next terminal that needs you from anywhere; see [Go through what needs you](sessions.md#go-through-what-needs-you). When Foundry cannot read what needs you, the column says "Could not read what needs you", and cards that come from sessions alone still show.
+
+To get through them, press `A`, or click the head of the **Need you** column (**Go through them one by one** on a phone). One card fills the page at a time: its whole reason, what to do about it, its buttons, the issues it holds back and its live terminal, where you can type the answer. `J` and `K`, the arrow keys or **Next** and **Previous** move between cards, and on a wide screen the list at the left goes to any of them. A run with questions has **Answer on #N**, which opens the issue, and a workspace that finished its turn on this machine takes a reply. Once a card no longer needs you it says where it went, and **Next** goes to the one after. `Esc` goes back to the board.
 
 A card in **Need you** shows why under its title, and the buttons that answer it:
 

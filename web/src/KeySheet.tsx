@@ -41,7 +41,17 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
   },
   {
     where: "The Flow board",
-    keys: [[["S"], "Show or hide what each slot is doing"]],
+    keys: [
+      [["A"], "Go through what needs you, one card at a time"],
+      [["S"], "Show or hide what each slot is doing"],
+    ],
+  },
+  {
+    where: "Going through what needs you",
+    keys: [
+      [["J", "K"], "The next card, or the one before; → and ← do the same"],
+      [["Esc"], "Back to the board, with that card selected"],
+    ],
   },
   {
     where: "The Flow board, when something changed since you looked",

@@ -140,6 +140,16 @@ describe("need you table rows", () => {
     expect(hrefOf(card, "Open")).toBe("/terminals/t1");
   });
 
+  it("session_waiting: what Claude Code asks, when the session is in the middle of a turn and has said nothing", async () => {
+    fakeDaemon({});
+    const asks = sessionCard("waiting_for_you", [item("session_waiting", { terminal: "t1", what: "login-fix is waiting for you" })]);
+    asks.workspaces[0].workspace.sessions[0].now = { kind: "ask", text: "Claude needs your permission to use Bash" };
+    expectReason(await showCard(asks), "Claude needs your permission to use Bash", "warn");
+    cleanup();
+    asks.workspaces[0].workspace.sessions[0].now = { kind: "tool", text: "$ npm test" };
+    expectReason(await showCard(asks), "login-fix is waiting for you", "warn");
+  });
+
   it("session_waiting: the item's what when the session said nothing", async () => {
     fakeDaemon({});
     const card = await showCard(sessionCard("waiting_for_you", [item("session_waiting", { terminal: "t1", what: "login-fix is waiting for you" })]));

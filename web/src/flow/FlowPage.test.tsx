@@ -330,6 +330,44 @@ describe("slot by slot", () => {
   });
 });
 
+describe("going through what needs you", () => {
+  const held = (issue: number) => heldUp({ run: `o__r__${issue}__1`, title: `run ${issue}`, reason: `why ${issue}` });
+  const two = (held_up = [held(1), held(2)]) => fleet({ factory: { p1: status("p1", { runs: [holding(5)], held_up }) } });
+  const view = () => screen.queryByRole("dialog", { name: "NEED YOU" });
+  const card = (name: string) => screen.getByRole("article", { name });
+
+  it("opens on the first card from the column's header, and Esc goes back to the board with the card it was on selected", async () => {
+    await showFlow(two());
+    fireEvent.click(screen.getByRole("button", { name: "Go through what needs you, one by one" }));
+    expect(within(view()!).getByRole("heading", { name: "run 1" })).toBeDefined();
+    fireEvent.keyDown(view()!, { key: "j" });
+    expect(within(view()!).getByRole("heading", { name: "run 2" })).toBeDefined();
+    fireEvent.keyDown(view()!, { key: "Escape" });
+    expect(view()).toBeNull();
+    expect(card("run 2").getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(card("run 2"));
+    expect(screen.queryByRole("complementary", { name: "Peek" })).toBeNull();
+  });
+
+  it("opens with A on the selected card, closing its peek, and not while typing", async () => {
+    await showFlow(two());
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Filter by project" }), { key: "a" });
+    expect(view()).toBeNull();
+    fireEvent.click(card("run 2"));
+    expect(screen.getByRole("complementary", { name: "Peek" })).toBeDefined();
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(within(view()!).getByRole("heading", { name: "run 2" })).toBeDefined();
+    expect(screen.queryByRole("complementary", { name: "Peek", hidden: true })).toBeNull();
+  });
+
+  it("is not offered while nothing needs you", async () => {
+    await showFlow(two([]));
+    expect(screen.queryByRole("button", { name: "Go through what needs you, one by one" })).toBeNull();
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(view()).toBeNull();
+  });
+});
+
 describe("slots strip", () => {
   it("shows the slots held against max_runs, amber only when they are equal", async () => {
     const two = { p1: status("p1", { runs: [holding(1), holding(2), liveRun({ run: "o__r__3__1", holds_slot: false })] }) };
