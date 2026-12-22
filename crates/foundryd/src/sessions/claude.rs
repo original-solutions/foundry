@@ -3595,6 +3595,8 @@ mod tests {
                 "terminals/*.lock",
                 "terminals/*.env",
                 "terminals/held/**",
+                "github-sign-ins/**",
+                "accounts/*/.credentials.json*",
             ];
             let edits = [
                 "sessions/*.json",
