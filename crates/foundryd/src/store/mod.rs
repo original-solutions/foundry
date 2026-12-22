@@ -195,6 +195,8 @@ pub enum StoreError {
         i64::MAX
     )]
     TooLarge { what: &'static str, value: u64 },
+    #[error("store: a Director thread entry was refused beside the record it reports: {0:?}")]
+    ThreadEntry(Applied),
 }
 
 pub const USAGE_ROLLUP_STEP: i64 = 900;
@@ -285,6 +287,7 @@ pub(crate) enum Op {
     SessionTurn,
     SessionsOf,
     Since,
+    ThreadEntry,
     Workspace,
 }
 

@@ -11854,6 +11854,30 @@ mod director {
             }
 
             #[test]
+            fn a_draft_whose_event_was_not_stored_is_not_stored_and_a_later_pass_writes_both() {
+                let mut rig = Rig::new();
+                let run = started(&mut rig);
+                show(&mut rig, &run, None);
+                script(&mut rig, done(answered(Some(TRANSCRIPT))));
+                rig.store
+                    .lock()
+                    .unwrap()
+                    .fail(crate::store::Op::ThreadEntry, 1);
+                directed(&mut rig, DIRECTOR);
+                assert!(thread_events(&rig).is_empty());
+                assert_ne!(record(&rig, &run).unwrap().state, DirectorState::Drafted);
+
+                script(&mut rig, done(answered(Some(TRANSCRIPT))));
+                directed(&mut rig, DIRECTOR);
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Drafted);
+                let events = thread_events(&rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftMade);
+                assert!(events[0].work.is_some());
+            }
+
+            #[test]
             fn a_session_that_hands_the_stop_to_a_person_writes_no_event() {
                 let mut rig = Rig::new();
                 drafted(
@@ -14195,6 +14219,44 @@ mod director {
 
                 assert_eq!(leave(&rig, &run), Ok(()));
                 only(&rig, &run, &DirectorEventKind::DraftLeft, ANSWER);
+            }
+
+            fn untold(rig: &Rig) {
+                rig.store
+                    .lock()
+                    .unwrap()
+                    .fail(crate::store::Op::ThreadEntry, 1);
+            }
+
+            #[test]
+            fn a_leave_whose_event_was_not_stored_is_not_stored_and_the_next_writes_both() {
+                let mut rig = Rig::new();
+                let (run, _hand) = sendable(&mut rig);
+                untold(&rig);
+
+                leave(&rig, &run).unwrap_err();
+                assert!(thread_events(&rig).is_empty());
+                assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Drafted);
+
+                assert_eq!(leave(&rig, &run), Ok(()));
+                only(&rig, &run, &DirectorEventKind::DraftLeft, ANSWER);
+            }
+
+            #[test]
+            fn a_send_whose_event_was_not_stored_is_told_by_a_later_pass_and_posts_once() {
+                let mut rig = Rig::new();
+                let (run, _hand) = sendable(&mut rig);
+                untold(&rig);
+
+                let _ = send(&rig, &run);
+                assert!(thread_events(&rig).is_empty());
+                assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Sending);
+
+                directed(&mut rig, DIRECTOR);
+                directed(&mut rig, DIRECTOR);
+                assert_eq!(record(&rig, &run).unwrap().state, readied());
+                only(&rig, &run, &DirectorEventKind::DraftSent, ANSWER);
+                assert_eq!(director_comments(&rig).len(), 1);
             }
 
             #[test]

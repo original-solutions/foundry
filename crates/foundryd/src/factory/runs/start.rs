@@ -335,24 +335,25 @@ fn director_approval(
             DirectorStop::StuckRetry { .. } => State::Stuck,
         },
     )?;
+    let refused = Happened {
+        project: Some(ctx.project.id),
+        issue: Some(issue),
+        run: Some(stopped.clone()),
+        event: DirectorEventKind::DraftRefused,
+        text: why.clone(),
+        work: None,
+    };
     ctx.director
-        .move_to(
+        .move_telling(
             &stopped,
             DirectorStateName::Readied,
             DirectorMove {
                 reason: Some(why.clone()),
                 ..DirectorMove::to(DirectorState::Refused)
             },
+            |_| Some(refused),
         )
         .map_err(director_error)?;
-    ctx.ledger.director_thread().tell(Happened {
-        project: Some(ctx.project.id),
-        issue: Some(issue),
-        run: Some(stopped),
-        event: DirectorEventKind::DraftRefused,
-        text: why.clone(),
-        work: None,
-    });
     Ok(Err(ClaimOutcome::Refused {
         reason: format!("issue #{issue} was not approved: {why}"),
     }))

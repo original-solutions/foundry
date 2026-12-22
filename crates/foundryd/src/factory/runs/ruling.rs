@@ -144,6 +144,7 @@ struct Log {
     unseen: BTreeMap<u32, u32>,
     absent: BTreeMap<u32, u32>,
     started: BTreeSet<u32>,
+    ended: BTreeSet<u32>,
     read_after_ask: bool,
     review: Option<Review>,
     sending: Option<(u32, u32)>,
@@ -279,6 +280,9 @@ impl Log {
                 }
                 Step::RulingRefused { k } => {
                     log.absent.remove(&k);
+                }
+                Step::RulingEnded { k } => {
+                    log.ended.insert(k);
                 }
                 Step::RulingSecretWaiting { k } => {
                     log.waiting = Some(k);
@@ -964,7 +968,7 @@ impl Arbiter<'_, '_> {
         {
             self.found(log, &pull.head_sha, comment, rulings, true)?;
         }
-        self.ctx.write_step(
+        self.ctx.write_step_telling(
             self.run,
             &Step::RulingRequested {
                 k,
@@ -975,8 +979,8 @@ impl Arbiter<'_, '_> {
             &self
                 .cause("ruling-requested")
                 .label(&format!("turn {}", self.turn)),
+            self.happened(DirectorEventKind::RulingAsked, findings.join("\n"), None),
         )?;
-        self.tell(DirectorEventKind::RulingAsked, findings.join("\n"), None);
         let login = self.login();
         if is_login(&login) {
             self.write(&Step::RulingLogin { k, login }, "ruling-login")?;
@@ -1441,7 +1445,7 @@ impl Arbiter<'_, '_> {
                 Err(error) => return Err(error),
             },
         };
-        self.tell_ended(answer, why)?;
+        self.tell_ended(log, ask, answer, why)?;
         if stop == RulingStop::BeforePost {
             return self.unposted(log, ask, why);
         }
@@ -1467,36 +1471,57 @@ impl Arbiter<'_, '_> {
         if absent < UNSEEN_PASSES {
             return Ok(GateStep::Running);
         }
+        self.tell_ended(log, ask, None, why)?;
         self.unposted(log, ask, why)
     }
 
+    fn is_gone(&self, target: Target) -> bool {
+        self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER
+    }
+
     fn gone(&self, log: &Log, ask: &Ask, target: Target, why: &str) -> Result<GateStep, RunError> {
-        if self.ctx.view.unreachable_for(target) >= gate::MACHINE_GONE_AFTER {
+        if self.is_gone(target) {
+            self.tell_ended(log, ask, None, why)?;
             return self.unposted(log, ask, why);
         }
         Ok(GateStep::Running)
     }
 
-    fn tell_ended(&self, answer: Option<RulingEnd>, why: &str) -> Result<(), RunError> {
-        if !self.ctx.ledger.director_thread().ruling_ended(self.run)? {
-            self.tell(DirectorEventKind::RulingEnded { answer }, why.into(), None);
+    fn tell_ended(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        answer: Option<RulingEnd>,
+        why: &str,
+    ) -> Result<(), RunError> {
+        if log.ended.contains(&ask.k) {
+            return Ok(());
         }
-        Ok(())
+        self.ctx.write_step_telling(
+            self.run,
+            &Step::RulingEnded { k: ask.k },
+            &self.cause("ruling-ended"),
+            self.happened(DirectorEventKind::RulingEnded { answer }, why.into(), None),
+        )
     }
 
-    fn tell(&self, event: DirectorEventKind, text: String, work: Option<DirectorWork>) {
-        self.ctx.ledger.director_thread().tell(Happened {
+    fn happened(
+        &self,
+        event: DirectorEventKind,
+        text: String,
+        work: Option<DirectorWork>,
+    ) -> Happened {
+        Happened {
             project: Some(self.ctx.project.id),
             issue: Some(self.run.issue()),
             run: Some(self.run.clone()),
             event,
             text,
             work,
-        });
+        }
     }
 
     fn unposted(&self, log: &Log, ask: &Ask, why: &str) -> Result<GateStep, RunError> {
-        self.tell_ended(None, why)?;
         let moved = self
             .ctx
             .tracker()?
@@ -1520,7 +1545,8 @@ impl Arbiter<'_, '_> {
             Ok(read) => read,
             Err(WorkerError::Unreachable(_)) => {
                 return match stopping {
-                    Some(why) => self.gone(log, ask, target, why),
+                    Some(why) if self.is_gone(target) => self.unposted(log, ask, why),
+                    Some(_) => Ok(GateStep::Running),
                     None => self.unanswered(target),
                 };
             }
@@ -1672,15 +1698,16 @@ impl Arbiter<'_, '_> {
         rulings: Vec<arbiter::Ruling>,
         work: Option<DirectorWork>,
     ) -> Result<GateStep, RunError> {
-        self.write(
+        self.ctx.write_step_telling(
+            self.run,
             &Step::RulingSaved {
                 k: ask.k,
                 comment: comment.clone(),
                 rulings: rulings.iter().map(to_step).collect(),
             },
-            "ruling-saved",
+            &self.cause("ruling-saved"),
+            self.happened(DirectorEventKind::RulingSaved, ruled_text(&rulings), work),
         )?;
-        self.tell(DirectorEventKind::RulingSaved, ruled_text(&rulings), work);
         self.ends(log, ask, comment.as_deref(), &rulings)
     }
 

@@ -6,8 +6,8 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::MachineId;
 
-use crate::factory::director_thread::DirectorThread;
-use crate::factory::ledger::Hide;
+use crate::factory::director_thread::{DirectorThread, Happened};
+use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::text::sha256;
 use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
@@ -89,6 +89,7 @@ pub struct DirectorRecords {
     me: MachineId,
     generation: u64,
     hide: Hide,
+    wall: WallClock,
 }
 
 impl DirectorRecords {
@@ -98,7 +99,12 @@ impl DirectorRecords {
             me,
             generation,
             hide,
+            wall: Arc::new(crate::wall::system_ms),
         }
+    }
+
+    pub fn with_wall(self, wall: WallClock) -> Self {
+        Self { wall, ..self }
     }
 
     pub fn generation(&self) -> u64 {
@@ -110,7 +116,7 @@ impl DirectorRecords {
             self.store.clone(),
             self.me,
             self.hide.clone(),
-            Arc::new(crate::wall::system_ms),
+            self.wall.clone(),
         )
     }
 
@@ -158,7 +164,7 @@ impl DirectorRecords {
             decided: None,
             run: new.run,
         };
-        self.store(&mut store, record)
+        self.store(&mut store, record, None)
     }
 
     pub fn move_to(
@@ -166,6 +172,16 @@ impl DirectorRecords {
         run: &RunId,
         from: DirectorStateName,
         to: Move,
+    ) -> Result<DirectorRecord, DirectorRecordError> {
+        self.move_telling(run, from, to, |_| None)
+    }
+
+    pub fn move_telling(
+        &self,
+        run: &RunId,
+        from: DirectorStateName,
+        to: Move,
+        tell: impl FnOnce(&DirectorRecord) -> Option<Happened>,
     ) -> Result<DirectorRecord, DirectorRecordError> {
         let mut store = self.lock();
         let Some(held) = store.director_record(run)? else {
@@ -231,16 +247,23 @@ impl DirectorRecords {
                 version: store.own_next_factory_version()?,
             });
         }
-        self.store(&mut store, record)
+        let tell = tell(&record);
+        self.store(&mut store, record, tell)
     }
 
     fn store(
         &self,
         store: &mut Store,
         record: DirectorRecord,
+        tell: Option<Happened>,
     ) -> Result<DirectorRecord, DirectorRecordError> {
-        let (_, applied) =
-            store.write_own_factory(self.me, FactoryBody::Director(record.clone()))?;
+        let body = FactoryBody::Director(record.clone());
+        let (_, applied) = match tell {
+            Some(happened) => {
+                store.write_own_factory_telling(self.me, body, self.thread().entry(happened))?
+            }
+            None => store.write_own_factory(self.me, body)?,
+        };
         match applied {
             Applied::Stored => Ok(record),
             applied => Err(DirectorRecordError::NotStored {

@@ -51,32 +51,12 @@ impl DirectorThread {
         self.lock().director_thread()
     }
 
-    pub fn ruling_ended(&self, run: &RunId) -> Result<bool, StoreError> {
-        let newest = self
-            .read()?
-            .into_iter()
-            .rev()
-            .filter_map(|body| match body {
-                FactoryBody::DirectorEvent(event) if event.run.as_ref() == Some(run) => {
-                    Some(event.event)
-                }
-                _ => None,
-            })
-            .find(|event| {
-                matches!(
-                    event,
-                    DirectorEventKind::RulingAsked
-                        | DirectorEventKind::RulingSaved
-                        | DirectorEventKind::RulingEnded { .. }
-                )
-            });
-        Ok(matches!(
-            newest,
-            Some(DirectorEventKind::RulingEnded { .. })
-        ))
+    pub fn entry(&self, happened: Happened) -> impl FnOnce(Stamp) -> FactoryBody + use<> {
+        let event = self.prepared(happened);
+        move |place| FactoryBody::DirectorEvent(event(place))
     }
 
-    pub fn event(&self, happened: Happened) -> Result<DirectorEvent, DirectorThreadError> {
+    fn prepared(&self, happened: Happened) -> impl FnOnce(Stamp) -> DirectorEvent + use<> {
         let Happened {
             project,
             issue,
@@ -98,25 +78,21 @@ impl DirectorThread {
             transcript: self.hidden(&work.transcript),
             ..work
         });
-        self.write(
-            |place, at| DirectorEvent {
-                place,
-                at,
-                project,
-                issue,
-                run,
-                event,
-                text,
-                work,
-            },
-            FactoryBody::DirectorEvent,
-        )
+        let at = format_ts((self.wall)());
+        move |place| DirectorEvent {
+            place,
+            at,
+            project,
+            issue,
+            run,
+            event,
+            text,
+            work,
+        }
     }
 
-    pub fn tell(&self, happened: Happened) {
-        if let Err(error) = self.event(happened) {
-            tracing::warn!("factory: the Director thread's event was not written: {error}");
-        }
+    pub fn event(&self, happened: Happened) -> Result<DirectorEvent, DirectorThreadError> {
+        self.write(self.prepared(happened), FactoryBody::DirectorEvent)
     }
 
     pub fn message(
@@ -125,8 +101,9 @@ impl DirectorThread {
         text: &str,
     ) -> Result<DirectorMessage, DirectorThreadError> {
         let text = self.hidden(text);
+        let at = format_ts((self.wall)());
         self.write(
-            |place, at| DirectorMessage {
+            |place| DirectorMessage {
                 id,
                 place,
                 at,
@@ -150,8 +127,9 @@ impl DirectorThread {
             },
             DirectorAnswer::Unknown => DirectorAnswer::Unknown,
         };
+        let at = format_ts((self.wall)());
         self.write(
-            |place, at| DirectorReply {
+            |place| DirectorReply {
                 message,
                 place,
                 at,
@@ -183,8 +161,9 @@ impl DirectorThread {
                     .collect(),
             })
             .collect();
+        let at = format_ts((self.wall)());
         self.write(
-            |place, at| DirectorSummary {
+            |place| DirectorSummary {
                 place,
                 at,
                 text,
@@ -197,13 +176,12 @@ impl DirectorThread {
 
     fn write<T: Clone>(
         &self,
-        entry: impl FnOnce(Stamp, String) -> T,
+        entry: impl FnOnce(Stamp) -> T,
         body: impl FnOnce(T) -> FactoryBody,
     ) -> Result<T, DirectorThreadError> {
-        let at = format_ts((self.wall)());
         let mut written = None;
         let (_, applied) = self.lock().write_thread_entry(self.me, |place| {
-            let entry = entry(place, at);
+            let entry = entry(place);
             written = Some(entry.clone());
             body(entry)
         })?;
@@ -315,31 +293,6 @@ mod tests {
         assert_eq!(event.text, "Use the lease generation.");
         assert_eq!(event.work, Some(work));
         assert_eq!(thread.read().unwrap(), [FactoryBody::DirectorEvent(event)]);
-    }
-
-    #[test]
-    fn a_ruling_asked_again_after_it_ended_has_not_ended_and_another_runs_end_is_not_its_own() {
-        let (_dir, store) = open_store();
-        let thread = writer(&store, machine(1));
-        let run = RunId::new("acme/app", 1991, 1).unwrap();
-        let other = RunId::new("acme/app", 1991, 2).unwrap();
-        let ended = || DirectorEventKind::RulingEnded { answer: None };
-        for (event, is_ended) in [
-            (DirectorEventKind::RulingAsked, false),
-            (ended(), true),
-            (DirectorEventKind::DraftMade, true),
-            (DirectorEventKind::RulingAsked, false),
-            (ended(), true),
-        ] {
-            thread
-                .event(Happened {
-                    event: event.clone(),
-                    ..made("f1")
-                })
-                .unwrap();
-            assert_eq!(thread.ruling_ended(&run).unwrap(), is_ended, "{event:?}");
-            assert!(!thread.ruling_ended(&other).unwrap());
-        }
     }
 
     #[test]

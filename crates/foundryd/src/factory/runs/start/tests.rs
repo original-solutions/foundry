@@ -5051,6 +5051,23 @@ mod the_launch {
             }
 
             #[test]
+            fn a_refusal_whose_event_was_not_stored_is_not_stored_and_the_next_claim_writes_both() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                rig.sim.set_body("Do another thing.");
+                rig.ledger.fail(crate::store::Op::ThreadEntry, 1);
+                assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
+                assert!(events(&rig).is_empty());
+                assert_ne!(record(&rig).state, DirectorState::Refused);
+
+                rig.sim.set_labels(&["factory:ready"]);
+                moved_back(&rig, "factory:needs-info");
+                let events = events(&rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftRefused);
+            }
+
+            #[test]
             fn an_accepted_answer_writes_no_refused_event() {
                 let rig = needs_info_rig();
                 answered(&rig, 2, sent(&rig));

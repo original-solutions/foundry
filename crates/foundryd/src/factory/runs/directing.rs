@@ -698,7 +698,7 @@ impl Director<'_> {
             DirectorState::Drafted
         };
         let made = happened(self.project.id, run, DirectorEventKind::DraftMade, &draft);
-        let placed = moved(records.move_to(
+        moved(records.move_telling(
             run,
             DirectorStateName::Waiting,
             Move {
@@ -706,11 +706,8 @@ impl Director<'_> {
                 draft: Some(draft),
                 ..Move::to(state)
             },
-        ))?;
-        if placed {
-            records.thread().tell(made);
-        }
-        Ok(placed)
+            |_| Some(made),
+        ))
     }
 
     fn leaves(&self, issue: u64, held: &[StoredDirector]) -> Option<String> {
@@ -1029,20 +1026,26 @@ impl Drafter<'_> {
         reason: Option<String>,
         draft: Option<DirectorDraft>,
     ) -> Result<bool, LeaseLost> {
-        self.write_text(run, from, to, reason, draft, None)
+        let to = Move {
+            reason,
+            draft,
+            ..Move::to(to)
+        };
+        self.write_text(run, from, to, None)
     }
 
     fn write_text(
         &self,
         run: &RunId,
         from: &DirectorState,
-        to: DirectorState,
-        reason: Option<String>,
-        draft: Option<DirectorDraft>,
-        digests: Option<(String, String)>,
+        to: Move,
+        tell: Option<Happened>,
     ) -> Result<bool, LeaseLost> {
         self.guard.check()?;
-        let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let to = Move {
+            reason: to.reason.map(|reason| self.tracker.hide(&reason)),
+            ..to
+        };
         let held = match self.director.read(run) {
             Ok(Some(held)) => held,
             Ok(None) => return Ok(false),
@@ -1057,25 +1060,16 @@ impl Drafter<'_> {
         };
         let unchanged = held.owner == self.me
             && held.record.generation == self.director.generation()
-            && held.record.state == to
-            && held.record.reason == reason
-            && draft.is_none()
-            && digests.as_ref().is_none_or(|(title, body)| {
+            && held.record.state == to.to
+            && held.record.reason == to.reason
+            && to.draft.is_none()
+            && to.digests.as_ref().is_none_or(|(title, body)| {
                 *title == held.record.title_digest && *body == held.record.body_digest
             });
         if held.record.state != *from || unchanged {
             return Ok(false);
         }
-        let moved = self.director.move_to(
-            run,
-            from.named(),
-            Move {
-                reason,
-                draft,
-                digests,
-                ..Move::to(to)
-            },
-        );
+        let moved = self.director.move_telling(run, from.named(), to, |_| tell);
         match moved {
             Ok(record) => {
                 self.upsert(self.me, held.version, record);
@@ -1138,7 +1132,11 @@ impl Drafter<'_> {
         match self.launch(run, seen, machine, &name)? {
             Launched::Started(workspace, digests) => {
                 let drafting = DirectorState::Drafting { machine, workspace };
-                if !self.write_text(run, &waiting, drafting, None, None, Some(digests))? {
+                let drafting = Move {
+                    digests: Some(digests),
+                    ..Move::to(drafting)
+                };
+                if !self.write_text(run, &waiting, drafting, None)? {
                     self.room.give();
                 }
             }
@@ -1465,7 +1463,11 @@ impl Drafter<'_> {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(run.clone());
-                    self.write_text(run, from, from.clone(), None, None, Some(digests))?;
+                    let again = Move {
+                        digests: Some(digests),
+                        ..Move::to(from.clone())
+                    };
+                    self.write_text(run, from, again, None)?;
                 }
                 Ok(())
             }
@@ -1525,11 +1527,12 @@ impl Drafter<'_> {
                     }),
                     ..happened(self.project.id, run, DirectorEventKind::DraftMade, draft)
                 });
-                if self.write(run, from, to, reason, draft)?
-                    && let Some(made) = made
-                {
-                    self.director.thread().tell(made);
-                }
+                let to = Move {
+                    reason,
+                    draft,
+                    ..Move::to(to)
+                };
+                self.write_text(run, from, to, made)?;
                 Ok(())
             }
         }
@@ -1847,11 +1850,11 @@ impl Desk<'_> {
             decision: Some(DirectorDecision::Left { machine }),
             ..Move::to(DirectorState::Left)
         };
-        let left = self.decide(run, record.state.named(), left)?;
-        if left.is_ok() {
-            self.tell(run, DirectorEventKind::DraftLeft, &record);
-        }
-        Ok(left.map(drop))
+        Ok(self
+            .decide(run, record.state.named(), left, |record| {
+                self.told(run, DirectorEventKind::DraftLeft, record)
+            })?
+            .map(drop))
     }
 
     pub fn send(
@@ -1924,7 +1927,7 @@ impl Desk<'_> {
             decision: Some(decision),
             ..Move::to(DirectorState::Sending)
         };
-        let sending = match self.decide(run, record.state.named(), sending)? {
+        let sending = match self.decide(run, record.state.named(), sending, |_| None)? {
             Ok(sending) => sending,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -2051,7 +2054,7 @@ impl Desk<'_> {
             decision: Some(DirectorDecision::Director),
             ..Move::to(DirectorState::Sending)
         };
-        let Ok(sending) = self.decide(run, from.named(), sending)? else {
+        let Ok(sending) = self.decide(run, from.named(), sending, |_| None)? else {
             return Ok(());
         };
         let body =
@@ -2419,11 +2422,12 @@ impl Desk<'_> {
         run: &RunId,
         from: DirectorStateName,
         to: Move,
+        tell: impl FnOnce(&DirectorRecord) -> Option<Happened>,
     ) -> Result<Result<DirectorRecord, String>, LeaseLost> {
         self.guard.check()?;
         Ok(self
             .records
-            .move_to(run, from, to)
+            .move_telling(run, from, to, tell)
             .map_err(|error| match error {
                 DirectorRecordError::NotIn { .. } | DirectorRecordError::Decided { .. } => {
                     match self.record(run) {
@@ -2456,13 +2460,13 @@ impl Desk<'_> {
         {
             return Ok(Some(held.record));
         }
-        match self.records.move_to(run, from.named(), to) {
-            Ok(record) => {
-                if *from == DirectorState::Sending && record.state == DirectorState::Posted {
-                    self.sent(run, &record);
-                }
-                Ok(Some(record))
-            }
+        let sent = |record: &DirectorRecord| {
+            (*from == DirectorState::Sending && record.state == DirectorState::Posted)
+                .then(|| self.sent(run, record))
+                .flatten()
+        };
+        match self.records.move_telling(run, from.named(), to, sent) {
+            Ok(record) => Ok(Some(record)),
             Err(error) => {
                 tracing::warn!(
                     repo = %self.repo,
@@ -2474,27 +2478,28 @@ impl Desk<'_> {
         }
     }
 
-    fn sent(&self, run: &RunId, record: &DirectorRecord) {
+    fn sent(&self, run: &RunId, record: &DirectorRecord) -> Option<Happened> {
         let Some(DirectorDecision::SentEdited { text, .. }) = &record.decision else {
-            self.tell(run, DirectorEventKind::DraftSent, record);
-            return;
+            return self.told(run, DirectorEventKind::DraftSent, record);
         };
-        self.records.thread().tell(Happened {
+        Some(Happened {
             project: Some(self.project),
             issue: Some(run.issue()),
             run: Some(run.clone()),
             event: DirectorEventKind::DraftEdited,
             text: text.clone(),
             work: None,
-        });
+        })
     }
 
-    fn tell(&self, run: &RunId, event: DirectorEventKind, record: &DirectorRecord) {
-        if let Some(draft) = &record.draft {
-            self.records
-                .thread()
-                .tell(happened(self.project, run, event, draft));
-        }
+    fn told(
+        &self,
+        run: &RunId,
+        event: DirectorEventKind,
+        record: &DirectorRecord,
+    ) -> Option<Happened> {
+        let draft = record.draft.as_ref()?;
+        Some(happened(self.project, run, event, draft))
     }
 }
 

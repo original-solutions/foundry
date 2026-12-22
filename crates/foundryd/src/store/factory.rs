@@ -567,18 +567,38 @@ impl Store {
         #[cfg(test)]
         self.fault(super::Op::ApplyFactory)?;
         self.db.write(Touched::Fleet, |tx| {
-            let place = Stamp {
-                seq: highest_thread_count(tx)?.saturating_add(1),
-                by: owner,
-            };
+            write_thread_entry_in_tx(tx, owner, entry)
+        })
+    }
+
+    pub fn write_own_factory_telling(
+        &mut self,
+        owner: MachineId,
+        body: FactoryBody,
+        entry: impl FnOnce(Stamp) -> FactoryBody,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        #[cfg(test)]
+        let faults = &self.faults;
+        self.db.write(Touched::Fleet, |tx| {
+            let version = next_own_factory_version(tx)?;
             let record = FactoryRecord {
                 owner,
-                version: next_own_factory_version(tx)?,
-                body: entry(place),
+                version,
+                body,
             };
             let applied =
                 apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
-            Ok((place, applied))
+            if applied == Applied::Stored {
+                #[cfg(test)]
+                super::fault_on(faults, super::Op::ThreadEntry)?;
+                let (_, told) = write_thread_entry_in_tx(tx, owner, entry)?;
+                if told != Applied::Stored {
+                    return Err(StoreError::ThreadEntry(told));
+                }
+            }
+            Ok((version, applied))
         })
     }
 
@@ -1603,6 +1623,24 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
         )?
         .query_row([], |row| row.get(0))?;
     Ok(from_sql(version))
+}
+
+fn write_thread_entry_in_tx(
+    tx: &Transaction<'_>,
+    owner: MachineId,
+    entry: impl FnOnce(Stamp) -> FactoryBody,
+) -> Result<(Stamp, Applied), StoreError> {
+    let place = Stamp {
+        seq: highest_thread_count(tx)?.saturating_add(1),
+        by: owner,
+    };
+    let record = FactoryRecord {
+        owner,
+        version: next_own_factory_version(tx)?,
+        body: entry(place),
+    };
+    let applied = apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
+    Ok((place, applied))
 }
 
 fn highest_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
@@ -3649,7 +3687,7 @@ mod director_thread {
     use tempfile::TempDir;
     use uuid::Uuid;
 
-    use crate::store::{Applied, Store, StoreError};
+    use crate::store::{Applied, Op, Store, StoreError};
 
     fn machine(id: u128) -> MachineId {
         MachineId(Uuid::from_u128(id))
@@ -3701,6 +3739,14 @@ mod director_thread {
             .collect()
     }
 
+    fn held(store: &Store) -> i64 {
+        store
+            .db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
+            .unwrap()
+    }
+
     #[test]
     fn an_entry_takes_a_count_one_past_every_stamp_held_of_any_kind_and_any_machine() {
         let (_dir, mut store) = open();
@@ -3728,6 +3774,54 @@ mod director_thread {
         let (third, _) = store.write_thread_entry(me, message).unwrap();
         assert_eq!(third, Stamp { seq: 41, by: me });
         assert_eq!(places(&store), [(1, me), (9, peer), (10, me), (41, me)]);
+    }
+
+    #[test]
+    fn a_record_and_the_entry_that_reports_it_are_stored_together_or_not_at_all() {
+        let (_dir, mut store) = open();
+        let me = machine(1);
+        let own = || {
+            FactoryBody::DirectorSaved(DirectorSaved {
+                summary: Stamp { seq: 3, by: me },
+                proposal: 0,
+            })
+        };
+        store.fail(Op::ThreadEntry, 1);
+        store
+            .write_own_factory_telling(me, own(), |place| event(place, "one"))
+            .unwrap_err();
+        assert_eq!(held(&store), 0);
+
+        let (version, applied) = store
+            .write_own_factory_telling(me, own(), |place| event(place, "one"))
+            .unwrap();
+        assert_eq!((version, applied), (1, Applied::Stored));
+        assert_eq!(held(&store), 2);
+        assert_eq!(places(&store), [(4, me)]);
+    }
+
+    #[test]
+    fn a_record_whose_entry_is_refused_is_not_stored() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        let own = FactoryBody::DirectorSaved(DirectorSaved {
+            summary: Stamp { seq: 3, by: me },
+            proposal: 0,
+        });
+        let refused = store.write_own_factory_telling(me, own, |place| {
+            event(
+                Stamp {
+                    seq: place.seq,
+                    by: peer,
+                },
+                "one",
+            )
+        });
+        assert!(
+            matches!(refused, Err(StoreError::ThreadEntry(Applied::NotOwner))),
+            "{refused:?}"
+        );
+        assert_eq!(held(&store), 0);
     }
 
     #[test]

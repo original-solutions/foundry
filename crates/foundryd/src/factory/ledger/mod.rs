@@ -199,6 +199,7 @@ impl Ledger {
             self.generation,
             self.hide.clone(),
         )
+        .with_wall(self.wall.clone())
     }
 
     pub fn director_thread(&self) -> crate::factory::director_thread::DirectorThread {
@@ -255,6 +256,22 @@ impl Ledger {
         event: &Event,
         cause: &Cause,
     ) -> Result<RunEvent, LedgerError> {
+        self.write_telling(run, event, cause, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail(&self, op: crate::store::Op, times: usize) {
+        self.store.lock().unwrap().fail(op, times);
+    }
+
+    pub fn write_telling(
+        &self,
+        run: &RunId,
+        event: &Event,
+        cause: &Cause,
+        tell: Option<crate::factory::director_thread::Happened>,
+    ) -> Result<RunEvent, LedgerError> {
+        let tell = tell.map(|happened| self.director_thread().entry(happened));
         let (name, mut data) = event.parts();
         // Hiding reads the secret store, which can be slow, so it is done before the store is
         // locked. Nothing it hides depends on what the store holds.
@@ -295,8 +312,11 @@ impl Ledger {
             data,
             cause: Some(cause),
         };
-        let (version, applied) =
-            store.write_own_factory(self.me, FactoryBody::RunEvent(written.clone()))?;
+        let body = FactoryBody::RunEvent(written.clone());
+        let (version, applied) = match tell {
+            Some(entry) => store.write_own_factory_telling(self.me, body, entry)?,
+            None => store.write_own_factory(self.me, body)?,
+        };
         if applied == Applied::Stored {
             tally.take(self.me, version, &written);
             tally.settle();
