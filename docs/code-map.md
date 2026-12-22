@@ -52,6 +52,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/placement.rs` | Picks a machine for a workspace, or says why none fits, and holds requests that wait. |
 | `crates/foundryd/src/process.rs` | Runs a child process with a time bound and kills its process group when the bound passes. |
 | `crates/foundryd/src/raise.rs` | The attention item and the `Source` port a module raises items through, so the gateway, placement and skills raise theirs without naming what decides the list. |
+| `crates/foundryd/src/sandbox.rs` | Whether this machine can start the sandbox a factory session's commands run in: the `bwrap` and `socat` check, and the reason a machine that fails it gives. `crates/foundryd/src/factory/held.rs` runs it on a timer, and a session start runs it again. |
 | `crates/foundryd/src/schedule.rs` | When a scheduled task runs, and the loop that starts it. |
 | `crates/foundryd/src/secrets.rs` | Secrets in a 0600 file. |
 | `crates/foundryd/src/service.rs` | `foundryd install` and `uninstall`: the launchd agent and the systemd unit. |

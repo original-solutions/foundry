@@ -41,6 +41,7 @@ use tokio::time::Instant;
 
 use crate::gateway::{Gateway, gateway_key, stored_gateway};
 use crate::lock::lock;
+use crate::sandbox::SandboxCheck;
 use crate::secrets::{GATEWAY, Secrets};
 #[cfg(test)]
 use crate::store::Op;
@@ -140,6 +141,8 @@ pub enum SessionError {
     /// secret.
     #[error("{0}")]
     Refused(String),
+    #[error("{0}")]
+    Sandbox(String),
     #[error("{said}")]
     Account { reason: &'static str, said: String },
     #[error("sessions: the workspace's factory sessions were ended while this one was starting")]
@@ -189,6 +192,7 @@ pub struct Config {
     pub hook_port: u16,
     /// `FOUNDRY_GATEWAY_URL`, when set. The key is read from the secret store at each start.
     pub gateway_url: Option<String>,
+    pub sandbox: Option<SandboxCheck>,
 }
 
 /// This machine's sessions.
@@ -348,6 +352,11 @@ impl Sessions {
     pub fn with_folders(self, folder_of: FolderOf) -> Self {
         let _ = self.inner.folders.set(folder_of);
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sandbox(&self) -> Option<&SandboxCheck> {
+        self.inner.config.sandbox.as_ref()
     }
 
     #[cfg(test)]
@@ -2461,6 +2470,7 @@ mod adopt_tests {
             claude_json: data.path().join(".claude.json"),
             hook_port: 9,
             gateway_url: None,
+            sandbox: None,
         };
         let sessions = Sessions::new(me, store, terminals, data.path(), config);
         let (settings, curl, _) = sessions.inner.files(id);

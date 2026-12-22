@@ -2681,6 +2681,11 @@ mod typed_end_step {
             "GateEnded" => log.gates.reqs.iter().any(|req| req.ended.is_some()),
             "GateSessionRequested" => log.gates.reqs.iter().any(|req| req.session),
             "GateSessionStarted" => log.gates.reqs.iter().any(|req| req.session_id.is_some()),
+            "GateReceiptNeedsPerson" => log
+                .gates
+                .reqs
+                .iter()
+                .any(|req| !req.needs_person.is_empty()),
             "GateReceiptPassed" => log.gates.reqs.iter().any(|req| req.receipt == Some(true)),
             "GateReceiptFailed" => log.gates.reqs.iter().any(|req| req.receipt == Some(false)),
             "GateUnseen" => log.gates.reqs.iter().any(|req| req.unseen == 1),

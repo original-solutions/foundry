@@ -27,6 +27,7 @@ pub mod placement;
 pub mod process;
 pub mod raise;
 pub mod redraw;
+pub mod sandbox;
 pub mod schedule;
 pub mod secrets;
 pub mod service;

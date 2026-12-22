@@ -969,6 +969,7 @@ impl Harness {
             claude_json,
             hook_port: port,
             gateway_url: Some(base_url),
+            sandbox: None,
         };
         let secrets = Arc::new(OneToken::new(
             LOGIN,

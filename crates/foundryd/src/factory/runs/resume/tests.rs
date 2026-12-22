@@ -1876,6 +1876,57 @@ mod foundry {
     }
 
     #[test]
+    fn a_start_the_machine_refuses_for_the_sandbox_waits_and_resumes_when_it_can() {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut rig, &run);
+        for _ in 0..3 {
+            rig.worker.on_start_session(Err(WorkerError::Held(
+                crate::sandbox::SANDBOX_REASON.into(),
+            )));
+            let error = advance(&rig.ctx(), &run).unwrap_err().to_string();
+            assert!(error.contains(crate::sandbox::SANDBOX_REASON), "{error}");
+        }
+        assert!(!rig.finished(&run));
+        rig.worker.on_start_session(Ok(resumed_session()));
+        assert!(matches!(pass(&rig, &run), ResumeStep::Started { .. }));
+        assert_eq!(start_calls(&rig).len(), 4);
+    }
+
+    mod sandbox_wait {
+        use std::sync::atomic::Ordering;
+
+        use super::*;
+        use crate::sandbox::SANDBOX_REASON;
+
+        #[test]
+        fn a_resume_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
+            let (mut rig, run) = archived_and_waiting_for_a_machine();
+            resume_workspace_made(&mut rig, &run);
+            let cell = clocked(&mut rig);
+            let refuse = |rig: &Rig| {
+                rig.worker
+                    .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
+            };
+            for after in [0, SANDBOX_LAST_WAIT - 1] {
+                cell.fetch_add(after, Ordering::SeqCst);
+                refuse(&rig);
+                assert!(advance(&rig.ctx(), &run).is_err());
+            }
+            cell.fetch_add(1, Ordering::SeqCst);
+            refuse(&rig);
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::Stuck {
+                    reason: SANDBOX_REASON.into()
+                }
+            );
+            let events = rig.events(&run);
+            let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+            assert_eq!(stuck.data["reason"], SANDBOX_REFUSAL);
+        }
+    }
+
+    #[test]
     fn a_start_the_worker_refused_is_stuck() {
         let (mut rig, run) = archived_and_waiting_for_a_machine();
         resume_workspace_made(&mut rig, &run);
