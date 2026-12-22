@@ -255,6 +255,13 @@ describe("a machine whose storage does not show", () => {
     expect(paths(reads)).toEqual([]);
   });
 
+  it("says a machine that is both offline and older is offline", async () => {
+    daemon(() => answer(), undefined, OTHER);
+    await open(OTHER, { online: [ME], protocols: { [ME]: STORAGE_SINCE, [OTHER]: STORAGE_SINCE - 1 } });
+    expect(screen.getByText("laptop is offline. Its storage shows when it is back.")).toBeDefined();
+    expect(screen.queryByText(/older Foundry/)).toBeNull();
+  });
+
   it("does not take a 503 for an older or an offline machine", async () => {
     daemon(() => answer(), undefined, OTHER, { [`POST /api/machines/${OTHER}/storage`]: () => json(503, { error: "the machine did not answer" }) });
     await open(OTHER);
