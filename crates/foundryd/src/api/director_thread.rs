@@ -1,13 +1,415 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{self, BufRead as _, BufReader, ErrorKind};
 use std::sync::{Arc, Mutex};
 
-use axum::Router;
-use foundry_proto::ids::MachineId;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use foundry_proto::director_thread::{
+    DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessageId, DirectorWork,
+};
+use foundry_proto::factory::{FactoryBody, RunId};
+use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::Stamp;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::secrets::Secrets;
+use super::{ApiError, on_store, parse_id};
+use crate::secrets::{Secrets, hide_known};
 use crate::store::Store;
 
-pub fn router(_: Arc<Mutex<Store>>, _: MachineId, _: Arc<dyn Secrets>) -> Router {
+const REMOVED_PROJECT: &str = "a removed project";
+
+struct Held {
+    store: Arc<Mutex<Store>>,
+    me: MachineId,
+    secrets: Arc<dyn Secrets>,
+}
+
+pub fn router(store: Arc<Mutex<Store>>, me: MachineId, secrets: Arc<dyn Secrets>) -> Router {
     Router::new()
+        .route("/api/director/thread", get(thread))
+        .route("/api/machines/{id}/director/work", post(work))
+        .with_state(Arc::new(Held { store, me, secrets }))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorThreadList {
+    entries: Vec<DirectorThreadEntry>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DirectorThreadEntry {
+    Event(DirectorEventEntry),
+    Message(DirectorMessageEntry),
+    Reply(DirectorReplyEntry),
+    Summary(DirectorSummaryEntry),
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct DirectorEventEntry {
+    stamp: Stamp,
+    at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    project: Option<ProjectId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    project_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, type = "number"))]
+    issue: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    run: Option<RunId>,
+    event: DirectorEventKind,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    work: Option<MachineId>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct DirectorMessageEntry {
+    stamp: Stamp,
+    at: String,
+    id: DirectorMessageId,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct DirectorReplyEntry {
+    stamp: Stamp,
+    at: String,
+    message: DirectorMessageId,
+    asked: String,
+    #[serde(flatten)]
+    answer: DirectorAnswer,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct DirectorSummaryEntry {
+    stamp: Stamp,
+    at: String,
+    text: String,
+    learnings: Vec<DirectorProposedLearning>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct DirectorProposedLearning {
+    project: ProjectId,
+    project_name: String,
+    text: String,
+    events: Vec<String>,
+    saved: bool,
+}
+
+async fn thread(State(held): State<Arc<Held>>) -> Result<Json<DirectorThreadList>, ApiError> {
+    let entries = on_store(&held.store, |store| {
+        let names = store
+            .settings()?
+            .projects
+            .into_iter()
+            .map(|project| (project.id, project.name))
+            .collect();
+        let saved = store
+            .director_saved()?
+            .into_iter()
+            .map(|saved| (saved.summary, saved.proposal))
+            .collect();
+        Ok(entries(store.director_thread()?, &names, &saved))
+    })
+    .await?;
+    Ok(Json(DirectorThreadList { entries }))
+}
+
+fn entries(
+    thread: Vec<FactoryBody>,
+    names: &HashMap<ProjectId, String>,
+    saved: &HashSet<(Stamp, u32)>,
+) -> Vec<DirectorThreadEntry> {
+    let asked: HashMap<DirectorMessageId, String> = thread
+        .iter()
+        .filter_map(|body| match body {
+            FactoryBody::DirectorMessage(message) => Some((message.id, message.text.clone())),
+            _ => None,
+        })
+        .collect();
+    thread
+        .into_iter()
+        .filter_map(|body| match body {
+            FactoryBody::DirectorEvent(event) => {
+                Some(DirectorThreadEntry::Event(event_entry(event, names)))
+            }
+            FactoryBody::DirectorMessage(message) => {
+                Some(DirectorThreadEntry::Message(DirectorMessageEntry {
+                    stamp: message.place,
+                    at: message.at,
+                    id: message.id,
+                    text: message.text,
+                }))
+            }
+            FactoryBody::DirectorReply(reply) => {
+                let asked = asked.get(&reply.message)?.clone();
+                Some(DirectorThreadEntry::Reply(DirectorReplyEntry {
+                    stamp: reply.place,
+                    at: reply.at,
+                    message: reply.message,
+                    asked,
+                    answer: reply.answer,
+                }))
+            }
+            FactoryBody::DirectorSummary(summary) => {
+                let learnings = (0..)
+                    .zip(summary.learnings)
+                    .map(|(proposal, learning)| DirectorProposedLearning {
+                        project: learning.project,
+                        project_name: names
+                            .get(&learning.project)
+                            .cloned()
+                            .unwrap_or_else(|| REMOVED_PROJECT.to_owned()),
+                        text: learning.text,
+                        events: learning
+                            .quotes
+                            .into_iter()
+                            .map(|quote| quote.text)
+                            .collect(),
+                        saved: saved.contains(&(summary.place, proposal)),
+                    })
+                    .collect();
+                Some(DirectorThreadEntry::Summary(DirectorSummaryEntry {
+                    stamp: summary.place,
+                    at: summary.at,
+                    text: summary.text,
+                    learnings,
+                }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn event_entry(event: DirectorEvent, names: &HashMap<ProjectId, String>) -> DirectorEventEntry {
+    DirectorEventEntry {
+        stamp: event.place,
+        at: event.at,
+        project: event.project,
+        project_name: event.project.and_then(|id| names.get(&id).cloned()),
+        issue: event.issue,
+        run: event.run,
+        event: event.event,
+        text: event.text,
+        work: event.work.map(|work| work.machine),
+    }
+}
+
+#[derive(Deserialize)]
+struct Asked {
+    stamp: Stamp,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum DirectorWorkShown {
+    Kept { steps: Vec<DirectorStep> },
+    Gone,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum DirectorStep {
+    Said { text: String },
+    Call { line: String },
+}
+
+async fn work(
+    State(held): State<Arc<Held>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let machine = parse_id(&id, "machine", MachineId)?;
+    if machine != held.me {
+        return Err(ApiError::NotFound(format!(
+            "machine {machine} keeps its own Director sessions' work, not this one"
+        )));
+    }
+    let Ok(Asked { stamp }) = serde_json::from_slice(&body) else {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "the body must be {\"stamp\": {\"seq\": N, \"by\": \"<machine id>\"}}",
+                "reason": "bad_stamp",
+            })),
+        )
+            .into_response());
+    };
+    let thread = on_store(&held.store, |store| store.director_thread()).await?;
+    let Some(kept) = thread
+        .into_iter()
+        .find(|entry| entry.place() == Some(stamp))
+        .and_then(work_of)
+        .filter(|work| work.machine == held.me)
+    else {
+        return Err(ApiError::NotFound(
+            "this machine holds no work for that entry of the Director thread".to_owned(),
+        ));
+    };
+    let secrets = held.secrets.clone();
+    let shown = tokio::task::spawn_blocking(move || {
+        read_steps(&kept).map(|steps| match steps {
+            Some(steps) => DirectorWorkShown::Kept {
+                steps: hidden(steps, &*secrets),
+            },
+            None => DirectorWorkShown::Gone,
+        })
+    })
+    .await
+    .map_err(io::Error::other)
+    .and_then(|read| read)
+    .map_err(|error| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!(
+                "the session's transcript could not be read: {}",
+                error.kind()
+            ),
+        )
+    })?;
+    Ok(Json(shown).into_response())
+}
+
+fn work_of(entry: FactoryBody) -> Option<DirectorWork> {
+    match entry {
+        FactoryBody::DirectorEvent(event) => event.work,
+        _ => None,
+    }
+}
+
+fn hidden(steps: Vec<DirectorStep>, secrets: &dyn Secrets) -> Vec<DirectorStep> {
+    steps
+        .into_iter()
+        .map(|step| match step {
+            DirectorStep::Said { text } => DirectorStep::Said {
+                text: hide_known(&text, secrets),
+            },
+            DirectorStep::Call { line } => DirectorStep::Call {
+                line: hide_known(&line, secrets),
+            },
+        })
+        .collect()
+}
+
+fn read_steps(work: &DirectorWork) -> io::Result<Option<Vec<DirectorStep>>> {
+    match std::fs::metadata(&work.transcript) {
+        Ok(found) if found.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if no_file(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let file = match File::open(&work.transcript) {
+        Ok(file) => file,
+        Err(error) if no_file(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut lines = BufReader::new(file);
+    let turn = work.turn.map(|id| id.0.to_string());
+    let mut steps = turn.is_none().then(Vec::new);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if lines.read_until(b'\n', &mut line)? == 0 {
+            return Ok(steps);
+        }
+        let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if ["isSidechain", "isCompactSummary", "isMeta"]
+            .iter()
+            .any(|mark| entry[*mark] == Value::Bool(true))
+        {
+            continue;
+        }
+        match entry["type"].as_str() {
+            Some("user") => {
+                let (Some(turn), Some(prompt)) = (&turn, prompt(&entry)) else {
+                    continue;
+                };
+                if steps.is_some() {
+                    return Ok(steps);
+                }
+                if prompt.contains(turn) {
+                    steps = Some(Vec::new());
+                }
+            }
+            Some("assistant") => {
+                if let Some(steps) = &mut steps {
+                    steps.extend(blocks(&entry).iter().filter_map(step));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn no_file(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+fn blocks(entry: &Value) -> &[Value] {
+    entry["message"]["content"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+fn prompt(entry: &Value) -> Option<String> {
+    if let Some(text) = entry["message"]["content"].as_str() {
+        return Some(text.to_owned());
+    }
+    let texts: Vec<&str> = blocks(entry)
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+fn step(block: &Value) -> Option<DirectorStep> {
+    match block["type"].as_str()? {
+        "text" => {
+            let text = block["text"].as_str()?.trim();
+            (!text.is_empty()).then(|| DirectorStep::Said {
+                text: text.to_owned(),
+            })
+        }
+        "tool_use" => {
+            let name = block["name"].as_str()?;
+            let subject = match name {
+                "Read" => block["input"]["file_path"].as_str(),
+                "Grep" | "Glob" => block["input"]["pattern"].as_str(),
+                _ => None,
+            };
+            let line = format!("{name} {}", subject.unwrap_or_default());
+            Some(DirectorStep::Call {
+                line: line.split_whitespace().collect::<Vec<_>>().join(" "),
+            })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

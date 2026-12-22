@@ -698,7 +698,31 @@ impl Store {
     }
 
     pub fn director_saved(&self) -> Result<Vec<DirectorSaved>, StoreError> {
-        Ok(Vec::new())
+        let mut query = self.db.read(
+            "SELECT id, version, record FROM factory_records WHERE kind = 'director_saved'",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut all = Vec::new();
+        for (id, version, json) in rows {
+            match decode_row("director_saved", &id, &json) {
+                Ok(FactoryBody::DirectorSaved(saved)) => all.push(saved),
+                Ok(other) => return Err(wrong_kind_of("director_saved", &id, &other)),
+                Err(error) => {
+                    if first_warning(&self.db, "director_saved", &id, version) {
+                        tracing::warn!(%id, %error, "a saved Director learning this build cannot read is left out");
+                    }
+                }
+            }
+        }
+        Ok(all)
     }
 
     pub fn write_own_council_settles(
