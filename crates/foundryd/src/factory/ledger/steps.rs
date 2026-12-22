@@ -6023,7 +6023,7 @@ pub(crate) mod send_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_two_names_and_every_name_has_an_accepted_form() {
+    fn every_form_is_tagged_with_one_of_the_twenty_one_names_and_every_name_has_an_accepted_form() {
         assert_eq!(NAMES.len(), 21);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");

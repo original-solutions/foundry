@@ -100,7 +100,7 @@ use crate::factory::runs::directing::NO_TEXT_TO_EDIT;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
-use crate::raise::{Fleet, Item, Kind, Source};
+use crate::raise::{Fleet, Item, Kind, Source, title};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::relay_read;
@@ -490,6 +490,18 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
                         format!("{name} rolled back {tag}"),
                         "it did not become healthy".to_owned(),
                         format!("Fix it in a higher tag; {name} skips {tag} until one ships"),
+                    ));
+                }
+                let failed = r.body.cleanup_failed;
+                if failed > 0 {
+                    let folders = if failed == 1 { "folder" } else { "folders" };
+                    items.push(fleet.item_detailed(
+                        Kind::CleanupFailed,
+                        r.owner,
+                        r.owner,
+                        format!("{} on {name}", title(Kind::CleanupFailed)),
+                        format!("Foundry could not delete {failed} {folders} and keeps trying."),
+                        "Check what holds its folders; this goes once they are deleted".to_owned(),
                     ));
                 }
             }
@@ -2448,6 +2460,72 @@ mod tests {
         let mut world = World::new();
         world.sample(world.peer, 1, None);
         assert!(world.of(Kind::DiskLow).is_empty());
+    }
+
+    mod cleanup_failed {
+        use super::*;
+
+        fn failing(world: &mut World, machine: MachineId, cleanup_failed: u32) {
+            let body = MachineSample {
+                cleanup_failed,
+                ..MachineSample::fixture()
+            };
+            let record = world.record(machine, false, body);
+            world.put(AnyRecord::MachineSample(record));
+        }
+
+        #[test]
+        fn a_machine_whose_cleanups_keep_failing_raises_cleanup_failed() {
+            let mut world = World::new();
+            let peer = world.peer;
+            failing(&mut world, peer, 3);
+            let items = world.of(Kind::CleanupFailed);
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(items[0].id, format!("cleanup_failed:{peer}"));
+            assert_eq!(items[0].machine, peer);
+            assert_eq!(
+                items[0].title.as_deref(),
+                Some("Cleanup failed on trilogy-mac")
+            );
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some("Foundry could not delete 3 folders and keeps trying.")
+            );
+        }
+
+        #[test]
+        fn one_folder_is_named_in_the_singular() {
+            let mut world = World::new();
+            let peer = world.peer;
+            failing(&mut world, peer, 1);
+            assert_eq!(
+                world.of(Kind::CleanupFailed)[0].detail.as_deref(),
+                Some("Foundry could not delete 1 folder and keeps trying.")
+            );
+        }
+
+        #[test]
+        fn the_item_goes_when_a_newer_sample_counts_none() {
+            let mut world = World::new();
+            let peer = world.peer;
+            failing(&mut world, peer, 2);
+            assert_eq!(world.of(Kind::CleanupFailed).len(), 1);
+            failing(&mut world, peer, 0);
+            assert!(world.of(Kind::CleanupFailed).is_empty());
+        }
+
+        #[test]
+        fn a_removed_sample_raises_nothing() {
+            let mut world = World::new();
+            let peer = world.peer;
+            let body = MachineSample {
+                cleanup_failed: 2,
+                ..MachineSample::fixture()
+            };
+            let record = world.record(peer, true, body);
+            world.put(AnyRecord::MachineSample(record));
+            assert!(world.of(Kind::CleanupFailed).is_empty());
+        }
     }
 
     // --- setting overwritten ---

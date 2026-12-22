@@ -43,7 +43,8 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE,
     FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
-    MIN_PROTOCOL, PROTOCOL, PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE, UPDATES_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE,
+    UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -115,6 +116,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
             .map(HostKind::since)
             .fold(MACHINE_SETTINGS_SINCE, u16::max),
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
+        ["", "api", "machines", _, "storage" | "cleanups"] => STORAGE_SINCE,
         ["", "api", "machines", _, "accounts", "sign-in"]
         | ["", "api", "machines", _, "accounts", "sign-in", _]
         | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
@@ -1680,6 +1682,47 @@ mod tests {
                 ),
                 ACCOUNTS_SINCE
             );
+        }
+    }
+
+    mod storage {
+        use foundry_proto::messages::STORAGE_SINCE;
+
+        use super::*;
+
+        fn paths() -> [String; 2] {
+            let id = uuid::Uuid::new_v4();
+            ["storage", "cleanups"].map(|route| format!("/api/machines/{id}/{route}"))
+        }
+
+        #[test]
+        fn only_a_machines_storage_and_cleanups_need_the_constant() {
+            for path in paths() {
+                assert_eq!(needs(&path, b""), STORAGE_SINCE, "{path}");
+                assert_eq!(needs(&path, br#"{"before":7}"#), STORAGE_SINCE, "{path}");
+                assert_eq!(needs(&format!("{path}/more"), b""), MIN_PROTOCOL, "{path}");
+            }
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                needs(&format!("/api/machines/{id}/usage"), b"{}"),
+                MIN_PROTOCOL
+            );
+        }
+
+        #[tokio::test]
+        async fn neither_call_is_sent_to_a_machine_below_the_constant() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, STORAGE_SINCE - 1, link);
+            for path in paths() {
+                match peers.call(old, &path, None, b"").await {
+                    Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                    other => panic!("{path} not refused as older: {other:?}"),
+                }
+            }
+            assert!(lock(&dialed).is_empty(), "a storage call was sent");
         }
     }
 

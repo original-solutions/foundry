@@ -243,7 +243,7 @@ fn target(path: &str) -> Option<Target> {
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "secrets", "clear"]
-        | ["machines", id, "usage"]
+        | ["machines", id, "usage" | "storage" | "cleanups"]
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
         | ["machines", id, "accounts", "sign-in", _]
@@ -927,6 +927,29 @@ mod tests {
             "/api/machines/usage".to_owned(),
         ] {
             assert!(!carries(&other), "{other}");
+        }
+    }
+
+    mod machine_storage {
+        use super::*;
+
+        #[test]
+        fn a_machines_storage_and_cleanups_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            for route in ["storage", "cleanups"] {
+                let path = format!("/api/machines/{id}/{route}");
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+                for other in [
+                    format!("/api/machines/not-an-id/{route}"),
+                    format!("/api/machines/{id}/{route}/more"),
+                    format!("/api/machines/{route}"),
+                ] {
+                    assert!(!carries(&other), "{other}");
+                }
+            }
         }
     }
 
@@ -1635,6 +1658,15 @@ mod tests {
                 .route("/api/sessions/{id}/hand-back", post(answer.clone()))
                 .route("/api/workspaces/{id}/sessions", post(answer.clone()))
                 .route("/api/workspaces/{id}/archive", post(answer))
+                .route(
+                    "/api/machines/{id}/storage",
+                    post(crate::api::machine_storage::storage),
+                )
+                .route(
+                    "/api/machines/{id}/cleanups",
+                    post(crate::api::machine_storage::cleanups),
+                )
+                .with_state(api.clone())
                 .layer(axum::middleware::from_fn_with_state(api.clone(), carry));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -1752,10 +1784,15 @@ mod tests {
         }
 
         async fn post_to(machine: &Machine1, path: &str) -> (u16, serde_json::Value) {
+            post_body(machine, path, "").await
+        }
+
+        async fn post_body(machine: &Machine1, path: &str, body: &str) -> (u16, serde_json::Value) {
             let mut stream = tokio::net::TcpStream::connect(machine.addr).await.unwrap();
             let request = format!(
-                "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-                machine.addr
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                machine.addr,
+                body.len()
             );
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut response = Vec::new();
@@ -2192,6 +2229,98 @@ mod tests {
                     let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
                     assert!(answers.iter().all(|(status, _)| *status == 202));
                     assert_eq!(heard.len(), 2);
+                }
+            }
+
+            mod machine_storage {
+                use foundry_proto::messages::STORAGE_SINCE;
+
+                use super::*;
+                use crate::store::cleanups::Cleaned;
+
+                fn calls(owner: MachineId) -> [String; 2] {
+                    ["storage", "cleanups"].map(|call| format!("/api/machines/{owner}/{call}"))
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn both_calls_are_answered_by_the_machine_they_name() {
+                    let (calling, owner, owning) = pair(true).await;
+                    let owning = owning.unwrap();
+                    let rows: Vec<i64> = {
+                        let mut store = owning.store.lock().unwrap();
+                        store
+                            .keep_measurement(&crate::store::Measurement {
+                                at: 1_700_000_000,
+                                size: 1_000,
+                                free: 400,
+                                worktrees: 100,
+                                build_files: 200,
+                                clones: 50,
+                                foundry: 25,
+                                other: None,
+                                unread: 0,
+                                workspaces: Vec::new(),
+                                unclaimed: Vec::new(),
+                                outside: Vec::new(),
+                            })
+                            .unwrap();
+                        (0..2)
+                            .map(|at| {
+                                let id = store
+                                    .start_cleanup(
+                                        WorkspaceId::random(),
+                                        at,
+                                        &Cleaned {
+                                            project: None,
+                                            workspace: None,
+                                            name: None,
+                                            kind: "worktree",
+                                            reason: "by_hand",
+                                        },
+                                    )
+                                    .unwrap();
+                                store.finish_cleanup(id, at).unwrap();
+                                id
+                            })
+                            .collect()
+                    };
+                    let [storage, cleanups] = calls(owner);
+
+                    let (status, answer) = post_to(&calling, &storage).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["measured"]["at"], 1_700_000_000);
+
+                    let (status, answer) = post_to(&calling, &cleanups).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["rows"].as_array().unwrap().len(), 2, "{answer}");
+
+                    let before = format!("{{\"before\":{}}}", rows[1]);
+                    let (status, answer) = post_body(&calling, &cleanups, &before).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["rows"].as_array().unwrap().len(), 1, "{answer}");
+                    assert_eq!(answer["rows"][0]["id"], rows[0]);
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn an_offline_owner_is_503_naming_the_cause() {
+                    let (calling, owner, _) = pair(false).await;
+                    for path in calls(owner) {
+                        let (status, answer) = post_to(&calling, &path).await;
+                        assert_eq!(status, 503, "{path}: {answer}");
+                        assert_eq!(answer["error"], "vps is offline", "{path}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn an_owner_below_storage_since_is_503_naming_the_cause_and_is_never_asked() {
+                    let (calling, owner, heard) = pair_speaking(STORAGE_SINCE - 1).await;
+                    for path in calls(owner) {
+                        let (status, answer) = post_to(&calling, &path).await;
+                        assert_eq!(status, 503, "{path}: {answer}");
+                        let error = answer["error"].as_str().unwrap();
+                        assert!(error.starts_with("vps runs an older Foundry"), "{error}");
+                    }
+                    assert!(heard.lock().unwrap().is_empty(), "an older owner was asked");
                 }
             }
 
