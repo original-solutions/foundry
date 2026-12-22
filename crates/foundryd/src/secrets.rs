@@ -1243,7 +1243,26 @@ pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<Str
 }
 
 pub fn store_confirmed(secrets: &dyn Secrets, login: &str, token: &str) -> Result<(), StoreError> {
-    store_value(secrets, &format!("{GITHUB_PREFIX}{login}"), token).map(drop)
+    let name = format!("{GITHUB_PREFIX}{login}");
+    if !storable(&name) {
+        return Err(StoreError::UnknownName);
+    }
+    check_value(token)?;
+    let held = match github_logins(secrets) {
+        Ok(held) => held,
+        Err(SecretsError::CannotList) => Vec::new(),
+        Err(cause) => return Err(StoreError::Store(cause)),
+    };
+    secrets.set(&name, token).map_err(StoreError::Store)?;
+    for same in held {
+        if same == login || !same.eq_ignore_ascii_case(login) {
+            continue;
+        }
+        if let Err(error) = secrets.set(&format!("{GITHUB_PREFIX}{same}"), token) {
+            tracing::warn!(login = %same, %error, "a login held in another case kept its old token");
+        }
+    }
+    Ok(())
 }
 
 fn held_name(secrets: &dyn Secrets, name: &str) -> Result<String, StoreError> {

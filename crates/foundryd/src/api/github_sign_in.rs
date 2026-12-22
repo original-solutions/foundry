@@ -86,6 +86,10 @@ async fn cancel(
     };
     match sign_ins.cancel(sign_in).await {
         Cancelled::Unknown => unknown(sign_in),
-        Cancelled::Ended | Cancelled::TooLate => StatusCode::OK.into_response(),
+        Cancelled::Ended => StatusCode::OK.into_response(),
+        Cancelled::TooLate => error(
+            StatusCode::CONFLICT,
+            "it is too late to cancel this sign-in: its account signed in, and this machine keeps the token".into(),
+        ),
     }
 }

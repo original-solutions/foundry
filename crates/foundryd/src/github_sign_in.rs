@@ -17,7 +17,7 @@ use crate::factory::github_repo;
 use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
 use crate::lock::lock;
 use crate::process::output_within;
-use crate::secrets::{GITHUB_PREFIX, Secrets, store_value};
+use crate::secrets::{Secrets, store_confirmed};
 use crate::store::Store;
 use crate::sync::on_store;
 use crate::terminals::{TerminalError, Terminals};
@@ -115,6 +115,7 @@ struct Entry {
     terminal: TerminalId,
     outcome: Outcome,
     cancelled: bool,
+    storing: bool,
 }
 
 struct Inner {
@@ -181,45 +182,10 @@ impl SignIns {
     }
 
     pub async fn start(&self) -> Result<(Uuid, TerminalId), SignInError> {
-        let id = Uuid::new_v4();
-        let dir = self.inner.dir.join(id.to_string());
-        let made = dir.clone();
-        tokio::task::spawn_blocking(move || private_folder(&made))
-            .await
-            .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
-            .map_err(|error| SignInError::Folder(error.kind()))?;
-        let terminal = match self.inner.open(&dir).await {
-            Ok(terminal) => terminal,
-            Err(error) => {
-                remove(dir).await;
-                return Err(error);
-            }
-        };
-        lock(&self.inner.entries).insert(
-            id,
-            Entry {
-                terminal,
-                outcome: Outcome::Pending,
-                cancelled: false,
-            },
-        );
         let inner = self.inner.clone();
-        tokio::spawn(async move {
-            let deadline = inner.timing.deadline;
-            let outcome = match watch(inner.terminals.as_ref(), terminal, deadline).await {
-                Watch::Ended => inner.finish(id, dir).await,
-                Watch::Late => {
-                    remove(dir).await;
-                    failed(TOO_LATE)
-                }
-            };
-            if let Some(entry) = lock(&inner.entries).get_mut(&id) {
-                entry.outcome = outcome;
-            }
-            tokio::time::sleep(inner.timing.kept).await;
-            lock(&inner.entries).remove(&id);
-        });
-        Ok((id, terminal))
+        tokio::spawn(inner.start())
+            .await
+            .unwrap_or(Err(SignInError::Folder(io::ErrorKind::Other)))
     }
 
     pub fn outcome(&self, id: Uuid) -> Option<Outcome> {
@@ -231,7 +197,10 @@ impl SignIns {
     pub async fn cancel(&self, id: Uuid) -> Cancelled {
         let terminal = match lock(&self.inner.entries).get_mut(&id) {
             None => return Cancelled::Unknown,
-            Some(entry) if entry.outcome != Outcome::Pending => return Cancelled::Ended,
+            Some(entry) if matches!(entry.outcome, Outcome::Failed { .. }) => {
+                return Cancelled::Ended;
+            }
+            Some(entry) if entry.storing => return Cancelled::TooLate,
             Some(entry) => {
                 entry.cancelled = true;
                 entry.terminal
@@ -350,6 +319,48 @@ fn on_github(project: &Project) -> Option<Repo> {
 }
 
 impl Inner {
+    async fn start(self: Arc<Self>) -> Result<(Uuid, TerminalId), SignInError> {
+        let id = Uuid::new_v4();
+        let dir = self.dir.join(id.to_string());
+        let made = dir.clone();
+        tokio::task::spawn_blocking(move || private_folder(&made))
+            .await
+            .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+            .map_err(|error| SignInError::Folder(error.kind()))?;
+        let terminal = match self.open(&dir).await {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                remove(dir).await;
+                return Err(error);
+            }
+        };
+        lock(&self.entries).insert(
+            id,
+            Entry {
+                terminal,
+                outcome: Outcome::Pending,
+                cancelled: false,
+                storing: false,
+            },
+        );
+        tokio::spawn(async move {
+            let deadline = self.timing.deadline;
+            let outcome = match watch(self.terminals.as_ref(), terminal, deadline).await {
+                Watch::Ended => self.finish(id, dir).await,
+                Watch::Late => {
+                    remove(dir).await;
+                    failed(TOO_LATE)
+                }
+            };
+            if let Some(entry) = lock(&self.entries).get_mut(&id) {
+                entry.outcome = outcome;
+            }
+            tokio::time::sleep(self.timing.kept).await;
+            lock(&self.entries).remove(&id);
+        });
+        Ok((id, terminal))
+    }
+
     async fn open(&self, dir: &Path) -> Result<TerminalId, SignInError> {
         let mut help = tokio::process::Command::new(&self.gh);
         help.args(["auth", "login", "--help"])
@@ -384,6 +395,16 @@ impl Inner {
         lock(&self.entries)
             .get(&id)
             .is_none_or(|entry| entry.cancelled)
+    }
+
+    fn begins_storing(&self, id: Uuid) -> bool {
+        match lock(&self.entries).get_mut(&id) {
+            Some(entry) if !entry.cancelled => {
+                entry.storing = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     async fn ask(&self, path: String, bearer: Arc<str>) -> Result<Reply, String> {
@@ -449,29 +470,28 @@ impl Inner {
             .await
             .map_err(|error| {
                 tracing::warn!(sign_in = %id, %error, "the projects to check could not be read");
-                NOT_CHECKED
+                NO_SETTINGS
             })?;
-        if self.cancelled(id) {
+        let repos = settings.projects.iter().filter_map(on_github).collect();
+        let (no_push, unchecked) = self.access(repos, token.clone()).await;
+        if !self.begins_storing(id) {
             return Err(NOT_FINISHED);
         }
-        let (secrets, value) = (self.secrets.clone(), token.clone());
-        let stored = tokio::task::spawn_blocking(move || {
-            store_value(secrets.as_ref(), &format!("{GITHUB_PREFIX}{login}"), &value)
-        })
-        .await;
-        let name = match stored {
-            Ok(Ok(name)) => name,
+        let (secrets, name) = (self.secrets.clone(), login.clone());
+        let stored =
+            tokio::task::spawn_blocking(move || store_confirmed(secrets.as_ref(), &name, &token))
+                .await;
+        match stored {
+            Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 let cause = std::error::Error::source(&error).map(ToString::to_string);
                 tracing::warn!(sign_in = %id, %error, cause, "the login's token could not be stored");
                 return Err(NOT_STORED);
             }
             Err(_) => return Err(NOT_STORED),
-        };
-        let repos = settings.projects.iter().filter_map(on_github).collect();
-        let (no_push, unchecked) = self.access(repos, token).await;
+        }
         Ok(Outcome::SignedIn {
-            login: name.trim_start_matches(GITHUB_PREFIX).to_owned(),
+            login,
             no_push,
             unchecked,
         })

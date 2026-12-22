@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Result, scrim, settled, Signing, type Running } from "./AddAccount";
 import { get, post, refused } from "./api";
 import type { MachineView } from "./fleet";
@@ -25,6 +25,8 @@ async function start(machine: string): Promise<Running> {
   if (status !== 200) throw refused(status, json);
   return { machine, sign_in: String(json.sign_in), terminal: String(json.terminal) };
 }
+
+const cancel = (running: Running) => void post(`${one(running)}/cancel`).catch(() => {});
 
 const ask = async (running: Running) => (await get(one(running))) as unknown as Outcome;
 
@@ -63,11 +65,18 @@ function shown(outcome: Outcome, name: string) {
 export function SignInWithGithub({ machine, editable, here }: { machine: MachineView; editable: boolean; here?: string }) {
   const [running, setRunning] = useState<Running>();
   const client = useQueryClient();
-  const opening = useMutation({ mutationFn: start, onSuccess: setRunning });
+  const shows = useRef(false);
+  useEffect(() => {
+    shows.current = true;
+    return () => {
+      shows.current = false;
+    };
+  }, []);
+  const opening = useMutation({ mutationFn: start, onSuccess: (running) => (shows.current ? setRunning(running) : cancel(running)) });
   useEffect(() => {
     if (!running) return;
     return () => {
-      if (!settled(client.getQueryData<Outcome>(keyOf(running)))) post(`${one(running)}/cancel`).catch(() => {});
+      if (!settled(client.getQueryData<Outcome>(keyOf(running)))) cancel(running);
     };
   }, [client, running]);
   return (

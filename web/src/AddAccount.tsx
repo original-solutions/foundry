@@ -134,11 +134,11 @@ export interface Running {
 export function Result({ testId, title, ok, children }: { testId: string; title: string; ok: boolean; children: ReactNode }) {
   const focus = useReturnFocus();
   return (
-    <Dialog.Content data-testid={testId} aria-describedby={undefined} className={`${card} w-[420px]`} {...focus}>
+    <Dialog.Content data-testid={testId} aria-describedby={undefined} className={`${card} max-h-[calc(100dvh-max(16px,calc(50vh-220px))-16px)] w-[420px]`} {...focus}>
       <DialogHead title={title} />
-      <div className="flex w-full shrink-0 items-start gap-2.5 px-5 pt-3 pb-5">
+      <div className="flex min-h-0 w-full items-start gap-2.5 overflow-y-auto px-5 pt-3 pb-5">
         {ok ? <CheckCircleIcon className="text-(--set-ok)" /> : <AlertCircleIcon className="text-(--set-err)" />}
-        <div className="flex-1 text-[13px] leading-[19px] text-(--set-text)">{children}</div>
+        <div className="min-w-0 flex-1 text-[13px] leading-[19px] text-(--set-text)">{children}</div>
       </div>
       <Footer>
         <Done />
