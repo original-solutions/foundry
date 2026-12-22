@@ -1676,6 +1676,18 @@ struct Listed {
     branch: Option<String>,
 }
 
+impl Listed {
+    fn folder_of(&self, project: ProjectId) -> Option<&str> {
+        let parent = self.path.parent()?;
+        let ours = parent.file_name() == Some(OsStr::new(&project.to_string()))
+            && parent.parent()?.file_name() == Some(OsStr::new("worktrees"));
+        if !ours {
+            return None;
+        }
+        self.path.file_name()?.to_str()
+    }
+}
+
 /// Each worktree in the output of `git worktree list --porcelain`, one field per line. `-z`
 /// would need git 2.36. The paths that matter end in `<project>/<folder>`, a workspace's id or
 /// P1's branch, and neither part can hold a line break.

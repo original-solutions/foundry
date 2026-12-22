@@ -129,17 +129,7 @@ pub fn load_per_core(load: &LoadAvg, logical_cores: usize) -> f64 {
 
 /// Bytes free to an unprivileged writer on the volume holding `path`.
 pub fn free_disk(path: &Path) -> Result<u64, MachineError> {
-    let stat = statvfs(path).map_err(|source| MachineError::Disk {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    // The field types differ by platform: u32 or u64 on macOS, u64 on Linux.
-    #[allow(clippy::useless_conversion)]
-    let (blocks, block_size) = (
-        u64::from(stat.blocks_available()),
-        u64::from(stat.fragment_size()),
-    );
-    Ok(blocks.saturating_mul(block_size))
+    Ok(volume(path)?.free)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,8 +138,22 @@ pub struct Volume {
     pub free: u64,
 }
 
-pub fn volume(_: &Path) -> Result<Volume, MachineError> {
-    todo!()
+pub fn volume(path: &Path) -> Result<Volume, MachineError> {
+    let stat = statvfs(path).map_err(|source| MachineError::Disk {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    // The field types differ by platform: u32 or u64 on macOS, u64 on Linux.
+    #[allow(clippy::useless_conversion)]
+    let (size, free, block_size) = (
+        u64::from(stat.blocks()),
+        u64::from(stat.blocks_available()),
+        u64::from(stat.fragment_size()),
+    );
+    Ok(Volume {
+        size: size.saturating_mul(block_size),
+        free: free.saturating_mul(block_size),
+    })
 }
 
 /// Reads this machine's load, memory and the free disk for `data_dir`, with `sessions`.

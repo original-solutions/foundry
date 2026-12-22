@@ -36,11 +36,24 @@ pub struct NamedSize {
 
 impl Store {
     pub fn keep_measurement(&mut self, measurement: &Measurement) -> Result<(), StoreError> {
-        todo!()
+        let json = serde_json::to_string(measurement)?;
+        self.db.write(Touched::Local, |tx| {
+            tx.prepare_cached(
+                "INSERT INTO storage (only, measurement) VALUES (1, ?1)
+                 ON CONFLICT (only) DO UPDATE SET measurement = excluded.measurement",
+            )?
+            .execute(params![json])?;
+            Ok(())
+        })
     }
 
     pub fn measurement(&self) -> Result<Option<Measurement>, StoreError> {
-        todo!()
+        let json: Option<String> = self
+            .db
+            .read("SELECT measurement FROM storage")?
+            .query_row([], |row| row.get(0))
+            .optional()?;
+        Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
     }
 }
 

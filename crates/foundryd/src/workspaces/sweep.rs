@@ -163,29 +163,21 @@ impl Inner {
         let list = self
             .git(&clone, "worktree", ["list", "--porcelain"])
             .await?;
-        let project_folder = project.to_string();
-        for Listed {
-            path: listed,
-            branch,
-            ..
-        } in worktrees_in(&list)
-        {
-            let parent = listed.parent();
-            if parent.and_then(Path::file_name) != Some(OsStr::new(&project_folder))
-                || parent.and_then(Path::parent).and_then(Path::file_name)
-                    != Some(OsStr::new("worktrees"))
-            {
-                continue;
-            }
-            let Some(folder) = listed.file_name().and_then(OsStr::to_str) else {
+        for found in worktrees_in(&list) {
+            let Some(folder) = found.folder_of(project) else {
                 continue;
             };
+            let Listed {
+                path: listed,
+                branch,
+                ..
+            } = &found;
             let worktree = listed.display();
             let branch = branch.as_deref();
-            if self.named(project, &listed, folder, branch, mine).await {
+            if self.named(project, listed, folder, branch, mine).await {
                 continue;
             }
-            if self.named(project, &listed, folder, branch, others).await {
+            if self.named(project, listed, folder, branch, others).await {
                 tracing::warn!(
                     %worktree,
                     "a worktree only another owner's workspace record names, another machine's or \
@@ -195,15 +187,15 @@ impl Inner {
             }
             let detached = false;
             let checked = match self
-                .refuse_dirty(&clone, &listed, branch.unwrap_or(folder), detached)
+                .refuse_dirty(&clone, listed, branch.unwrap_or(folder), detached)
                 .await
             {
-                Ok(()) => self.ignored(&listed).await,
+                Ok(()) => self.ignored(listed).await,
                 Err(error) => Err(error),
             };
             match checked {
                 Ok(ignored) if ignored.is_empty() => {
-                    match self.remove_worktree(&clone, &listed, false).await {
+                    match self.remove_worktree(&clone, listed, false).await {
                         Ok(_) => tracing::info!(
                             %worktree,
                             "removed a worktree no live workspace record names; its branch is \
@@ -265,7 +257,7 @@ impl Inner {
         Ok(paths)
     }
 
-    async fn named(
+    pub(super) async fn named(
         &self,
         project: ProjectId,
         listed: &Path,

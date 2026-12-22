@@ -27,7 +27,11 @@ pub enum Platform {
 
 impl Platform {
     pub fn here() -> Self {
-        todo!()
+        if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else {
+            Platform::Linux
+        }
     }
 }
 
@@ -71,19 +75,47 @@ pub async fn run(store: Arc<Mutex<Store>>, workspaces: Arc<Workspaces>, places: 
 }
 
 async fn rounds<R: Future<Output = ()>>(mut round: impl FnMut() -> R) {
-    todo!()
+    tokio::time::sleep(FIRST_AFTER).await;
+    loop {
+        round().await;
+        tokio::time::sleep(AGAIN_AFTER).await;
+    }
 }
 
 async fn round(store: &Arc<Mutex<Store>>, workspaces: &Workspaces, places: &Places) {
-    todo!()
+    if let Err(error) = keep_newest(store, workspaces, places).await {
+        tracing::warn!(
+            %error,
+            "what fills this machine's disk could not be measured; the last measurement is kept"
+        );
+    }
 }
 
 struct StopsWhenDropped(Arc<AtomicBool>);
 
 impl Drop for StopsWhenDropped {
     fn drop(&mut self) {
-        todo!()
+        self.0.store(true, Ordering::Relaxed);
     }
+}
+
+async fn keep_newest(
+    store: &Arc<Mutex<Store>>,
+    workspaces: &Workspaces,
+    places: &Places,
+) -> Result<(), StorageError> {
+    let on_disk = workspaces.on_disk().await?;
+    let stopped = Arc::new(AtomicBool::new(false));
+    let _stops = StopsWhenDropped(stopped.clone());
+    let places = places.clone();
+    let measured = tokio::task::spawn_blocking(move || {
+        measure(&places, &on_disk, &|_| !stopped.load(Ordering::Relaxed))
+    })
+    .await??;
+    SharedStore::from(store.clone())
+        .run(move |store| store.keep_measurement(&measured))
+        .await?;
+    Ok(())
 }
 
 pub fn measure(
@@ -91,7 +123,89 @@ pub fn measure(
     on_disk: &OnDisk,
     goes_on: &dyn Fn(&Path) -> bool,
 ) -> Result<Measurement, StorageError> {
-    todo!()
+    let unreadable = |source| StorageError::Data {
+        path: places.data.clone(),
+        source,
+    };
+    let data = places.data.canonicalize().map_err(unreadable)?;
+    let device = std::fs::symlink_metadata(&data).map_err(unreadable)?.dev();
+    let mut walk = Walk::new(device, goes_on);
+
+    let mut apart = HashMap::new();
+    let mut builds = HashMap::new();
+    for (at, workspace) in on_disk.workspaces.iter().enumerate() {
+        if let Ok(folder) = workspace.folder.canonicalize() {
+            apart.insert(folder, Apart::Slot(1 + at));
+        }
+        for build in &workspace.build_files {
+            if let Ok(build) = build.canonicalize() {
+                apart.insert(build.clone(), Apart::Left);
+                builds.insert(build, at);
+            }
+        }
+    }
+    let first_unclaimed = 1 + on_disk.workspaces.len();
+    for (at, unclaimed) in on_disk.unclaimed.iter().enumerate() {
+        if let Some(path) = as_met(&unclaimed.path) {
+            apart.insert(path, Apart::Slot(first_unclaimed + at));
+        }
+    }
+    let mut slots = vec![0; first_unclaimed + on_disk.unclaimed.len()];
+    let left = walk.size(&data.join("worktrees"), &apart, &mut slots)?;
+
+    let mut built = vec![0; on_disk.workspaces.len()];
+    for folder in left {
+        let bytes = walk.whole(&folder)?;
+        if let Some(at) = builds.get(&folder) {
+            built[*at] += bytes;
+        }
+    }
+
+    let parts = ["worktrees", "clones", "fetches"].map(|name| data.join(name));
+    let clones = walk.whole(&parts[1])? + walk.whole(&parts[2])?;
+    let measured = parts.map(|part| (part, Apart::Left)).into();
+    let mut rest = [0];
+    walk.size(&data, &measured, &mut rest)?;
+    let outside = outside(&mut walk, places, &data)?;
+
+    let volume = machine::volume(&data)?;
+    let parts = Parts {
+        worktrees: slots.iter().sum(),
+        build_files: built.iter().sum(),
+        clones,
+        foundry: rest[0],
+    };
+    Ok(Measurement {
+        at: unix_now(),
+        size: volume.size,
+        free: volume.free,
+        worktrees: parts.worktrees,
+        build_files: parts.build_files,
+        clones: parts.clones,
+        foundry: parts.foundry,
+        other: other(volume, parts),
+        unread: walk.unread,
+        workspaces: on_disk
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(at, workspace)| WorkspaceSize {
+                id: workspace.id,
+                worktree: slots[1 + at],
+                build_files: built[at],
+            })
+            .collect(),
+        unclaimed: on_disk
+            .unclaimed
+            .iter()
+            .zip(&slots[first_unclaimed..])
+            .map(|(unclaimed, bytes)| NamedSize {
+                name: unclaimed.name.clone(),
+                bytes: *bytes,
+            })
+            .collect(),
+        outside,
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,7 +217,94 @@ struct Parts {
 }
 
 fn other(volume: machine::Volume, parts: Parts) -> Option<u64> {
-    todo!()
+    [
+        volume.free,
+        parts.worktrees,
+        parts.build_files,
+        parts.clones,
+        parts.foundry,
+    ]
+    .into_iter()
+    .try_fold(volume.size, u64::checked_sub)
+}
+
+fn outside(
+    walk: &mut Walk<'_>,
+    places: &Places,
+    data: &Path,
+) -> Result<Vec<NamedSize>, StorageError> {
+    let (Platform::Linux, Some(user_home)) = (places.platform, &places.user_home) else {
+        return Ok(Vec::new());
+    };
+    let entries = user_home
+        .canonicalize()
+        .and_then(|home| Ok((std::fs::read_dir(&home)?, home)));
+    let (entries, home) = match entries {
+        Ok(read) => read,
+        Err(error) => {
+            walk.unread += u64::from(!gone(&error));
+            return Ok(Vec::new());
+        }
+    };
+    if home.starts_with(data) {
+        return Ok(Vec::new());
+    }
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => paths.push(entry.path()),
+            Err(_) => {
+                walk.unread += 1;
+                break;
+            }
+        }
+    }
+    paths.sort();
+    let left = HashMap::from([(data.to_path_buf(), Apart::Left)]);
+    let mut listed = Vec::new();
+    for path in paths {
+        let folder = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+        if !folder || path == data {
+            continue;
+        }
+        let mut bytes = [0];
+        walk.size(&path, &left, &mut bytes)?;
+        if bytes[0] > places.listed_over {
+            listed.push(NamedSize {
+                name: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                bytes: bytes[0],
+            });
+        }
+    }
+    Ok(listed)
+}
+
+fn as_met(path: &Path) -> Option<PathBuf> {
+    let folder = path.parent()?.canonicalize().ok()?;
+    Some(folder.join(path.file_name()?))
+}
+
+fn gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Apart {
+    Slot(usize),
+    Left,
+}
+
+struct Folder {
+    path: PathBuf,
+    slot: usize,
+    bytes: u64,
 }
 
 struct Walk<'a> {
@@ -124,7 +325,79 @@ impl<'a> Walk<'a> {
     }
 
     fn whole(&mut self, root: &Path) -> Result<u64, StorageError> {
-        todo!()
+        let mut bytes = [0];
+        self.size(root, &HashMap::new(), &mut bytes)?;
+        Ok(bytes[0])
+    }
+
+    fn size(
+        &mut self,
+        root: &Path,
+        apart: &HashMap<PathBuf, Apart>,
+        slots: &mut [u64],
+    ) -> Result<Vec<PathBuf>, StorageError> {
+        let mut left = Vec::new();
+        let mut folders = Vec::new();
+        if !self.meet(root.to_path_buf(), 0, &mut folders, slots) {
+            self.unread += 1;
+        }
+        while let Some(folder) = folders.pop() {
+            if !(self.goes_on)(&folder.path) {
+                return Err(StorageError::Stopped);
+            }
+            let entries = match std::fs::read_dir(&folder.path) {
+                Ok(entries) => entries,
+                Err(error) if gone(&error) => continue,
+                Err(_) => {
+                    slots[folder.slot] += folder.bytes;
+                    self.unread += 1;
+                    continue;
+                }
+            };
+            slots[folder.slot] += folder.bytes;
+            let mut read = true;
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    read = false;
+                    break;
+                };
+                let path = entry.path();
+                let slot = match apart.get(&path) {
+                    Some(Apart::Left) => {
+                        left.push(path);
+                        continue;
+                    }
+                    Some(Apart::Slot(slot)) => *slot,
+                    None => folder.slot,
+                };
+                read &= self.meet(path, slot, &mut folders, slots);
+            }
+            self.unread += u64::from(!read);
+        }
+        Ok(left)
+    }
+
+    fn meet(
+        &mut self,
+        path: PathBuf,
+        slot: usize,
+        folders: &mut Vec<Folder>,
+        slots: &mut [u64],
+    ) -> bool {
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => return gone(&error),
+        };
+        if meta.dev() != self.device {
+            return true;
+        }
+        let bytes = meta.blocks() * BLOCK;
+        if meta.is_dir() {
+            folders.push(Folder { path, slot, bytes });
+        } else if meta.nlink() < 2 || self.linked.insert(meta.ino()) {
+            slots[slot] += bytes;
+        }
+        true
     }
 }
 

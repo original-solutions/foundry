@@ -36,6 +36,7 @@ use crate::machine;
 use crate::placement;
 use crate::secrets::{self, GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::sessions::{self, Sessions};
+use crate::storage;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::Stop;
@@ -539,6 +540,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         Some((_, said)) => tracing::warn!("{said}"),
         None => {}
     }
+    let user_home: Option<PathBuf> = match &seams.user_home {
+        Some(home) => Some(home.clone()),
+        None => std::env::var_os("HOME").map(PathBuf::from),
+    };
     let lessons = crate::lessons::Queue::new();
     let lessons_hub = crate::skills::hub::path(match &seams.user_home {
         Some(home) => Some(home.clone().into()),
@@ -792,6 +797,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             )),
         ),
         ("usage recording", Box::pin(usage::run(store.clone()))),
+        (
+            "disk measuring",
+            Box::pin(storage::run(
+                store.clone(),
+                workspaces.clone(),
+                storage::Places::new(home.clone(), user_home),
+            )),
+        ),
         ("peer sync", {
             let peers = peers.clone();
             Box::pin(async move { peers.run().await })
