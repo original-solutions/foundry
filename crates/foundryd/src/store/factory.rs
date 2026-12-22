@@ -914,7 +914,7 @@ impl Store {
         let mut query = self.db.read(
             "SELECT id, record FROM factory_records
              WHERE kind = 'council_settle' AND id >= ?1 AND id < ?2
-             ORDER BY id",
+             ORDER BY version, owner",
         )?;
         let rows = query.query_map(params![from, to], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
