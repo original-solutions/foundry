@@ -122,3 +122,56 @@ impl Fleet {
 pub trait Source: Send + Sync {
     fn items(&self, fleet: &Fleet) -> Vec<Item>;
 }
+
+#[cfg(test)]
+mod limit {
+    use foundry_proto::settings::AwayKind;
+    use foundry_proto::units::EpochMs;
+
+    use super::*;
+
+    #[test]
+    fn the_over_limit_kind_is_written_as_its_away_kind_is_and_has_its_title() {
+        assert_eq!(
+            serde_json::to_value(Kind::ScheduledOverLimit).unwrap(),
+            serde_json::to_value(AwayKind::ScheduledOverLimit).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(Kind::ScheduledOverLimit).unwrap(),
+            serde_json::json!("scheduled_over_limit")
+        );
+        assert_eq!(
+            title(Kind::ScheduledOverLimit),
+            "Scheduled session over its limit"
+        );
+        assert_eq!(
+            title(Kind::DirectorTokenMissing),
+            "Director's token is missing"
+        );
+    }
+
+    #[test]
+    fn an_item_keeps_its_raise_time_and_sentence_off_the_wire() {
+        let fleet = Fleet {
+            me: MachineId::random(),
+            records: Vec::new(),
+            settings: SharedSettings::default(),
+            online: BTreeSet::new(),
+        };
+        let mut item = fleet.item(
+            Kind::ScheduledOverLimit,
+            "s",
+            fleet.me,
+            "what".into(),
+            "todo".into(),
+        );
+        assert_eq!((item.raised_at, item.sentence.clone()), (None, None));
+        item.raised_at = Some(EpochMs(5));
+        item.sentence = Some("said".into());
+        let json = serde_json::to_value(&item).unwrap();
+        assert!(
+            json.get("raised_at").is_none() && json.get("sentence").is_none(),
+            "{json}"
+        );
+    }
+}
