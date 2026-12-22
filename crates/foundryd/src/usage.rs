@@ -24,7 +24,7 @@ use crate::store::{Store, Sums};
 /// How often this machine records its utilisation.
 pub const USAGE_EVERY: Duration = Duration::from_secs(60);
 
-/// How long a usage row or an away record is kept, in seconds: 90 days.
+/// Seconds a usage row is kept, and an away record unless it holds its owner's highest version.
 pub const KEEP: i64 = 90 * 86_400;
 
 /// What is past [`KEEP`] is deleted on the first tick and then on every this many ticks.
