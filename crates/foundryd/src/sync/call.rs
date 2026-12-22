@@ -43,7 +43,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE,
     HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
-    SETTLE_SINCE, UPDATES_SINCE,
+    RESUME_COMMENTS_SINCE, SETTLE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -124,6 +124,9 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
+        ["", "api", "sessions", _, "factory", "resume"] if names_a_comment(body) => {
+            RESUME_COMMENTS_SINCE
+        }
         ["", "api", "sessions", _, "factory", "resume"]
         | ["", "api", "factory", "runs", _, "resume"] => FACTORY_RESUME_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
@@ -131,6 +134,13 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
         _ => MIN_PROTOCOL,
     }
+}
+
+fn names_a_comment(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|body| {
+        body.get("comment")
+            .is_some_and(|comment| !comment.is_null())
+    })
 }
 
 /// Stops this daemon once, however many ask: the route that asked, after its answer left or

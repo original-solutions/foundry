@@ -17,7 +17,7 @@ use super::progress::{
     step_text, workspace_machine,
 };
 use super::round::model_of;
-use super::start::approval;
+use super::start::{approval, claims_paused};
 use super::{
     RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, own_comments, recorded_code,
 };
@@ -477,6 +477,13 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
         if let Some(why) = left_stuck(run.issue(), detail.closed, &detail.labels) {
             finish(ctx, ask, ResumeState::Deleted)?;
             return Ok(ResumedStep::Withdrawn(why));
+        }
+        if asking_comment(ask).is_some() && claims_paused(ctx.settings).is_some() {
+            ctx.reads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .forget_unanswered(run);
+            return Ok(ResumedStep::Waiting);
         }
         let start = FactoryStart {
             project: ctx.project.id,

@@ -143,6 +143,10 @@ impl Pass<'_, '_> {
         let run = owed.ask.run.clone();
         let mut unread = None;
         if !recorded {
+            if self.world.guard.check().is_err() {
+                self.memo.stuck_polls.entry(run).or_default().owed = None;
+                return Err(Ended::Lost);
+            }
             match self.ledger.resume_asks().refuse(&owed.ask) {
                 Ok(()) => owed.recorded = true,
                 Err(ResumeAskError::Superseded { .. }) => {

@@ -328,6 +328,10 @@ impl RunReads {
         now.saturating_sub(kept.since)
     }
 
+    pub(super) fn forget_unanswered(&mut self, run: &RunId) {
+        self.unanswered.remove(run);
+    }
+
     pub(crate) fn retain_unanswered(&mut self, starting: &[StoredResumeAsk]) {
         self.unanswered
             .retain(|run, _| starting.iter().any(|ask| ask.record.run == *run));
