@@ -5,6 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::away::{AwayPost, ScheduleEvent};
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
 use crate::settings::{NeedsInfoMode, StuckRetryMode};
 use crate::state::SessionState;
@@ -447,6 +448,10 @@ pub enum FactoryBody {
     Account(AccountRecord),
     #[serde(rename = "director")]
     Director(DirectorRecord),
+    #[serde(rename = "schedule_event")]
+    ScheduleEvent(ScheduleEvent),
+    #[serde(rename = "away_post")]
+    AwayPost(AwayPost),
 }
 
 impl FactoryBody {
@@ -461,6 +466,8 @@ impl FactoryBody {
             Self::ManualWorkspace(_) => "host_workspace",
             Self::Account(_) => "account",
             Self::Director(_) => "director",
+            Self::ScheduleEvent(_) => "schedule_event",
+            Self::AwayPost(_) => "away_post",
         }
     }
 
@@ -470,6 +477,7 @@ impl FactoryBody {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
+            Self::ScheduleEvent(_) | Self::AwayPost(_) => crate::messages::AWAY_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
@@ -491,6 +499,11 @@ impl FactoryRecord {
             }
             FactoryBody::Status(status) => format!("{}/{}", status.project, self.owner),
             FactoryBody::Held(_) => self.owner.to_string(),
+            FactoryBody::ScheduleEvent(event) => format!(
+                "{}/{}/{}/{}",
+                event.schedule, event.slot.0, self.owner, self.version
+            ),
+            FactoryBody::AwayPost(_) => format!("{}/{}", self.owner, self.version),
             FactoryBody::Turn(turn) => format!("{}/{}", turn.session, self.owner),
             FactoryBody::HostRun(host) => format!("{}/{}", host.run, host.generation),
             FactoryBody::HostSession(session) => {
@@ -3508,6 +3521,8 @@ pub(crate) mod tests {
             "host_workspace",
             "account",
             "director",
+            "schedule_event",
+            "away_post",
         ];
         assert_eq!(records().len(), kinds.len());
         for (record, kind) in records().into_iter().zip(kinds) {

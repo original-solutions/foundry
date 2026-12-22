@@ -6,6 +6,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use serde_json::Value;
 
+use crate::away::{TrailEvent, TrailState};
 use crate::factory::tests::accounts::account;
 use crate::factory::tests::host_sessions::{
     bare_session, bare_workspace, host_session, manual_workspace,
@@ -57,6 +58,8 @@ fn decls() -> BTreeMap<String, String> {
         decls: BTreeMap::new(),
     };
     collect.visit::<UiMessage>();
+    collect.visit::<TrailEvent>();
+    collect.visit::<TrailState>();
     collect.visit::<SharedSettings>();
     collect.visit::<FactoryStatus>();
     collect.visit::<FactorySettings>();

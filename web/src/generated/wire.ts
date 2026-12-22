@@ -16,6 +16,10 @@ export type ArchiveRefused = { workspace: WorkspaceId, reason: string, };
 
 export type AtLimit = { session: SessionId, name: string, };
 
+export type AwayKind = "session_waiting" | "session_stuck" | "session_failed" | "run_stuck" | "run_needs_info" | "scheduled_over_limit";
+
+export type AwaySettings = { digest_at: string, zone: string, notify: Array<AwayKind>, };
+
 export type Bytes = number;
 
 export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, };
@@ -120,7 +124,11 @@ export type NotHolding = { "kind": "no_token", login: string, } | { "kind": "hel
 
 export type OnHost = { name: string, role: string, vcpu?: number, power: Power, created?: string, };
 
+export type OnLimit = "stop" | "notify";
+
 export type OpenMessage = { n: number, ended: boolean, };
+
+export type Origin = { "kind": "scheduled", schedule: ScheduleId, slot: EpochMs, } | { "kind": "unknown" };
 
 export type Overwritten = { kept: SettingValue | null, lost: SettingValue | null, lost_stamp: Stamp, };
 
@@ -170,11 +178,11 @@ export type RunRuling = { k: number, ids: Array<string>, machine: string, worksp
 
 export type RunRulingFinding = { id: string, ruling: string, reason: string, };
 
-export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, effort?: string, };
+export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name: string, model: string, prompt: string, when: When, zone: string, paused: boolean, armed: EpochMs, fired: EpochMs | null, effort?: string, limit_minutes?: number, on_limit?: OnLimit, };
 
 export type ScheduleId = string;
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, };
 
 export type SessionAccount = { identity: IdentityKey, directory: string, };
 
@@ -192,9 +200,9 @@ export type SessionTask = { "kind": "manual" } | { "kind": "factory", run: RunId
 
 export type SettingKey = string;
 
-export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson } | { "setting": "account_order", "value": Array<IdentityKey> } | { "setting": "account_disabled", "value": Array<IdentityKey> } | { "setting": "account_removed", "value": Array<IdentityKey> } | { "setting": "account_defaults", "value": SessionDefaults } | { "setting": "director", "value": DirectorSettings } | { "setting": "learning", "value": Learning } | { "setting": "paused" } | { "setting": "council", "value": CouncilSettings };
+export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson } | { "setting": "account_order", "value": Array<IdentityKey> } | { "setting": "account_disabled", "value": Array<IdentityKey> } | { "setting": "account_removed", "value": Array<IdentityKey> } | { "setting": "account_defaults", "value": SessionDefaults } | { "setting": "director", "value": DirectorSettings } | { "setting": "learning", "value": Learning } | { "setting": "paused" } | { "setting": "council", "value": CouncilSettings } | { "setting": "away", "value": AwaySettings };
 
-export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, accounts?: AccountSettings, account_seen?: { [key in MachineId]: number }, director?: DirectorSettings, director_seen?: { [key in MachineId]: number }, learnings?: { [key in ProjectId]: { [key in number]: Learning } }, learning_seen?: { [key in MachineId]: number }, paused?: Array<MachineId>, pause_seen?: { [key in MachineId]: number }, council?: CouncilSettings, council_seen?: { [key in MachineId]: number }, };
+export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, accounts?: AccountSettings, account_seen?: { [key in MachineId]: number }, director?: DirectorSettings, director_seen?: { [key in MachineId]: number }, learnings?: { [key in ProjectId]: { [key in number]: Learning } }, learning_seen?: { [key in MachineId]: number }, paused?: Array<MachineId>, pause_seen?: { [key in MachineId]: number }, council?: CouncilSettings, council_seen?: { [key in MachineId]: number }, away?: AwaySettings, away_seen?: { [key in MachineId]: number }, };
 
 export type Skill = { id: SkillId, name: string, description: string, digest: string, size: number, files: number, };
 
@@ -211,6 +219,10 @@ export type Terminal = { id: TerminalId, workspace: WorkspaceId, state: Terminal
 export type TerminalId = string;
 
 export type TerminalState = "running" | "exited" | "unreachable";
+
+export type TrailEvent = { "event": "fired", name: string, } | { "event": "placed", machine: MachineId, workspace: WorkspaceId, } | { "event": "place_failed", reason: string, } | { "event": "started", session: SessionId, limit_minutes: number, on_limit: OnLimit, } | { "event": "first_prompt", transcript: string | null, } | { "event": "prompted" } | { "event": "state", to: TrailState, waiting_for: string | null, } | { "event": "over_limit", action: OnLimit, limit_minutes: number, } | { "event": "limit_done", action: OnLimit, } | { "event": "stop_failed" } | { "event": "ended", code: number | null, } | { "event": "archived" } | { "event": "unknown" };
+
+export type TrailState = "working" | "idle" | "waiting_for_you" | "stuck" | "failed";
 
 export type UiMessage = { "type": "state", protocol: number, records: Array<AnyRecord>, settings: SharedSettings, online?: Array<MachineId>, held?: { [key in MachineId]: MachineHeld }, protocols?: { [key in MachineId]: number }, status?: { [key in MachineId]: MachineStatus }, acting?: MachineId, capabilities?: { [key in MachineId]: Capabilities }, accounts?: Array<AccountRecord>, } | { "type": "record", protocol: number, record: AnyRecord, } | { "type": "settings", protocol: number, settings: SharedSettings, acting?: MachineId, } | { "type": "factory_status", protocol: number, status: FactoryStatus, } | { "type": "held", protocol: number, machine: MachineId, held: MachineHeld, } | { "type": "host_records", protocol: number, sessions: Array<HostSession>, workspaces: Array<ManualWorkspace>, };
 

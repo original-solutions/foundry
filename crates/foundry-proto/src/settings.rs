@@ -165,6 +165,15 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub council_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub away: Option<AwaySettings>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub away_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +288,45 @@ impl From<AnswersPerIssue> for u8 {
     fn from(value: AnswersPerIssue) -> u8 {
         value.0
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AwayKind {
+    SessionWaiting,
+    SessionStuck,
+    SessionFailed,
+    RunStuck,
+    RunNeedsInfo,
+    ScheduledOverLimit,
+}
+
+impl AwayKind {
+    pub const ALL: [AwayKind; 6] = [
+        AwayKind::SessionWaiting,
+        AwayKind::SessionStuck,
+        AwayKind::SessionFailed,
+        AwayKind::RunStuck,
+        AwayKind::RunNeedsInfo,
+        AwayKind::ScheduledOverLimit,
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AwaySettings {
+    pub digest_at: String,
+    pub zone: String,
+    #[serde(deserialize_with = "known_kinds")]
+    pub notify: BTreeSet<AwayKind>,
+}
+
+fn known_kinds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<AwayKind>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(deserializer)?
+        .iter()
+        .filter_map(|kind| AwayKind::deserialize(kind).ok())
+        .collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -803,6 +851,7 @@ impl SharedSettings {
             Family::Learning => &self.learning_seen,
             Family::Pause => &self.pause_seen,
             Family::Council => &self.council_seen,
+            Family::Away => &self.away_seen,
         }
     }
 
@@ -818,6 +867,7 @@ impl SharedSettings {
             Family::Learning => &mut self.learning_seen,
             Family::Pause => &mut self.pause_seen,
             Family::Council => &mut self.council_seen,
+            Family::Away => &mut self.away_seen,
         }
     }
 
@@ -840,6 +890,7 @@ impl SharedSettings {
             Family::Learning => self.learnings.clear(),
             Family::Pause => self.paused.clear(),
             Family::Council => self.council = CouncilSettings::default(),
+            Family::Away => self.away = None,
         }
         self.seen_mut(family).clear();
     }
@@ -956,6 +1007,7 @@ pub enum SettingKey {
     Learning(ProjectId, u64),
     Paused(MachineId),
     Council,
+    Away,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -970,10 +1022,11 @@ pub enum Family {
     Learning,
     Pause,
     Council,
+    Away,
 }
 
 impl Family {
-    pub const ALL: [Family; 10] = [
+    pub const ALL: [Family; 11] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -984,6 +1037,7 @@ impl Family {
         Family::Learning,
         Family::Pause,
         Family::Council,
+        Family::Away,
     ];
 
     pub fn since(self) -> u16 {
@@ -998,6 +1052,7 @@ impl Family {
             Family::Learning => crate::messages::LEARNINGS_SINCE,
             Family::Pause => crate::messages::MACHINE_PAUSE_SINCE,
             Family::Council => crate::messages::COUNCIL_SETTINGS_SINCE,
+            Family::Away => crate::messages::AWAY_SINCE,
         }
     }
 
@@ -1013,6 +1068,7 @@ impl Family {
             Family::Learning => "learning",
             Family::Pause => "machine pause",
             Family::Council => "council",
+            Family::Away => "away",
         }
     }
 }
@@ -1034,6 +1090,7 @@ impl SettingKey {
             Self::Learning(..) => Some(Family::Learning),
             Self::Paused(_) => Some(Family::Pause),
             Self::Council => Some(Family::Council),
+            Self::Away => Some(Family::Away),
         }
     }
 
@@ -1063,6 +1120,10 @@ impl SettingKey {
 
     pub fn is_director(&self) -> bool {
         self.family() == Some(Family::Director)
+    }
+
+    pub fn is_away(&self) -> bool {
+        matches!(self, Self::Away)
     }
 
     pub fn is_council(&self) -> bool {
@@ -1126,6 +1187,7 @@ impl fmt::Display for SettingKey {
             Self::Learning(project, number) => write!(f, "learning:{project}:{number}"),
             Self::Paused(id) => write!(f, "paused:{id}"),
             Self::Council => f.write_str("council"),
+            Self::Away => f.write_str("away"),
         }
     }
 }
@@ -1142,6 +1204,7 @@ impl FromStr for SettingKey {
             "account_defaults" => return Ok(Self::AccountDefaults),
             "director" => return Ok(Self::Director),
             "council" => return Ok(Self::Council),
+            "away" => return Ok(Self::Away),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -1293,6 +1356,7 @@ pub enum SettingValue {
     Learning(Learning),
     Paused,
     Council(CouncilSettings),
+    Away(AwaySettings),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1368,6 +1432,10 @@ pub enum Edit {
         when: When,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_minutes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_limit: Option<OnLimit>,
     },
     PutSkill {
         skill: Skill,
@@ -1440,6 +1508,9 @@ pub enum Edit {
     SetCouncil {
         settings: CouncilSettings,
     },
+    SetAway {
+        settings: AwaySettings,
+    },
 }
 
 impl Edit {
@@ -1498,6 +1569,7 @@ impl Edit {
             | Self::RemoveLearning { project, number } => SettingKey::Learning(*project, *number),
             Self::SetPaused { machine, .. } => SettingKey::Paused(*machine),
             Self::SetCouncil { .. } => SettingKey::Council,
+            Self::SetAway { .. } => SettingKey::Away,
         };
         StampKey::Setting(setting)
     }
@@ -1547,6 +1619,7 @@ impl Edit {
             Self::SetCouncil { settings } => {
                 EditValue::Sets(SettingValue::Council(settings.clone()))
             }
+            Self::SetAway { settings } => EditValue::Sets(SettingValue::Away(settings.clone())),
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }
@@ -1691,6 +1764,41 @@ pub struct Schedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub limit_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub on_limit: Option<OnLimit>,
+}
+
+impl Schedule {
+    pub const DEFAULT_LIMIT_MINUTES: u32 = 120;
+
+    pub fn limit_minutes(&self) -> u32 {
+        self.limit_minutes.unwrap_or(Self::DEFAULT_LIMIT_MINUTES)
+    }
+
+    pub fn on_limit(&self) -> OnLimit {
+        self.on_limit.unwrap_or(OnLimit::Stop)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OnLimit {
+    Stop,
+    Notify,
+}
+
+impl<'de> Deserialize<'de> for OnLimit {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "notify" => Self::Notify,
+            _ => Self::Stop,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2305,7 +2413,8 @@ pub(crate) mod tests {
                     "director",
                     "learning",
                     "machine pause",
-                    "council"
+                    "council",
+                    "away"
                 ]
             );
             for family in Family::ALL {
@@ -2557,6 +2666,8 @@ pub(crate) mod tests {
             pause_seen: Box::default(),
             council: CouncilSettings::default(),
             council_seen: Box::default(),
+            away: None,
+            away_seen: Box::default(),
         }
     }
 

@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::factory::{IdentityKey, RunId};
-use crate::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use crate::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
-use crate::units::Bytes;
+use crate::units::{Bytes, EpochMs};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS), ts(rename = "Rec"))]
@@ -79,6 +79,21 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub origin: Option<Origin>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    Scheduled {
+        schedule: ScheduleId,
+        slot: EpochMs,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +333,7 @@ pub(crate) mod tests {
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         }
     }
@@ -817,6 +833,7 @@ pub(crate) mod tests {
                         resumed_from: None,
                         account: None,
                         run: None,
+                        origin: None,
                     },
                 }),
             ),
@@ -1037,6 +1054,7 @@ pub(crate) mod tests {
                     resumed_from: None,
                     account: None,
                     run: None,
+                    origin: None,
                 },
             }
         }
