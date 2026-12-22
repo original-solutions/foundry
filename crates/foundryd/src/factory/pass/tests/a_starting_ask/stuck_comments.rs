@@ -590,17 +590,35 @@ mod an_instructors_comment {
     }
 
     #[test]
-    fn overtaken_by_a_new_label_asks_nothing_and_says_nothing() {
+    fn overtaken_by_a_new_label_is_used_and_says_so_once() {
         let mut rig = Rig::new();
         let run = resumable(&mut rig);
         clean(&mut rig);
-        tom(&rig, "try again", FIRST);
+        let id = tom(&rig, "try again", FIRST);
         rig.hub
             .edit(7, |issue| issue.labels = vec!["factory:needs-info".into()]);
         clean(&mut rig);
         assert_eq!(reads(&rig), 2);
-        assert_eq!(ask_state(&rig, &run), None);
-        assert_eq!(failures(&rig), Vec::<String>::new());
+        assert_eq!(used(&rig, &run), [id]);
+        let said = failures(&rig);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("no longer carries factory:stuck"),
+            "{said:?}"
+        );
+        assert!(said[0].contains(FRESH), "{said:?}");
+        clean(&mut rig);
+        rig.memo = Memo::default();
+        rig.hub
+            .edit(7, |issue| issue.labels = vec!["factory:stuck".into()]);
+        clean(&mut rig);
+        assert_eq!(failures(&rig).len(), 1);
+        assert_eq!(asker(&rig, &run), Some(id));
+        assert_ne!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        let next = tom(&rig, "and again", SECOND);
+        clean(&mut rig);
+        assert_eq!(asker(&rig, &run), Some(next));
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
     }
 
     #[test]
@@ -1059,7 +1077,7 @@ mod an_instructors_comment {
         }
 
         #[test]
-        fn a_github_failure_while_asking_leaves_the_comment_unused() {
+        fn a_github_failure_while_asking_uses_the_comment_and_says_so_once() {
             let mut rig = Rig::new();
             let run = resumable(&mut rig);
             let id = tom(&rig, "try again", FIRST);
@@ -1067,12 +1085,20 @@ mod an_instructors_comment {
             clean(&mut rig);
             assert_eq!(reads(&rig), 1);
             assert!(calls_with(&rig, APPROVAL) >= 1);
-            assert_eq!(ask_state(&rig, &run), None);
-            assert_eq!(used(&rig, &run), Vec::<u64>::new());
-            assert_eq!(failures(&rig), Vec::<String>::new());
+            assert_eq!(used(&rig, &run), [id]);
+            let said = failures(&rig);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0].contains("GitHub could not be read"), "{said:?}");
+            assert!(said[0].contains(FRESH), "{said:?}");
             rig.hub.lock().failures.clear();
             clean(&mut rig);
-            assert_eq!(asker(&rig, &run), Some(id));
+            assert_eq!(failures(&rig).len(), 1);
+            assert_eq!(resume_calls(&rig), []);
+            assert_ne!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            let next = tom(&rig, "and again", SECOND);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(next));
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
         }
 
         #[test]
@@ -1193,7 +1219,7 @@ mod an_instructors_comment {
         }
 
         #[test]
-        fn an_unreadable_secret_store_leaves_the_comment_unused() {
+        fn an_unreadable_secret_store_uses_the_comment_and_says_so_once() {
             let mut rig = Rig::new();
             let run = resumable(&mut rig);
             let id = tom(&rig, "try again", FIRST);
@@ -1205,14 +1231,241 @@ mod an_instructors_comment {
                 Arc::new(|_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned()),
             );
             clean(&mut rig);
-            assert_eq!(reads(&rig), 1);
-            assert_eq!(ask_state(&rig, &run), None);
-            assert_eq!(failures(&rig), Vec::<String>::new());
+            assert_eq!(used(&rig, &run), [id]);
+            let stored = rig.ledger.resume_asks().read_any(&run).unwrap().unwrap();
+            assert_eq!(stored.record.message, None);
+            let said = failures(&rig);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].contains("the factory's secret store could not be read"),
+                "{said:?}"
+            );
+            assert!(said[0].contains(FRESH), "{said:?}");
             rig.ledger = shown;
             clean(&mut rig);
+            assert_eq!(failures(&rig).len(), 1);
+            assert_ne!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            let next = tom(&rig, "and again", SECOND);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(next));
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        }
+
+        #[test]
+        fn a_refusal_not_posted_yet_is_posted_after_the_label_left() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            clean(&mut rig);
+            let id = tom(&rig, "try again", FIRST);
+            rig.hub.edit(7, |issue| issue.labels.clear());
+            rig.hub.fail("Resume failed", 9);
+            clean(&mut rig);
+            assert_eq!(used(&rig, &run), [id]);
+            assert_eq!(failures(&rig), Vec::<String>::new());
+            rig.clock.advance(Duration::from_secs(61));
+            clean(&mut rig);
+            assert_eq!(failures(&rig), Vec::<String>::new());
+            rig.hub.lock().failures.clear();
+            clean(&mut rig);
+            assert_eq!(failures(&rig).len(), 1);
+            let before = reads(&rig);
+            clean(&mut rig);
+            assert_eq!(failures(&rig).len(), 1);
+            assert_eq!(reads(&rig), before);
+        }
+
+        fn withdrawn_by(
+            change: impl FnOnce(&mut crate::factory::pass::testing::HubIssue),
+            why: &str,
+        ) {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            let id = tom(&rig, "try again", FIRST);
+            clean(&mut rig);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            rig.hub.edit(7, change);
+            clean(&mut rig);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+            assert_eq!(resume_calls(&rig), []);
+            assert_eq!(used(&rig, &run), [id]);
+            let said = failures(&rig);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0].contains(why), "{said:?}");
+            assert!(said[0].contains(FRESH), "{said:?}");
+            rig.memo = Memo::default();
+            clean(&mut rig);
+            assert_eq!(failures(&rig).len(), 1);
+        }
+
+        #[test]
+        fn one_whose_label_moved_while_it_was_starting_says_so_once() {
+            withdrawn_by(
+                |issue| issue.labels = vec!["factory:needs-info".into()],
+                "no longer carries factory:stuck",
+            );
+        }
+
+        #[test]
+        fn one_whose_issue_closed_while_it_was_starting_says_so_once() {
+            withdrawn_by(|issue| issue.closed = true, "is closed");
+        }
+
+        struct WrittenAfterTheRead {
+            hub: Arc<Hub>,
+            seen: usize,
+            write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        }
+
+        impl Guard for WrittenAfterTheRead {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                let read = self
+                    .hub
+                    .calls()
+                    .iter()
+                    .skip(self.seen)
+                    .any(|call| call.join(" ").contains("since="));
+                if read && let Some(write) = self.write.lock().unwrap().take() {
+                    write();
+                }
+                Ok(1)
+            }
+        }
+
+        fn written_after_the_read(rig: &mut Rig, write: impl FnOnce() + Send + 'static) {
+            rig.guard = Box::new(WrittenAfterTheRead {
+                hub: rig.hub.clone(),
+                seen: rig.hub.calls().len(),
+                write: Mutex::new(Some(Box::new(write))),
+            });
+        }
+
+        fn from_the_card(run: &RunId) -> New {
+            New {
+                run: run.clone(),
+                session: build_session(),
+                asked_by: ResumeAsker::Card { machine: me() },
+                message: Some("from the card".into()),
+            }
+        }
+
+        #[test]
+        fn one_a_card_resume_overtook_is_used_says_so_and_leaves_the_card_starting() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            let id = tom(&rig, "alpha", FIRST);
+            let (asks, card) = (rig.ledger.resume_asks(), from_the_card(&run));
+            written_after_the_read(&mut rig, move || {
+                asks.write(card).unwrap();
+            });
+            clean(&mut rig);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            assert_eq!(asker(&rig, &run), None);
+            assert_eq!(used(&rig, &run), [id]);
+            let said = failures(&rig);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].contains("already has a resume starting"),
+                "{said:?}"
+            );
+            rig.worker.inner.on_resume_session(Err(gone()));
+            clean(&mut rig);
+            clean(&mut rig);
+            assert_eq!(resume_calls(&rig).len(), 1);
+            assert_eq!(failures(&rig).len(), 1);
+            assert_eq!(used(&rig, &run), [id]);
+            ask_with(&rig, &run, Some("from the card"));
+            resumes_on(&mut rig);
+            idle_pass(&mut rig, 1);
+            idle_pass(&mut rig, 2);
+            assert_eq!(all_sent(&rig, &["alpha"]), ["alpha"]);
+        }
+
+        #[test]
+        fn one_a_new_holder_overtook_is_left_to_that_holder() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            let id = tom(&rig, "try again", FIRST);
+            let holder = crate::factory::resume_asks::ResumeAsks::new(
+                rig.store.clone(),
+                MachineId(uuid::Uuid::from_u128(0xe1)),
+                2,
+                crate::factory::ledger::testing::shown(),
+            );
+            let card = from_the_card(&run);
+            written_after_the_read(&mut rig, move || {
+                let ask = holder.write(card).unwrap();
+                holder.finish(&ask, ResumeState::Deleted).unwrap();
+            });
+            rig.pass();
+            assert_eq!(reads(&rig), 1);
+            assert_eq!(used(&rig, &run), Vec::<u64>::new());
+            assert_eq!(failures(&rig), Vec::<String>::new());
+            taken_over(&mut rig);
+            rig.memo = Memo::default();
+            clean(&mut rig);
             assert_eq!(asker(&rig, &run), Some(id));
-            let stored = rig.ledger.resume_asks().read_any(&run).unwrap().unwrap();
-            assert_eq!(stored.record.message.as_deref(), Some("try again"));
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+        }
+
+        #[test]
+        fn one_the_store_would_not_record_says_so_once_and_never_asks_again() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            let id = tom(&rig, "try again", FIRST);
+            let database = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+            database
+                .execute_batch(
+                    "CREATE TRIGGER refuse BEFORE INSERT ON factory_records
+                     WHEN NEW.kind = 'resume_ask'
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+                )
+                .unwrap();
+            for _ in 0..2 {
+                let report = rig.pass();
+                assert!(report.failed.is_some(), "{report:?}");
+            }
+            let said = failures(&rig);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].contains("the resume could not be recorded"),
+                "{said:?}"
+            );
+            assert!(!said[0].contains("disk full"), "{said:?}");
+            assert_eq!(used(&rig, &run), Vec::<u64>::new());
+            database.execute_batch("DROP TRIGGER refuse").unwrap();
+            clean(&mut rig);
+            assert_eq!(used(&rig, &run), [id]);
+            rig.memo = Memo::default();
+            clean(&mut rig);
+            assert_eq!(resume_calls(&rig), []);
+            assert_eq!(failures(&rig).len(), 1);
+            let next = tom(&rig, "and again", SECOND);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(next));
+            assert_eq!(used(&rig, &run), [id, next]);
+        }
+
+        #[test]
+        fn a_refusal_recorded_late_never_replaces_the_ask_that_resumed_the_run() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            tom(&rig, "alpha", FIRST);
+            let database = rusqlite::Connection::open(rig._dir.path().join("foundry.db")).unwrap();
+            database
+                .execute_batch(
+                    "CREATE TRIGGER refuse BEFORE INSERT ON factory_records
+                     WHEN NEW.kind = 'resume_ask'
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+                )
+                .unwrap();
+            assert!(rig.pass().failed.is_some());
+            database.execute_batch("DROP TRIGGER refuse").unwrap();
+            ask_with(&rig, &run, Some("from the card"));
+            resumes_on(&mut rig);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+            clean(&mut rig);
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+            assert_eq!(failures(&rig).len(), 1);
         }
 
         #[test]
