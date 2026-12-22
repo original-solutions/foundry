@@ -3346,6 +3346,124 @@ mod merge_from_the_board {
         ])
     }
 
+    mod squash {
+        use super::*;
+
+        fn squash_call(message: &str) -> Vec<String> {
+            args(&[
+                "api",
+                "--method",
+                "PUT",
+                &format!("repos/{REPO}/pulls/9/merge"),
+                "-f",
+                "merge_method=squash",
+                "-f",
+                &format!("sha={SHA}"),
+                "-f",
+                &format!("commit_message={message}"),
+            ])
+        }
+
+        #[test]
+        fn a_squash_merge_is_one_put_pinned_to_the_head_with_a_body_free_of_co_authors() {
+            let fake = FakeTracker::answering([
+                Answer::ok(commits_reply(&[
+                    "first\n\nIssue: #9\n\nCo-authored-by: Foundry worker <foundry@foundry-w3.localdomain>",
+                    "second",
+                ])),
+                Answer::ok(
+                    json!({
+                        "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+                        "merged": true,
+                        "message": "Pull Request successfully merged",
+                    })
+                    .to_string(),
+                ),
+            ]);
+            assert_eq!(
+                fake.squash_merge(REPO, 9, SHA).unwrap(),
+                SquashMerge::Merged {
+                    sha: "6dcb09b5b57875f334f61aebed695e2e4193db5e".into()
+                }
+            );
+            assert_eq!(
+                fake.calls(),
+                vec![
+                    commits_call(),
+                    squash_call("* first\n\nIssue: #9\n\n* second"),
+                ]
+            );
+        }
+
+        fn answered(answer: Answer) -> Result<SquashMerge, TrackerError> {
+            let fake = FakeTracker::answering([Answer::ok(one_commit()), answer]);
+            let got = fake.squash_merge(REPO, 9, SHA);
+            assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
+            got
+        }
+
+        #[test]
+        fn a_405_409_or_422_is_a_refusal_with_githubs_words() {
+            for (stderr, message) in [
+                (
+                    "gh: Pull Request is not mergeable (HTTP 405)\n",
+                    "Pull Request is not mergeable",
+                ),
+                (
+                    "gh: Head branch was modified. Review and try the merge again. (HTTP 409)\n",
+                    "Head branch was modified. Review and try the merge again.",
+                ),
+                (
+                    "gh: Validation Failed (HTTP 422)\nsha is invalid\n",
+                    "Validation Failed",
+                ),
+                ("gh: HTTP 405\n", "HTTP 405"),
+            ] {
+                assert_eq!(
+                    answered(Answer::fail(1, stderr)).unwrap(),
+                    SquashMerge::Refused {
+                        message: message.into()
+                    },
+                    "{stderr}"
+                );
+            }
+        }
+
+        #[test]
+        fn any_other_failure_is_no_refusal() {
+            for answer in [
+                Answer::fail(1, "gh: Server Error (HTTP 500)"),
+                Answer::fail(1, "gh: the 405 page is gone (HTTP 502)"),
+                Answer::fail(1, "gh: Forbidden (HTTP 403)"),
+                Answer::fail(1, "gh: Not Found (HTTP 404)"),
+                Answer::fail(1, "gh: API rate limit exceeded (HTTP 403)"),
+                Answer::TimedOut,
+                Answer::ok("not json"),
+                Answer::ok(json!({"merged": false, "message": "no"}).to_string()),
+                Answer::ok(json!({"merged": true, "sha": "short"}).to_string()),
+            ] {
+                let said = format!("{answer:?}");
+                assert!(answered(answer).is_err(), "{said}");
+            }
+        }
+
+        #[test]
+        fn a_commit_message_that_quotes_a_refusal_is_not_read_as_one() {
+            let fake = FakeTracker::answering([
+                Answer::ok(commits_reply(&["fix: gh: nope (HTTP 405)"])),
+                Answer::fail(1, "gh: Server Error (HTTP 500)"),
+            ]);
+            fake.squash_merge(REPO, 9, SHA).unwrap_err();
+        }
+
+        #[test]
+        fn what_is_no_full_commit_id_is_refused_before_any_call() {
+            let fake = FakeTracker::answering([]);
+            fake.squash_merge(REPO, 9, "0123456").unwrap_err();
+            assert_eq!(fake.calls(), Vec::<Vec<String>>::new());
+        }
+    }
+
     #[test]
     fn merge_pull_request_squash_merges_pinned_to_the_commit() {
         let fake = FakeTracker::answering([Answer::ok(one_commit()), Answer::ok("")]);
