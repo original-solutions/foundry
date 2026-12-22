@@ -31,7 +31,7 @@ A status is one of:
 | [AI accounts](ai-accounts.md) | built | none | `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `web/src/NewSession.tsx` |
 | [Optional gateway](optional-gateway.md) | built | none | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/daemon.rs` |
 | [Pool pressure](pool-pressure.md) | built | [pool-pressure-plan.md](pool-pressure-plan.md) | `crates/foundryd/src/gateway.rs`, `crates/foundryd/src/factory/pass.rs` |
-| [Scoped session credentials](scoped-session-credentials.md) | approved | [scoped-session-credentials-plan.md](scoped-session-credentials-plan.md) | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/gateway.rs` |
+| [Scoped session credentials](scoped-session-credentials.md) | built | [scoped-session-credentials-plan.md](scoped-session-credentials-plan.md) | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/gateway.rs` |
 | [Settled sessions](settled-sessions.md) | built | none | `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/workspaces/tidy.rs`, `crates/foundryd/src/workspaces/create.rs`, `crates/foundry-proto/src/record.rs`, `crates/foundryd/src/sync/mod.rs`, `web/src/fleet.ts`, `web/src/panes.ts`, `web/src/JumpPalette.tsx`, `web/src/TerminalPane.tsx` |
 | [Settings clarity](settings-clarity.md) | approved | none | `crates/foundry-proto/src/settings.rs`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/placing.rs`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/api/`, `crates/foundryd/src/main.rs`, `web/src/SettingsFactory.tsx`, `web/src/SettingsDirector.tsx`, `web/src/SettingsProjects.tsx`, `web/src/SettingsSchedules.tsx`, `web/src/SettingsMachine.tsx`, `web/src/SettingsAccounts.tsx`, `web/src/Composer.tsx`, `web/src/settingSpots.ts` |
 | [Stuck rounds](stuck-rounds.md) | built | none | `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/factory/stuck_rounds.rs` |
@@ -50,6 +50,7 @@ Steps that are not code and are still open:
 
 - [P1: Core](P1-core.md): the acceptance run, plan task 19, has not been recorded.
 - [Pool pressure](pool-pressure.md): turning `defer_bulk` on for foundry.
+- [Scoped session credentials](scoped-session-credentials.md): every machine moved to `issued`; then absent `FOUNDRY_GATEWAY_KEYS` made `issued`.
 - [P2e: Vims in the pool](P2e-vims-pool.md): its exit criterion on tc-supplier-portal-v2, then the one issue that deletes the supervisor and the `relay` setting (phase 5).
 - [P2f: Overflow](P2f-overflow.md): its exit-criterion day on tc-supplier-portal-v2.
 - [Stuck rounds](stuck-rounds.md): its 7-day trial on foundry with `stuck_rounds: 3`.

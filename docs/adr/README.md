@@ -138,3 +138,4 @@
 - [136. A factory session reads its own saved tool output, is denied the names Tailscale gives, and reaches its temporary folder by a short name on Linux](0136-a-factory-sessions-reads-names-and-temporary-folder.md)
 - [137. A folder in removing/ is settled under the workspace's lock and deleted under a new name](0137-a-folder-in-removing-is-settled-under-one-lock-and-deleted-under-a-new-name.md)
 - [138. Each machine measures its own disk, from a plan made before the walk](0138-each-machine-measures-its-own-disk.md)
+- [139. Session keys are issued per session and renewed through the helper](0139-session-keys-are-issued-per-session-and-renewed-through-the-helper.md)
