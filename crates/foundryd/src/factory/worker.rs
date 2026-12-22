@@ -21,6 +21,7 @@ use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
 use crate::factory::messages::Message;
+use crate::factory::runs::progress::names_a_factory_workspace;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
 use crate::sessions::turns::TurnText;
 use crate::store::{Store, StoreError};
@@ -66,6 +67,8 @@ pub enum WorkerError {
     Gone(String),
     #[error("the machine is unreachable: {0}")]
     NotRouted(String),
+    #[error("the machine cannot take the session now: {0}")]
+    Held(String),
 }
 
 impl WorkerError {
@@ -76,7 +79,8 @@ impl WorkerError {
             | Self::Failed(why)
             | Self::NotWritten(why)
             | Self::Gone(why)
-            | Self::NotRouted(why) => why,
+            | Self::NotRouted(why)
+            | Self::Held(why) => why,
         }
     }
 }
@@ -87,6 +91,7 @@ pub const NO_COUNCIL: &str = "this worker runs no council seats";
 pub struct Resumed {
     pub session: SessionId,
     pub terminal: TerminalId,
+    pub comment: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -249,6 +254,8 @@ pub struct RulingRead {
     pub head: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
 }
 
 impl From<RulingState> for RulingRead {
@@ -258,6 +265,7 @@ impl From<RulingState> for RulingRead {
             result: None,
             head: String::new(),
             status: Vec::new(),
+            transcript: None,
         }
     }
 }
@@ -287,6 +295,7 @@ pub struct CouncilSeatStart {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum CouncilFindingState {
     Open,
     Settled,
@@ -551,6 +560,8 @@ pub enum DirectorResult {
         citations: Vec<DirectorCitation>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         learnings: Vec<foundry_proto::factory::DirectorLearning>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcript: Option<String>,
     },
     Person {
         reason: String,
@@ -749,7 +760,14 @@ pub trait Worker: Send + Sync {
         session: SessionId,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused>;
+
+    fn already_resumed(
+        &self,
+        session: SessionId,
+        run: &RunId,
+    ) -> Result<Option<Resumed>, ResumeRefused>;
 
     /// The final message and the waiting question of turn `n` of `session`. This is the only call
     /// that answers [`WorkerError::NotWritten`], when the owner says the turn will never be
@@ -1006,6 +1024,8 @@ pub trait FleetView: Send + Sync {
     /// Every workspace of `project` named `name` that is not archived, in the order held.
     fn workspaces_named(&self, project: ProjectId, name: &str) -> Vec<&Record<Workspace>>;
 
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>>;
+
     /// Whether the fleet shows `workspace` archived: its record is held, and deleted. Its
     /// sessions ended with it, and its owner no longer knows it.
     fn archived(&self, workspace: WorkspaceId) -> bool;
@@ -1070,6 +1090,15 @@ impl FleetView for StoreView {
         self.workspaces
             .iter()
             .filter(|r| !r.deleted && r.body.project == project && r.body.name == name)
+            .collect()
+    }
+
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>> {
+        self.workspaces
+            .iter()
+            .filter(|r| {
+                !r.deleted && r.body.project == project && names_a_factory_workspace(&r.body.name)
+            })
             .collect()
     }
 
@@ -1193,8 +1222,19 @@ impl FleetViewBuilder {
     }
 
     /// Marks `machine` online.
+    #[cfg(test)]
     pub fn online(mut self, machine: MachineId) -> Self {
         self.view.online.insert(machine);
+        self.view
+            .protocols
+            .entry(machine)
+            .or_insert(foundry_proto::messages::PROTOCOL);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn protocol_unknown(mut self, machine: MachineId) -> Self {
+        self.view.protocols.remove(&machine);
         self
     }
 
@@ -1420,9 +1460,18 @@ impl Worker for Routed<'_> {
         session: SessionId,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused> {
         self.of_session(session)
-            .resume_session(session, start, first)
+            .resume_session(session, start, first, comment)
+    }
+
+    fn already_resumed(
+        &self,
+        session: SessionId,
+        run: &RunId,
+    ) -> Result<Option<Resumed>, ResumeRefused> {
+        self.of_session(session).already_resumed(session, run)
     }
 
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
@@ -1539,6 +1588,10 @@ impl FleetView for HostedView<'_> {
             found.extend(host.workspaces_named(project, name));
         }
         found
+    }
+
+    fn live_workspaces(&self, project: ProjectId) -> Vec<&Record<Workspace>> {
+        self.fleet.live_workspaces(project)
     }
 
     fn archived(&self, workspace: WorkspaceId) -> bool {
@@ -1686,6 +1739,10 @@ pub enum Call {
         message: Message,
         only_if_prompts: Option<u64>,
     },
+    AlreadyResumed {
+        session: SessionId,
+        run: RunId,
+    },
     ResumeSession {
         session: SessionId,
         project: ProjectId,
@@ -1694,6 +1751,7 @@ pub enum Call {
         effort: String,
         run: Option<RunId>,
         first: Message,
+        comment: Option<u64>,
     },
     /// [`Worker::turn`].
     Turn {
@@ -1753,6 +1811,7 @@ struct FakeState {
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     resume_session: VecDeque<Result<Resumed, ResumeRefused>>,
+    already_resumed: VecDeque<Result<Option<Resumed>, ResumeRefused>>,
     turn: VecDeque<Result<TurnText, WorkerError>>,
     tail: VecDeque<Result<String, WorkerError>>,
     end_sessions: VecDeque<Result<(), WorkerError>>,
@@ -1876,6 +1935,11 @@ impl FakeWorker {
         self
     }
 
+    pub fn on_already_resumed(&self, answer: Result<Option<Resumed>, ResumeRefused>) -> &Self {
+        self.lock().already_resumed.push_back(answer);
+        self
+    }
+
     pub fn on_resume_session(&self, answer: Result<Resumed, ResumeRefused>) -> &Self {
         self.lock().resume_session.push_back(answer);
         self
@@ -1884,6 +1948,11 @@ impl FakeWorker {
     /// Queues an answer for [`Worker::turn`].
     pub fn on_turn(&self, answer: Result<TurnText, WorkerError>) -> &Self {
         self.lock().turn.push_back(answer);
+        self
+    }
+
+    pub fn fail_next_turn(&self, error: WorkerError) -> &Self {
+        self.lock().turn.push_front(Err(error));
         self
     }
 
@@ -2286,11 +2355,25 @@ impl Worker for FakeWorker {
         answer
     }
 
+    fn already_resumed(
+        &self,
+        session: SessionId,
+        run: &RunId,
+    ) -> Result<Option<Resumed>, ResumeRefused> {
+        let mut state = self.lock();
+        state.calls.push(Call::AlreadyResumed {
+            session,
+            run: run.clone(),
+        });
+        state.already_resumed.pop_front().unwrap_or(Ok(None))
+    }
+
     fn resume_session(
         &self,
         session: SessionId,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused> {
         let mut state = self.lock();
         state.calls.push(Call::ResumeSession {
@@ -2301,6 +2384,7 @@ impl Worker for FakeWorker {
             effort: start.effort,
             run: start.run,
             first,
+            comment,
         });
         state
             .resume_session
@@ -2955,6 +3039,37 @@ mod tests {
             )
             .build();
         assert!(only_archived.workspace_named(project(1), "run").is_none());
+    }
+
+    mod live_workspaces {
+        use super::*;
+
+        #[test]
+        fn a_projects_live_factory_workspaces_are_listed_and_no_other() {
+            let m = machine(1);
+            let at = |n: u128, name: &str| {
+                workspace_record(m, WorkspaceId(id(n)), name).with(|w| w.project = project(1))
+            };
+            let view = StoreView::builder()
+                .workspace(at(10, "fac/8-1-s1"))
+                .workspace(at(11, "fac/8-1"))
+                .workspace(at(12, "fac/9-1-s2").gone())
+                .workspace(at(13, "my-branch"))
+                .workspace(at(14, "fac/7-1-s1").with(|w| w.project = project(2)))
+                .build();
+            let listed = |view: &dyn FleetView, project| {
+                let mut names: Vec<String> = view
+                    .live_workspaces(project)
+                    .into_iter()
+                    .map(|record| record.body.name.clone())
+                    .collect();
+                names.sort();
+                names
+            };
+            assert_eq!(listed(&view, project(1)), ["fac/8-1", "fac/8-1-s1"]);
+            assert_eq!(listed(&view, project(2)), ["fac/7-1-s1"]);
+            assert!(listed(&view, project(3)).is_empty());
+        }
     }
 
     #[test]
@@ -4092,13 +4207,21 @@ mod tests {
         fn send(&self, s: SessionId, m: Message, o: Option<u64>) -> Result<u64, SendRefused> {
             self.worker.send(s, m, o)
         }
+        fn already_resumed(
+            &self,
+            s: SessionId,
+            r: &RunId,
+        ) -> Result<Option<Resumed>, ResumeRefused> {
+            self.worker.already_resumed(s, r)
+        }
         fn resume_session(
             &self,
             s: SessionId,
             st: FactoryStart,
             f: Message,
+            c: Option<u64>,
         ) -> Result<Resumed, ResumeRefused> {
-            self.worker.resume_session(s, st, f)
+            self.worker.resume_session(s, st, f, c)
         }
         fn turn(&self, s: SessionId, n: u64) -> Result<TurnText, WorkerError> {
             self.worker.turn(s, n)
@@ -4712,11 +4835,19 @@ mod tests {
             fn send(&self, _: SessionId, _: Message, _: Option<u64>) -> Result<u64, SendRefused> {
                 Err(SendRefused::NoSuchSession)
             }
+            fn already_resumed(
+                &self,
+                _: SessionId,
+                _: &RunId,
+            ) -> Result<Option<Resumed>, ResumeRefused> {
+                Err(ResumeRefused::Failed("bare".into()))
+            }
             fn resume_session(
                 &self,
                 _: SessionId,
                 _: FactoryStart,
                 _: Message,
+                _: Option<u64>,
             ) -> Result<Resumed, ResumeRefused> {
                 Err(ResumeRefused::Failed("bare".into()))
             }
@@ -5025,9 +5156,28 @@ mod tests {
                     text: "Turn it.".into(),
                     citations: vec![DirectorCitation::Learning(3)],
                     learnings: Vec::new(),
+                    transcript: None,
                 }
             );
             assert!(!serde_json::to_string(&read).unwrap().contains("learnings"));
+            assert!(!serde_json::to_string(&read).unwrap().contains("transcript"));
+        }
+
+        #[test]
+        fn an_answer_carries_its_sessions_transcript_and_reads_back_the_same() {
+            let sent = serde_json::json!({
+                "kind": "answer",
+                "text": "Turn it.",
+                "citations": [],
+                "transcript": "/t/a.jsonl",
+            });
+            let read: DirectorResult = serde_json::from_value(sent.clone()).unwrap();
+            assert!(
+                matches!(&read, DirectorResult::Answer { transcript, .. }
+                    if transcript.as_deref() == Some("/t/a.jsonl")),
+                "{read:?}"
+            );
+            assert_eq!(serde_json::to_value(&read).unwrap(), sent);
         }
 
         #[test]
@@ -5058,6 +5208,7 @@ mod tests {
                         number: 3,
                         text: "Clockwise.".into(),
                     }],
+                    transcript: Some("/t/a.jsonl".into()),
                 },
                 DirectorResult::Person {
                     reason: "a product call".into(),
@@ -5367,6 +5518,22 @@ mod tests {
         }
     }
 
+    mod held_from_the_machine {
+        use super::*;
+
+        #[test]
+        fn a_held_start_says_the_machine_cannot_take_the_session_now_and_why() {
+            assert_eq!(
+                WorkerError::Held("no sandbox".into()).to_string(),
+                "the machine cannot take the session now: no sandbox"
+            );
+            assert_eq!(
+                WorkerError::Held("no sandbox".into()).into_reason(),
+                "no sandbox"
+            );
+        }
+    }
+
     mod gone_and_not_routed {
         use super::*;
 
@@ -5388,6 +5555,29 @@ mod tests {
             assert_eq!(
                 WorkerError::NotRouted("not yet".into()).into_reason(),
                 "not yet"
+            );
+        }
+    }
+
+    mod ruling_transcript {
+        use super::*;
+
+        #[test]
+        fn a_ruling_state_carries_its_sessions_transcript_and_writes_none_when_it_has_none() {
+            let read: RulingRead =
+                serde_json::from_str(r#"{"state":"done","transcript":"/t/r.jsonl"}"#).unwrap();
+            assert_eq!(read.transcript.as_deref(), Some("/t/r.jsonl"));
+            assert_eq!(
+                serde_json::from_str::<RulingRead>(&serde_json::to_string(&read).unwrap()).unwrap(),
+                read
+            );
+
+            let older: RulingRead = serde_json::from_str(r#"{"state":"done"}"#).unwrap();
+            assert_eq!(older.transcript, None);
+            assert!(
+                !serde_json::to_string(&older)
+                    .unwrap()
+                    .contains("transcript")
             );
         }
     }
@@ -5492,22 +5682,45 @@ mod tests {
             let resumed = Resumed {
                 session: SessionId(id(6)),
                 terminal: TerminalId(id(7)),
+                comment: Some(11),
             };
             fake.on_resume_session(Ok(resumed));
             assert_eq!(
-                fake.resume_session(session, start(), msg("go")).unwrap(),
+                fake.resume_session(session, start(), msg("go"), Some(11))
+                    .unwrap(),
                 resumed
             );
             assert!(matches!(
-                fake.resume_session(session, start(), msg("go")),
+                fake.resume_session(session, start(), msg("go"), None),
                 Err(ResumeRefused::Unknown(_))
             ));
             let calls = fake.calls();
             assert!(matches!(
                 &calls[0],
-                Call::ResumeSession { session: s, run: Some(_), first, .. }
+                Call::ResumeSession { session: s, run: Some(_), first, comment: Some(11), .. }
                     if *s == session && first.line == "go"
             ));
+        }
+
+        #[test]
+        fn whether_one_started_is_asked_of_the_host_that_owns_its_session_else_of_the_fleet() {
+            let (fleet, host) = (FakeWorker::new(), the_host());
+            let routed = Routed {
+                fleet: &fleet,
+                host: Some(&host),
+            };
+            let run = a_run();
+            let (mine, other) = (SessionId(id(12)), SessionId(id(22)));
+            for session in [mine, other] {
+                assert_eq!(routed.already_resumed(session, &run).unwrap(), None);
+            }
+            for (worker, asked) in [(&host.worker, mine), (&fleet, other)] {
+                assert!(matches!(
+                    &worker.calls()[..],
+                    [Call::AlreadyResumed { session, run: about }]
+                        if *session == asked && *about == run
+                ));
+            }
         }
     }
 

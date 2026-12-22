@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = AWAY_SINCE;
+pub const PROTOCOL: u16 = SANDBOX_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -88,6 +88,12 @@ pub const COUNCIL_SETTINGS_SINCE: u16 = 39;
 pub const FACTORY_RUN_SINCE: u16 = 40;
 pub const FACTORY_RESUME_SINCE: u16 = 41;
 pub const AWAY_SINCE: u16 = 42;
+pub const COUNCIL_REVIEW_SINCE: u16 = 43;
+pub const COUNCIL_SETTLE_SINCE: u16 = 44;
+pub const DIRECTOR_THREAD_SINCE: u16 = 45;
+pub const RESUME_COMMENTS_SINCE: u16 = 46;
+pub const STORAGE_SINCE: u16 = 47;
+pub const SANDBOX_SINCE: u16 = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -185,6 +191,9 @@ pub struct Capabilities {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub start_choices: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub council_settle: bool,
 }
 
 impl Capabilities {
@@ -193,6 +202,7 @@ impl Capabilities {
             machine_settings: protocol >= MACHINE_SETTINGS_SINCE,
             hosts: protocol >= HOSTS_SINCE,
             start_choices: protocol >= ACCOUNTS_SINCE,
+            council_settle: protocol >= COUNCIL_SETTLE_SINCE,
         }
     }
 }
@@ -828,11 +838,23 @@ mod tests {
         }
     }
 
+    mod director_thread {
+        use super::super::*;
+
+        #[test]
+        fn the_director_thread_needs_the_protocol_after_a_council_settle_and_this_build_carries_it()
+        {
+            assert_eq!(DIRECTOR_THREAD_SINCE, COUNCIL_SETTLE_SINCE + 1);
+            const { assert!(PROTOCOL >= DIRECTOR_THREAD_SINCE) };
+        }
+    }
+
     mod factory_resume {
         use super::super::*;
 
         #[test]
-        fn a_resume_of_a_stuck_run_needs_the_protocol_after_factory_run_and_this_build_speaks_it() {
+        fn a_resume_of_a_stuck_run_needs_the_protocol_after_factory_run_and_this_build_carries_it()
+        {
             assert_eq!(FACTORY_RESUME_SINCE, FACTORY_RUN_SINCE + 1);
             const { assert!(PROTOCOL >= FACTORY_RESUME_SINCE) };
         }
@@ -842,9 +864,77 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn the_away_settings_need_the_protocol_after_factory_resume_and_this_build_speaks_it() {
+        fn the_away_settings_need_the_protocol_after_factory_resume_and_this_build_carries_them() {
             assert_eq!(AWAY_SINCE, FACTORY_RESUME_SINCE + 1);
-            assert_eq!(PROTOCOL, AWAY_SINCE);
+            const { assert!(PROTOCOL >= AWAY_SINCE) };
+        }
+    }
+
+    mod council_review {
+        use super::super::*;
+
+        #[test]
+        fn a_council_review_needs_the_protocol_after_the_away_settings_and_this_build_carries_it() {
+            assert_eq!(COUNCIL_REVIEW_SINCE, AWAY_SINCE + 1);
+            const { assert!(PROTOCOL >= COUNCIL_REVIEW_SINCE) };
+        }
+    }
+
+    mod session_sandbox {
+        use super::super::*;
+
+        #[test]
+        fn a_factory_session_needs_the_protocol_after_the_storage_calls_and_this_build_speaks_it() {
+            assert_eq!(SANDBOX_SINCE, STORAGE_SINCE + 1);
+            assert_eq!(PROTOCOL, SANDBOX_SINCE);
+        }
+    }
+
+    mod settle_from_foundry {
+        use super::super::*;
+
+        #[test]
+        fn a_council_settle_needs_the_protocol_after_the_council_review_and_this_build_carries_it()
+        {
+            assert_eq!(COUNCIL_SETTLE_SINCE, COUNCIL_REVIEW_SINCE + 1);
+            const { assert!(PROTOCOL >= COUNCIL_SETTLE_SINCE) };
+        }
+
+        #[test]
+        fn a_machine_takes_a_council_settle_from_the_council_settle_protocol() {
+            assert!(!Capabilities::of(COUNCIL_SETTLE_SINCE - 1).council_settle);
+            assert!(Capabilities::of(COUNCIL_SETTLE_SINCE).council_settle);
+        }
+
+        #[test]
+        fn council_settle_is_sent_only_when_taken_and_parses_when_absent() {
+            let older = serde_json::to_value(Capabilities::of(COUNCIL_SETTLE_SINCE - 1)).unwrap();
+            assert!(older.get("council_settle").is_none(), "{older}");
+            let newer = serde_json::to_value(Capabilities::of(COUNCIL_SETTLE_SINCE)).unwrap();
+            assert_eq!(newer["council_settle"], serde_json::json!(true), "{newer}");
+            let parsed: Capabilities = serde_json::from_value(older).unwrap();
+            assert!(!parsed.council_settle);
+        }
+    }
+
+    mod storage {
+        use super::super::*;
+
+        #[test]
+        fn a_storage_read_needs_the_protocol_after_the_resume_comments_and_this_build_speaks_it() {
+            assert_eq!(STORAGE_SINCE, RESUME_COMMENTS_SINCE + 1);
+            const { assert!(PROTOCOL >= STORAGE_SINCE) };
+        }
+    }
+
+    mod resume_comments {
+        use super::super::*;
+
+        #[test]
+        fn a_resume_asked_by_a_comment_needs_the_protocol_after_the_director_thread_and_this_build_carries_it()
+         {
+            assert_eq!(RESUME_COMMENTS_SINCE, DIRECTOR_THREAD_SINCE + 1);
+            const { assert!(PROTOCOL >= RESUME_COMMENTS_SINCE) };
         }
     }
 
@@ -1170,6 +1260,7 @@ mod tests {
             machine_settings,
             hosts,
             start_choices: false,
+            council_settle: false,
         };
         assert_eq!(Capabilities::of(6), both(false, false));
         assert_eq!(
@@ -1182,6 +1273,7 @@ mod tests {
             Capabilities::of(PROTOCOL),
             Capabilities {
                 start_choices: true,
+                council_settle: true,
                 ..both(true, true)
             }
         );
@@ -1289,6 +1381,7 @@ mod tests {
             machine,
             held: MachineHeld {
                 writes_lessons: false,
+                sandbox: None,
                 vims: None,
                 logins: vec!["os-factory".into()],
                 skill: true,
@@ -1299,6 +1392,7 @@ mod tests {
                     url: GatewayUrlSource::None,
                 }),
                 review: false,
+                notify_webhook: None,
                 session_keys: None,
                 claude: None,
                 hub: None,

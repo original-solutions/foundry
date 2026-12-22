@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.91.0"
+version = "0.92.0"
 edition = "2024"
 rust-version = "1.99.1"
 publish = false
@@ -25,7 +25,7 @@ futures = "0.3.34"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 jiff = { version = "0.2.46", default-features = false, features = ["std", "tzdb-bundle-always"] }
 miniz_oxide = "0.8.9"
-nix = { version = "0.32.0", features = ["term", "process", "signal", "fs", "user", "time", "resource"] }
+nix = { version = "0.32.0", features = ["term", "process", "signal", "fs", "user", "time", "resource", "dir"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 ring = "0.17.14"
 rust-embed = { version = "8.14.0", features = ["debug-embed"] }
@@ -37,6 +37,7 @@ sysinfo = { version = "0.40.4", default-features = false, features = ["system", 
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+toml = "1.2.3"
 ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }
 tokio = { version = "1.54.1", default-features = false }
 tokio-tungstenite = "0.29.0"
@@ -44,6 +45,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "ansi"] }
 unicase = "2.10.0"
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "json"] }
+url = "2.5.8"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 # Line tables keep file:line in panics and backtraces. Full debug info made one foundryd compile

@@ -3,11 +3,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{ArchiveRefused, Record, Terminal};
 use foundry_proto::state::{SessionState, TerminalState};
 
-use super::{Inner, PrState, WorkspaceError, Workspaces, delete_in_background};
+use super::cleanups::Cause;
+use super::{Inner, PrState, WorkspaceError, Workspaces};
 use crate::clock::Clock;
 use crate::secrets::redact;
 use crate::store::{Store, StoreError};
@@ -30,6 +31,14 @@ const MADE_AGAIN: [&str; 9] = [
     "playwright-report/",
     ".DS_Store",
 ];
+
+const FACTORY_KEEPS_IT: &str = "Factory workspace: the factory archives it";
+const IN_USE: &str = "In use";
+const QUIET: &str = "Quiet";
+const PR_UNREAD: &str = "its pull request could not be read";
+const PR_OPEN: &str = "pull request open";
+const NOT_ALL_PUSHED: &str = "merged, but not all of it is pushed";
+const NONE_MERGED: &str = "no merged pull request";
 
 pub trait Running: Send + Sync {
     fn factory_sessions(&self) -> Vec<SessionId>;
@@ -64,8 +73,23 @@ struct Found {
 
 enum Settled {
     Archived,
-    Kept,
-    Refused(String),
+    Kept(String),
+    Refused { sampled: String, kept: String },
+}
+
+impl Settled {
+    fn kept(reason: &str) -> Self {
+        Settled::Kept(reason.to_owned())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Here {
+    pub id: WorkspaceId,
+    pub project: ProjectId,
+    pub name: String,
+    pub reason: String,
+    pub in_use: bool,
 }
 
 struct Quiet {
@@ -75,7 +99,7 @@ struct Quiet {
 }
 
 pub struct Tidy {
-    workspaces: Arc<Workspaces>,
+    pub(super) workspaces: Arc<Workspaces>,
     running: Arc<dyn Running>,
     clock: Arc<dyn Clock>,
     quiet: HashMap<WorkspaceId, Quiet>,
@@ -107,6 +131,8 @@ impl Tidy {
 
     pub async fn pass(&mut self) {
         self.running.expire_settled().await;
+        self.workspaces.settle_removing(None).await;
+        self.workspaces.settle_cleanups().await;
         let found = match self.quiet_workspaces().await {
             Ok(found) => found,
             Err(error) => {
@@ -121,6 +147,7 @@ impl Tidy {
                 .is_some_and(|f| f.last_change == quiet.last_change)
         });
         let mut refused = Vec::new();
+        let mut left = HashMap::new();
         for (
             id,
             Found {
@@ -143,11 +170,16 @@ impl Tidy {
                         self.quiet.remove(&id);
                         continue;
                     }
-                    Settled::Refused(reason) => refused.push(ArchiveRefused {
-                        workspace: id,
-                        reason,
-                    }),
-                    Settled::Kept => {}
+                    Settled::Refused { sampled, kept } => {
+                        refused.push(ArchiveRefused {
+                            workspace: id,
+                            reason: sampled,
+                        });
+                        left.insert(id, kept);
+                    }
+                    Settled::Kept(reason) => {
+                        left.insert(id, reason);
+                    }
                 }
             }
             if clear
@@ -159,6 +191,7 @@ impl Tidy {
         }
         refused.sort_by_key(|r| r.workspace);
         self.refusals.replace(refused);
+        *super::lock(&self.workspaces.inner.left) = left;
     }
 
     async fn quiet_workspaces(&self) -> Result<HashMap<WorkspaceId, Found>, WorkspaceError> {
@@ -184,25 +217,9 @@ impl Tidy {
                     if workspace.owner != me || factory.contains(&id) {
                         continue;
                     }
-                    let mut busy = false;
                     let unattended = !with_sessions.contains(&id);
                     let terminals = terminals.remove(&id).unwrap_or_default();
-                    for terminal in &terminals {
-                        if terminal.deleted || terminal.body.state != TerminalState::Running {
-                            continue;
-                        }
-                        let idle = store.session_on(terminal.body.id)?.is_some_and(|s| {
-                            s.owner == me
-                                && !s.deleted
-                                && s.body.state == SessionState::Idle
-                                && !factory_sessions.contains(&s.body.id)
-                                && running.at_rest(s.body.id)
-                        });
-                        if !idle {
-                            busy = true;
-                            break;
-                        }
-                    }
+                    let busy = in_use(store, me, &terminals, &factory_sessions, &*running)?;
                     if !busy {
                         let last_change = last_change(store, id, &terminals)?;
                         quiet.insert(
@@ -225,29 +242,35 @@ impl Tidy {
         last_change: u64,
         unattended: bool,
     ) -> Settled {
-        let (mut shipping, open_by_name) = match self.workspaces.read_shipping(id, unattended).await
-        {
+        let (mut shipping, open_by_name) = match self.workspaces.read_shipping(id, true).await {
             Ok(read) => read,
-            Err(error) if unattended => return self.refused(id, &error),
+            Err(error) if unattended => return self.unread(id, &error),
             Err(error) => {
                 tracing::debug!(workspace = %id, %error, "a quiet workspace's pull request could not be read");
-                return Settled::Kept;
+                return Settled::kept(PR_UNREAD);
             }
         };
         match shipping.pr.take() {
             Some(pr) if pr.state == PrState::Merged => {
                 return self
-                    .archive_if_merged(id, last_change, shipping, pr.head)
+                    .archive_if_merged(id, last_change, shipping, open_by_name, pr.head)
                     .await;
             }
-            Some(pr) if pr.state == PrState::Open => return Settled::Kept,
+            Some(pr) if pr.state == PrState::Open => return Settled::kept(PR_OPEN),
             _ => {}
         }
-        if !unattended || open_by_name {
-            return Settled::Kept;
+        if open_by_name {
+            return Settled::kept(PR_OPEN);
         }
         if shipping.unreachable {
-            return self.refused(id, &WorkspaceError::PullRequestUnknown(shipping.branch));
+            return if unattended {
+                self.unread(id, &WorkspaceError::PullRequestUnknown(shipping.branch))
+            } else {
+                Settled::kept(PR_UNREAD)
+            };
+        }
+        if !unattended {
+            return Settled::kept(NONE_MERGED);
         }
         let running = self.running.clone();
         match self
@@ -270,22 +293,27 @@ impl Tidy {
     }
 
     fn refused(&self, id: WorkspaceId, error: &WorkspaceError) -> Settled {
+        let sampled = self.refusal(id, error);
+        Settled::Refused {
+            kept: sampled.clone(),
+            sampled,
+        }
+    }
+
+    fn unread(&self, id: WorkspaceId, error: &WorkspaceError) -> Settled {
+        Settled::Refused {
+            sampled: self.refusal(id, error),
+            kept: PR_UNREAD.to_owned(),
+        }
+    }
+
+    fn refusal(&self, id: WorkspaceId, error: &WorkspaceError) -> String {
         tracing::info!(
             workspace = %id,
             reason = %redact(&error.to_string()),
             "a workspace with nothing left in it is kept after a quiet day"
         );
-        let reason = match error {
-            WorkspaceError::Dirty(dirty) => {
-                let mut dirty = dirty.clone();
-                for commit in &mut dirty.unpushed {
-                    commit.truncate(commit.find(' ').unwrap_or(commit.len()));
-                }
-                WorkspaceError::Dirty(dirty).to_string()
-            }
-            error => error.to_string(),
-        };
-        Settled::Refused(redact(&reason))
+        shown(error)
     }
 
     async fn archive_if_merged(
@@ -293,10 +321,15 @@ impl Tidy {
         id: WorkspaceId,
         last_change: u64,
         shipping: super::Shipping,
+        open_by_name: bool,
         head: String,
     ) -> Settled {
         if !shipping.pushed || shipping.unpushed > 0 {
-            return Settled::Kept;
+            return Settled::kept(if open_by_name {
+                PR_OPEN
+            } else {
+                NOT_ALL_PUSHED
+            });
         }
         let quiet = QuietArchive::Merged { last_change, head };
         let running = self.running.clone();
@@ -319,7 +352,7 @@ impl Tidy {
                     %error,
                     "a quiet workspace whose pull request is merged is kept"
                 );
-                Settled::Kept
+                Settled::Kept(shown(&error))
             }
         }
     }
@@ -339,7 +372,85 @@ impl Tidy {
     }
 }
 
+fn shown(error: &WorkspaceError) -> String {
+    let reason = match error {
+        WorkspaceError::Dirty(dirty) => {
+            let mut dirty = dirty.clone();
+            for commit in &mut dirty.unpushed {
+                commit.truncate(commit.find(' ').unwrap_or(commit.len()));
+            }
+            WorkspaceError::Dirty(dirty).to_string()
+        }
+        error => error.to_string(),
+    };
+    crate::machine::cut(redact(&reason))
+}
+
+fn in_use(
+    store: &Store,
+    me: MachineId,
+    terminals: &[Record<Terminal>],
+    factory_sessions: &[SessionId],
+    running: &dyn Running,
+) -> Result<bool, StoreError> {
+    for terminal in terminals {
+        if terminal.deleted || terminal.body.state != TerminalState::Running {
+            continue;
+        }
+        let idle = store.session_on(terminal.body.id)?.is_some_and(|s| {
+            s.owner == me
+                && !s.deleted
+                && s.body.state == SessionState::Idle
+                && !factory_sessions.contains(&s.body.id)
+                && running.at_rest(s.body.id)
+        });
+        if !idle {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Workspaces {
+    pub async fn why_here(&self, running: Arc<dyn Running>) -> Result<Vec<Here>, WorkspaceError> {
+        let me = self.inner.me;
+        let factory: HashSet<WorkspaceId> =
+            super::lock(&self.inner.factory).keys().copied().collect();
+        let left = super::lock(&self.inner.left).clone();
+        let factory_sessions = running.factory_sessions();
+        self.inner
+            .with_store(move |store| {
+                let mut terminals = store.terminals_by_workspace(me)?;
+                let mut here = Vec::new();
+                for workspace in store.live_workspaces()? {
+                    if workspace.owner != me {
+                        continue;
+                    }
+                    let id = workspace.body.id;
+                    let terminals = terminals.remove(&id).unwrap_or_default();
+                    let in_use = in_use(store, me, &terminals, &factory_sessions, &*running)?;
+                    let reason = if factory.contains(&id) {
+                        FACTORY_KEEPS_IT.to_owned()
+                    } else if in_use {
+                        IN_USE.to_owned()
+                    } else if let Some(reason) = left.get(&id) {
+                        format!("Kept: {reason}")
+                    } else {
+                        QUIET.to_owned()
+                    };
+                    here.push(Here {
+                        id,
+                        project: workspace.body.project,
+                        name: workspace.body.name,
+                        reason,
+                        in_use,
+                    });
+                }
+                Ok(here)
+            })
+            .await
+    }
+
     pub(super) async fn archive_quiet(
         &self,
         id: WorkspaceId,
@@ -372,14 +483,17 @@ impl Workspaces {
                     continue;
                 }
                 inner.refuse_used(id, last_change).await?;
-                match inner.move_aside(WorkspaceId::random(), &folder).await {
-                    Ok(aside) => {
+                let deleting = inner.deleting_anew();
+                match inner.move_aside(deleting.name(), &folder).await {
+                    Ok(_) => {
                         tracing::info!(
                             workspace = %id,
                             folder = %folder.display(),
                             "deleting a build cache of a workspace quiet for 12 hours"
                         );
-                        delete_in_background(aside);
+                        inner
+                            .delete_aside(deleting, Cause::Cache.cleans(&body))
+                            .await;
                     }
                     Err(error) => kept.push(format!("{ignored} ({error})")),
                 }
@@ -444,10 +558,7 @@ impl Inner {
     pub(super) async fn refuse_ignored(&self, worktree: &Path) -> Result<(), WorkspaceError> {
         let mut kept = Vec::new();
         for ignored in self.ignored(worktree).await? {
-            let made_again = MADE_AGAIN
-                .iter()
-                .any(|name| ignored == *name || ignored.ends_with(&format!("/{name}")));
-            if !made_again && !is_cache(&worktree.join(&ignored)).await {
+            if !made_again(&ignored) && !is_cache(&worktree.join(&ignored)).await {
                 kept.push(ignored);
             }
         }
@@ -469,7 +580,13 @@ fn last_change(
     Ok(terminal.max(session).unwrap_or_default())
 }
 
-async fn is_cache(folder: &Path) -> bool {
+pub(super) fn made_again(ignored: &str) -> bool {
+    MADE_AGAIN
+        .iter()
+        .any(|name| ignored == *name || ignored.ends_with(&format!("/{name}")))
+}
+
+pub(super) async fn is_cache(folder: &Path) -> bool {
     match tokio::fs::symlink_metadata(folder).await {
         Ok(meta) if meta.is_dir() => {}
         _ => return false,

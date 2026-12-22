@@ -5,11 +5,12 @@ use std::fmt;
 use std::str::FromStr;
 
 use foundry_proto::factory::RunId;
-use foundry_proto::ids::SessionId;
+use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
 
 use crate::factory::council::{Risk, Win};
+use crate::factory::receipt::NeedsPerson;
 use crate::factory::text::is_commit_id;
 use crate::secrets::is_login;
 
@@ -177,8 +178,34 @@ pub(crate) fn council_number(id: &str) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
+const NONE_GIVEN: &str = "-";
+
+fn canonical_machine(text: &str) -> Option<MachineId> {
+    let machine = MachineId(Uuid::parse_str(text).ok()?);
+    (machine.to_string() == text).then_some(machine)
+}
+
+fn shadow_given(text: &str) -> Option<Vec<String>> {
+    if text == NONE_GIVEN {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|id| council_number(id).map(|_| id.to_owned()))
+        .collect()
+}
+
 fn council_pr(text: &str) -> Option<u64> {
     canonical::<u64>(text).filter(|pr| *pr > 0)
+}
+
+fn needs_person(text: &str) -> Option<Vec<NeedsPerson>> {
+    let items: Vec<NeedsPerson> = serde_json::from_str(text).ok()?;
+    let printed = needs_person_json(&items)?;
+    (!items.is_empty() && printed == text).then_some(items)
+}
+
+fn needs_person_json(items: &[NeedsPerson]) -> Option<String> {
+    Some(serde_json::to_string(items).ok()?.replace('@', "\\u0040"))
 }
 
 fn council_found(text: &str) -> Option<CouncilFound> {
@@ -226,8 +253,14 @@ fn council_outcome(text: &str) -> Option<CouncilOutcome> {
     let settles_ok = outcome
         .settled
         .iter()
-        .all(|settle| is_login(&settle.login) && !settle.reason.is_empty());
+        .all(|settle| settled_by(&settle.login) && !settle.reason.is_empty());
     settles_ok.then_some(outcome)
+}
+
+pub const PERSON_AT_FOUNDRY: &str = "person@foundry";
+
+fn settled_by(login: &str) -> bool {
+    login == PERSON_AT_FOUNDRY || is_login(login)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +283,10 @@ pub enum Step {
     GateSessionStarted {
         k: u32,
         session: String,
+    },
+    GateReceiptNeedsPerson {
+        k: u32,
+        items: Vec<NeedsPerson>,
     },
     GateReceiptPassed {
         k: u32,
@@ -459,6 +496,25 @@ pub enum Step {
         k: u32,
         comment: u64,
     },
+    CouncilShadowAsked {
+        k: u32,
+        workspace: String,
+        base: String,
+        given: Vec<String>,
+        machine: Option<MachineId>,
+    },
+    CouncilShadowChosen {
+        k: u32,
+    },
+    CouncilShadowStarted {
+        k: u32,
+    },
+    CouncilShadow {
+        k: u32,
+        head: String,
+        complete: bool,
+        comment: u64,
+    },
     RulingUnseen {
         k: u32,
     },
@@ -466,6 +522,9 @@ pub enum Step {
         k: u32,
     },
     RulingRefused {
+        k: u32,
+    },
+    RulingEnded {
         k: u32,
     },
     RulingLogin {
@@ -622,6 +681,7 @@ pub enum Step {
         count: u64,
     },
     LaunchEndingSessions,
+    SandboxWaiting,
     LaunchTaken {
         count: String,
     },
@@ -642,6 +702,7 @@ pub enum Step {
     DirectorAccepted {
         run: RunId,
     },
+    ResumeByComment,
     StuckCommenting {
         above: Option<u64>,
     },
@@ -773,8 +834,10 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("reconcile-session-ended", None) => Some(Step::ReconcileSessionEnded),
         ("launch-sending", None) => Some(Step::LaunchSending),
         ("launch-ending-sessions", None) => Some(Step::LaunchEndingSessions),
+        ("sandbox-waiting", None) => Some(Step::SandboxWaiting),
         ("approval-withdrawn", None) => Some(Step::ApprovalWithdrawn),
         ("approval-rechecked", None) => Some(Step::ApprovalRechecked),
+        ("resume-by-comment", None) => Some(Step::ResumeByComment),
         ("stuck-commenting", None) => Some(Step::StuckCommenting { above: None }),
         ("questions-commenting", None) => Some(Step::QuestionsCommenting { above: None }),
         ("result-line-reminded", None) => Some(Step::ResultLineReminded),
@@ -985,6 +1048,13 @@ fn parse_gate(text: &str) -> Option<Step> {
             Some(Step::GateSessionStarted {
                 k: lenient(k)?,
                 session: session.to_owned(),
+            })
+        }
+        ("gate-receipt-needs-person", Some(rest)) => {
+            let (k, json) = rest.split_once(' ')?;
+            Some(Step::GateReceiptNeedsPerson {
+                k: canonical(k)?,
+                items: needs_person(json)?,
             })
         }
         ("gate-receipt-passed", Some(rest)) => Some(Step::GateReceiptPassed { k: lenient(rest)? }),
@@ -1280,6 +1350,9 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("ruling-refused", Some(rest)) => Some(Step::RulingRefused {
             k: canonical(rest)?,
         }),
+        ("ruling-ended", Some(rest)) => Some(Step::RulingEnded {
+            k: canonical(rest)?,
+        }),
         ("ruling-secret-waiting", Some(rest)) => Some(Step::RulingSecretWaiting {
             k: canonical(rest)?,
         }),
@@ -1427,6 +1500,49 @@ fn parse_gate(text: &str) -> Option<Step> {
             let (k, comment) = rest.split_once(' ')?;
             Some(Step::CouncilPosted {
                 k: canonical(k)?,
+                comment: canonical::<u64>(comment).filter(|comment| *comment > 0)?,
+            })
+        }
+        ("council-shadow-asked", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let (k, workspace, base, given, machine) = match part[..] {
+                [k, workspace, base, given] => (k, workspace, base, given, None),
+                [k, workspace, base, given, machine] => {
+                    (k, workspace, base, given, Some(canonical_machine(machine)?))
+                }
+                _ => return None,
+            };
+            if workspace.is_empty() || !is_commit_id(base) {
+                return None;
+            }
+            Some(Step::CouncilShadowAsked {
+                k: canonical(k)?,
+                workspace: workspace.to_owned(),
+                base: base.to_owned(),
+                given: shadow_given(given)?,
+                machine,
+            })
+        }
+        ("council-shadow-chosen", Some(k)) => Some(Step::CouncilShadowChosen { k: canonical(k)? }),
+        ("council-shadow-started", Some(k)) => {
+            Some(Step::CouncilShadowStarted { k: canonical(k)? })
+        }
+        ("council-shadow", Some(rest)) => {
+            let part: Vec<&str> = rest.split(' ').collect();
+            let [k, head, outcome, comment] = part[..] else {
+                return None;
+            };
+            if !is_commit_id(head) {
+                return None;
+            }
+            Some(Step::CouncilShadow {
+                k: canonical(k)?,
+                head: head.to_owned(),
+                complete: match outcome {
+                    "complete" => true,
+                    "incomplete" => false,
+                    _ => return None,
+                },
                 comment: canonical::<u64>(comment).filter(|comment| *comment > 0)?,
             })
         }
@@ -1599,6 +1715,10 @@ impl fmt::Display for Step {
             Step::GateSessionStarted { k, session } => {
                 write!(f, "gate-session-started {k} {session}")
             }
+            Step::GateReceiptNeedsPerson { k, items } => {
+                let json = needs_person_json(items).ok_or(fmt::Error)?;
+                write!(f, "gate-receipt-needs-person {k} {json}")
+            }
             Step::GateReceiptPassed { k } => write!(f, "gate-receipt-passed {k}"),
             Step::GateReceiptFailed { k } => write!(f, "gate-receipt-failed {k}"),
             Step::GateSending { attempt, ordinal } => {
@@ -1740,6 +1860,7 @@ impl fmt::Display for Step {
             Step::RulingUnseen { k } => write!(f, "ruling-unseen {k}"),
             Step::RulingStarted { k } => write!(f, "ruling-started {k}"),
             Step::RulingRefused { k } => write!(f, "ruling-refused {k}"),
+            Step::RulingEnded { k } => write!(f, "ruling-ended {k}"),
             Step::RulingLogin { k, login } => write!(f, "ruling-login {k} {login}"),
             Step::RulingBase { k, base } => write!(f, "ruling-base {k} {base}"),
             Step::RulingSecretWaiting { k } => write!(f, "ruling-secret-waiting {k}"),
@@ -1856,6 +1977,7 @@ impl fmt::Display for Step {
             Step::LaunchResuming { branch } => write!(f, "launch-resuming {branch}"),
             Step::LaunchResending { count } => write!(f, "launch-resending {count}"),
             Step::LaunchEndingSessions => f.write_str("launch-ending-sessions"),
+            Step::SandboxWaiting => f.write_str("sandbox-waiting"),
             Step::LaunchTaken { count } => write!(f, "launch-taken {count}"),
             Step::LaunchResent { count } => write!(f, "launch-resent {count}"),
             Step::WorkspaceRequested { name } => write!(f, "workspace-requested {name}"),
@@ -1864,6 +1986,7 @@ impl fmt::Display for Step {
             Step::ApprovalWithdrawn => f.write_str("approval-withdrawn"),
             Step::ApprovalRechecked => f.write_str("approval-rechecked"),
             Step::DirectorAccepted { run } => write!(f, "director-accepted {run}"),
+            Step::ResumeByComment => f.write_str("resume-by-comment"),
             Step::StuckCommenting { above } => {
                 f.write_str("stuck-commenting")?;
                 match above {
@@ -1956,6 +2079,32 @@ impl fmt::Display for Step {
                 write!(f, "council-ended {k} {json}")
             }
             Step::CouncilPosted { k, comment } => write!(f, "council-posted {k} {comment}"),
+            Step::CouncilShadowAsked {
+                k,
+                workspace,
+                base,
+                given,
+                machine,
+            } => {
+                let given = if given.is_empty() {
+                    NONE_GIVEN.to_owned()
+                } else {
+                    given.join(",")
+                };
+                write!(f, "council-shadow-asked {k} {workspace} {base} {given}")?;
+                machine.map_or(Ok(()), |machine| write!(f, " {machine}"))
+            }
+            Step::CouncilShadowChosen { k } => write!(f, "council-shadow-chosen {k}"),
+            Step::CouncilShadowStarted { k } => write!(f, "council-shadow-started {k}"),
+            Step::CouncilShadow {
+                k,
+                head,
+                complete,
+                comment,
+            } => {
+                let outcome = if *complete { "complete" } else { "incomplete" };
+                write!(f, "council-shadow {k} {head} {outcome} {comment}")
+            }
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -2051,6 +2200,7 @@ mod tests {
             send_forms,
         };
         use crate::factory::council::Win;
+        use crate::factory::receipt::NeedsPerson;
         use foundry_proto::ids::SessionId;
         use foundry_proto::settings::CouncilLens;
 
@@ -2059,6 +2209,7 @@ mod tests {
                 Step::GateRequested { .. } => "GateRequested",
                 Step::GateSessionRequested { .. } => "GateSessionRequested",
                 Step::GateSessionStarted { .. } => "GateSessionStarted",
+                Step::GateReceiptNeedsPerson { .. } => "GateReceiptNeedsPerson",
                 Step::GateReceiptPassed { .. } => "GateReceiptPassed",
                 Step::GateReceiptFailed { .. } => "GateReceiptFailed",
                 Step::GateSending { .. } => "GateSending",
@@ -2100,6 +2251,7 @@ mod tests {
                 Step::RulingUnseen { .. } => "RulingUnseen",
                 Step::RulingStarted { .. } => "RulingStarted",
                 Step::RulingRefused { .. } => "RulingRefused",
+                Step::RulingEnded { .. } => "RulingEnded",
                 Step::RulingLogin { .. } => "RulingLogin",
                 Step::RulingBase { .. } => "RulingBase",
                 Step::RulingSecretWaiting { .. } => "RulingSecretWaiting",
@@ -2145,6 +2297,7 @@ mod tests {
                 Step::LaunchResuming { .. } => "LaunchResuming",
                 Step::LaunchResending { .. } => "LaunchResending",
                 Step::LaunchEndingSessions => "LaunchEndingSessions",
+                Step::SandboxWaiting => "SandboxWaiting",
                 Step::LaunchTaken { .. } => "LaunchTaken",
                 Step::LaunchResent { .. } => "LaunchResent",
                 Step::WorkspaceRequested { .. } => "WorkspaceRequested",
@@ -2153,6 +2306,7 @@ mod tests {
                 Step::DirectorAccepted { .. } => "DirectorAccepted",
                 Step::ApprovalWithdrawn => "ApprovalWithdrawn",
                 Step::ApprovalRechecked => "ApprovalRechecked",
+                Step::ResumeByComment => "ResumeByComment",
                 Step::StuckCommenting { .. } => "StuckCommenting",
                 Step::StuckStop { .. } => "StuckStop",
                 Step::StuckDetail { .. } => "StuckDetail",
@@ -2185,6 +2339,10 @@ mod tests {
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
                 Step::CouncilPosted { .. } => "CouncilPosted",
+                Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
+                Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
+                Step::CouncilShadowStarted { .. } => "CouncilShadowStarted",
+                Step::CouncilShadow { .. } => "CouncilShadow",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -2195,7 +2353,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 117);
+            assert_eq!(distinct.len(), 124);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2294,6 +2452,28 @@ mod tests {
                     base: "b".repeat(40),
                 },
                 Step::CouncilStarted { k: 3 },
+                Step::CouncilShadowAsked {
+                    k: 3,
+                    workspace: "workspace".into(),
+                    base: "b".repeat(40),
+                    given: vec!["c1".into(), "c12".into()],
+                    machine: Some(foundry_proto::ids::MachineId(uuid::Uuid::from_u128(0x5a))),
+                },
+                Step::CouncilShadowAsked {
+                    k: 3,
+                    workspace: "workspace".into(),
+                    base: "b".repeat(40),
+                    given: Vec::new(),
+                    machine: None,
+                },
+                Step::CouncilShadowChosen { k: 3 },
+                Step::CouncilShadowStarted { k: 3 },
+                Step::CouncilShadow {
+                    k: 3,
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    complete: true,
+                    comment: 99,
+                },
                 Step::CouncilEnded {
                     k: 3,
                     end: CouncilEnd {
@@ -2384,6 +2564,7 @@ mod tests {
                 Step::LaunchResuming { branch },
                 Step::LaunchResending { count: 0 },
                 Step::LaunchEndingSessions,
+                Step::SandboxWaiting,
                 Step::LaunchTaken { count: "1".into() },
                 Step::LaunchResent { count: "0".into() },
                 Step::WorkspaceRequested {
@@ -2400,6 +2581,7 @@ mod tests {
                 },
                 Step::ApprovalWithdrawn,
                 Step::ApprovalRechecked,
+                Step::ResumeByComment,
                 Step::StuckCommenting { above: None },
                 Step::StuckCommenting {
                     above: Some(7_340_045_757),
@@ -2625,6 +2807,19 @@ mod tests {
                     k: 2,
                     session: "00000000-0000-0000-0000-0000000006e2".into(),
                 },
+                Step::GateReceiptNeedsPerson {
+                    k: 2,
+                    items: vec![
+                        NeedsPerson {
+                            criterion: "It \"works\" on https://preview.example.com".into(),
+                            what: "@alice opens the page".into(),
+                        },
+                        NeedsPerson {
+                            criterion: "Second  one".into(),
+                            what: String::new(),
+                        },
+                    ],
+                },
                 Step::GateReceiptPassed { k: 2 },
                 Step::GateReceiptFailed { k: 2 },
                 Step::GateCreated {
@@ -2790,7 +2985,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 117);
+            assert_eq!(named.len(), 124);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -2922,6 +3117,7 @@ mod tests {
                 ("ruling-unseen 1".to_owned(), Step::RulingUnseen { k: 1 }),
                 ("ruling-started 2".to_owned(), Step::RulingStarted { k: 2 }),
                 ("ruling-refused 3".to_owned(), Step::RulingRefused { k: 3 }),
+                ("ruling-ended 3".to_owned(), Step::RulingEnded { k: 3 }),
                 (
                     "ruling-login 2 foundry-arbiter".to_owned(),
                     Step::RulingLogin {
@@ -3031,6 +3227,10 @@ mod tests {
                 "ruling-refused 01".to_owned(),
                 "ruling-refused x".to_owned(),
                 "ruling-refused 1 2".to_owned(),
+                "ruling-ended".to_owned(),
+                "ruling-ended 01".to_owned(),
+                "ruling-ended x".to_owned(),
+                "ruling-ended 1 2".to_owned(),
                 "ruling-login".to_owned(),
                 "ruling-login 1".to_owned(),
                 "ruling-login 1 ".to_owned(),
@@ -3208,6 +3408,7 @@ mod tests {
                     | Step::RulingUnseen { k: _ }
                     | Step::RulingStarted { k: _ }
                     | Step::RulingRefused { k: _ }
+                    | Step::RulingEnded { k: _ }
                     | Step::RulingLogin { k: _, login: _ }
                     | Step::RulingBase { k: _, base: _ }
                     | Step::RulingSecretWaiting { k: _ }
@@ -3259,6 +3460,7 @@ mod tests {
                             | Step::RulingUnseen { .. }
                             | Step::RulingStarted { .. }
                             | Step::RulingRefused { .. }
+                            | Step::RulingEnded { .. }
                             | Step::RulingLogin { .. }
                             | Step::RulingBase { .. }
                             | Step::RulingSecretWaiting { .. }
@@ -3372,6 +3574,42 @@ mod tests {
                 assert_eq!(parsed, step, "{text:?}");
                 assert_eq!(parsed.to_string(), text);
                 assert_eq!(step.to_string(), text);
+            }
+        }
+
+        mod settle_from_foundry {
+            use super::*;
+
+            fn saved_by(login: &str) -> Step {
+                Step::CouncilSaved {
+                    pr: 7,
+                    kind: CouncilKind::Review,
+                    review: 2,
+                    head: HEAD.to_owned(),
+                    base: BASE.to_owned(),
+                    clean: true,
+                    open: Vec::new(),
+                    closed: Vec::new(),
+                    settled: vec![CouncilSettle {
+                        id: "c1".to_owned(),
+                        login: login.to_owned(),
+                        reason: "out of scope".to_owned(),
+                    }],
+                }
+            }
+
+            #[test]
+            fn a_finding_settled_from_foundry_round_trips_in_a_saved_step() {
+                let step = saved_by("person@foundry");
+                assert_eq!(Step::parse(&step.to_string()), step);
+            }
+
+            #[test]
+            fn no_other_text_that_is_no_login_is_read_as_one() {
+                for login in ["person@foundr", "Person@Foundry", "x@foundry", "@", ""] {
+                    let text = saved_by(login).to_string();
+                    assert_eq!(Step::parse(&text), Step::Unknown(text.clone()), "{login:?}");
+                }
             }
         }
 
@@ -3547,6 +3785,10 @@ mod tests {
                             | Step::CouncilStarted { .. }
                             | Step::CouncilEnded { .. }
                             | Step::CouncilPosted { .. }
+                            | Step::CouncilShadowAsked { .. }
+                            | Step::CouncilShadowChosen { .. }
+                            | Step::CouncilShadowStarted { .. }
+                            | Step::CouncilShadow { .. }
                             | Step::Unknown(_)
                     ),
                     "{text:?}"
@@ -4095,10 +4337,50 @@ pub(crate) mod gate_forms {
 }
 
 #[cfg(test)]
+mod needs_person_through_the_ledger_hide {
+    use super::Step;
+    use crate::factory::ledger::testing::hiding;
+    use crate::factory::receipt::NeedsPerson;
+
+    fn step() -> Step {
+        Step::GateReceiptNeedsPerson {
+            k: 1,
+            items: vec![
+                NeedsPerson {
+                    criterion: "Opens https://preview.example.com".into(),
+                    what: "@alice".into(),
+                },
+                NeedsPerson {
+                    criterion: "Mails https://mail.example.com".into(),
+                    what: "a@b".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_link_in_one_field_and_an_at_in_the_next_come_back_whole_through_the_ledger_hide() {
+        let text = step().to_string();
+        assert!(!text.contains('@'), "{text}");
+        let hidden = hiding("ghp_0123456789abcdefghijklmnopqrstuvwxyzAB")(&text);
+        assert_eq!(hidden, text);
+        assert_eq!(Step::parse(&hidden), step());
+    }
+
+    #[test]
+    fn the_url_redaction_alone_leaves_the_step_whole() {
+        let text = step().to_string();
+        assert_eq!(crate::secrets::redact(&text), text);
+        assert_eq!(Step::parse(&crate::secrets::redact(&text)), step());
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod end_forms {
     pub(crate) const NAMES: &[&str] = &[
         "GateSessionRequested",
         "GateSessionStarted",
+        "GateReceiptNeedsPerson",
         "GateReceiptPassed",
         "GateReceiptFailed",
         "GateCreated",
@@ -4136,6 +4418,14 @@ pub(crate) mod end_forms {
         (
             "GateSessionStarted",
             "gate-session-started 1 00000000-0000-0000-0000-0000000006e1",
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"The first thing works.","what":"the pull request names the flag"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 2 [{"criterion":"A \"b\"\nc","what":"\u0040d [e](f) <!--"},{"criterion":"g","what":""}]"#,
         ),
         ("GateReceiptPassed", "gate-receipt-passed 1"),
         ("GateReceiptFailed", "gate-receipt-failed 2"),
@@ -4322,6 +4612,46 @@ pub(crate) mod end_forms {
         ("GateSessionStarted", "gate-session-started 1"),
         ("GateSessionStarted", "gate-session-started x s"),
         ("GateSessionStarted", "Gate-session-started 1 s"),
+        ("GateReceiptNeedsPerson", "gate-receipt-needs-person"),
+        ("GateReceiptNeedsPerson", "gate-receipt-needs-person 1"),
+        ("GateReceiptNeedsPerson", "gate-receipt-needs-person 1 "),
+        ("GateReceiptNeedsPerson", "gate-receipt-needs-person 1 []"),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person x [{"criterion":"a","what":"b"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 01 [{"criterion":"a","what":"b"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 {"criterion":"a","what":"b"}"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"b","token":"c"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [ {"criterion":"a","what":"b"} ]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"what":"b","criterion":"a"}]"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"b"}] x"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"@b"}]"#,
+        ),
         ("GateReceiptPassed", "gate-receipt-passed"),
         ("GateReceiptPassed", "gate-receipt-passed x"),
         ("GateReceiptPassed", "gate-receipt-passed 1 2"),
@@ -4474,9 +4804,9 @@ pub(crate) mod end_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_seven_names_and_every_name_has_an_accepted_form()
+    fn every_form_is_tagged_with_one_of_the_twenty_eight_names_and_every_name_has_an_accepted_form()
     {
-        assert_eq!(NAMES.len(), 27);
+        assert_eq!(NAMES.len(), 28);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
@@ -4927,6 +5257,7 @@ pub(crate) mod launch_forms {
         "LaunchResuming",
         "LaunchResending",
         "LaunchEndingSessions",
+        "SandboxWaiting",
         "LaunchTaken",
         "LaunchResent",
         "WorkspaceRequested",
@@ -4934,6 +5265,7 @@ pub(crate) mod launch_forms {
         "Approved",
         "ApprovalWithdrawn",
         "ApprovalRechecked",
+        "ResumeByComment",
         "StuckCommenting",
         "StuckStop",
         "StuckDetail",
@@ -4970,6 +5302,7 @@ pub(crate) mod launch_forms {
         ("LaunchResending", "launch-resending 1"),
         ("LaunchResending", "launch-resending 18446744073709551615"),
         ("LaunchEndingSessions", "launch-ending-sessions"),
+        ("SandboxWaiting", "sandbox-waiting"),
         ("LaunchTaken", "launch-taken 1"),
         ("LaunchTaken", "launch-taken "),
         ("LaunchTaken", "launch-taken soon"),
@@ -4990,6 +5323,7 @@ pub(crate) mod launch_forms {
         ("Approved", "approved a b"),
         ("ApprovalWithdrawn", "approval-withdrawn"),
         ("ApprovalRechecked", "approval-rechecked"),
+        ("ResumeByComment", "resume-by-comment"),
         ("StuckCommenting", "stuck-commenting"),
         ("StuckCommenting", "stuck-commenting 0"),
         ("StuckCommenting", "stuck-commenting 7340045757"),
@@ -5050,6 +5384,9 @@ pub(crate) mod launch_forms {
         ("LaunchEndingSessions", "launch-ending-sessions "),
         ("LaunchEndingSessions", "launch-ending-sessions 1"),
         ("LaunchEndingSessions", "launch-ending-sessionsx"),
+        ("SandboxWaiting", "sandbox-waiting "),
+        ("SandboxWaiting", "sandbox-waiting 1"),
+        ("SandboxWaiting", "sandbox-waitingx"),
         ("LaunchTaken", "launch-taken"),
         ("LaunchTaken", "launch-takenx 1"),
         ("LaunchResent", "launch-resent"),
@@ -5067,6 +5404,7 @@ pub(crate) mod launch_forms {
         ("ApprovalRechecked", "approval-rechecked "),
         ("ApprovalRechecked", "approval-rechecked x"),
         ("ApprovalRechecked", "approval-recheckedx"),
+        ("ResumeByComment", "resume-by-comment 1"),
         ("StuckCommenting", "stuck-commenting "),
         ("StuckCommenting", "stuck-commenting x"),
         ("StuckCommenting", "stuck-commenting -1"),
@@ -5084,8 +5422,8 @@ pub(crate) mod launch_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_nineteen_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 19);
+    fn every_form_is_tagged_with_one_of_the_twenty_one_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 21);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }
@@ -5167,6 +5505,10 @@ pub(crate) mod council_forms {
         "CouncilStarted",
         "CouncilEnded",
         "CouncilPosted",
+        "CouncilShadowAsked",
+        "CouncilShadowChosen",
+        "CouncilShadowStarted",
+        "CouncilShadow",
     ];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
@@ -5204,6 +5546,28 @@ pub(crate) mod council_forms {
             r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":null,"diff_facts_failed":"the diff's facts were too large to keep"}"#,
         ),
         ("CouncilPosted", r#"council-posted 2 99"#),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb c1,c12"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 00000000-0000-0000-0000-00000000005a"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -"#,
+        ),
+        ("CouncilShadowChosen", r#"council-shadow-chosen 2"#),
+        ("CouncilShadowStarted", r#"council-shadow-started 2"#),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 3 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 incomplete 100"#,
+        ),
     ];
 
     pub(crate) const LENIENT: &[(&str, &str)] = &[
@@ -5253,6 +5617,73 @@ pub(crate) mod council_forms {
         (
             "CouncilRequested",
             r#"council-requested 01 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 machine workspace 1"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 02 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace main -"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb c1,"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb c01"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb f1"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 1"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 00000000-0000-0000-0000-00000000005A"#,
+        ),
+        (
+            "CouncilShadowAsked",
+            r#"council-shadow-asked 2 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb - 00000000-0000-0000-0000-00000000005a 1"#,
+        ),
+        ("CouncilShadowChosen", r#"council-shadow-chosen"#),
+        ("CouncilShadowChosen", r#"council-shadow-chosen 02"#),
+        ("CouncilShadowChosen", r#"council-shadow-chosen 2 3"#),
+        ("CouncilShadowStarted", r#"council-shadow-started"#),
+        ("CouncilShadowStarted", r#"council-shadow-started 02"#),
+        ("CouncilShadowStarted", r#"council-shadow-started 2 3"#),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 done 99"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 0"#,
+        ),
+        (
+            "CouncilShadow",
+            r#"council-shadow 02 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99"#,
+        ),
+        ("CouncilShadow", r#"council-shadow 2 abc complete 99"#),
+        (
+            "CouncilShadow",
+            r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99 1"#,
         ),
         ("CouncilStarted", r#"council-started"#),
         ("CouncilStarted", r#"council-started 2 3"#),

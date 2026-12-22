@@ -15,22 +15,22 @@ use crate::factory::worker::{
 use crate::sessions::turns::TurnText;
 use foundry_proto::settings::{CouncilLens, CouncilSeat};
 
-const BOT: &str = "softfac-app[bot]";
-const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
-const NEXT: &str = "0000000000000000000000000000000000000002";
-const PAUSED: &str = "every machine that can take it is paused";
+pub(super) const BOT: &str = "softfac-app[bot]";
+pub(super) const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
+pub(super) const NEXT: &str = "0000000000000000000000000000000000000002";
+pub(super) const PAUSED: &str = "every machine that can take it is paused";
 
-struct Flow {
-    rig: Rig,
-    run: RunId,
+pub(super) struct Flow {
+    pub(super) rig: Rig,
+    pub(super) run: RunId,
     hub: Arc<Hub>,
-    settings: foundry_proto::settings::SharedSettings,
-    k: u32,
-    turn: u64,
-    head: String,
+    pub(super) settings: foundry_proto::settings::SharedSettings,
+    pub(super) k: u32,
+    pub(super) turn: u64,
+    pub(super) head: String,
 }
 
-fn poster() -> crate::factory::github::Posting {
+pub(super) fn poster() -> crate::factory::github::Posting {
     Arc::new(|| {
         Ok(Poster {
             login: BOT.into(),
@@ -39,13 +39,13 @@ fn poster() -> crate::factory::github::Posting {
     })
 }
 
-fn tracker(fake: &Arc<FakeGitHub>, posting: crate::factory::github::Posting) -> Hiding {
+pub(super) fn tracker(fake: &Arc<FakeGitHub>, posting: crate::factory::github::Posting) -> Hiding {
     Hiding::new(fake.clone(), Arc::new(|text: &str| text.to_owned()))
         .with_poster(posting)
         .with_council_poster(fake.council_posting())
 }
 
-fn checks(fake: &FakeGitHub, head: &str, state: CheckState) {
+pub(super) fn checks(fake: &FakeGitHub, head: &str, state: CheckState) {
     let checks: Vec<CheckStatus> = ["lint", "test"]
         .into_iter()
         .map(|name| CheckStatus {
@@ -63,14 +63,14 @@ fn checks(fake: &FakeGitHub, head: &str, state: CheckState) {
     fake.put_actions_checks(REPO, head, checks);
 }
 
-fn configure(rig: &mut Rig, review: Review) {
+pub(super) fn configure(rig: &mut Rig, review: Review) {
     rig.config.review = review;
     rig.config.review_gate = review != Review::Off;
     rig.config.instructors = vec!["tom".into()];
     rig.settings.project.director = "factory-director".into();
 }
 
-fn publish(rig: &mut Rig, head: &str) {
+pub(super) fn publish(rig: &mut Rig, head: &str) {
     rig.fake.set_tip(REPO, "main", BASE_TIP);
     rig.fake.set_tip(REPO, BRANCH, head);
     rig.fake
@@ -86,11 +86,11 @@ fn publish(rig: &mut Rig, head: &str) {
     rig.fake.set_assignees(REPO, 8, &[LOGIN]);
 }
 
-fn begin(review: Review) -> Flow {
+pub(super) fn begin(review: Review) -> Flow {
     let (mut rig, run, hub) = on_in(
         built_on(Rig::on_fake()),
         gate_machine(),
-        foundry_proto::messages::REVIEW_SESSION_SINCE,
+        foundry_proto::messages::SANDBOX_SINCE,
     );
     rig.tracker = tracker(&rig.fake, poster());
     rig.fake.put_issue(
@@ -117,14 +117,14 @@ fn begin(review: Review) -> Flow {
     }
 }
 
-fn site(line: u32) -> Option<CouncilSite> {
+pub(super) fn site(line: u32) -> Option<CouncilSite> {
     Some(CouncilSite {
         path: "src/lib.rs".into(),
         line,
     })
 }
 
-fn found(id: &str, text: &str) -> CouncilFindingGiven {
+pub(super) fn found(id: &str, text: &str) -> CouncilFindingGiven {
     CouncilFindingGiven {
         id: id.into(),
         site: site(4),
@@ -132,7 +132,11 @@ fn found(id: &str, text: &str) -> CouncilFindingGiven {
     }
 }
 
-fn verdict(ready: bool, findings: Vec<CouncilFindingGiven>, still_open: &[&str]) -> CouncilVerdict {
+pub(super) fn verdict(
+    ready: bool,
+    findings: Vec<CouncilFindingGiven>,
+    still_open: &[&str],
+) -> CouncilVerdict {
     CouncilVerdict {
         ready,
         win: Some(Win::High),
@@ -142,7 +146,7 @@ fn verdict(ready: bool, findings: Vec<CouncilFindingGiven>, still_open: &[&str])
     }
 }
 
-fn done_with(verdicts: [CouncilVerdict; 3], clean: bool) -> CouncilReviewRead {
+pub(super) fn done_with(verdicts: [CouncilVerdict; 3], clean: bool) -> CouncilReviewRead {
     CouncilReviewRead::Done(CouncilDone {
         seats: CouncilLens::ALL
             .into_iter()
@@ -158,19 +162,26 @@ fn done_with(verdicts: [CouncilVerdict; 3], clean: bool) -> CouncilReviewRead {
             .collect(),
         clean_pass: clean,
         next_free: 1,
-        diff_facts: Some("0a1b".into()),
+        diff_facts: Some(one_small_change()),
         diff_facts_failed: String::new(),
     })
 }
 
-fn passed() -> CouncilReviewRead {
+pub(super) fn one_small_change() -> String {
+    b":100644 100644 1111111 2222222 M\x00src/lib.rs\x003\t1\tsrc/lib.rs\x00"
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(super) fn passed() -> CouncilReviewRead {
     done_with(
         std::array::from_fn(|_| verdict(true, Vec::new(), &[])),
         true,
     )
 }
 
-fn finds(ids: &[&str]) -> CouncilReviewRead {
+pub(super) fn finds(ids: &[&str]) -> CouncilReviewRead {
     let findings = ids
         .iter()
         .map(|id| found(id, &format!("the {id} fault")))
@@ -185,7 +196,7 @@ fn finds(ids: &[&str]) -> CouncilReviewRead {
     )
 }
 
-fn holds(ids: &[&str]) -> CouncilReviewRead {
+pub(super) fn holds(ids: &[&str]) -> CouncilReviewRead {
     done_with(
         std::array::from_fn(|_| verdict(false, Vec::new(), ids)),
         false,
@@ -193,12 +204,12 @@ fn holds(ids: &[&str]) -> CouncilReviewRead {
 }
 
 impl Flow {
-    fn go(&self) -> GateStep {
+    pub(super) fn go(&self) -> GateStep {
         self.try_go()
             .unwrap_or_else(|error| panic!("{error:?} {:#?}", self.steps()))
     }
 
-    fn try_go(&self) -> Result<GateStep, RunError> {
+    pub(super) fn try_go(&self) -> Result<GateStep, RunError> {
         advance(
             &self.rig.ctx(),
             &self.run,
@@ -208,7 +219,7 @@ impl Flow {
         )
     }
 
-    fn gate_is(&mut self, state: SessionState) {
+    pub(super) fn gate_is(&mut self, state: SessionState) {
         view_at(
             &mut self.rig,
             &self.run,
@@ -219,7 +230,7 @@ impl Flow {
         );
     }
 
-    fn gate_passes(&mut self) -> GateStep {
+    pub(super) fn gate_passes(&mut self) -> GateStep {
         self.k = self.last_k() + 1;
         let head = self.head.clone();
         self.rig.worker.on_create(Ok(gate_ws(self.k)));
@@ -233,17 +244,17 @@ impl Flow {
         self.go()
     }
 
-    fn steps(&self) -> Vec<String> {
+    pub(super) fn steps(&self) -> Vec<String> {
         self.rig.steps(&self.run)
     }
 
-    fn requested(&mut self) {
+    pub(super) fn requested(&mut self) {
         let before = self.count("council-requested ");
         self.gate_passes();
         self.until("council-requested ", before);
     }
 
-    fn until(&mut self, prefix: &str, before: usize) {
+    pub(super) fn until(&mut self, prefix: &str, before: usize) {
         for _ in 0..4 {
             if self.count(prefix) > before {
                 return;
@@ -254,7 +265,7 @@ impl Flow {
         assert!(self.count(prefix) > before, "{:?}", self.steps());
     }
 
-    fn last_k(&self) -> u32 {
+    pub(super) fn last_k(&self) -> u32 {
         let numbered = [
             "gate-session-requested ",
             "council-requested ",
@@ -270,38 +281,38 @@ impl Flow {
             .unwrap_or(0)
     }
 
-    fn started(&mut self) {
+    pub(super) fn started(&mut self) {
         let before = self.count("council-started ");
         self.requested();
         self.until("council-started ", before);
     }
 
-    fn reviewed(&mut self, read: CouncilReviewRead) -> GateStep {
+    pub(super) fn reviewed(&mut self, read: CouncilReviewRead) -> GateStep {
         self.started();
         self.rig.worker.on_council_state(Ok(read));
         self.go()
     }
 
-    fn has(&self, prefix: &str) -> bool {
+    pub(super) fn has(&self, prefix: &str) -> bool {
         has_step(&self.rig, &self.run, prefix)
     }
 
-    fn count(&self, prefix: &str) -> usize {
+    pub(super) fn count(&self, prefix: &str) -> usize {
         step_count(&self.rig, &self.run, prefix)
     }
 
-    fn starts(&self) -> Vec<CouncilReviewStart> {
+    pub(super) fn starts(&self) -> Vec<CouncilReviewStart> {
         self.rig.worker.council_starts()
     }
 
-    fn at(&self, prefix: &str) -> usize {
+    pub(super) fn at(&self, prefix: &str) -> usize {
         self.steps()
             .iter()
             .position(|step| step.starts_with(prefix))
             .unwrap_or_else(|| panic!("no {prefix} in {:?}", self.steps()))
     }
 
-    fn comments(&self) -> Vec<String> {
+    pub(super) fn comments(&self) -> Vec<String> {
         self.rig
             .fake
             .comments_on(REPO, 12)
@@ -310,7 +321,7 @@ impl Flow {
             .collect()
     }
 
-    fn pushes(&mut self, head: &str) {
+    pub(super) fn pushes(&mut self, head: &str) {
         self.turn += 1;
         self.head = head.into();
         publish(&mut self.rig, head);
@@ -319,7 +330,7 @@ impl Flow {
         self.gate_is(SessionState::Idle);
     }
 
-    fn second_run(self, head: &str) -> Flow {
+    pub(super) fn second_run(self, head: &str) -> Flow {
         let review = self.rig.config.review;
         let (mut rig, run, hub) = on_in(
             built_claimed_for(
@@ -331,7 +342,7 @@ impl Flow {
                 Some("main"),
             ),
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         );
         rig.tracker = tracker(&rig.fake, poster());
         publish(&mut rig, head);
@@ -373,7 +384,7 @@ impl Flow {
         assert_eq!(self.count("council-finding "), 0);
     }
 
-    fn rounds(&self) -> u64 {
+    pub(super) fn rounds(&self) -> u64 {
         let log = Log::read(&self.rig.events(&self.run));
         let attempt = u32::try_from(self.turn).unwrap() + 1;
         log.tally(attempt).review_rounds
@@ -389,17 +400,17 @@ impl Flow {
             .collect()
     }
 
-    fn after_now(&self) -> u64 {
+    pub(super) fn after_now(&self) -> u64 {
         self.rig.events(&self.run).last().unwrap().ms + 1
     }
 
-    fn says(&self, author: &str, typename: &str, at: u64, body: &str) {
+    pub(super) fn says(&self, author: &str, typename: &str, at: u64, body: &str) {
         self.rig
             .fake
             .add_typed_comment(REPO, 12, (author, typename), at, body);
     }
 
-    fn sent_back(&mut self, ids: &[&str]) {
+    pub(super) fn sent_back(&mut self, ids: &[&str]) {
         let step = self.reviewed(finds(ids));
         assert!(
             matches!(step, GateStep::SentBack { .. }),
@@ -596,6 +607,24 @@ mod paused {
 
 mod start {
     use super::*;
+
+    #[test]
+    fn a_council_on_a_gate_machine_below_the_council_review_protocol_could_not_run() {
+        let below = foundry_proto::messages::COUNCIL_REVIEW_SINCE - 1;
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        flow.rig.view = std::mem::take(&mut flow.rig.view).speaking(machine(), below);
+        flow.go();
+        assert_eq!(
+            flow.could_not(),
+            [format!(
+                "the gate's machine speaks protocol {below}, below COUNCIL_REVIEW_SINCE"
+            )]
+        );
+        assert!(flow.starts().is_empty());
+        assert!(!flow.has("council-started "));
+    }
 
     #[test]
     fn a_first_review_starts_with_no_finding_and_what_the_factory_read() {
@@ -994,6 +1023,23 @@ mod state {
     }
 
     #[test]
+    fn a_waiting_council_whose_machine_came_back_on_an_older_build_could_not_run() {
+        let below = foundry_proto::messages::COUNCIL_REVIEW_SINCE - 1;
+        let mut flow = begin(Review::Council);
+        flow.started();
+        flow.rig.view = std::mem::take(&mut flow.rig.view).speaking(machine(), below);
+        due(&flow);
+        waits(&flow);
+        assert_eq!(
+            flow.could_not(),
+            [format!(
+                "the gate's machine speaks protocol {below}, below COUNCIL_REVIEW_SINCE"
+            )]
+        );
+        assert_eq!(flow.starts().len(), 1);
+    }
+
+    #[test]
     fn a_council_that_waits_on_a_paused_machine_is_not_started_again() {
         let mut flow = begin(Review::Council);
         flow.started();
@@ -1188,6 +1234,117 @@ mod settling {
     fn a_settle_written_before_the_finding_existed_settles_nothing() {
         let flow = next_after("tom", "User", |_| 1);
         assert_eq!(held(&flow), [("c1".to_owned(), CouncilFindingState::Open)]);
+    }
+}
+
+mod settle_from_foundry {
+    use foundry_proto::factory::CouncilSettleRecord;
+
+    use super::*;
+    use crate::factory::ledger::steps::PERSON_AT_FOUNDRY;
+
+    fn settles(flow: &Flow, id: &str) {
+        let asked = CouncilSettleRecord {
+            run: flow.run.clone(),
+            repo: REPO.into(),
+            pr: 12,
+            finding: id.into(),
+            reason: "that is intended".into(),
+            ms: 1,
+        };
+        assert_eq!(flow.rig.ctx().ledger.settle_council(&[asked]).unwrap(), 1);
+    }
+
+    fn held(flow: &Flow) -> Vec<(String, CouncilFindingState)> {
+        flow.starts()
+            .last()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|held| (held.id.clone(), held.state))
+            .collect()
+    }
+
+    fn last_saved(flow: &Flow) -> (Vec<String>, Vec<CouncilSettle>) {
+        let saved = flow.saved();
+        let Some(Step::CouncilSaved { open, settled, .. }) = saved.last() else {
+            panic!("{saved:?}");
+        };
+        (open.clone(), settled.clone())
+    }
+
+    fn by_a_person(id: &str) -> CouncilSettle {
+        CouncilSettle {
+            id: id.into(),
+            login: PERSON_AT_FOUNDRY.into(),
+            reason: "that is intended".into(),
+        }
+    }
+
+    #[test]
+    fn a_stuck_runs_settled_finding_gets_one_more_review_of_the_same_head_and_is_not_raised() {
+        let mut flow = begin(Review::Council);
+        flow.rig.config.limits.review_rounds = 1;
+        let step = flow.reviewed(finds(&["c1"]));
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        settles(&flow, "c1");
+        let mut flow = flow.second_run(HEAD);
+        flow.started();
+        assert_eq!(flow.starts().len(), 2);
+        assert_eq!(
+            held(&flow),
+            [("c1".to_owned(), CouncilFindingState::Settled)]
+        );
+        flow.rig.worker.on_council_state(Ok(holds(&["c1"])));
+        flow.go();
+        assert_eq!(last_saved(&flow), (Vec::new(), vec![by_a_person("c1")]));
+    }
+
+    #[test]
+    fn a_settle_asked_while_the_council_runs_is_applied_before_its_result_is_saved() {
+        let mut flow = begin(Review::Council);
+        flow.sent_back(&["c1"]);
+        flow.pushes(NEXT);
+        flow.started();
+        assert_eq!(held(&flow), [("c1".to_owned(), CouncilFindingState::Open)]);
+        settles(&flow, "c1");
+        flow.rig.worker.on_council_state(Ok(holds(&["c1"])));
+        flow.go();
+        assert_eq!(last_saved(&flow), (Vec::new(), vec![by_a_person("c1")]));
+        assert_eq!(sends(&flow.rig).len(), 1);
+    }
+
+    #[test]
+    fn a_finding_settled_by_a_comment_and_from_foundry_is_settled_once_with_the_foundry_reason() {
+        let mut flow = begin(Review::Council);
+        flow.sent_back(&["c1"]);
+        flow.pushes(NEXT);
+        flow.started();
+        let at = flow.after_now();
+        flow.says("tom", "User", at, "settle c1: the comment's reason");
+        settles(&flow, "c1");
+        flow.rig.worker.on_council_state(Ok(holds(&["c1"])));
+        flow.go();
+        assert_eq!(last_saved(&flow), (Vec::new(), vec![by_a_person("c1")]));
+    }
+
+    #[test]
+    fn a_project_whose_only_instructor_is_its_factory_login_settles_from_foundry_alone() {
+        let mut flow = begin(Review::Council);
+        flow.rig.config.instructors = vec![LOGIN.into()];
+        flow.sent_back(&["c1", "c2"]);
+        let at = flow.after_now();
+        flow.says(LOGIN, "User", at, "settle c1: that is intended");
+        settles(&flow, "c2");
+        flow.pushes(NEXT);
+        flow.started();
+        assert_eq!(
+            held(&flow),
+            [
+                ("c1".to_owned(), CouncilFindingState::Open),
+                ("c2".to_owned(), CouncilFindingState::Settled),
+            ]
+        );
     }
 }
 

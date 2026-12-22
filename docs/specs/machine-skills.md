@@ -4,8 +4,6 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved by Tom 2026-12-20, version 4; versions 5 and 6 are proposed. Brainstormed with Tom on 2026-12-20. Reviewed by council over four rounds (claude, gemini, grok, astra, glmu): rounds 3 and 4 had no blocking item from any seat, and all five approve version 4; its round-4 fixes (the frontmatter alias, the placing host on the run, the drain pin) are folded in. Version 5 changes only the install command MS3 and MS8 quote (#2074), version 6 changes only MS15 (#2080), and both wait for Tom's approval. It replaces P5's library and delivery ([P5-skills.md](P5-skills.md)) and P6's write-back ([P6-skill-lessons.md](P6-skill-lessons.md), §4), and keeps P6's capture. See [docs/specs/README.md](README.md) for build status.
 
-Pending amendments: [council.md](council.md) (approved) adds council seats to the sessions MS1 and MS9 leave out.
-
 Version 2 changes:
 
 - one shared, trusted stage instead of one per session; manual sessions that already load the hub as personal skills get no `--add-dir`;
@@ -89,7 +87,7 @@ Out:
 | Factory build and its feedback rounds (`project,local`) | yes |
 | Manual or scheduled, default account | no |
 | Manual or scheduled, another account's `CLAUDE_CONFIG_DIR` | yes |
-| Review, arbiter, Director (`--setting-sources ""`) | no, as today |
+| Review, arbiter, Director, council seat (`--setting-sources ""`) | no, as today |
 
 A resumed session follows its kind's row.
 
@@ -121,7 +119,7 @@ The check runs every 5 seconds (`CHECK_EVERY`). Each check lists the hub's child
 
 ### Vims
 
-**MS6. The hub tar.** Every Vims factory session has `Step::Skills` in its attempts. `has_live_skills()` (`factory/vims/worker/turns.rs`), which read `SharedSettings.skills`, goes. `Factory::with_skills` passes the hub path instead of the fetcher. A worker whose machine has no hub, or whose hub has no `factory-build`, makes the run stuck at once, as MS8 says. The host that placed the run makes its first delivery. The placing machine is recorded at create as `placed_by: Option<MachineId>` on the run's Vims record (`#[serde(default)]`, skipped when `None`; `None` is a run from before this build). A machine that takes the run over before turn 1 first looks for a delivery the workspace already holds and reuses it; otherwise, when it is not `placed_by`, it makes the run stuck as MS8 says. So a run never gets a different machine's hub than the one it was placed with. The worker builds the tar fresh for each run on the blocking pool and sends it through P5's `Step::Skills` exec (`skills::vims_exec`) as today. The ask of Vims (`ask_vims` in `factory/vims/rules.rs`) no longer checks that the Vims profile holds `factory-build` (`check_skill`, `profile_skill`): the hub delivers it (Tom, 2026-12-20). The tar holds:
+**MS6. The hub tar.** Every Vims factory session has `Step::Skills` in its attempts. `has_live_skills()` (`factory/vims/worker/turns.rs`), which read `SharedSettings.skills`, goes. `Factory::with_skills` passes the hub path instead of the fetcher. A worker whose machine has no hub, or whose hub has no `factory-build`, makes the run stuck at once, as MS8 says. The host that placed the run makes its first delivery. The placing machine is recorded at create as `placed_by: Option<MachineId>` on the run's Vims record (`#[serde(default)]`, skipped when `None`; `None` is a run from before this build). A machine that takes the run over before turn 1 first looks for a delivery the workspace already holds and reuses it; otherwise, when it is not `placed_by`, it makes the run stuck as MS8 says. So a run never gets a different machine's hub than the one it was placed with. The worker builds the tar fresh for each run on the blocking pool and sends it through P5's `Step::Skills` exec (`factory::vims::skills::vims_exec`) as today. The ask of Vims (`ask_vims` in `factory/vims/rules.rs`) no longer checks that the Vims profile holds `factory-build` (`check_skill`, `profile_skill`): the hub delivers it (Tom, 2026-12-20). The tar holds:
 
 - `.claude/skills/<name>/...` for each hub skill, from its source folder;
 - P6's `lessons/`, `lessons-delivered/` and `lessons-prompt.md` (MS9), for the skills the tar holds and no others.
@@ -145,7 +143,7 @@ Inside a skill, entries named in P5's ignore list (`.git`, `node_modules`, `.ven
 - `LESSONS_PROMPT` is keyed on the name, not the load path, since a session may see a hub skill under the hub stage, `~/.claude/skills` or its resolved path: "For any skill `<name>` that has a file `<session folder>/lessons/<name>.md`, that file is its field lessons. Before you run such a skill, read it in full... Append it with the Edit tool, or the Write tool when the file does not exist yet, never with a shell command. ... This file is the skill's lessons path even where the skill's own text names `references/field-lessons.md` or any other path." The rest of P6's text stays. It stays one line whatever the number of skills. It names the Edit and Write tools because SP2 of `docs/specs/session-permissions.md` denies Bash writes to the lessons folder.
 - Each lessons file starts from the hub skill's `references/field-lessons.md`, read from the source folder (the stub when it has none), then each held lesson for the skill that the text does not already hold (P6 §2 step 2). `prepare_one` reads the source file and never deletes or changes it; today it unlinks the delivered copy, which would now be the source.
 - A lessons file is written for every hub skill on a host, and for every skill the tar holds on Vims. On a host it is written before launch into the session folder; on Vims into the tar (MS6).
-- Lessons files, `LESSONS_PROMPT` and `allow_lessons` go only to sessions that see the hub. Review, arbiter and Director sessions get none, as they get no hub; today they get all three.
+- Lessons files, `LESSONS_PROMPT` and `allow_lessons` go only to sessions that see the hub. Review, arbiter and Director sessions and council seats ([council.md](council.md), CN2) get none, as they get no hub; today they get all three.
 
 **MS10. A lesson names any skill.** Built in issue A, with the change that starts harvesting hub skills:
 

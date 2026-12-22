@@ -9,13 +9,13 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::*;
-use crate::factory::lifecycle::result_line::{
-    self, NEEDS_INFO_LINE, STUCK_LINE, SessionResult, split_last_line,
-};
 use crate::factory::text::for_comment;
 use crate::factory::vims::Exec;
 use crate::factory::vims::relay::scripts::{self, Caller, Kind, Owner};
 use crate::sessions::claude;
+use crate::sessions::result_line::{
+    self, NEEDS_INFO_LINE, STUCK_LINE, SessionResult, split_last_line,
+};
 use crate::sessions::state::Hook;
 
 const REPO: &str = "acme/widgets";
@@ -252,17 +252,28 @@ mod settings_files {
     #[test]
     fn a_machine_session_s_settings_are_unchanged() {
         assert_eq!(claude::settings_json(Path::new(CURL)), plain(POST));
-        assert_eq!(
-            claude::factory_settings_json(Path::new(CURL)),
-            factory(POST)
-        );
+        let mut settings = claude::factory_settings_json(Path::new(CURL), None);
+        let hooks = settings["hooks"].as_object_mut().unwrap();
+        for event in ["PreToolUse", "PreSkillShellCommand"] {
+            let check = hooks.remove(event).unwrap();
+            assert_eq!(check[0]["hooks"][0]["onFailure"], "block", "{event}");
+        }
+        let mut wanted = factory(POST);
+        wanted["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PreToolUse");
+        assert_eq!(settings, wanted);
     }
 
     #[test]
     fn both_settings_files_are_built_around_any_hook_command() {
         let command = "echo any > /dev/null; true";
         assert_eq!(claude::settings_around(command), plain(command));
-        assert_eq!(claude::factory_settings_around(command), factory(command));
+        assert_eq!(
+            claude::factory_settings_around(command, None),
+            factory(command)
+        );
     }
 
     #[test]
@@ -286,6 +297,8 @@ mod settings_files {
         };
         let settings = settings(&kind, "/root/.foundry/s", REPO);
         assert_eq!(settings, factory(&command("/root/.foundry/s", REPO)));
+        assert!(settings.get("sandbox").is_none());
+        assert!(settings.get("permissions").is_none());
         assert_eq!(settings["skipDangerousModePermissionPrompt"], json!(true));
         assert_eq!(settings["enableAllProjectMcpServers"], json!(false));
         assert_eq!(

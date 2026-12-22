@@ -241,7 +241,7 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 |------|-------|--------------------|--------|--------|---------|
 | `session_waiting` | terminal | — | the session's question: the first paragraph of what Claude said last, or else what Claude Code asks (`Claude needs your permission to use Bash`), or else the item's `what` | warn | `Open` (primary) |
 | `session_stuck`, `session_failed` | terminal | — | item detail | err | `Open` (primary), `Close terminal` when `closable` |
-| `run_stuck` | run | — | the held run's reason | err | `Retry` (primary) when `retryable`; `Changes` |
+| `run_stuck` | run | — | the held run's reason | err | `Retry` (primary) when `retryable`; `Resume` when the run's build session can be resumed ([P2-factory.md](P2-factory.md)); `Changes` |
 | `run_needs_info` | run | — | the held run's reason | warn | `Changes` (primary); the `#{issue}` link is where it is answered |
 | `setup_failed` | terminal | — | item detail | err | `Open` (primary), `Close terminal` when `closable` |
 | `keyboard_held` | terminal | — | item detail | warn | `Open` (primary) |
@@ -304,7 +304,7 @@ The peek is a 540 px drawer on the right, over the page, with a `flow-border` le
    - Times come from `claimed_at`, `built_at` and `gate_at`. A missing value shows the dot with no time.
 3. **Need and merge**. First in the body, above `Workspace`:
    - The peek of a card whose column is `need` shows the card's reason: the same text `needOf(card)` gives the card, in the same tone colour (`flow-warn` or `flow-err`), wrapping, with no clamp. A held run shows it instead as the `## Run message` block in `flow-text`, whole, and shows no block when the Director part shows `THE RUN ASKED`, as `## Run message` says.
-   - Under the reason it shows the buttons `NeedActions` draws on that card (`Retry`, `Changes`, `Open`, `Close terminal`, `Dismiss`, `Open Settings`, as its kind allows). Each does what it does on the card, including the error line under them when a retry or dismiss fails. A card with no such button shows the reason alone.
+   - Under the reason it shows the buttons `NeedActions` draws on that card (`Retry`, `Resume`, `Changes`, `Open`, `Close terminal`, `Dismiss`, `Open Settings`, as its kind allows). Each does what it does on the card, including the error line under them when a retry or dismiss fails. A card with no such button shows the reason alone.
    - The peek of a `run` card in the `merge` column that draws `Merge` on its card shows `Merge` and `Open PR`, from the card's own `MergeActions`, with the same `Merge PR #<n>?` confirm, the same disabled and `Merged` states and the same error line. A card that draws `Resolve conflicts` in place of `Merge` shows it in the peek too, with the same `Resolving…` and `Session asked` states and the same error line.
    - Under those buttons it shows `Before you merge` (`## Before you merge`).
    - A held-up run with no workspace on the fleet still reads `No workspace on this fleet` under `Workspace`, below its reason.

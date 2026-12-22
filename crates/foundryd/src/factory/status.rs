@@ -758,6 +758,7 @@ mod tests {
             machine: None,
             held_since: None,
             title: None,
+            resume: None,
         }];
         let foreign = vec![ForeignClaim {
             issue: 8,

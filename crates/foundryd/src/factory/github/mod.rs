@@ -42,6 +42,7 @@ pub use read::{
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
     STATUS_MARKER, as_posted_body, claim_comment, claim_comment_in, claim_marker, newest_claim,
+    own_comments,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -325,8 +326,8 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident approval) => {
-        fn approval(&self, repo: &str, issue: u64, instructors: &[String], bot: Option<&str>) -> ::std::result::Result<$crate::factory::lifecycle::approval::Approval, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::approval(self.$to(), repo, issue, instructors, bot)
+        fn approval(&self, repo: &str, issue: u64, instructors: &[String], bots: &[String]) -> ::std::result::Result<$crate::factory::lifecycle::approval::Approval, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::approval(self.$to(), repo, issue, instructors, bots)
         }
     };
     (@ $to:ident claimed_approval) => {
@@ -335,8 +336,8 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident text_check) => {
-        fn text_check(&self, repo: &str, issue: u64, since: &str, instructors: &[String], bot: Option<&str>) -> ::std::result::Result<$crate::factory::lifecycle::approval::TextCheck, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::text_check(self.$to(), repo, issue, since, instructors, bot)
+        fn text_check(&self, repo: &str, issue: u64, since: &str, instructors: &[String], bots: &[String]) -> ::std::result::Result<$crate::factory::lifecycle::approval::TextCheck, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::text_check(self.$to(), repo, issue, since, instructors, bots)
         }
     };
     (@ $to:ident text_edited_since) => {
@@ -602,14 +603,14 @@ pub trait Tracker: Send + Sync {
         numbers: &[u64],
     ) -> Result<std::collections::BTreeMap<u64, IssueLabels>, TrackerError>;
 
-    /// Whether an instructor or the project's GitHub App bot `bot` applied the `factory:ready`
-    /// label in force and every edit since was an instructor's or the bot's.
+    /// Whether an instructor or one of the GitHub App bots `bots` applied the `factory:ready`
+    /// label in force and every edit since was an instructor's or a bot's.
     fn approval(
         &self,
         repo: &str,
         issue: u64,
         instructors: &[String],
-        bot: Option<&str>,
+        bots: &[String],
     ) -> Result<Approval, TrackerError>;
 
     fn claimed_approval(
@@ -621,14 +622,14 @@ pub trait Tracker: Send + Sync {
     ) -> Result<Approval, TrackerError>;
 
     /// Whether the issue text is as an instructor left it at `since`, edited since by
-    /// instructors and the project's GitHub App bot `bot` alone.
+    /// instructors and the GitHub App bots `bots` alone.
     fn text_check(
         &self,
         repo: &str,
         issue: u64,
         since: &str,
         instructors: &[String],
-        bot: Option<&str>,
+        bots: &[String],
     ) -> Result<TextCheck, TrackerError>;
 
     /// Whether anyone, an instructor included, edited the body or renamed the title at or
@@ -847,9 +848,9 @@ impl<T: Gh> Tracker for T {
         repo: &str,
         issue: u64,
         instructors: &[String],
-        bot: Option<&str>,
+        bots: &[String],
     ) -> Result<Approval, TrackerError> {
-        read::approval(self, repo, issue, instructors, bot)
+        read::approval(self, repo, issue, instructors, bots)
     }
 
     fn claimed_approval(
@@ -868,9 +869,9 @@ impl<T: Gh> Tracker for T {
         issue: u64,
         since: &str,
         instructors: &[String],
-        bot: Option<&str>,
+        bots: &[String],
     ) -> Result<TextCheck, TrackerError> {
-        read::text_check(self, repo, issue, since, instructors, bot)
+        read::text_check(self, repo, issue, since, instructors, bots)
     }
 
     fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> Result<bool, TrackerError> {

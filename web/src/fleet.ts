@@ -193,12 +193,21 @@ export interface SettledSession {
   run?: string;
   project?: string;
   replaced?: string;
-  stuck?: true;
+  stuck?: string;
 }
 
 export type SettledRecord = SettledSession & { owner: string; version: number };
 
-export const STUCK_BUILD = "Stuck. Set factory:ready to start a fresh run.";
+const approved = (held: HeldUp): boolean => held.approved_at != null;
+
+export const canResume = (held: HeldUp): boolean => held.kind === "stuck" && held.sessions.length > 0 && approved(held) && (held.retryable || held.code === undefined);
+
+const canRetry = (held: HeldUp): boolean => held.retryable && approved(held);
+
+export function stuckBuildText(held: HeldUp): string {
+  if (canResume(held)) return canRetry(held) ? "Stuck. Resume it, or retry for a fresh run." : "Stuck. Resume it.";
+  return canRetry(held) ? "Stuck. Retry for a fresh run." : "Stuck. Set factory:ready to start a fresh run.";
+}
 
 export const RUN_ENDED = "Ended. It resumes through its run.";
 
@@ -209,6 +218,17 @@ function replacedRun(body: { run?: string; resumed_from?: string }): string | un
   const parts = body.run && body.resumed_from ? parseRun(body.run) : undefined;
   return parts && parts.attempt > 1 ? `${parts.owner}__${parts.repo}__${parts.issue}__${parts.attempt - 1}` : undefined;
 }
+
+export function stuckBuild(records: AnyRecord[], statuses: Record<string, FactoryStatus> | undefined, terminal: string): HeldUp | undefined {
+  const session = records.find((r) => r.kind === "session" && !r.deleted && r.body.terminal === terminal);
+  if (session?.kind !== "session" || !session.body.run) return undefined;
+  const held = Object.values(statuses ?? {}).flatMap((s) => s.held_up).filter((h) => h.kind === "stuck");
+  const replaced = replacedRun(session.body);
+  return held.find((h) => h.run === session.body.run) ?? held.find((h) => h.run === replaced);
+}
+
+export const buildRecorded = (records: AnyRecord[], run: string): boolean =>
+  records.some((r) => r.kind === "session" && !r.deleted && r.body.conversation != null && (r.body.run === run || replacedRun(r.body) === run));
 
 const settledCache = new WeakMap<AnyRecord[], SettledRecord[]>();
 
@@ -572,9 +592,10 @@ function listedSettled(machines: MachineView[], statuses: Record<string, Factory
   if (!machines.some((m) => m.settled?.some((s) => s.run !== undefined))) return machines;
   const held = buildSessionHeld(statuses);
   const letGo = buildSessionLetGo(statuses);
+  const texts = new Map(Object.values(statuses ?? {}).flatMap((status) => status.held_up.map((h) => [h.run, stuckBuildText(h)] as const)));
   const marked = ({ replaced, ...s }: SettledSession): SettledSession => {
     const run = [s.run, replaced].find((of) => of !== undefined && held(of, s.project) === "stuck");
-    return run === undefined ? s : { ...s, run, stuck: true };
+    return run === undefined ? s : { ...s, run, stuck: texts.get(run) };
   };
   return machines.map((machine) => (machine.settled ? { ...machine, settled: machine.settled.filter((s) => !letGo(s)).map(marked) } : machine));
 }

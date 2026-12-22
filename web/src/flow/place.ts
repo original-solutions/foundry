@@ -1,7 +1,7 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
-import type { AttentionItem } from "../attention/attention";
+import { type AttentionItem, runOfItem } from "../attention/attention";
 import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
-import { type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
+import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import type { IssueRef } from "../generated/wire";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
@@ -52,6 +52,7 @@ export interface FlowCard {
   prReadFailed?: true;
   title: string;
   run?: FlowRun;
+  resumable?: true;
   workspaces: FlowWorkspace[];
   terminals: FlowTerminal[];
   ended?: FlowEnded;
@@ -169,6 +170,7 @@ function runCards(input: FlowInput, hosts: HostSession[]): Draft[] {
         ...(prUrl && { prUrl }),
         title: run.held === undefined ? run.item.title : (run.item.title ?? ""),
         run,
+        ...(run.held === "stuck" && buildRecorded(input.records, id) && { resumable: true as const }),
         workspaces,
         terminals: terminalsOf(workspaces, relays, versions, run.held === "stuck" ? settledRows(machines, id) : []),
         ...endedGate(workspaces),
@@ -307,7 +309,7 @@ function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSessio
   for (const item of attention) {
     const colon = item.id.indexOf(":");
     const host = colon < 0 ? undefined : hosts.find((h) => h.session === item.id.slice(colon + 1));
-    const run = colon < 0 || !RUN_ITEMS.includes(item.kind) ? undefined : item.id.slice(colon + 1).split(":")[0];
+    const run = RUN_ITEMS.includes(item.kind) ? runOfItem(item) : undefined;
     const card =
       (item.terminal === null ? undefined : byTerminal.get(item.terminal)) ??
       (run === undefined ? undefined : byRun.get(run)) ??

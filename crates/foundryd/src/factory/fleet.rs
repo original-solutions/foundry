@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
+use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
 use super::worker::{
     CouncilReviewRead, CouncilReviewStart, CreateWorkspace, DirectorCitation, DirectorRead,
@@ -153,6 +154,9 @@ fn json(answer: &Answer) -> Result<Value, WorkerError> {
 /// The id a create or a session start answered with. A create whose setup could not be started
 /// is still made, and answers its id beside an `error`.
 fn created_id(answer: &Answer) -> Result<uuid::Uuid, WorkerError> {
+    if refused_for(answer, SANDBOX_REFUSED) {
+        return Err(WorkerError::Held(reason(answer)));
+    }
     if !success(answer) {
         return Err(WorkerError::Failed(reason(answer)));
     }
@@ -197,9 +201,43 @@ fn sent(answer: Result<Answer, CallError>) -> Result<u64, SendRefused> {
     })
 }
 
-fn unanswered(answer: &Answer) -> bool {
+fn already_resumed_answer(
+    answer: Result<Answer, CallError>,
+) -> Result<Option<Resumed>, ResumeRefused> {
+    match &answer {
+        Ok(said) if success(said) && started_nothing(said) => Ok(None),
+        _ => match resumed(answer) {
+            Err(ResumeRefused::Refused(said)) => Err(ResumeRefused::Failed(said)),
+            said => said.map(Some),
+        },
+    }
+}
+
+fn started_nothing(answer: &Answer) -> bool {
     serde_json::from_slice::<Value>(&answer.body)
-        .is_ok_and(|body| body["reason"].as_str() == Some(UNANSWERED))
+        .is_ok_and(|body| body["started"].as_bool() == Some(false))
+}
+
+fn unanswered(answer: &Answer) -> bool {
+    refused_for(answer, UNANSWERED)
+}
+
+fn refused_for(answer: &Answer, why: &str) -> bool {
+    !success(answer)
+        && serde_json::from_slice::<Value>(&answer.body)
+            .is_ok_and(|body| body["reason"].as_str() == Some(why))
+}
+
+pub(super) fn resumed_by(
+    answer: Result<Answer, CallError>,
+    comment: Option<u64>,
+) -> Result<Resumed, ResumeRefused> {
+    match answer {
+        Err(error @ (CallError::NotListed(_) | CallError::Older(_))) if comment.is_some() => {
+            Err(ResumeRefused::Unreachable(redact(&error.to_string())))
+        }
+        answer => resumed(answer),
+    }
 }
 
 fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> {
@@ -226,6 +264,7 @@ fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> 
             (Some(session), Some(terminal)) => Ok(Resumed {
                 session: SessionId(session),
                 terminal: TerminalId(terminal),
+                comment: value.as_ref().and_then(|value| value["comment"].as_u64()),
             }),
             _ => Err(ResumeRefused::Failed(
                 "the machine's answer names no session and terminal".into(),
@@ -356,10 +395,25 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     }
 }
 
-fn resume_request(session: SessionId, start: &FactoryStart, first: &Message) -> Request {
+fn resume_request(
+    session: SessionId,
+    start: &FactoryStart,
+    first: &Message,
+    comment: Option<u64>,
+) -> Request {
     let mut request = start_request(WorkspaceId(uuid::Uuid::nil()), start, first);
     request.path = format!("/api/sessions/{session}/factory/resume");
+    if let (Some(comment), Some(body)) = (comment, request.body.as_mut()) {
+        body["comment"] = comment.into();
+    }
     request
+}
+
+fn resumed_request(session: SessionId, run: &foundry_proto::factory::RunId) -> Request {
+    Request {
+        path: format!("/api/sessions/{session}/factory/resumed"),
+        body: Some(serde_json::json!({ "run": run.to_string() })),
+    }
 }
 
 fn gate_start_request(workspace: WorkspaceId, start: &GateStart, first: &Message) -> Request {
@@ -482,6 +536,7 @@ fn arbiter_state_read(answer: &Answer) -> Result<RulingRead, WorkerError> {
     })?;
     Ok(RulingRead {
         result: read.result.map(|result| crate::secrets::redact(&result)),
+        transcript: read.transcript.map(|path| crate::secrets::redact(&path)),
         ..read
     })
 }
@@ -564,8 +619,10 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                     text,
                     citations,
                     learnings,
+                    transcript,
                 } => DirectorResult::Answer {
                     text: redact(&text),
+                    transcript: transcript.map(|path| redact(&path)),
                     citations: citations
                         .into_iter()
                         .map(|cited| match cited {
@@ -795,13 +852,23 @@ impl Worker for FleetWorker {
         sent(self.call(send_request(session, &message, only_if_prompts)))
     }
 
+    fn already_resumed(
+        &self,
+        session: SessionId,
+        run: &foundry_proto::factory::RunId,
+    ) -> Result<Option<Resumed>, ResumeRefused> {
+        already_resumed_answer(self.call(resumed_request(session, run)))
+    }
+
     fn resume_session(
         &self,
         session: SessionId,
         start: FactoryStart,
         first: Message,
+        comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused> {
-        resumed(self.call(resume_request(session, &start, &first)))
+        let request = resume_request(session, &start, &first, comment);
+        resumed_by(self.call(request), comment)
     }
 
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
@@ -972,6 +1039,36 @@ mod tests {
                     "this machine's skills hub has no factory-build".into()
                 ))
             );
+        }
+    }
+
+    mod sandbox {
+        use super::*;
+        use crate::factory::held::SANDBOX_REFUSED;
+        use crate::sandbox::SANDBOX_REASON;
+
+        #[test]
+        fn a_start_refused_for_the_sandbox_is_held_with_the_machine_s_words() {
+            let said = serde_json::json!({ "error": SANDBOX_REASON, "reason": SANDBOX_REFUSED })
+                .to_string();
+            assert_eq!(
+                created_id(&answer(503, &said)),
+                Err(WorkerError::Held(SANDBOX_REASON.into()))
+            );
+        }
+
+        #[test]
+        fn a_refusal_with_another_reason_or_none_is_failed() {
+            for said in [
+                serde_json::json!({ "error": SANDBOX_REASON }),
+                serde_json::json!({ "error": SANDBOX_REASON, "reason": "no_account" }),
+            ] {
+                assert_eq!(
+                    created_id(&answer(503, &said.to_string())),
+                    Err(WorkerError::Failed(SANDBOX_REASON.into())),
+                    "{said}"
+                );
+            }
         }
     }
 
@@ -1347,6 +1444,7 @@ mod tests {
                         claude_json: dir.join(".claude.json"),
                         hook_port: 9,
                         gateway_url: None,
+                        sandbox: None,
                     },
                 ));
                 let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
@@ -1359,6 +1457,43 @@ mod tests {
                     .enable_all()
                     .build()
                     .unwrap()
+            }
+
+            struct TooOld;
+
+            impl Carrier for TooOld {
+                fn call<'a>(
+                    &'a self,
+                    _: &'a str,
+                    _: &'a [u8],
+                ) -> Answering<'a, Result<Answer, CallError>> {
+                    Box::pin(async { Err(CallError::Older("mac".into())) })
+                }
+            }
+
+            #[test]
+            fn only_a_cards_resume_is_refused_by_a_machine_too_old_to_be_sent_it() {
+                let dir = tempfile::tempdir().unwrap();
+                let runtime = runtime();
+                let mut worker = worker(dir.path(), &runtime);
+                worker.reach.carrier = Arc::new(TooOld);
+                let resume = |comment| {
+                    let start = FactoryStart {
+                        project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(0x16)),
+                        login: "octocat".into(),
+                        model: "opus".into(),
+                        effort: "high".into(),
+                        run: None,
+                    };
+                    let first = crate::factory::messages::resume_first(None);
+                    worker
+                        .resume_session(SessionId(uuid::Uuid::from_u128(9)), start, first, comment)
+                        .unwrap_err()
+                };
+                let why = CallError::Older("mac".into()).to_string();
+
+                assert_eq!(resume(Some(31)), ResumeRefused::Unreachable(why.clone()));
+                assert_eq!(resume(None), ResumeRefused::Refused(why));
             }
 
             #[test]
@@ -1896,6 +2031,7 @@ mod tests {
                         result: None,
                         head: String::new(),
                         status: Vec::new(),
+                        transcript: None,
                     }),
                     "{text}"
                 );
@@ -1914,8 +2050,23 @@ mod tests {
                     result: Some(format!("head {HEAD}\nruling f1 wrong: no\n")),
                     head: HEAD.into(),
                     status: vec!["?? x".into()],
+                    transcript: None,
                 })
             );
+        }
+
+        #[test]
+        fn a_rulings_transcript_is_read_with_its_secrets_hidden() {
+            let body = serde_json::json!({
+                "state": "done",
+                "result": "ruling f1 wrong: no",
+                "transcript": "/t/https://bot:ghs_secret0123@github.com/a.jsonl",
+            })
+            .to_string();
+            let read = arbiter_state_read(&answer(200, &body)).unwrap();
+            let path = read.transcript.unwrap();
+            assert!(path.ends_with("github.com/a.jsonl"), "{path}");
+            assert!(!path.contains("ghs_secret0123"), "{path}");
         }
 
         #[test]
@@ -2261,6 +2412,7 @@ mod tests {
                             DirectorCitation::Learning(2),
                         ],
                         learnings: Vec::new(),
+                        transcript: None,
                     }
                 }
             );
@@ -2290,6 +2442,33 @@ mod tests {
                     assert_eq!(citations[2], DirectorCitation::Issue);
                 }
             }
+        }
+
+        #[test]
+        fn a_done_answers_transcript_is_read_with_its_secrets_hidden() {
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {
+                    "kind": "answer",
+                    "text": "Turn it left.",
+                    "citations": [],
+                    "transcript": "/t/https://bot:ghs_secret0123@github.com/a.jsonl",
+                },
+            })
+            .to_string();
+            let read = director_state_read(&answer(200, &body)).unwrap();
+            let DirectorState::Done {
+                result:
+                    DirectorResult::Answer {
+                        transcript: Some(path),
+                        ..
+                    },
+            } = read.state
+            else {
+                panic!("no transcript");
+            };
+            assert!(path.ends_with("github.com/a.jsonl"), "{path}");
+            assert!(!path.contains("ghs_secret0123"), "{path}");
         }
 
         #[test]
@@ -2404,7 +2583,7 @@ mod tests {
                 line: "go".into(),
                 body: None,
             };
-            let request = resume_request(session(), &start(), &first);
+            let request = resume_request(session(), &start(), &first, None);
             assert_eq!(
                 request.path,
                 format!("/api/sessions/{}/factory/resume", session())
@@ -2414,6 +2593,82 @@ mod tests {
             assert_eq!(body["model"], "opus");
             assert_eq!(body["message"]["line"], "go");
             assert!(body["run"].is_string());
+            assert!(body.get("comment").is_none());
+
+            let request = resume_request(session(), &start(), &first, Some(31));
+            assert_eq!(request.body.unwrap()["comment"], 31);
+        }
+
+        #[test]
+        fn asking_whether_it_started_names_the_session_and_the_run_alone() {
+            let run = foundry_proto::factory::RunId::new("a/b", 7, 2).unwrap();
+            let request = resumed_request(session(), &run);
+            assert_eq!(
+                request.path,
+                format!("/api/sessions/{}/factory/resumed", session())
+            );
+            assert_eq!(
+                request.body.unwrap(),
+                serde_json::json!({ "run": run.to_string() })
+            );
+        }
+
+        #[test]
+        fn only_a_machine_that_says_so_has_started_nothing() {
+            let (s, t) = (uuid::Uuid::from_u128(0xa), uuid::Uuid::from_u128(0xb));
+            let ids = format!(r#"{{"session":"{s}","terminal":"{t}","comment":31}}"#);
+            assert_eq!(
+                already_resumed_answer(Ok(answer(200, r#"{"started":false}"#))).unwrap(),
+                None
+            );
+            assert_eq!(
+                already_resumed_answer(Ok(answer(200, &ids))).unwrap(),
+                Some(Resumed {
+                    session: SessionId(s),
+                    terminal: TerminalId(t),
+                    comment: Some(31)
+                })
+            );
+            for status in [409, 426, 500, 503] {
+                assert!(
+                    matches!(
+                        already_resumed_answer(Ok(answer(status, r#"{"error":"x"}"#))),
+                        Err(ResumeRefused::Failed(_))
+                    ),
+                    "{status}"
+                );
+            }
+            assert!(matches!(
+                already_resumed_answer(Ok(answer(200, "{}"))),
+                Err(ResumeRefused::Failed(_))
+            ));
+            for never_asked in [
+                CallError::Older("peer".into()),
+                CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
+            ] {
+                let why = never_asked.to_string();
+                assert!(
+                    matches!(
+                        already_resumed_answer(Err(never_asked)),
+                        Err(ResumeRefused::Failed(_))
+                    ),
+                    "{why}"
+                );
+            }
+            assert!(matches!(
+                already_resumed_answer(Ok(answer(
+                    503,
+                    &format!(r#"{{"error":"x","reason":"{UNANSWERED}"}}"#)
+                ))),
+                Err(ResumeRefused::Unreachable(_))
+            ));
+        }
+
+        #[test]
+        fn an_answer_names_the_comment_the_session_was_started_with() {
+            let (s, t) = (uuid::Uuid::from_u128(0xa), uuid::Uuid::from_u128(0xb));
+            let body = format!(r#"{{"session":"{s}","terminal":"{t}","comment":31}}"#);
+            assert_eq!(resumed(Ok(answer(200, &body))).unwrap().comment, Some(31));
         }
 
         #[test]
@@ -2424,7 +2679,8 @@ mod tests {
                 resumed(Ok(answer(200, &body))).unwrap(),
                 Resumed {
                     session: SessionId(s),
-                    terminal: TerminalId(t)
+                    terminal: TerminalId(t),
+                    comment: None
                 }
             );
         }
@@ -2486,6 +2742,29 @@ mod tests {
                     "refused"
                 );
             }
+        }
+
+        #[test]
+        fn a_comments_resume_that_could_not_be_sent_is_not_refused_by_the_machine() {
+            let never_sent: [fn() -> CallError; 2] = [
+                || CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
+                || CallError::Older("mac".into()),
+            ];
+            for error in never_sent {
+                let why = error().to_string();
+                assert_eq!(
+                    resumed_by(Err(error()), Some(31)).unwrap_err(),
+                    ResumeRefused::Unreachable(why.clone())
+                );
+                assert_eq!(
+                    resumed_by(Err(error()), None).unwrap_err(),
+                    ResumeRefused::Refused(why)
+                );
+            }
+            assert_eq!(
+                resumed_by(Ok(answer(409, r#"{"error":"why"}"#)), Some(31)).unwrap_err(),
+                ResumeRefused::Refused("why".into())
+            );
         }
     }
 }

@@ -1,18 +1,19 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, useRef, useState } from "react";
-import type { Project } from "../api";
+import { ApiError, type Project, runFindings, settleFindings } from "../api";
+import { retryable } from "../attention/attention";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
-import { useProjectFactory } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { newId } from "../projectApi";
+import { actingCoordinator } from "../settingAccess";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
 import { usePeekEscape } from "../usePeekEscape";
@@ -38,7 +39,8 @@ import {
   LucideTerminal,
   LucideX,
 } from "./icons";
-import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
+import { look } from "./look";
+import { decidable, DraftFoot, draftHead, draftKind, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import type { RunAhead } from "./ahead";
 import { GatePart, showsGate } from "./GatePart";
 import { MergeBrief } from "./MergeBrief";
@@ -259,8 +261,117 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
         </p>
       )}
       <DirectorPeek card={card} edit={edit} />
+      {card.run?.held === "stuck" && <CouncilFindings run={card.run.item.run} retry={card.items.some(retryable)} />}
       <NeedActions card={card} drafts={false} />
     </div>
+  );
+}
+
+function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
+  const client = useQueryClient();
+  const { state, machines, here } = useFleetView();
+  const [picked, setPicked] = useState<string[]>([]);
+  const [reason, setReason] = useState("");
+  const [listed, setListed] = useState(false);
+  const queryKey = ["run-findings", run];
+  const read = useQuery({ queryKey, queryFn: () => runFindings(run), retry: false });
+  const settling = useMutation({
+    mutationFn: (asked: { ids: string[]; reason: string }) => settleFindings(run, asked.ids, asked.reason),
+    onSuccess: (answer) => {
+      client.setQueryData(queryKey, answer);
+      setPicked([]);
+      setReason("");
+    },
+    onError: () => client.invalidateQueries({ queryKey }),
+  });
+  if (read.data === undefined) {
+    if (!read.error || (read.error instanceof ApiError && read.error.status === 404)) return null;
+    return (
+      <p role="alert" className={`text-xs ${TONE.err}`}>
+        {`The council findings could not be read: ${read.error.message}`}
+      </p>
+    );
+  }
+  const open = read.data.findings.filter((f) => f.state === "open");
+  if (open.length > 0 && !listed) setListed(true);
+  const settled = read.data.findings.every((f) => f.state === "settled");
+  const reviews = retry && read.data.council_stop === true;
+  if (open.length === 0 && !(settled && (listed || reviews))) return null;
+  const ids = open.filter((f) => picked.includes(f.id)).map((f) => f.id);
+  const acting = actingCoordinator(machines, here);
+  const older = acting && !acting.here && state.capabilities[acting.machine]?.council_settle !== true ? machines.find((m) => m.id === acting.machine) : undefined;
+  const typed = reason.trim();
+  return (
+    <section aria-labelledby="flow-findings-head" data-findings className="flex flex-col gap-1.5 rounded-md border border-(--flow-border) bg-(--flow-raised) px-3 py-2.5">
+      <h3 id="flow-findings-head" className="text-xs font-semibold text-(--flow-text)">
+        Council findings
+      </h3>
+      {open.length === 0 ? (
+        <div role="status" className="flex flex-col gap-1 text-xs text-(--flow-muted)">
+          <p>All findings are settled. Retry reviews this commit again.</p>
+          {!reviews && <p>{retry ? "The new attempt must first get past what stopped this run." : "This run has no Retry. Mark the issue ready again instead."}</p>}
+        </div>
+      ) : (
+        <>
+          <ul className="flex flex-col gap-1.5">
+            {open.map((f) => (
+              <li key={f.id}>
+                <label className="flex items-start gap-2 text-xs leading-[17px] text-(--flow-text)">
+                  {!older && (
+                    <input
+                      type="checkbox"
+                      checked={picked.includes(f.id)}
+                      disabled={settling.isPending}
+                      onChange={(event) => setPicked(event.target.checked ? [...picked, f.id] : picked.filter((id) => id !== f.id))}
+                      className="mt-0.5 size-3.5 shrink-0 cursor-pointer accent-(--flow-accent)"
+                    />
+                  )}
+                  <span className="flex min-w-0 flex-col">
+                    <span className="flex flex-wrap gap-x-2 font-flow-mono text-[10px] text-(--flow-muted)">
+                      <span>{f.id}</span>
+                      {f.path !== undefined && <span className="break-all">{f.line === undefined ? f.path : `${f.path}:${f.line}`}</span>}
+                    </span>
+                    <span className="break-words whitespace-pre-line">{f.text}</span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          {older ? (
+            <p className="text-xs text-(--flow-muted)">{`${older.name} runs an older Foundry. Update it to settle findings from here.`}</p>
+          ) : (
+            <>
+              <textarea
+                aria-label="Reason"
+                rows={2}
+                value={reason}
+                disabled={settling.isPending}
+                placeholder="Why these findings need no fix."
+                onChange={(event) => setReason(event.target.value)}
+                className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
+              />
+              {settling.error && (
+                <p role="alert" className={`text-xs ${TONE.err}`}>
+                  {settling.error.message}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-1.5 max-md:gap-2">
+                <button
+                  type="button"
+                  disabled={settling.isPending || ids.length === 0 || typed === ""}
+                  aria-busy={settling.isPending || undefined}
+                  onClick={() => settling.mutate({ ids, reason: typed })}
+                  className={`${look(true)} disabled:opacity-60`}
+                  data-primary
+                >
+                  Settle
+                </button>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -381,7 +492,6 @@ function LearningBlock({ project, onSkip }: { project: string; onSkip: () => voi
 }
 
 function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
-  const login = useProjectFactory()?.[card.project ?? ""]?.director;
   const draft = useShownDraft(card);
   const editable = editedBody(draft);
   const kind = draftKind(draft);
@@ -426,7 +536,6 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
       {decidable(draft) && (
         <dl>
           {rests?.checks?.map((check) => row(check, rests.commit ? `failing on the default branch at ${rests.commit}` : "failing on the default branch"))}
-          {login && row("Sends as", login)}
           {row("Then", `comments on #${card.issue}, sets factory:ready`)}
         </dl>
       )}

@@ -3117,6 +3117,7 @@ mod tests {
                         claude_json: data.join(".claude.json"),
                         hook_port: 0,
                         gateway_url: None,
+                        sandbox: None,
                     },
                 ));
                 let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
@@ -3861,6 +3862,8 @@ mod tests {
                         },
                         message: None,
                         state,
+                        used: Vec::new(),
+                        public_reason: false,
                     },
                 );
             }

@@ -5,14 +5,16 @@ import type { IssueRef, RunActivity } from "../generated/wire";
 import { letters } from "../face";
 import { gateWorkspace, inReview, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
-import { type MachineView, STUCK_BUILD } from "../fleet";
+import { type MachineView, stuckBuildText } from "../fleet";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { ChangeFlag } from "./ChangeFlag";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
-import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
+import { BUTTON, look } from "./look";
+import { AlertHead, DirectorBlock, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { useForgetRefused } from "./forgetRefused";
 import { toggleProject, useFlowFilter } from "./filter";
 import { pastUsual } from "./lanes";
 import { MergeCheck, UnlocksLine } from "./MergeBrief";
@@ -52,9 +54,9 @@ function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, mod
       <span data-dot aria-hidden className={`size-1.5 shrink-0 rounded-full ${dot}`} />
       <span className={nameLook}>{name}</span>
       {model && <span className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim) @max-[200px]:hidden">{model}</span>}
-      <span className="ml-auto flex shrink-0 items-center gap-1.5">
-        <span className={`text-[11px] ${labelLook}`}>{label}</span>
-        {age && <span className="font-flow-mono text-[11px] text-(--flow-muted)">{age}</span>}
+      <span className="ml-auto flex max-w-full items-center gap-1.5">
+        <span className={`min-w-0 text-[11px] ${labelLook}`}>{label}</span>
+        {age && <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">{age}</span>}
       </span>
     </li>
   );
@@ -74,7 +76,7 @@ function sessionLook(session: { state: SessionState; since?: number; model?: str
 export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowLook {
   if (terminal.kind === "shell") return { dot: "bg-(--flow-dim)", name: "shell", nameLook: "text-(--flow-muted)", label: SHELL[terminal.state], labelLook: "text-(--flow-muted)" };
   const look = sessionLook(terminal, card, now);
-  return terminal.settled ? { ...look, label: STUCK_BUILD } : look;
+  return terminal.settled && card.run?.held ? { ...look, label: stuckBuildText(card.run.item) } : look;
 }
 
 function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
@@ -412,7 +414,7 @@ export function MergeActions({ card, projects }: { card: Placed; projects: Proje
 
 const WHOLE_REASON_AFTER = 160;
 
-export const INNER = "a, button, input, textarea, select, [role=menu], [role=menuitem], [role=dialog]";
+export const INNER = "a, button, input, textarea, select, label, [role=menu], [role=menuitem], [role=dialog]";
 
 export function focusCard(root: ParentNode | null | undefined, key?: string, still = false): boolean {
   const cards = [...(root?.querySelectorAll<HTMLElement>("article[data-card]") ?? [])];

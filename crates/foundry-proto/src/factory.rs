@@ -6,8 +6,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::away::{AwayPost, ScheduleEvent};
+use crate::director_thread::{
+    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, place_key,
+};
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
-use crate::settings::{NeedsInfoMode, StuckRetryMode};
+use crate::settings::{NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 
 /// One run: a repo, an issue in it, and which attempt at that issue this is. Shown and parsed
@@ -454,6 +457,18 @@ pub enum FactoryBody {
     ScheduleEvent(ScheduleEvent),
     #[serde(rename = "away_post")]
     AwayPost(AwayPost),
+    #[serde(rename = "director_event")]
+    DirectorEvent(DirectorEvent),
+    #[serde(rename = "director_message")]
+    DirectorMessage(DirectorMessage),
+    #[serde(rename = "director_reply")]
+    DirectorReply(DirectorReply),
+    #[serde(rename = "director_summary")]
+    DirectorSummary(DirectorSummary),
+    #[serde(rename = "director_saved")]
+    DirectorSaved(DirectorSaved),
+    #[serde(rename = "council_settle")]
+    CouncilSettle(CouncilSettleRecord),
 }
 
 impl FactoryBody {
@@ -471,6 +486,12 @@ impl FactoryBody {
             Self::ResumeAsk(_) => "resume_ask",
             Self::ScheduleEvent(_) => "schedule_event",
             Self::AwayPost(_) => "away_post",
+            Self::DirectorEvent(_) => "director_event",
+            Self::DirectorMessage(_) => "director_message",
+            Self::DirectorReply(_) => "director_reply",
+            Self::DirectorSummary(_) => "director_summary",
+            Self::DirectorSaved(_) => "director_saved",
+            Self::CouncilSettle(_) => "council_settle",
         }
     }
 
@@ -482,9 +503,38 @@ impl FactoryBody {
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
             Self::ResumeAsk(_) => crate::messages::FACTORY_RESUME_SINCE,
             Self::ScheduleEvent(_) | Self::AwayPost(_) => crate::messages::AWAY_SINCE,
+            Self::DirectorEvent(_)
+            | Self::DirectorMessage(_)
+            | Self::DirectorReply(_)
+            | Self::DirectorSummary(_)
+            | Self::DirectorSaved(_) => crate::messages::DIRECTOR_THREAD_SINCE,
+            Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
                 crate::messages::MIN_PROTOCOL
             }
+        }
+    }
+
+    pub fn place(&self) -> Option<Stamp> {
+        match self {
+            Self::DirectorEvent(event) => Some(event.place),
+            Self::DirectorMessage(message) => Some(message.place),
+            Self::DirectorReply(reply) => Some(reply.place),
+            Self::DirectorSummary(summary) => Some(summary.place),
+            Self::DirectorSaved(_)
+            | Self::RunEvent(_)
+            | Self::Status(_)
+            | Self::Held(_)
+            | Self::Turn(_)
+            | Self::HostRun(_)
+            | Self::HostSession(_)
+            | Self::ManualWorkspace(_)
+            | Self::Account(_)
+            | Self::Director(_)
+            | Self::ResumeAsk(_)
+            | Self::ScheduleEvent(_)
+            | Self::AwayPost(_)
+            | Self::CouncilSettle(_) => None,
         }
     }
 }
@@ -519,6 +569,19 @@ impl FactoryRecord {
             FactoryBody::Account(account) => account.id.to_string(),
             FactoryBody::Director(director) => format!("{}/{}", director.run, director.generation),
             FactoryBody::ResumeAsk(ask) => format!("{}/{}", ask.run, ask.generation),
+            FactoryBody::DirectorEvent(DirectorEvent { place, .. })
+            | FactoryBody::DirectorMessage(DirectorMessage { place, .. })
+            | FactoryBody::DirectorReply(DirectorReply { place, .. })
+            | FactoryBody::DirectorSummary(DirectorSummary { place, .. }) => place_key(place),
+            FactoryBody::DirectorSaved(saved) => format!(
+                "{}/{}/{}",
+                place_key(&saved.summary),
+                saved.proposal,
+                self.owner
+            ),
+            FactoryBody::CouncilSettle(settle) => {
+                format!("{}/{}/{}", settle.run, settle.finding, self.owner)
+            }
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -569,6 +632,10 @@ pub struct ResumeAsk {
     pub asked_by: ResumeAsker,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_reason: bool,
     #[serde(flatten)]
     pub state: ResumeState,
 }
@@ -628,6 +695,16 @@ impl ResumeFailure {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CouncilSettleRecord {
+    pub run: RunId,
+    pub repo: String,
+    pub pr: u64,
+    pub finding: String,
+    pub reason: String,
+    pub ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectorRecord {
     pub run: RunId,
     pub generation: u64,
@@ -649,6 +726,12 @@ pub struct DirectorRecord {
     pub decision: Option<DirectorDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided: Option<DirectorDecided>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_label: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1686,6 +1769,30 @@ pub struct HeldUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub draft: Option<HeldDraft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub resume: Option<HeldResume>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct HeldResume {
+    #[serde(default)]
+    pub state: HeldResumeState,
+    #[serde(default)]
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+    pub version: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum HeldResumeState {
+    Starting,
+    Failed,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1915,6 +2022,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub notify_webhook: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1934,6 +2044,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub writes_lessons: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub sandbox: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2652,6 +2765,7 @@ pub(crate) mod tests {
                     machine: None,
                     held_since: None,
                     title: None,
+                    resume: None,
                 },
                 HeldUp {
                     draft: Some(HeldDraft {
@@ -2695,6 +2809,7 @@ pub(crate) mod tests {
                     machine: None,
                     held_since: None,
                     title: None,
+                    resume: None,
                 },
             ],
             gate_infra: vec![other.clone()],
@@ -2935,6 +3050,7 @@ pub(crate) mod tests {
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
             writes_lessons: false,
+            sandbox: None,
             vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
@@ -2945,6 +3061,7 @@ pub(crate) mod tests {
                 url: GatewayUrlSource::Stored,
             }),
             review: true,
+            notify_webhook: None,
             session_keys: None,
             claude: None,
             hub: None,
@@ -3025,6 +3142,11 @@ pub(crate) mod tests {
                 owner,
                 version: 12,
                 body: FactoryBody::AwayPost(away::away_post()),
+            },
+            FactoryRecord {
+                owner,
+                version: 13,
+                body: FactoryBody::CouncilSettle(settle_from_foundry::settle()),
             },
         ]
     }
@@ -3594,6 +3716,45 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_held_run_with_its_resume_set_round_trips() {
+            for (state, word) in [
+                (HeldResumeState::Starting, "starting"),
+                (HeldResumeState::Failed, "failed"),
+            ] {
+                let held = HeldUp {
+                    resume: Some(HeldResume { state, version: 7 }),
+                    ..bare_held()
+                };
+                assert_round_trip(&held);
+                let json = serde_json::to_value(&held).unwrap();
+                assert_eq!(json["resume"]["state"], word, "{json}");
+                assert_eq!(json["resume"]["version"], 7, "{json}");
+            }
+        }
+
+        #[test]
+        fn a_held_run_without_a_resume_writes_none_and_reads_as_none() {
+            let json = serde_json::to_value(bare_held()).unwrap();
+            assert!(json.get("resume").is_none(), "{json}");
+            let read: HeldUp = serde_json::from_value(json).unwrap();
+            assert_eq!(read.resume, None);
+        }
+
+        #[test]
+        fn a_held_run_whose_resume_state_a_later_build_named_still_parses() {
+            let mut json = serde_json::to_value(bare_held()).unwrap();
+            json["resume"] = serde_json::json!({"state": "queued", "version": 3, "more": true});
+            let read: HeldUp = serde_json::from_value(json).unwrap();
+            assert_eq!(
+                read.resume,
+                Some(HeldResume {
+                    state: HeldResumeState::Unknown,
+                    version: 3
+                })
+            );
+        }
+
+        #[test]
         fn a_status_with_its_typical_minutes_set_round_trips() {
             let status = FactoryStatus {
                 typical_minutes: Some(53),
@@ -3673,6 +3834,7 @@ pub(crate) mod tests {
             "resume_ask",
             "schedule_event",
             "away_post",
+            "council_settle",
         ];
         assert_eq!(records().len(), kinds.len());
         for (record, kind) in records().into_iter().zip(kinds) {
@@ -3693,12 +3855,14 @@ pub(crate) mod tests {
             held,
             MachineHeld {
                 writes_lessons: false,
+                sandbox: None,
                 vims: None,
                 logins: vec!["a".into()],
                 skill: false,
                 default: None,
                 gateway: None,
                 review: false,
+                notify_webhook: None,
                 session_keys: None,
                 claude: None,
                 hub: None,
@@ -3889,6 +4053,30 @@ pub(crate) mod tests {
             };
             assert_round_trip(&held);
             assert_eq!(serde_json::to_value(&held).unwrap()["writes_lessons"], true);
+        }
+    }
+
+    mod held_sandbox {
+        use super::*;
+
+        #[test]
+        fn a_held_record_without_sandbox_parses_as_not_said() {
+            let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+            assert_eq!(held.sandbox, None);
+        }
+
+        #[test]
+        fn a_sandbox_not_said_is_left_out_of_the_wire_form_and_each_answer_round_trips() {
+            let json = serde_json::to_value(MachineHeld::default()).unwrap();
+            assert!(json.get("sandbox").is_none(), "{json}");
+            for able in [true, false] {
+                let held = MachineHeld {
+                    sandbox: Some(able),
+                    ..MachineHeld::default()
+                };
+                assert_round_trip(&held);
+                assert_eq!(serde_json::to_value(&held).unwrap()["sandbox"], able);
+            }
         }
     }
 
@@ -4320,6 +4508,7 @@ pub(crate) mod tests {
             machine,
             held_since: None,
             title: None,
+            resume: None,
         }
     }
 
@@ -4908,6 +5097,7 @@ pub(crate) mod tests {
                 FactoryBody::ScheduleEvent(_) | FactoryBody::AwayPost(_) => {
                     crate::messages::AWAY_SINCE
                 }
+                FactoryBody::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
                 _ => MIN_PROTOCOL,
             };
             assert_eq!(record.body.since(), needs, "{}", record.body.kind());
@@ -6800,6 +6990,9 @@ pub(crate) mod tests {
                 comment: None,
                 decision: None,
                 decided: None,
+                posted_by: None,
+                apps: Vec::new(),
+                refused_label: None,
             }
         }
 
@@ -6908,7 +7101,16 @@ pub(crate) mod tests {
         #[test]
         fn what_is_empty_is_left_out_and_reads_back_as_empty() {
             let json = serde_json::to_value(record()).unwrap();
-            for key in ["reason", "draft", "comment", "decision", "decided"] {
+            for key in [
+                "reason",
+                "draft",
+                "comment",
+                "decision",
+                "decided",
+                "posted_by",
+                "apps",
+                "refused_label",
+            ] {
                 assert!(json.get(key).is_none(), "{key} in {json}");
             }
             let read: DirectorRecord = serde_json::from_value(json).unwrap();
@@ -6977,6 +7179,46 @@ pub(crate) mod tests {
                     ..record()
                 };
                 assert_round_trip(&record);
+            }
+        }
+
+        mod the_login_it_was_posted_by {
+            use super::*;
+
+            #[test]
+            fn is_written_by_name_and_reads_back() {
+                let named = DirectorRecord {
+                    posted_by: Some("softfac-bot".into()),
+                    apps: vec!["acme-foundry[bot]".into()],
+                    ..record()
+                };
+                let json = serde_json::to_value(&named).unwrap();
+                assert_eq!(json["posted_by"], "softfac-bot", "{json}");
+                assert_eq!(
+                    json["apps"],
+                    serde_json::json!(["acme-foundry[bot]"]),
+                    "{json}"
+                );
+                assert_eq!(
+                    serde_json::from_value::<DirectorRecord>(json).unwrap(),
+                    named
+                );
+            }
+        }
+
+        mod the_label_it_was_refused_on {
+            use super::*;
+
+            #[test]
+            fn is_written_by_its_time_and_reads_back() {
+                let refused = DirectorRecord {
+                    state: DirectorState::Refused,
+                    refused_label: Some("2026-12-20T09:00:00Z".into()),
+                    ..record()
+                };
+                let json = serde_json::to_value(&refused).unwrap();
+                assert_eq!(json["refused_label"], "2026-12-20T09:00:00Z", "{json}");
+                assert_round_trip(&refused);
             }
         }
 
@@ -7084,6 +7326,8 @@ pub(crate) mod tests {
                 },
                 message: None,
                 state: ResumeState::Starting,
+                used: Vec::new(),
+                public_reason: false,
             }
         }
 
@@ -7126,6 +7370,18 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn the_comments_an_ask_used_are_kept_and_an_ask_without_them_still_parses() {
+            let mut json = serde_json::to_value(ask()).unwrap();
+            assert!(json.get("used").is_none(), "{json}");
+            let old: ResumeAsk = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(old.used, Vec::<u64>::new());
+            json["used"] = serde_json::json!([991, 992]);
+            let ask: ResumeAsk = serde_json::from_value(json).unwrap();
+            assert_eq!(ask.used, [991, 992]);
+            assert_round_trip(&ask);
+        }
+
+        #[test]
         fn every_failure_cause_is_written_by_its_word_and_reads_back() {
             let causes = [
                 (ResumeFailure::Gone, "gone"),
@@ -7161,6 +7417,71 @@ pub(crate) mod tests {
             let json = serde_json::to_string(&ask()).unwrap();
             parse_error::<ResumeAsk>(&json.replace(r#""starting""#, r#""pondering""#));
             parse_error::<ResumeAsk>(&json.replace(r#""card""#, r#""pigeon""#));
+        }
+    }
+
+    mod settle_from_foundry {
+        use super::super::*;
+        use crate::ids::MachineId;
+        use crate::{assert_round_trip, parse_error};
+
+        pub(super) fn settle() -> CouncilSettleRecord {
+            CouncilSettleRecord {
+                run: RunId::new("original-solutions/foundry", 2098, 2).unwrap(),
+                repo: "original-solutions/foundry".into(),
+                pr: 2101,
+                finding: "c3".into(),
+                reason: "the seat misread the lock".into(),
+                ms: 1_797_000_000_000,
+            }
+        }
+
+        fn written(owner: MachineId) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version: 6,
+                body: FactoryBody::CouncilSettle(settle()),
+            }
+        }
+
+        #[test]
+        fn a_settle_is_written_with_its_pull_request_finding_reason_run_and_time() {
+            let record = written(MachineId::random());
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record).unwrap();
+            assert_eq!(json["kind"], "council_settle", "{json}");
+            assert_eq!(
+                json["body"],
+                serde_json::json!({
+                    "run": "original-solutions__foundry__2098__2",
+                    "repo": "original-solutions/foundry",
+                    "pr": 2101,
+                    "finding": "c3",
+                    "reason": "the seat misread the lock",
+                    "ms": 1_797_000_000_000_u64,
+                })
+            );
+        }
+
+        #[test]
+        fn a_settle_is_keyed_by_its_run_finding_and_owner_so_each_key_has_one_writer() {
+            let owner = MachineId::random();
+            let key = written(owner).key();
+            assert_eq!(key.kind, "council_settle");
+            assert_eq!(
+                key.id,
+                format!("original-solutions__foundry__2098__2/c3/{owner}")
+            );
+            assert_ne!(key, written(MachineId::random()).key());
+        }
+
+        #[test]
+        fn a_settle_without_its_finding_is_refused_and_a_later_builds_field_is_read_past() {
+            let json = serde_json::to_string(&settle()).unwrap();
+            parse_error::<CouncilSettleRecord>(&json.replace(r#""finding":"c3","#, ""));
+            let later = json.replacen('{', r#"{"asked_by":"someone","#, 1);
+            let read: CouncilSettleRecord = serde_json::from_str(&later).unwrap();
+            assert_eq!(read, settle());
         }
     }
 }

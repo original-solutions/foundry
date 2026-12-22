@@ -189,14 +189,24 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             self.inner.send(session, message, only_if_prompts)
         }
 
+        fn already_resumed(
+            &self,
+            session: SessionId,
+            run: &RunId,
+        ) -> Result<Option<crate::factory::worker::Resumed>, crate::factory::worker::ResumeRefused>
+        {
+            self.inner.already_resumed(session, run)
+        }
+
         fn resume_session(
             &self,
             session: SessionId,
             start: FactoryStart,
             first: messages::Message,
+            comment: Option<u64>,
         ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused>
         {
-            self.inner.resume_session(session, start, first)
+            self.inner.resume_session(session, start, first, comment)
         }
 
         fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
@@ -353,9 +363,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         fn accepted(&mut self) {
+            self.accepted_with(PASSING);
+        }
+
+        fn accepted_with(&mut self, text: &str) {
             if self.local {
                 local::passed_setup(&mut self.rig, &self.run, PASS_TAIL);
-                local::receipt_read(&mut self.rig, &self.run, PASSING);
+                local::receipt_read(&mut self.rig, &self.run, text);
             } else {
                 self.hub.set_runs(
                     &self.head,
@@ -371,7 +385,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 self.show(SessionState::Idle);
                 self.rig
                     .worker
-                    .on_factory_file(Ok(receipt_on(PASSING, &self.head)));
+                    .on_factory_file(Ok(receipt_on(text, &self.head)));
                 self.go();
             }
             assert!(has_step(
@@ -382,7 +396,11 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         pub(in crate::factory::runs::gating::tests) fn started(&mut self) {
-            self.accepted();
+            self.started_with(PASSING);
+        }
+
+        pub(in crate::factory::runs::gating::tests) fn started_with(&mut self, text: &str) {
+            self.accepted_with(text);
             self.show(SessionState::Finished);
             for _ in 0..4 {
                 self.go();
@@ -695,6 +713,388 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         let step = flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
         assert_eq!(step, GateStep::Passed { pr: 12 });
         assert!(!flow.hub.lock().pulls[&12].draft);
+    }
+
+    mod needs_a_person {
+        use super::*;
+
+        const NEEDS: &str = "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\nreason: needs a person: a person opens the page\n";
+
+        const ITEMS: &str = r#"[{"criterion":"It works.","what":"a person opens the page"}]"#;
+
+        fn section(head: &str) -> String {
+            format!(
+                "\n\n**Needs a person before merge**\n\nThe factory did not check these on `{}`:\n\n- [ ] It works.: a person opens the page",
+                crate::factory::text::short_sha(head)
+            )
+        }
+
+        fn passed_comment(flow: &mut Flow) -> String {
+            let step = flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
+            assert_eq!(step, GateStep::Passed { pr: 12 });
+            let comment = flow
+                .rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|c| c.contains("**Factory gate: passed**"))
+                .expect("a results comment");
+            comment.split("\n\n<!-- ").next().unwrap().to_owned()
+        }
+
+        fn at(flow: &Flow, wanted: &str) -> usize {
+            let steps = flow.rig.steps(&flow.run);
+            steps
+                .iter()
+                .position(|step| step == wanted || step.starts_with(&format!("{wanted} ")))
+                .unwrap_or_else(|| panic!("no {wanted:?} step in {steps:?}"))
+        }
+
+        #[test]
+        fn an_accepted_receipt_in_ci_records_the_list_before_the_pass_and_the_comment_ends_with_it()
+        {
+            let mut flow = Flow::ci();
+            flow.started_with(NEEDS);
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("gate-receipt-needs-person 1 {ITEMS}")
+            ));
+            assert!(at(&flow, "gate-receipt-needs-person 1") < at(&flow, "gate-receipt-passed 1"));
+            let head = flow.head.clone();
+            let comment = passed_comment(&mut flow);
+            assert!(comment.ends_with(&section(&head)), "{comment}");
+        }
+
+        #[test]
+        fn an_accepted_receipt_on_a_local_gate_gives_the_same_list_and_comment() {
+            let mut flow = Flow::local();
+            flow.started_with(NEEDS);
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("gate-receipt-needs-person 2 {ITEMS}")
+            ));
+            assert!(at(&flow, "gate-receipt-needs-person 2") < at(&flow, "gate-receipt-passed 2"));
+            let head = flow.head.clone();
+            let comment = passed_comment(&mut flow);
+            assert!(comment.ends_with(&section(&head)), "{comment}");
+        }
+
+        #[test]
+        fn each_text_in_the_list_is_hidden_before_it_is_recorded() {
+            let mut flow = Flow::ci();
+            flow.rig.tracker = Hiding::new(
+                flow.hub.clone(),
+                Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+            )
+            .with_poster(Arc::new(|| {
+                Ok(Poster {
+                    login: BOT.into(),
+                    token: TOKEN.into(),
+                })
+            }));
+            flow.started_with(&NEEDS.replace("a person opens the page", "a person types hunter2"));
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                r#"gate-receipt-needs-person 1 [{"criterion":"It works.","what":"a person types [hidden]"}]"#
+            ));
+            let steps = flow.rig.steps(&flow.run);
+            assert!(
+                !steps.iter().any(|step| step.contains("hunter2")),
+                "{steps:?}"
+            );
+        }
+
+        #[test]
+        fn a_receipt_with_none_writes_no_list_and_the_comment_has_no_section() {
+            let mut flow = Flow::ci();
+            flow.started();
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-receipt-needs-person"),
+                0
+            );
+            let comment = passed_comment(&mut flow);
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        #[test]
+        fn a_reason_longer_than_the_ledger_keeps_is_still_recorded_and_listed() {
+            let long = NEEDS.replace("a person opens the page", &"x".repeat(70_000));
+            let mut flow = Flow::ci();
+            flow.started_with(&long);
+            assert!(at(&flow, "gate-receipt-needs-person 1") < at(&flow, "gate-receipt-passed 1"));
+            let log = Log::read(&flow.rig.events(&flow.run));
+            let req = log.gates.reqs.iter().find(|req| req.k == 1).unwrap();
+            assert_eq!(req.needs_person.len(), 1);
+            let comment = passed_comment(&mut flow);
+            assert!(
+                comment.ends_with(&format!("- [ ] It works.: {}\u{2026}", "x".repeat(200))),
+                "{comment}"
+            );
+        }
+
+        #[test]
+        fn a_list_recorded_before_a_crash_and_read_again_is_listed_once() {
+            let mut flow = Flow::ci();
+            flow.hub.set_runs(
+                &flow.head,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                    ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ],
+            );
+            flow.rig.worker.on_create(Ok(gate_ws(1)));
+            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(flow.go(), GateStep::Running);
+            flow.show(SessionState::Working);
+            flow.show(SessionState::Idle);
+            flow.rig
+                .step(&flow.run, &format!("gate-receipt-needs-person 1 {ITEMS}"));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(NEEDS, &flow.head)));
+            flow.go();
+            assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+            let log = Log::read(&flow.rig.events(&flow.run));
+            let lists: Vec<_> = log
+                .gates
+                .reqs
+                .iter()
+                .filter(|req| req.k == 1)
+                .map(|req| req.needs_person.clone())
+                .collect();
+            assert_eq!(lists.len(), 1);
+            assert_eq!(lists[0].len(), 1);
+            flow.show(SessionState::Finished);
+            for _ in 0..4 {
+                flow.go();
+                if !flow.rig.worker.review_starts().is_empty() {
+                    break;
+                }
+            }
+            let head = flow.head.clone();
+            let comment = passed_comment(&mut flow);
+            assert_eq!(
+                comment.matches("**Needs a person before merge**").count(),
+                1
+            );
+            assert_eq!(comment.matches("- [ ] It works.").count(), 1);
+            assert!(comment.ends_with(&section(&head)), "{comment}");
+        }
+
+        #[test]
+        fn the_comment_uses_the_list_of_the_attempt_that_passed_never_an_earlier_one() {
+            let mut flow = Flow::ci();
+            flow.started_with(NEEDS);
+            let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+            assert_eq!(step, GateStep::SentBack { attempt: 1 });
+            flow.again();
+            let before = flow.rig.worker.review_starts().len();
+            flow.show(SessionState::Finished);
+            for _ in 0..4 {
+                flow.go();
+                if flow.rig.worker.review_starts().len() > before {
+                    break;
+                }
+            }
+            let comment = passed_comment_round(&mut flow, 2);
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        #[test]
+        fn a_pass_with_no_accepted_receipt_of_its_own_lists_nothing_from_an_earlier_attempt() {
+            let mut flow = Flow::ci();
+            flow.started_with(NEEDS);
+            let step = flow.finishes(ReviewState::Done, Some(result(10, "open", 1, (1, 0))));
+            assert_eq!(step, GateStep::SentBack { attempt: 1 });
+            flow.rig.config.review_gate = false;
+            flow.turn += 1;
+            flow.head = pushed(&flow.hub, u32::try_from(flow.turn).unwrap());
+            reported_again(&mut flow.rig, &flow.run, &flow.hub, flow.turn);
+            view_at(
+                &mut flow.rig,
+                &flow.run,
+                SessionState::Idle,
+                None,
+                None,
+                flow.turn,
+            );
+            flow.hub.set_runs(
+                &flow.head,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                    ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ],
+            );
+            let mut step = flow.go();
+            for _ in 0..6 {
+                if matches!(step, GateStep::Passed { .. }) {
+                    break;
+                }
+                step = flow.go();
+            }
+            assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-session-requested "),
+                1
+            );
+            let comment = flow
+                .rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|c| c.contains("**Factory gate: passed**"))
+                .expect("a results comment");
+            assert!(comment.contains("(attempt 2,"), "{comment}");
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        fn passed_comment_round(flow: &mut Flow, round: u64) -> String {
+            let step = flow.finishes(ReviewState::Done, Some(result(0, "done", round, (0, 0))));
+            assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+            flow.rig
+                .sim
+                .comments()
+                .into_iter()
+                .find(|c| c.contains("**Factory gate: passed**"))
+                .expect("a results comment")
+        }
+
+        fn hiding(flow: &mut Flow, hide: impl Fn(&str) -> String + Send + Sync + 'static) {
+            flow.rig.tracker =
+                Hiding::new(flow.hub.clone(), Arc::new(hide)).with_poster(Arc::new(|| {
+                    Ok(Poster {
+                        login: BOT.into(),
+                        token: TOKEN.into(),
+                    })
+                }));
+        }
+
+        fn idle_session(flow: &mut Flow) {
+            working_session(flow);
+            flow.show(SessionState::Idle);
+        }
+
+        fn working_session(flow: &mut Flow) {
+            flow.hub.set_runs(
+                &flow.head,
+                &[
+                    ("lint", "completed", Some("success"), ACTIONS_APP_ID),
+                    ("test", "completed", Some("success"), ACTIONS_APP_ID),
+                ],
+            );
+            flow.rig.worker.on_create(Ok(gate_ws(1)));
+            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(flow.go(), GateStep::Running);
+            flow.show(SessionState::Working);
+        }
+
+        fn review_started(flow: &mut Flow) {
+            flow.show(SessionState::Finished);
+            for _ in 0..4 {
+                flow.go();
+                if !flow.rig.worker.review_starts().is_empty() {
+                    return;
+                }
+            }
+            panic!("no review started in {:?}", calls(&flow.rig));
+        }
+
+        #[test]
+        fn a_list_recorded_before_a_retried_session_is_not_listed_after_the_retry() {
+            let mut flow = Flow::ci();
+            working_session(&mut flow);
+            flow.rig
+                .step(&flow.run, &format!("gate-receipt-needs-person 1 {ITEMS}"));
+            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            flow.show(SessionState::Failed);
+            assert_eq!(flow.go(), GateStep::Running);
+            assert_eq!(
+                step_count(&flow.rig, &flow.run, "gate-session-retried 1 1 1 "),
+                1
+            );
+            let log = Log::read(&flow.rig.events(&flow.run));
+            let req = log.gates.reqs.iter().find(|req| req.k == 1).unwrap();
+            assert!(req.needs_person.is_empty(), "{:?}", req.needs_person);
+            flow.show(SessionState::Working);
+            flow.show(SessionState::Idle);
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(PASSING, &flow.head)));
+            flow.go();
+            assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+            review_started(&mut flow);
+            let comment = passed_comment(&mut flow);
+            assert!(!comment.contains("Needs a person"), "{comment}");
+        }
+
+        #[test]
+        fn an_unreadable_secret_store_records_no_list_and_no_pass_until_it_reads() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let mut flow = Flow::ci();
+            let failed = Arc::new(AtomicBool::new(false));
+            let once = failed.clone();
+            hiding(&mut flow, move |text: &str| {
+                if text == "a person opens the page" && !once.swap(true, Ordering::SeqCst) {
+                    crate::secrets::HIDDEN_UNREADABLE.to_owned()
+                } else {
+                    text.to_owned()
+                }
+            });
+            idle_session(&mut flow);
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(NEEDS, &flow.head)));
+            let step = try_go(&flow.rig, &flow.run);
+            assert!(
+                matches!(&step, Err(RunError::Invalid(why)) if why.contains("the secret store could not be read")),
+                "{step:?}"
+            );
+            assert!(failed.load(Ordering::SeqCst));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-receipt-needs-person"));
+            assert!(!has_step(&flow.rig, &flow.run, "gate-receipt-passed"));
+            let steps = flow.rig.steps(&flow.run);
+            assert!(
+                !steps
+                    .iter()
+                    .any(|step| step.contains(crate::secrets::HIDDEN_UNREADABLE)),
+                "{steps:?}"
+            );
+            flow.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(NEEDS, &flow.head)));
+            flow.go();
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                &format!("gate-receipt-needs-person 1 {ITEMS}")
+            ));
+            assert!(has_step(&flow.rig, &flow.run, "gate-receipt-passed 1"));
+        }
+
+        #[test]
+        fn a_secret_that_crosses_the_cut_leaves_no_prefix_in_the_steps_or_the_comment() {
+            const SECRET: &str = "zq9heldsecretvalue";
+            let mut flow = Flow::ci();
+            hiding(&mut flow, |text: &str| text.replace(SECRET, "[hidden]"));
+            let what = format!("{} {SECRET}", "x".repeat(195));
+            flow.started_with(&NEEDS.replace("a person opens the page", &what));
+            assert!(at(&flow, "gate-receipt-needs-person 1") < at(&flow, "gate-receipt-passed 1"));
+            let comment = passed_comment(&mut flow);
+            let prefix = &SECRET[..4];
+            let steps = flow.rig.steps(&flow.run);
+            assert!(!steps.iter().any(|step| step.contains(prefix)), "{steps:?}");
+            assert!(
+                comment.contains("**Needs a person before merge**"),
+                "{comment}"
+            );
+            assert!(!comment.contains(prefix), "{comment}");
+            let comments = flow.rig.sim.comments();
+            assert!(!comments.iter().any(|c| c.contains(prefix)), "{comments:?}");
+        }
     }
 
     #[test]
@@ -1433,7 +1833,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         use super::super::gate_session_in_ci::{gate_machine, gsession};
         use super::*;
         use crate::factory::worker::ReviewRead;
-        use foundry_proto::messages::REVIEW_SESSION_SINCE;
+        use foundry_proto::messages::{REVIEW_SESSION_SINCE, SANDBOX_SINCE};
 
         pub(super) fn fleet(flow: &Flow, gone: Option<Duration>, speaks: u16) -> FleetViewBuilder {
             let k = flow.gate;
@@ -1442,7 +1842,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 .sample(sample(builder(), 0))
                 .sample(sample(machine(), 0))
                 .held(builder(), gate_machine())
-                .speaks(builder(), REVIEW_SESSION_SINCE)
+                .speaks(builder(), foundry_proto::messages::SANDBOX_SINCE)
                 .held(machine(), gate_machine())
                 .speaks(machine(), speaks);
             let view = match gone {
@@ -1485,8 +1885,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         pub(super) fn gate_machine_gone(flow: &mut Flow) {
-            flow.rig.view =
-                fleet(flow, Some(gate::MACHINE_GONE_AFTER), REVIEW_SESSION_SINCE).build();
+            flow.rig.view = fleet(flow, Some(gate::MACHINE_GONE_AFTER), SANDBOX_SINCE).build();
         }
 
         fn review_ws(k: u32) -> WorkspaceId {
@@ -1636,7 +2035,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 "{events:?}"
             );
             for _ in 0..8 {
-                flow.rig.view = fleet(&flow, None, REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, None, SANDBOX_SINCE).build();
                 flow.go();
                 if !flow.rig.worker.review_starts().is_empty() {
                     break;
@@ -1703,14 +2102,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             );
             flow.rig
                 .step(&flow.run, &format!("gate-created 2 {}", review_ws(2).0));
-            flow.rig.view = with_review(
-                fleet(&flow, None, REVIEW_SESSION_SINCE),
-                &flow,
-                machine(),
-                2,
-                None,
-            )
-            .build();
+            flow.rig.view =
+                with_review(fleet(&flow, None, SANDBOX_SINCE), &flow, machine(), 2, None).build();
             flow.go();
             assert_eq!(
                 steps_like(&flow, "review-could-not-run ").len(),
@@ -1720,7 +2113,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             );
             assert!(!has_step(&flow.rig, &flow.run, "gate-unseen 2"));
             for _ in 0..8 {
-                flow.rig.view = fleet(&flow, None, REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, None, SANDBOX_SINCE).build();
                 flow.go();
                 if has_step(&flow.rig, &flow.run, "review-session-requested ") {
                     break;
@@ -1755,7 +2148,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             flow.accepted();
             let short = gate::MACHINE_GONE_AFTER - Duration::from_secs(1);
             for _ in 0..4 {
-                flow.rig.view = fleet(&flow, Some(short), REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, Some(short), SANDBOX_SINCE).build();
                 flow.go();
                 if has_step(&flow.rig, &flow.run, "review-session-requested") {
                     break;
@@ -1882,7 +2275,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         pub(super) fn back(flow: &mut Flow) {
-            flow.rig.view = fleet(flow, None, REVIEW_SESSION_SINCE).build();
+            flow.rig.view = fleet(flow, None, SANDBOX_SINCE).build();
         }
 
         #[test]
@@ -2044,7 +2437,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             left_gone(&mut flow);
             let before = ends(&flow.rig, 1);
             for span in [Duration::ZERO, Duration::from_secs(60), Duration::ZERO] {
-                flow.rig.view = fleet(&flow, Some(span), REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, Some(span), SANDBOX_SINCE).build();
                 flow.go();
             }
             let events = flow.rig.events(&flow.run);
@@ -2142,7 +2535,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 "{events:?}"
             );
             for _ in 0..4 {
-                flow.rig.view = fleet(&flow, None, REVIEW_SESSION_SINCE).build();
+                flow.rig.view = fleet(&flow, None, SANDBOX_SINCE).build();
                 flow.go();
                 if flow.rig.worker.review_starts().len() == 2 {
                     break;
@@ -2357,15 +2750,10 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
     mod review_start_held_by_a_left_round {
         use super::review_session_gaps::{back, fleet, left_gone};
         use super::*;
-        use foundry_proto::messages::REVIEW_SESSION_SINCE;
+        use foundry_proto::messages::SANDBOX_SINCE;
 
         fn short_of_gone(flow: &mut Flow) {
-            flow.rig.view = fleet(
-                flow,
-                Some(gate::MACHINE_GONE_AFTER / 5),
-                REVIEW_SESSION_SINCE,
-            )
-            .build();
+            flow.rig.view = fleet(flow, Some(gate::MACHINE_GONE_AFTER / 5), SANDBOX_SINCE).build();
         }
 
         #[test]
@@ -3566,7 +3954,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 use crate::factory::runs::ruling::{self, Asked, Ruling};
                 use crate::factory::worker::{RulingRead, RulingState};
                 use crate::sessions::turns::TurnText;
-                use foundry_proto::messages::{REVIEW_SESSION_SINCE, RULING_RESEND_SINCE};
+                use foundry_proto::messages::{RULING_RESEND_SINCE, SANDBOX_SINCE};
                 use foundry_proto::settings::DisputedFindingMode;
 
                 const ARB: &str = "softfac-arbiter";
@@ -3635,7 +4023,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         gone,
                         load,
                         builder_away,
-                        RULING_RESEND_SINCE,
+                        SANDBOX_SINCE,
                     );
                 }
 
@@ -3659,7 +4047,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         .sample(sample(builder(), 0))
                         .sample(sample(machine(), 0).with(|s| s.load_per_core = load))
                         .held(builder(), held.clone())
-                        .speaks(builder(), REVIEW_SESSION_SINCE)
+                        .speaks(builder(), foundry_proto::messages::REVIEW_SESSION_SINCE)
                         .held(machine(), held)
                         .speaks(machine(), arbiter_speaks);
                     let mut view = match gone {
@@ -3763,6 +4151,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         result: Some(result.into()),
                         head: HEAD.into(),
                         status: Vec::new(),
+                        transcript: None,
                     }));
                     pass(flow)
                 }
@@ -3899,7 +4288,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn refused_saying(flow: Flow, why: &str) {
                         let shown = format!(
                             "{}; no ruling was asked: {why}",
-                            crate::factory::lifecycle::result_line::SAID_STUCK
+                            crate::sessions::result_line::SAID_STUCK
                         );
                         let flow = stuck_as_before_the_arbiter(flow);
                         says_reason(&flow.rig, &shown);
@@ -3970,7 +4359,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             refused_saying(
                                 flow,
                                 &format!(
-                                    "the Director login is `{LOGIN}`, one of the project's GitHub logins, so its answers would read as the factory's own"
+                                    "the Director login is `{LOGIN}`, one of the project's GitHub logins, so its rulings would read as the factory's own"
                                 ),
                             );
                         }
@@ -3992,7 +4381,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];
                         refused_saying(
                             flow,
-                            "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions",
+                            "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its rulings would read as a person's",
                         );
                     }
 
@@ -4118,6 +4507,16 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(creates_of(&flow.rig).len(), creates);
                         assert_eq!(flow.rig.sim.comments().len(), comments);
                         assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                    }
+
+                    #[test]
+                    fn an_earlier_attempts_ruling_writes_no_event_in_the_thread() {
+                        let mut flow = second_attempt();
+                        left_by(&flow, ARB, HEAD, &[("F1", Verdict::Wrong)]);
+                        sent_back(&mut flow);
+                        assert_eq!(asked_on(&mut flow, STOP, 1), GateStep::NotReady);
+                        assert!(has_step(&flow.rig, &flow.run, "ruling-saved 1 "));
+                        assert!(flow.rig.ledger.director_thread().read().unwrap().is_empty());
                     }
 
                     #[test]
@@ -5019,6 +5418,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         result: None,
                         head: format!("{:040x}", 9),
                         status: Vec::new(),
+                        transcript: None,
                     }));
                     let step = pass(&flow);
                     stuck_as(&flow, &step, "arbiter-could-not-rule");
@@ -5087,8 +5487,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         .online(machine())
                         .sample(sample(builder(), 0))
                         .sample(sample(machine(), 0))
-                        .speaks(builder(), REVIEW_SESSION_SINCE)
-                        .speaks(machine(), REVIEW_SESSION_SINCE)
+                        .speaks(builder(), foundry_proto::messages::SANDBOX_SINCE)
+                        .speaks(machine(), foundry_proto::messages::SANDBOX_SINCE)
                         .session(session_record(
                             builder(),
                             session(),
@@ -5182,6 +5582,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         result: Some(format!("comment {RULED}\n{lines}")),
                         head: head.into(),
                         status: Vec::new(),
+                        transcript: None,
                     }));
                     pass(flow)
                 }
@@ -5408,6 +5809,63 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             .filter(|cause| cause["attempt"] == 2)
                             .collect();
                         assert!(reads.is_empty(), "{reads:?}");
+                    }
+
+                    mod needs_a_person {
+                        use super::*;
+
+                        const NEEDS: &str = "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\nreason: needs a person: a person opens the page\n";
+
+                        fn placed_needing_a_person(flow: &mut Flow) {
+                            flow.started_with(NEEDS);
+                            assert_eq!(
+                                flow.finishes(ReviewState::Done, Some(open(1, (1, 0)))),
+                                sent_back_at(1)
+                            );
+                            let step = stops(flow, STOP);
+                            let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                                panic!("the stop did not ask for a ruling: {step:?}");
+                            };
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(rule(flow, &asked), GateStep::Running);
+                            fleet(flow, 2, &[1], None);
+                        }
+
+                        #[test]
+                        fn the_ruled_gates_results_comment_ends_with_the_list_of_the_receipt_it_reuses()
+                         {
+                            let mut flow = arbitrated();
+                            placed_needing_a_person(&mut flow);
+                            assert_eq!(
+                                ruled(&flow, "ruling F1 wrong: the test covers it"),
+                                GateStep::NotReady
+                            );
+                            view_at(&mut flow.rig, &flow.run, SessionState::Idle, None, None, 2);
+                            reviewing(&mut flow);
+                            let mut step = flow.finishes(ReviewState::Done, Some(passing(2)));
+                            for _ in 0..8 {
+                                if matches!(step, GateStep::Passed { .. }) {
+                                    break;
+                                }
+                                flow.show(SessionState::Finished);
+                                step = flow.go();
+                            }
+                            assert!(matches!(step, GateStep::Passed { .. }), "{step:?}");
+                            let log = Log::read(&flow.rig.events(&flow.run));
+                            let req = log.session_req(2).expect("the ruled gate");
+                            assert_eq!(req.needs_person.len(), 1);
+                            let posted = results(&flow);
+                            assert_eq!(posted.len(), 1, "{posted:?}");
+                            assert!(posted[0].contains("(attempt 2,"), "{posted:?}");
+                            let comment = posted[0].split("\n\n<!-- ").next().unwrap();
+                            assert!(
+                                comment.ends_with(&format!(
+                                    "\n\n**Needs a person before merge**\n\nThe factory did not check these on `{}`:\n\n- [ ] It works.: a person opens the page",
+                                    crate::factory::text::short_sha(HEAD)
+                                )),
+                                "{comment}"
+                            );
+                        }
                     }
 
                     #[test]
@@ -5695,9 +6153,9 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             super::super::super::super::super::gate_session_in_ci::gate_machine();
                         view = view
                             .held(builder(), held.clone())
-                            .speaks(builder(), REVIEW_SESSION_SINCE)
+                            .speaks(builder(), foundry_proto::messages::REVIEW_SESSION_SINCE)
                             .held(machine(), held)
-                            .speaks(machine(), RULING_RESEND_SINCE)
+                            .speaks(machine(), foundry_proto::messages::SANDBOX_SINCE)
                             .session(session_record(
                                 builder(),
                                 session(),
@@ -5886,9 +6344,9 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 .sample(sample(builder(), 0))
                                 .sample(sample(machine(), 0))
                                 .held(builder(), held.clone())
-                                .speaks(builder(), REVIEW_SESSION_SINCE)
+                                .speaks(builder(), foundry_proto::messages::REVIEW_SESSION_SINCE)
                                 .held(machine(), held)
-                                .speaks(machine(), RULING_RESEND_SINCE)
+                                .speaks(machine(), foundry_proto::messages::SANDBOX_SINCE)
                                 .session(session_record(
                                     builder(),
                                     session(),
@@ -6221,6 +6679,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             result: None,
                             head: HEAD.into(),
                             status: vec![".factory/notes.md".into()],
+                            transcript: None,
                         }));
                         assert_eq!(pass(&flow), GateStep::Running);
                         flow.arbiter.on_arbiter_read(Ok(RulingRead {
@@ -6228,6 +6687,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             result: None,
                             head: HEAD.into(),
                             status: vec!["src/a.rs".into()],
+                            transcript: None,
                         }));
                         let step = pass(&flow);
                         stuck_as(&flow, &step, "arbiter-could-not-rule");
@@ -6410,6 +6870,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 result: Some(format!("comment {RULED}\n{STANDS}")),
                                 head: HEAD.into(),
                                 status: Vec::new(),
+                                transcript: None,
                             }));
                             assert_eq!(
                                 rule_on(&flow, &Ruling::InFlight),
@@ -6447,6 +6908,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 result: Some(format!("comment {RULED}\n{STANDS}")),
                                 head: HEAD.into(),
                                 status: Vec::new(),
+                                transcript: None,
                             }));
                             assert_eq!(
                                 rule_on(&flow, &Ruling::InFlight),
@@ -6482,6 +6944,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             result: Some(format!("comment {RULED}\n{STANDS}")),
                             head: HEAD.into(),
                             status: Vec::new(),
+                            transcript: None,
                         }));
                         let _ = ruling::advance(
                             &flow.ruled().ctx(),
@@ -6618,6 +7081,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 result: Some(format!("comment {RULED}\n{STANDS}")),
                                 head: HEAD.into(),
                                 status: Vec::new(),
+                                transcript: None,
                             }));
                             assert_eq!(
                                 rule_on(&flow, &Ruling::InFlight),
@@ -6673,6 +7137,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 result: Some(format!("comment {RULED}\n{STANDS}")),
                                 head: HEAD.into(),
                                 status: Vec::new(),
+                                transcript: None,
                             }));
                             assert_eq!(
                                 rule_on(&flow, &Ruling::InFlight),
@@ -7086,14 +7551,18 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 mod ruling_stop {
                     use super::*;
                     use crate::factory::arbiter::RULING_STOPPED;
-                    use crate::factory::lifecycle::result_line::SAID_STUCK;
-                    use foundry_proto::messages::RULING_STOP_SINCE;
+                    use crate::sessions::result_line::SAID_STUCK;
+                    use foundry_proto::messages::SANDBOX_SINCE;
 
                     const PAUSED: &str = "the Director was paused";
                     const TURNED_OFF: &str = "Disputed finding was turned off";
                     const STANDS: &str = "ruling F1 stands: the case is not covered";
 
                     fn speaking(flow: &mut Flow, gone: Option<Duration>) {
+                        speaking_since(flow, gone, SANDBOX_SINCE);
+                    }
+
+                    fn speaking_since(flow: &mut Flow, gone: Option<Duration>, protocol: u16) {
                         fleet_speaking(
                             flow,
                             Some(2),
@@ -7102,8 +7571,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             gone,
                             0.0,
                             None,
-                            RULING_STOP_SINCE,
+                            protocol,
                         );
+                    }
+
+                    fn placed_before_the_stop_protocol(flow: &mut Flow) {
+                        placed(flow);
+                        speaking_since(flow, None, RULING_RESEND_SINCE);
                     }
 
                     fn running(flow: &mut Flow) {
@@ -7258,7 +7732,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_worker_before_the_stop_protocol_has_its_sessions_ended_and_its_ruling_read()
                      {
                         let mut flow = arbitrated();
-                        placed(&mut flow);
+                        placed_before_the_stop_protocol(&mut flow);
                         paused(&mut flow);
                         ruled(&flow, STANDS);
                         assert_eq!(stop_calls(&flow), 0);
@@ -7272,7 +7746,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_worker_before_the_stop_protocol_whose_ruling_was_lost_sticks_naming_the_pause()
                      {
                         let mut flow = arbitrated();
-                        placed(&mut flow);
+                        placed_before_the_stop_protocol(&mut flow);
                         paused(&mut flow);
                         flow.arbiter
                             .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
@@ -7397,7 +7871,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             gone,
                             0.0,
                             None,
-                            RULING_STOP_SINCE,
+                            SANDBOX_SINCE,
                         );
                     }
 
@@ -7677,7 +8151,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     fn a_worker_before_the_stop_protocol_whose_end_fails_still_has_its_ruling_read()
                     {
                         let mut flow = arbitrated();
-                        placed(&mut flow);
+                        placed_before_the_stop_protocol(&mut flow);
                         paused(&mut flow);
                         flow.rig
                             .worker
@@ -7712,6 +8186,1072 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(pass(&flow), GateStep::Running);
                         assert!(!has_step(&flow.rig, &flow.run, "stuck"));
                         assert_eq!(state_reads(&flow), 0);
+                    }
+
+                    mod director_thread {
+                        use super::*;
+                        use foundry_proto::director_thread::{
+                            DirectorEvent, DirectorEventKind, DirectorWork, RulingEnd,
+                        };
+                        use foundry_proto::factory::FactoryBody;
+
+                        const TRANSCRIPT: &str = "/home/f/.claude/projects/arb/1.jsonl";
+
+                        fn events(flow: &Flow) -> Vec<DirectorEvent> {
+                            flow.rig
+                                .ledger
+                                .director_thread()
+                                .read()
+                                .unwrap()
+                                .into_iter()
+                                .filter_map(|body| match body {
+                                    FactoryBody::DirectorEvent(event) => Some(event),
+                                    _ => None,
+                                })
+                                .collect()
+                        }
+
+                        fn kinds(flow: &Flow) -> Vec<DirectorEventKind> {
+                            events(flow).into_iter().map(|event| event.event).collect()
+                        }
+
+                        fn ended(answer: Option<RulingEnd>) -> DirectorEventKind {
+                            DirectorEventKind::RulingEnded { answer }
+                        }
+
+                        fn saves(flow: &Flow, transcript: Option<&str>) {
+                            flow.arbiter.on_arbiter_read(Ok(RulingRead {
+                                state: RulingState::Done,
+                                result: Some(format!("comment {RULED}\n{STANDS}")),
+                                head: HEAD.into(),
+                                status: Vec::new(),
+                                transcript: transcript.map(str::to_owned),
+                            }));
+                            pass(flow);
+                            saved_as(flow, RULED);
+                        }
+
+                        #[test]
+                        fn an_asked_ruling_writes_one_event_naming_its_findings() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            flow.arbiter
+                                .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+
+                            let events = events(&flow);
+                            assert_eq!(events.len(), 1, "{events:?}");
+                            assert_eq!(events[0].event, DirectorEventKind::RulingAsked);
+                            assert_eq!(events[0].text, FINDING);
+                            assert_eq!(events[0].project, Some(project_id()));
+                            assert_eq!(
+                                (events[0].issue, events[0].run.clone()),
+                                (Some(flow.run.issue()), Some(flow.run.clone()))
+                            );
+                            assert_eq!(events[0].work, None);
+                        }
+
+                        #[test]
+                        fn a_saved_ruling_writes_one_event_with_its_verdict_and_its_work() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            saves(&flow, Some(TRANSCRIPT));
+
+                            let events = events(&flow);
+                            assert_eq!(events.len(), 2, "{events:?}");
+                            assert_eq!(events[1].event, DirectorEventKind::RulingSaved);
+                            assert_eq!(events[1].text, "F1 stands: the case is not covered");
+                            assert_eq!(
+                                events[1].work,
+                                Some(DirectorWork {
+                                    machine: machine(),
+                                    transcript: TRANSCRIPT.into(),
+                                    turn: None,
+                                })
+                            );
+                        }
+
+                        #[test]
+                        fn a_saved_ruling_with_no_transcript_writes_its_event_with_no_work() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            saves(&flow, None);
+
+                            let events = events(&flow);
+                            assert_eq!(events.len(), 2, "{events:?}");
+                            assert_eq!(events[1].event, DirectorEventKind::RulingSaved);
+                            assert_eq!(events[1].work, None);
+                        }
+
+                        #[test]
+                        fn a_pause_before_the_post_ends_the_ruling_with_that_answer() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::BeforePost));
+                            pass(&flow);
+
+                            let events = events(&flow);
+                            assert_eq!(events.len(), 2, "{events:?}");
+                            assert_eq!(events[1].event, ended(Some(RulingEnd::BeforePost)));
+                            assert_eq!(events[1].text, PAUSED);
+                            assert_eq!(events[1].work, None);
+                        }
+
+                        #[test]
+                        fn a_pause_during_the_post_ends_the_ruling_once_over_several_passes() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            for _ in 0..2 {
+                                stops_with(&flow, Ok(RulingStop::Posting));
+                                flow.arbiter
+                                    .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                                assert_eq!(pass(&flow), GateStep::Running);
+                            }
+                            stops_with(&flow, Ok(RulingStop::Finished));
+                            saves(&flow, None);
+
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::Posting)),
+                                    DirectorEventKind::RulingSaved,
+                                ]
+                            );
+                        }
+
+                        #[test]
+                        fn a_pause_after_the_ruling_finished_ends_it_with_that_answer_and_saves_it()
+                        {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::Finished));
+                            saves(&flow, None);
+
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::Finished)),
+                                    DirectorEventKind::RulingSaved,
+                                ]
+                            );
+                        }
+
+                        #[test]
+                        fn turning_disputed_findings_off_ends_the_ruling_naming_it() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                            stops_with(&flow, Ok(RulingStop::BeforePost));
+                            pass(&flow);
+
+                            let events = events(&flow);
+                            assert_eq!(events.len(), 2, "{events:?}");
+                            assert_eq!(events[1].event, ended(Some(RulingEnd::BeforePost)));
+                            assert_eq!(events[1].text, TURNED_OFF);
+                        }
+
+                        #[test]
+                        fn a_stop_its_machine_never_answered_ends_the_ruling_with_no_answer() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            speaking(&mut flow, Some(Duration::from_secs(1)));
+                            stops_with(&flow, Err(WorkerError::Unreachable("down".into())));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+
+                            speaking(&mut flow, Some(gate::MACHINE_GONE_AFTER));
+                            stops_with(&flow, Err(WorkerError::Unreachable("down".into())));
+                            pass(&flow);
+                            assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked, ended(None)]);
+                        }
+
+                        fn untold(flow: &Flow) {
+                            flow.rig.ledger.fail(crate::store::Op::ThreadEntry, 1);
+                            let BuildStep::Ruling(ruled) =
+                                building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
+                            else {
+                                panic!("the build pass did not hand the run to the arbiter");
+                            };
+                            ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &shared(),
+                                &mut open_slots(),
+                                &Alone,
+                                &ruled,
+                            )
+                            .unwrap_err();
+                        }
+
+                        fn finishes(flow: &Flow) {
+                            flow.arbiter.on_arbiter_read(Ok(RulingRead {
+                                state: RulingState::Done,
+                                result: Some(format!("comment {RULED}\n{STANDS}")),
+                                head: HEAD.into(),
+                                status: Vec::new(),
+                                transcript: Some(TRANSCRIPT.into()),
+                            }));
+                        }
+
+                        #[test]
+                        fn an_ask_whose_event_was_not_stored_is_not_stored_and_the_next_pass_writes_both()
+                         {
+                            let mut flow = arbitrated();
+                            sent_back(&mut flow);
+                            stops(&mut flow, STOP);
+                            untold(&flow);
+                            assert_eq!(kinds(&flow), []);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-requested "));
+
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-requested "), 1);
+                        }
+
+                        #[test]
+                        fn a_saved_ruling_whose_event_was_not_stored_is_not_stored_and_the_next_pass_writes_both()
+                         {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            finishes(&flow);
+                            untold(&flow);
+                            assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-saved "));
+
+                            finishes(&flow);
+                            pass(&flow);
+                            saved_as(&flow, RULED);
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    DirectorEventKind::RulingSaved
+                                ]
+                            );
+                            assert!(events(&flow)[1].work.is_some());
+                        }
+
+                        #[test]
+                        fn an_end_whose_event_was_not_stored_is_written_once_by_the_next_pass() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::BeforePost));
+                            untold(&flow);
+                            assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+
+                            stops_with(&flow, Ok(RulingStop::BeforePost));
+                            let step = pass(&flow);
+                            ended_unposted(&flow, &step, PAUSED);
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::BeforePost)),
+                                ]
+                            );
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+                        }
+
+                        #[test]
+                        fn a_lost_ruling_found_on_the_pull_request_writes_one_saved_event_with_no_work()
+                         {
+                            let mut flow = arbitrated();
+                            placed(&mut flow);
+                            commented(&flow);
+                            flow.arbiter
+                                .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                            assert_eq!(pass(&flow), sent_back_at(1));
+                            building::advance(&flow.ruled().ctx(), &flow.run).unwrap();
+
+                            let events = events(&flow);
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    DirectorEventKind::RulingSaved
+                                ]
+                            );
+                            assert_eq!(events[1].text, "F1 stands: the case is not covered");
+                            assert_eq!(events[1].work, None);
+                        }
+
+                        #[test]
+                        fn a_pause_that_finds_the_comment_ends_the_ruling_and_then_saves_it() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            let comment = commented(&flow);
+                            stops_with(&flow, Ok(RulingStop::Finished));
+                            flow.arbiter
+                                .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                            pass(&flow);
+                            saved_as(&flow, &format!("{URL12}#issuecomment-{comment}"));
+
+                            let events = events(&flow);
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::Finished)),
+                                    DirectorEventKind::RulingSaved,
+                                ]
+                            );
+                            assert_eq!(events[2].text, "F1 stands: the case is not covered");
+                            assert_eq!(events[2].work, None);
+                        }
+
+                        fn ended_with_no_answer(flow: &Flow) {
+                            let events = events(flow);
+                            assert_eq!(kinds(flow), [DirectorEventKind::RulingAsked, ended(None)]);
+                            assert_eq!(events[1].text, PAUSED);
+                            assert_eq!(events[1].work, None);
+                        }
+
+                        #[test]
+                        fn the_second_ruling_of_a_run_writes_its_own_ended_event() {
+                            let mut flow = arbitrated();
+                            flow.started();
+                            assert_eq!(
+                                flow.finishes(ReviewState::Done, Some(two_found(1))),
+                                sent_back_at(1)
+                            );
+                            let BuildStep::Ruling(Ruling::Ask(first)) = stops(&mut flow, STOP)
+                            else {
+                                panic!("the first stop did not ask for a ruling");
+                            };
+                            flow.rig.worker.on_create(Ok(arb_ws(1)));
+                            assert_eq!(rule(&flow, &first), GateStep::Running);
+                            speaking(&mut flow, None);
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::Finished));
+                            assert_eq!(
+                                ruled(&flow, "ruling F1 stands: the case is not covered"),
+                                sent_back_at(1)
+                            );
+
+                            flow.rig.settings.director.paused = false;
+                            fleet(&mut flow, 3, &[], None);
+                            says_only(
+                                &flow,
+                                "F2 is wrong: the doc says so.\n\nFACTORY-STOP: stuck",
+                            );
+                            let step = building::advance(&flow.ruled().ctx(), &flow.run).unwrap();
+                            let BuildStep::Ruling(Ruling::Ask(second)) = step else {
+                                panic!("the second stop did not ask for a ruling: {step:?}");
+                            };
+                            flow.rig.worker.on_create(Ok(arb_ws(2)));
+                            assert_eq!(rule(&flow, &second), GateStep::Running);
+                            fleet_speaking(
+                                &mut flow,
+                                Some(3),
+                                SessionState::Idle,
+                                &[2],
+                                None,
+                                0.0,
+                                None,
+                                SANDBOX_SINCE,
+                            );
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::BeforePost));
+                            pass(&flow);
+
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::Finished)),
+                                    DirectorEventKind::RulingSaved,
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::BeforePost)),
+                                ]
+                            );
+                            for step in ["ruling-ended 1", "ruling-ended 2"] {
+                                assert_eq!(step_count(&flow.rig, &flow.run, step), 1, "{step}");
+                            }
+                        }
+
+                        #[test]
+                        fn a_ruling_made_again_after_a_refused_start_writes_its_own_ended_event() {
+                            let mut flow = arbitrated();
+                            start_unanswered(&mut flow);
+                            speaking(&mut flow, None);
+                            paused(&mut flow);
+                            stops_with(&flow, Ok(RulingStop::Posting));
+                            flow.arbiter
+                                .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+
+                            flow.rig.settings.director.paused = false;
+                            flow.arbiter
+                                .on_start_arbiter(Err(WorkerError::Failed(RULING_STOPPED.into())));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(step_count(&flow.rig, &flow.run, "ruling-refused 1"), 1);
+                            no_workspace(&mut flow, None);
+                            flow.rig.worker.on_create(Ok(arb_ws(2)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert!(has_step(&flow.rig, &flow.run, "ruling-started 1"));
+
+                            paused(&mut flow);
+                            waits_the_unseen_passes(&flow);
+                            let step = pass(&flow);
+                            ended_unposted(&flow, &step, PAUSED);
+                            assert_eq!(
+                                kinds(&flow),
+                                [
+                                    DirectorEventKind::RulingAsked,
+                                    ended(Some(RulingEnd::Posting)),
+                                    ended(None),
+                                ]
+                            );
+                        }
+
+                        #[test]
+                        fn a_pause_on_a_worker_before_the_stop_protocol_ends_the_ruling_with_no_answer()
+                         {
+                            let mut flow = arbitrated();
+                            placed_before_the_stop_protocol(&mut flow);
+                            paused(&mut flow);
+                            flow.arbiter
+                                .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                            assert_eq!(pass(&flow), GateStep::Running);
+                            assert_eq!(stop_calls(&flow), 0);
+                            ended_with_no_answer(&flow);
+
+                            flow.arbiter
+                                .on_arbiter_read(Ok(RulingRead::from(RulingState::Lost)));
+                            let step = pass(&flow);
+                            ended_unposted(&flow, &step, PAUSED);
+                            ended_with_no_answer(&flow);
+                        }
+
+                        #[test]
+                        fn a_pause_whose_stop_the_worker_refuses_ends_the_ruling_with_no_answer() {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            for _ in 0..2 {
+                                stops_with(&flow, Err(WorkerError::Failed("refused".into())));
+                                flow.arbiter
+                                    .on_arbiter_read(Ok(RulingRead::from(RulingState::Running)));
+                                assert_eq!(pass(&flow), GateStep::Running);
+                                ended_with_no_answer(&flow);
+                            }
+                        }
+
+                        type CutShort = fn(&Flow);
+
+                        fn down() -> WorkerError {
+                            WorkerError::Unreachable("the build session's machine is down".into())
+                        }
+
+                        const CUT_SHORT: [(&str, CutShort); 3] = [
+                            ("the build session is not read", |flow| {
+                                flow.rig.worker.fail_next_turn(down());
+                            }),
+                            ("the build session is not ended", |flow| {
+                                flow.rig.worker.on_end_sessions(Err(down()));
+                            }),
+                            ("the workspace is not kept", |flow| {
+                                flow.rig.worker.on_keep(Err(down()));
+                            }),
+                        ];
+
+                        fn left_by(cut: &str) -> (SessionState, GateStep) {
+                            match cut {
+                                "the workspace is not kept" => {
+                                    (SessionState::Finished, GateStep::Resuming { attempt: 1 })
+                                }
+                                _ => (SessionState::Idle, sent_back_at(1)),
+                            }
+                        }
+
+                        fn ruled_after(flow: &mut Flow, cut: &str) {
+                            let (build_session, step) = left_by(cut);
+                            fleet_speaking(
+                                flow,
+                                Some(2),
+                                build_session,
+                                &[1],
+                                None,
+                                0.0,
+                                None,
+                                SANDBOX_SINCE,
+                            );
+                            finishes(flow);
+                            assert_eq!(pass(flow), step, "{cut}");
+                            saved_as(flow, RULED);
+                        }
+
+                        fn untold_when(flow: &Flow, cut_short: CutShort) {
+                            let BuildStep::Ruling(ruled) =
+                                building::advance(&flow.ruled().ctx(), &flow.run).unwrap()
+                            else {
+                                panic!("the build pass did not hand the run to the arbiter");
+                            };
+                            cut_short(flow);
+                            let error = ruling::advance(
+                                &flow.ruled().ctx(),
+                                &flow.run,
+                                &shared(),
+                                &mut open_slots(),
+                                &Alone,
+                                &ruled,
+                            )
+                            .unwrap_err();
+                            assert!(
+                                matches!(error, RunError::Worker(WorkerError::Unreachable(_))),
+                                "{error:?}"
+                            );
+                            assert_eq!(kinds(flow), [DirectorEventKind::RulingAsked]);
+                            assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                            assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+                        }
+
+                        type Stopped = fn(&mut Flow);
+
+                        fn stop_unanswered(flow: &mut Flow) {
+                            speaking(flow, Some(gate::MACHINE_GONE_AFTER));
+                            stops_with(flow, Err(WorkerError::Unreachable("down".into())));
+                        }
+
+                        fn unseen_on_a_machine_gone(flow: &mut Flow) {
+                            no_workspace(flow, Some(gate::MACHINE_GONE_AFTER));
+                        }
+
+                        fn unseen_on_a_machine_that_answers(flow: &mut Flow) {
+                            no_workspace(flow, None);
+                            let seen = step_count(&flow.rig, &flow.run, "ruling-unseen 1");
+                            for _ in seen + 1..UNSEEN_PASSES as usize {
+                                assert_eq!(pass(flow), GateStep::Running);
+                            }
+                        }
+
+                        const STOPPED: [(&str, Stopped); 3] = [
+                            ("its stop went unanswered", stop_unanswered),
+                            ("unseen on a machine gone", unseen_on_a_machine_gone),
+                            (
+                                "unseen on a machine that answers",
+                                unseen_on_a_machine_that_answers,
+                            ),
+                        ];
+
+                        fn paused_and(stopped: Stopped) -> Flow {
+                            let mut flow = arbitrated();
+                            running(&mut flow);
+                            paused(&mut flow);
+                            stopped(&mut flow);
+                            flow
+                        }
+
+                        #[test]
+                        fn a_stopped_ruling_nobody_answers_for_ends_once_the_build_session_is_let_go()
+                         {
+                            for ((which, stopped), (cut, cut_short)) in STOPPED
+                                .into_iter()
+                                .flat_map(|stopped| CUT_SHORT.map(|cut| (stopped, cut)))
+                            {
+                                println!("{which}, {cut}");
+                                let mut flow = paused_and(stopped);
+                                untold_when(&flow, cut_short);
+                                stopped(&mut flow);
+                                let step = pass(&flow);
+                                ended_unposted(&flow, &step, PAUSED);
+                                ended_with_no_answer(&flow);
+                                assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+                            }
+                        }
+
+                        #[test]
+                        fn a_machine_back_after_a_stop_cut_short_ends_the_ruling_with_its_answer() {
+                            for ((which, stopped), (cut, cut_short)) in STOPPED
+                                .into_iter()
+                                .flat_map(|stopped| CUT_SHORT.map(|cut| (stopped, cut)))
+                            {
+                                println!("{which}, {cut}");
+                                let mut flow = paused_and(stopped);
+                                untold_when(&flow, cut_short);
+                                stops_with(&flow, Ok(RulingStop::Finished));
+                                ruled_after(&mut flow, cut);
+                                assert_eq!(
+                                    kinds(&flow),
+                                    [
+                                        DirectorEventKind::RulingAsked,
+                                        ended(Some(RulingEnd::Finished)),
+                                        DirectorEventKind::RulingSaved,
+                                    ]
+                                );
+                            }
+                        }
+
+                        #[test]
+                        fn a_stopped_ruling_nobody_answers_for_on_a_moved_head_ends_once_the_build_session_is_let_go()
+                         {
+                            for ((which, stopped), (cut, cut_short)) in STOPPED
+                                .into_iter()
+                                .flat_map(|stopped| CUT_SHORT.map(|cut| (stopped, cut)))
+                            {
+                                println!("{which}, {cut}");
+                                let mut flow = paused_and(stopped);
+                                pushed(&flow.hub, 7);
+                                untold_when(&flow, cut_short);
+                                stopped(&mut flow);
+                                let step = pass(&flow);
+                                stuck_as(&flow, &step, "arbiter-could-not-rule");
+                                ended_with_no_answer(&flow);
+                                assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+                            }
+                        }
+
+                        #[test]
+                        fn a_stopped_ruling_nobody_answers_for_whose_comment_is_found_is_only_saved()
+                         {
+                            for (which, stopped) in STOPPED {
+                                println!("{which}");
+                                let flow = paused_and(stopped);
+                                let comment = commented(&flow);
+                                pass(&flow);
+                                saved_as(&flow, &format!("{URL12}#issuecomment-{comment}"));
+                                assert_eq!(
+                                    kinds(&flow),
+                                    [
+                                        DirectorEventKind::RulingAsked,
+                                        DirectorEventKind::RulingSaved
+                                    ]
+                                );
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                            }
+                        }
+
+                        mod could_not_rule {
+                            use super::*;
+                            use crate::factory::arbiter::{Failure, Posted, could_not_rule_text};
+                            use crate::factory::github::NoPoster;
+
+                            fn reads(flow: &Flow, state: RulingState, result: Option<&str>) {
+                                flow.arbiter.on_arbiter_read(Ok(RulingRead {
+                                    state,
+                                    result: result.map(str::to_owned),
+                                    head: HEAD.into(),
+                                    status: Vec::new(),
+                                    transcript: Some(TRANSCRIPT.into()),
+                                }));
+                            }
+
+                            fn work() -> Option<DirectorWork> {
+                                Some(DirectorWork {
+                                    machine: machine(),
+                                    transcript: TRANSCRIPT.into(),
+                                    turn: None,
+                                })
+                            }
+
+                            fn closes(flow: &Flow, text: &str, work: Option<DirectorWork>) {
+                                let events = events(flow);
+                                assert_eq!(
+                                    kinds(flow),
+                                    [DirectorEventKind::RulingAsked, ended(None)]
+                                );
+                                assert_eq!(events[1].text, text);
+                                assert_eq!(events[1].work, work);
+                                assert_eq!(step_count(&flow.rig, &flow.run, "ruling-ended 1"), 1);
+                            }
+
+                            fn sticks(flow: &Flow) {
+                                let step = pass(flow);
+                                stuck_as(flow, &step, "arbiter-could-not-rule");
+                            }
+
+                            #[test]
+                            fn a_ruling_that_timed_out_closes_with_its_failure_and_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                reads(&flow, RulingState::Done, Some("failed timed-out"));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::TimedOut, None),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn a_result_with_no_ruling_in_it_closes_with_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                reads(&flow, RulingState::Done, None);
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::WorkerLost, None),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn a_head_that_moved_closes_the_ruling_with_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                pushed(&flow.hub, 7);
+                                reads(&flow, RulingState::Running, None);
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::HeadMoved, None),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn a_commit_in_its_workspace_closes_the_ruling_with_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                flow.arbiter.on_arbiter_read(Ok(RulingRead {
+                                    state: RulingState::Running,
+                                    result: None,
+                                    head: format!("{:040x}", 9),
+                                    status: Vec::new(),
+                                    transcript: Some(TRANSCRIPT.into()),
+                                }));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::WorkspaceWritten, None),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn a_lost_ruling_found_by_its_comment_is_saved_with_its_work() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                commented(&flow);
+                                reads(&flow, RulingState::Lost, None);
+                                pass(&flow);
+                                let events = events(&flow);
+                                assert_eq!(
+                                    kinds(&flow),
+                                    [
+                                        DirectorEventKind::RulingAsked,
+                                        DirectorEventKind::RulingSaved
+                                    ]
+                                );
+                                assert_eq!(events[1].work, work());
+                            }
+
+                            #[test]
+                            fn a_lost_ruling_with_no_comment_closes_naming_where_to_look() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                reads(&flow, RulingState::Lost, None);
+                                sticks(&flow);
+                                let posted = Posted {
+                                    logins: vec![ARB.into()],
+                                    pull_request: URL12.into(),
+                                };
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::WorkerLost, Some(&posted)),
+                                    work(),
+                                );
+                            }
+
+                            #[test]
+                            fn six_unseen_reads_close_the_ruling_once_on_the_last() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                for _ in 1..UNSEEN_PASSES {
+                                    flow.arbiter
+                                        .on_arbiter_read(Err(WorkerError::Failed("no".into())));
+                                    assert_eq!(pass(&flow), GateStep::Running);
+                                    assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                                }
+                                flow.arbiter
+                                    .on_arbiter_read(Err(WorkerError::Failed("no".into())));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::StateUnreadable, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_machine_gone_during_the_ruling_closes_it_naming_the_machine() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                speaking(&mut flow, Some(gate::MACHINE_GONE_AFTER));
+                                flow.arbiter
+                                    .on_arbiter_read(Err(WorkerError::Unreachable("down".into())));
+                                sticks(&flow);
+                                let machine = Target::Machine(machine()).to_string();
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::MachineGone { machine }, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_refused_workspace_closes_the_ruling() {
+                                let mut flow = arbitrated();
+                                sent_back(&mut flow);
+                                let BuildStep::Ruling(asked) = stops(&mut flow, STOP) else {
+                                    panic!("the stop did not ask for a ruling");
+                                };
+                                flow.rig
+                                    .worker
+                                    .on_create(Err(WorkerError::Failed("refused".into())));
+                                let step = rule_on(&flow, &asked);
+                                stuck_as(&flow, &step, "arbiter-could-not-rule");
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::NoMachine, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_refused_start_closes_the_ruling_with_what_the_worker_said() {
+                                let mut flow = arbitrated();
+                                start_unanswered(&mut flow);
+                                speaking(&mut flow, None);
+                                flow.arbiter
+                                    .on_start_arbiter(Err(WorkerError::Failed("no room".into())));
+                                sticks(&flow);
+                                let said = "no room".to_owned();
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::Refused { said }, None),
+                                    None,
+                                );
+                            }
+
+                            #[test]
+                            fn a_start_sent_again_with_no_token_closes_the_ruling() {
+                                let mut flow = arbitrated();
+                                start_unanswered(&mut flow);
+                                speaking(&mut flow, None);
+                                flow.rig.tracker = Hiding::new(
+                                    flow.hub.clone(),
+                                    Arc::new(|text: &str| text.to_string()),
+                                )
+                                .with_arbiter_poster(Arc::new(|| {
+                                    Err(NoPoster::Never("no secret".into()))
+                                }));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::TokenMissing, None),
+                                    None,
+                                );
+                            }
+
+                            type Shown = fn(&mut Flow, Option<Duration>);
+
+                            const SHOWN: [(&str, Shown); 2] =
+                                [("in view", speaking), ("not in view", no_workspace)];
+
+                            fn findings_gone(shown: Shown) -> Flow {
+                                let mut flow = arbitrated();
+                                start_unanswered(&mut flow);
+                                shown(&mut flow, None);
+                                flow.rig
+                                    .ctx()
+                                    .write_step(
+                                        &flow.run,
+                                        &Step::RulingRequested {
+                                            k: 1,
+                                            head: HEAD.into(),
+                                            machine: Target::Machine(machine()).to_string(),
+                                            ids: vec!["F9".into()],
+                                        },
+                                        &Cause::new(CauseStep::Gate, "ruling-requested")
+                                            .label("turn 1"),
+                                    )
+                                    .unwrap();
+                                flow
+                            }
+
+                            fn not_sent_again(shown: Shown) -> Flow {
+                                let mut flow = arbitrated();
+                                start_unanswered(&mut flow);
+                                shown(&mut flow, None);
+                                flow.rig.settings.project.director = String::new();
+                                flow
+                            }
+
+                            fn closes_not_sent_again(flow: &Flow) {
+                                let step = pass(flow);
+                                stuck_as(flow, &step, "session-stuck");
+                                let text = events(flow)[1].text.clone();
+                                assert!(
+                                    text.starts_with(
+                                        "the ruling asked earlier was not sent again: "
+                                    ),
+                                    "{text}"
+                                );
+                                closes(flow, &text, None);
+                            }
+
+                            const FINDINGS_GONE: &str = "The Director could not rule: the disputed findings are not on record.";
+
+                            #[test]
+                            fn a_ruling_whose_findings_are_gone_closes_saying_so() {
+                                for (which, shown) in SHOWN {
+                                    println!("{which}");
+                                    let flow = findings_gone(shown);
+                                    assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                                    sticks(&flow);
+                                    closes(&flow, FINDINGS_GONE, None);
+                                }
+                            }
+
+                            #[test]
+                            fn a_ruling_not_sent_again_closes_with_the_reason() {
+                                for (which, shown) in SHOWN {
+                                    println!("{which}");
+                                    closes_not_sent_again(&not_sent_again(shown));
+                                }
+                            }
+
+                            #[test]
+                            fn a_failure_whose_stop_is_cut_short_closes_nothing_and_the_ruling_can_still_be_saved()
+                             {
+                                for (cut, cut_short) in CUT_SHORT {
+                                    println!("{cut}");
+                                    let mut flow = arbitrated();
+                                    running(&mut flow);
+                                    speaking(&mut flow, Some(gate::MACHINE_GONE_AFTER));
+                                    flow.arbiter.on_arbiter_read(Err(WorkerError::Unreachable(
+                                        "down".into(),
+                                    )));
+                                    untold_when(&flow, cut_short);
+
+                                    ruled_after(&mut flow, cut);
+                                    assert_eq!(
+                                        kinds(&flow),
+                                        [
+                                            DirectorEventKind::RulingAsked,
+                                            DirectorEventKind::RulingSaved
+                                        ]
+                                    );
+                                    assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                                }
+                            }
+
+                            #[test]
+                            fn a_ruling_not_sent_again_closes_once_the_build_session_is_let_go() {
+                                for (cut, cut_short) in CUT_SHORT {
+                                    println!("{cut}");
+                                    let flow = not_sent_again(speaking);
+                                    untold_when(&flow, cut_short);
+                                    closes_not_sent_again(&flow);
+                                }
+                            }
+
+                            #[test]
+                            fn a_ruling_whose_findings_are_gone_closes_once_the_build_session_is_let_go()
+                             {
+                                for (cut, cut_short) in CUT_SHORT {
+                                    println!("{cut}");
+                                    let flow = findings_gone(speaking);
+                                    untold_when(&flow, cut_short);
+                                    sticks(&flow);
+                                    closes(&flow, FINDINGS_GONE, None);
+                                }
+                            }
+
+                            #[test]
+                            fn a_ruling_that_was_never_asked_closes_nothing() {
+                                let mut flow = arbitrated();
+                                sent_back(&mut flow);
+                                let BuildStep::Ruling(Ruling::Ask(asked)) = stops(&mut flow, STOP)
+                                else {
+                                    panic!("the stop did not ask for a ruling");
+                                };
+                                let asked = Asked {
+                                    ids: vec!["F9".into()],
+                                    ..asked
+                                };
+                                let step = rule(&flow, &asked);
+                                stuck_as(&flow, &step, "arbiter-could-not-rule");
+                                assert_eq!(kinds(&flow), []);
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                            }
+
+                            #[test]
+                            fn a_paused_ruling_that_fails_in_the_same_pass_or_a_later_one_closes_once()
+                             {
+                                for later in [false, true] {
+                                    let mut flow = arbitrated();
+                                    running(&mut flow);
+                                    paused(&mut flow);
+                                    if later {
+                                        stops_with(&flow, Ok(RulingStop::Posting));
+                                        reads(&flow, RulingState::Running, None);
+                                        assert_eq!(pass(&flow), GateStep::Running);
+                                        flow.rig.settings.director.paused = false;
+                                    } else {
+                                        stops_with(&flow, Ok(RulingStop::Posting));
+                                    }
+                                    reads(&flow, RulingState::Done, Some("failed timed-out"));
+                                    sticks(&flow);
+                                    assert_eq!(
+                                        kinds(&flow),
+                                        [
+                                            DirectorEventKind::RulingAsked,
+                                            ended(Some(RulingEnd::Posting)),
+                                        ],
+                                        "{later}"
+                                    );
+                                }
+                            }
+
+                            #[test]
+                            fn a_close_that_was_not_stored_leaves_the_run_to_the_next_pass() {
+                                let mut flow = arbitrated();
+                                running(&mut flow);
+                                reads(&flow, RulingState::Done, Some("failed timed-out"));
+                                untold(&flow);
+                                assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                                assert!(!has_step(&flow.rig, &flow.run, "ruling-ended "));
+                                assert!(!has_step(&flow.rig, &flow.run, "stuck"));
+
+                                reads(&flow, RulingState::Done, Some("failed timed-out"));
+                                sticks(&flow);
+                                closes(
+                                    &flow,
+                                    &could_not_rule_text(&Failure::TimedOut, None),
+                                    work(),
+                                );
+                            }
+                        }
+
+                        #[test]
+                        fn a_pause_with_no_workspace_in_view_ends_the_ruling_on_the_last_unseen_pass()
+                         {
+                            let mut flow = arbitrated();
+                            assert_eq!(asked(&mut flow), GateStep::Running);
+                            no_workspace(&mut flow, None);
+                            paused(&mut flow);
+                            for _ in 1..UNSEEN_PASSES {
+                                assert_eq!(pass(&flow), GateStep::Running);
+                                assert_eq!(kinds(&flow), [DirectorEventKind::RulingAsked]);
+                            }
+                            let step = pass(&flow);
+                            ended_unposted(&flow, &step, PAUSED);
+                            ended_with_no_answer(&flow);
+                        }
                     }
                 }
 
@@ -8071,8 +9611,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     mod secret_wait {
                         use super::*;
-                        use crate::factory::lifecycle::result_line::SAID_STUCK;
                         use crate::factory::placing::Slots;
+                        use crate::sessions::result_line::SAID_STUCK;
                         use foundry_proto::factory::RunActivity;
 
                         const MISSING: &str =
@@ -8776,12 +10316,38 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                                 still_building(&flow);
                             }
                         }
+
+                        mod director_thread {
+                            use super::*;
+
+                            #[test]
+                            fn a_ruling_that_waits_for_its_secret_writes_no_event_until_it_is_asked()
+                             {
+                                let mut flow = arbitrated();
+                                let ruled = first_ask_waiting(&mut flow);
+                                assert_eq!(rule_on(&flow, &ruled), GateStep::NotReady);
+                                assert_eq!(waits(&flow), 1);
+                                assert!(
+                                    flow.rig.ledger.director_thread().read().unwrap().is_empty()
+                                );
+
+                                let mut flow = arbitrated_on(flow);
+                                fleet(&mut flow, 2, &[], None);
+                                flow.rig.worker.on_create(Ok(arb_ws(1)));
+                                assert_eq!(pass(&flow), GateStep::Running);
+                                assert_eq!(helds(&flow), 1);
+                                assert_eq!(
+                                    flow.rig.ledger.director_thread().read().unwrap().len(),
+                                    1
+                                );
+                            }
+                        }
                     }
 
                     mod a_director_refused_before_the_resend {
                         use super::*;
 
-                        pub(super) const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its answers would read as a person's instructions";
+                        pub(super) const INSTRUCTOR_WHY: &str = "the Director login is `Softfac-Arbiter`, an instructor in .dw/config.yml, so its rulings would read as a person's";
 
                         pub(super) fn instructor(flow: &mut Flow) {
                             flow.rig.config.instructors = vec!["Softfac-Arbiter".into()];
@@ -8790,7 +10356,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         pub(super) fn said(rest: &str) -> String {
                             format!(
                                 "Reason: {}; {rest}",
-                                crate::factory::lifecycle::result_line::SAID_STUCK
+                                crate::sessions::result_line::SAID_STUCK
                             )
                         }
 

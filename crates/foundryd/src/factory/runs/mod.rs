@@ -41,6 +41,7 @@ pub mod resume;
 pub mod resumed;
 mod round;
 pub mod ruling;
+pub mod shadow;
 pub mod start;
 pub mod stop;
 pub mod stuck;
@@ -59,7 +60,7 @@ use foundry_proto::settings::{DirectorSettings, Machine};
 use super::config::ProjectConfig;
 use super::github::read::factory_state;
 use super::github::{
-    Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
+    self, Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
     SnapshotIssue, TrackerError, as_posted_body,
 };
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd};
@@ -69,6 +70,7 @@ use super::messages::{self, Message, WorkLeft};
 use super::text;
 use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
+use crate::factory::director_thread::Happened;
 use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -165,7 +167,7 @@ impl RunProject {
         }
         FactoryIdentity {
             logins,
-            bot: self.bot.clone(),
+            bots: self.bot.clone().into_iter().collect(),
         }
     }
 }
@@ -226,6 +228,7 @@ pub const RUN_READS_BACKSTOP: Duration = Duration::from_secs(30 * 60);
 #[derive(Debug, Default)]
 pub struct RunReads {
     runs: BTreeMap<RunId, Kept>,
+    pub(super) shadows: shadow::Shadows,
     unanswered: BTreeMap<RunId, Unanswered>,
 }
 
@@ -324,6 +327,10 @@ impl RunReads {
             };
         }
         now.saturating_sub(kept.since)
+    }
+
+    pub(super) fn forget_unanswered(&mut self, run: &RunId) {
+        self.unanswered.remove(run);
     }
 
     pub(crate) fn retain_unanswered(&mut self, starting: &[StoredResumeAsk]) {
@@ -641,6 +648,21 @@ impl<'a> RunContext<'a> {
         )
     }
 
+    pub fn write_step_telling(
+        &self,
+        run: &RunId,
+        step: &Step,
+        cause: &Cause,
+        happened: Happened,
+    ) -> Result<(), RunError> {
+        let event = Event::StepChanged {
+            step: step.to_string(),
+        };
+        self.ledger
+            .write_telling(run, &event, cause, Some(happened))?;
+        Ok(())
+    }
+
     /// The events of `run`, read as a [`Seen`].
     pub fn seen(&self, run: &RunId) -> Result<Seen, RunError> {
         Ok(progress::read_progress(&self.ledger.read(run)?))
@@ -823,6 +845,7 @@ pub fn apply_actions(
                                 branch: stop.branch.clone(),
                                 commits_ahead: stop.commits_ahead,
                                 api_error: stop.api_error.clone(),
+                                sandbox: stop.sandbox,
                             },
                         };
                         let json = serde_json::to_string(&decision)
@@ -865,6 +888,9 @@ pub fn apply_actions(
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newest comment of ours that opens as a
                     // stuck comment does is taken as it.
+                    if !at.seen.resume_by_comment {
+                        ctx.write_step(&at.run, &Step::ResumeByComment, cause)?;
+                    }
                     match at.seen.stuck_commenting {
                         None => {
                             let above = newest_own_id(ctx, issue)?;
@@ -1336,6 +1362,15 @@ pub(crate) fn as_posted(ctx: &RunContext<'_>, said: &str) -> String {
     ))
 }
 
+pub(crate) fn own_comments(ctx: &RunContext<'_>, issue: u64) -> Result<Vec<OwnComment>, RunError> {
+    Ok(github::own_comments(
+        ctx.tracker()?,
+        ctx.repo(),
+        issue,
+        &ctx.project.identity(),
+    )?)
+}
+
 /// The id of the newest comment of the factory with the marker, 0 when there is none.
 fn newest_own_id(ctx: &RunContext<'_>, issue: u64) -> Result<u64, RunError> {
     Ok(newest_own(ctx, issue)?.map_or(0, |own| own.id))
@@ -1398,6 +1433,8 @@ pub struct Stop {
     pub commits_ahead: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
 }
 
 impl Stop {
@@ -1477,11 +1514,32 @@ pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, 
         .transpose()
 }
 
-pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
+fn readable_decision(seen: &Seen) -> Option<StuckStop> {
     seen.stuck_stop
         .as_deref()
         .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-        .map(|decision| decision.code)
+}
+
+pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
+    readable_decision(seen).map(|decision| decision.code)
+}
+
+pub fn council_stopped(seen: &Seen, findings: &[String]) -> bool {
+    let Some(decision) = readable_decision(seen) else {
+        return false;
+    };
+    let said = match decision.code {
+        StuckCode::ReviewRoundsSpent | StuckCode::ReviewNoProgress | StuckCode::ReviewNoChange => {
+            Some(decision.stop.reason.as_str())
+        }
+        StuckCode::SessionStuck => seen.stuck.as_deref(),
+        _ => None,
+    };
+    said.is_some_and(|said| !crate::factory::arbiter::disputed(said, findings).is_empty())
+}
+
+pub fn stopped_for_sandbox(seen: &Seen) -> bool {
+    readable_decision(seen).is_some_and(|decision| decision.stop.sandbox)
 }
 
 pub fn finish_decision(
@@ -2780,6 +2838,19 @@ pub(crate) mod testing {
         }
     }
 
+    pub const SANDBOX_LAST_WAIT: u64 = 15 * 60 * 1000;
+
+    pub const SANDBOX_REFUSAL: &str = "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces; bwrap: No permissions to create new namespace";
+
+    pub fn clocked(rig: &mut Rig) -> Arc<std::sync::atomic::AtomicU64> {
+        let cell = Arc::new(std::sync::atomic::AtomicU64::new(rig.ledger.now_ms()));
+        let read = cell.clone();
+        rig.ledger = rig.ledger.clone().with_wall(Arc::new(move || {
+            read.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        cell
+    }
+
     impl Rig {
         pub fn new() -> Self {
             let (dir, store) = open_store();
@@ -3267,6 +3338,7 @@ mod tests {
         fn a_stuck_stop_with_no_model_error_writes_no_kind() {
             let (raw, _) = stuck_with(None);
             assert!(!raw.contains("api_error"), "{raw}");
+            assert!(!raw.contains("sandbox"), "{raw}");
         }
 
         #[test]

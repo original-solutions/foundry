@@ -22,7 +22,7 @@ export type AwaySettings = { digest_at: string, zone: string, notify: Array<Away
 
 export type Bytes = number;
 
-export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, };
+export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, council_settle?: boolean, };
 
 export type ClaudeCode = { version?: string, };
 
@@ -36,9 +36,27 @@ export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
 
+export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: number, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
+
+export type DirectorEventKind = { "kind": "draft_made" } | { "kind": "draft_edited" } | { "kind": "draft_sent" } | { "kind": "draft_left" } | { "kind": "draft_refused" } | { "kind": "ruling_asked" } | { "kind": "ruling_saved" } | { "kind": "ruling_ended", answer?: RulingEnd, } | { "kind": "conversation_rebuilt", reason: string, } | { "kind": "unknown" };
+
 export type DirectorLearning = { number: number, text: string, };
 
+export type DirectorMessage = { id: DirectorMessageId, place: Stamp, at: string, text: string, };
+
+export type DirectorMessageId = string;
+
+export type DirectorQuote = { event: Stamp, text: string, };
+
+export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+
+export type DirectorSaved = { summary: Stamp, proposal: number, };
+
 export type DirectorSettings = { needs_info: NeedsInfoMode, stuck_retry: StuckRetryMode, answers_per_issue: AnswersPerIssue, paused: boolean, disputed_finding?: DisputedFindingMode, compact_at?: CompactAt, days_kept?: DaysKept, };
+
+export type DirectorSummary = { place: Stamp, at: string, text: string, learnings?: Array<ProposedLearning>, covers?: Array<Stamp>, };
+
+export type DirectorWork = { machine: MachineId, transcript: string, turn?: DirectorMessageId, };
 
 export type DisputedFindingMode = "rule" | "off";
 
@@ -70,9 +88,13 @@ export type HeldDraftKind = "needs_info" | "stuck_retry" | "unknown";
 
 export type HeldLearning = { number: number, text: string, };
 
+export type HeldResume = { state: HeldResumeState, version: number, };
+
+export type HeldResumeState = "starting" | "failed" | "unknown";
+
 export type HeldRetry = { reason: string, checks?: Array<string>, commit?: string, };
 
-export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, draft?: HeldDraft, };
+export type HeldUp = { run: RunId, kind: HeldUpKind, reason: string, workspaces: Array<WorkspaceId>, pr_url: string | null, sessions: Array<SessionId>, retryable: boolean, approved_at: string | null, machine: string | null, held_since?: number, title?: string, code?: string, draft?: HeldDraft, resume?: HeldResume, };
 
 export type HeldUpKind = "stuck" | "needs_info";
 
@@ -110,11 +132,11 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, sandbox?: boolean, };
 
 export type MachineId = string;
 
-export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, archive_refused?: Array<ArchiveRefused>, };
+export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, archive_refused?: Array<ArchiveRefused>, cleanup_failed?: number, };
 
 export type MachineStatus = "online" | "offline" | "unknown";
 
@@ -158,6 +180,8 @@ export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ 
 
 export type ProjectId = string;
 
+export type ProposedLearning = { project: ProjectId, text: string, quotes?: Array<DirectorQuote>, };
+
 export type Provider = "claude" | "unknown";
 
 export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, returned?: { [key in IdentityKey]: Returned }, };
@@ -167,6 +191,8 @@ export type ReAddId = string;
 export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body: T, };
 
 export type Returned = { re_add?: ReAddId, stamp: Stamp, vouched?: Stamp, };
+
+export type RulingEnd = "before_post" | "posting" | "finished" | "unknown";
 
 export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "ruling" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "waiting_for_director_token" | "unknown";
 

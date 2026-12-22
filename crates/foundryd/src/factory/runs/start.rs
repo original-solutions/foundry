@@ -33,6 +33,7 @@
 //!   fallback of the model: the session starts on the fleet's model and effort. A gate lock
 //!   file is a gate workspace that is running: a `gate_checkout` with no `gate_finished`.
 
+use super::directing::{self, stop_label};
 use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
 };
@@ -44,13 +45,15 @@ use super::stuck::StuckCode;
 use super::{
     Closing, Progress, RunContext, RunError, Stop, abandon, as_posted, end_own_merge,
     finish_building, finish_decision, finish_reason, go_stuck, machine_gone, moved_on_by_closing,
-    newest_own, orphaned, progress_from, session_id, stop_session, wind_up_orphaned, workspace_id,
+    newest_own, orphaned, progress_from, session_id, stop_session, stopped_for_sandbox,
+    wind_up_orphaned, workspace_id,
 };
-use crate::factory::config::director_refusal;
 use crate::factory::director::Sent;
 use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
+use crate::factory::director_thread::Happened;
 use crate::factory::github::read::{
-    is_branch_path, is_instructor, is_plain_ref_name, is_safe_branch_name, is_utc_second,
+    is_app_bot, is_branch_path, is_instructor, is_plain_ref_name, is_safe_branch_name,
+    is_utc_second,
 };
 use crate::factory::github::{
     Blocker, Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
@@ -70,6 +73,7 @@ use crate::factory::text;
 use crate::factory::worker::Target;
 use crate::sessions::factory::BODY_PATH;
 use crate::workspaces::Checkout;
+use foundry_proto::director_thread::DirectorEventKind;
 use foundry_proto::factory::{
     DirectorDecision, DirectorDraft, DirectorRecord, DirectorState, DirectorStateName,
     DirectorStop, RunEvent, RunId, TurnMode,
@@ -167,15 +171,22 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         repo,
         issue,
         &ctx.config.instructors,
-        ctx.project.bot.as_deref(),
+        ctx.project.bot.as_slice(),
     )?;
+    if let Some(record) = refused_before(ctx, issue, label_time(&approval))? {
+        let why = record.reason.as_deref().unwrap_or_default();
+        return put_back(ctx, issue, &record, why);
+    }
     let (labeled_at, labeled_by, readied_by, directed) =
         match director_label(ctx, issue, &approval)? {
-            Some((by, at)) => match director_approval(ctx, &detail, &by, &at)? {
+            Some(label) => match director_approval(ctx, &detail, label, label_time(&approval))? {
                 Err(outcome) => return Ok(outcome),
-                Ok((stopped, record)) => {
-                    (record.approved_at, record.approved_by, by, Some(stopped))
-                }
+                Ok(DirectorLabel {
+                    by,
+                    stopped,
+                    record,
+                    ..
+                }) => (record.approved_at, record.approved_by, by, Some(stopped)),
             },
             None => match approval {
                 Approval::Refused(refusal) => return refuse_start(ctx, issue, &refusal),
@@ -251,103 +262,189 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
     Ok(ClaimOutcome::Claimed { run })
 }
 
+struct DirectorLabel {
+    by: String,
+    bots: Vec<String>,
+    stopped: RunId,
+    record: DirectorRecord,
+}
+
 fn director_label(
     ctx: &RunContext<'_>,
     issue: u64,
     approval: &Approval,
-) -> Result<Option<(String, String)>, RunError> {
-    let director = ctx.settings.project.director.as_str();
-    if director.is_empty() {
+) -> Result<Option<DirectorLabel>, RunError> {
+    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
+    let Some((stopped, record)) = readied_record(ctx, issue, next)? else {
         return Ok(None);
-    }
-    let labelled = |by: &str, at: &str| {
-        by.eq_ignore_ascii_case(director)
-            .then(|| (by.to_owned(), at.to_owned()))
     };
-    Ok(match approval {
-        Approval::Refused(Refusal::LabeledByNonInstructor {
-            by: Some(by),
-            labeled_at,
-        }) => labelled(by, labeled_at),
-        Approval::Approved {
-            labeled_at,
-            labeled_by,
-        } => labelled(labeled_by, labeled_at),
+    let identity = director_identity(ctx, &record);
+    let as_recorded = if identity.bots == ctx.project.bot.as_slice() {
+        None
+    } else {
+        Some(
+            ctx.tracker()?
+                .approval(ctx.repo(), issue, &ctx.config.instructors, &identity.bots)?,
+        )
+    };
+    let by = match as_recorded.as_ref().unwrap_or(approval) {
+        Approval::Approved { labeled_by: by, .. }
+        | Approval::Refused(Refusal::LabeledByNonInstructor { by: Some(by), .. }) => {
+            Some(by.clone()).filter(|by| identity.is_factory(by, None))
+        }
         Approval::Refused(
             Refusal::EditedAfterLabel { .. }
             | Refusal::EditHistoryIncomplete { .. }
             | Refusal::TimelineShortOfLabel { .. },
-        ) if is_instructor(Some(director), &ctx.config.instructors) => {
-            let others: Vec<String> = ctx
-                .config
-                .instructors
-                .iter()
-                .filter(|login| !login.eq_ignore_ascii_case(director))
-                .cloned()
-                .collect();
-            match ctx
-                .tracker()?
-                .approval(ctx.repo(), issue, &others, ctx.project.bot.as_deref())?
-            {
-                Approval::Refused(Refusal::LabeledByNonInstructor {
-                    by: Some(by),
-                    labeled_at,
-                }) => labelled(&by, &labeled_at),
-                _ => None,
-            }
-        }
+        ) => project_labeller(ctx, issue, identity.clone())?,
         Approval::Refused(_) => None,
-    })
+    };
+    Ok(by.map(|by| DirectorLabel {
+        by,
+        bots: identity.bots,
+        stopped,
+        record,
+    }))
+}
+
+fn director_identity(ctx: &RunContext<'_>, record: &DirectorRecord) -> FactoryIdentity {
+    directing::authors_of(
+        directing::authors(ctx.project.identity(), &ctx.settings.project.director),
+        record,
+    )
+}
+
+pub(super) fn known_apps(ctx: &RunContext<'_>, seen: &Seen) -> Result<Vec<String>, RunError> {
+    Ok(directing::known_apps(
+        &ctx.director,
+        seen.director_accepted.as_ref(),
+        ctx.project.bot.clone(),
+    )?)
+}
+
+fn readied_record(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    next: u32,
+) -> Result<Option<(RunId, DirectorRecord)>, RunError> {
+    let Some(stopped) = stopped_run(ctx, issue, next)? else {
+        return Ok(None);
+    };
+    Ok(ctx
+        .director
+        .read(&stopped)?
+        .map(|stored| stored.record)
+        .filter(|record| readied_for(record, stopped.attempt(), next))
+        .map(|record| (stopped, record)))
+}
+
+fn project_labeller(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    identity: FactoryIdentity,
+) -> Result<Option<String>, RunError> {
+    let others: Vec<String> = ctx
+        .config
+        .instructors
+        .iter()
+        .filter(|login| !identity.is_own_login(login))
+        .cloned()
+        .collect();
+    Ok(
+        match ctx.tracker()?.approval(ctx.repo(), issue, &others, &[])? {
+            Approval::Refused(Refusal::LabeledByNonInstructor { by: Some(by), .. }) => {
+                if identity.is_own_login(&by) {
+                    Some(by)
+                } else {
+                    identity
+                        .bots
+                        .into_iter()
+                        .find(|bot| is_app_bot(&by, Some("Bot"), bot))
+                }
+            }
+            _ => None,
+        },
+    )
 }
 
 fn director_approval(
     ctx: &RunContext<'_>,
     detail: &IssueDetail,
-    by: &str,
-    labeled_at: &str,
-) -> Result<Result<(RunId, DirectorRecord), ClaimOutcome>, RunError> {
-    let (repo, issue) = (ctx.repo(), detail.number);
-    let next = ctx.ledger.next_attempt(repo, issue)?;
-    let readied = match stopped_run(ctx, issue, next)? {
-        Some(stopped) => ctx
-            .director
-            .read(&stopped)?
-            .map(|stored| stored.record)
-            .filter(|record| readied_for(record, stopped.attempt(), next))
-            .map(|record| (stopped, record)),
-        None => None,
-    };
-    let Some((stopped, record)) = readied else {
-        let refusal = Refusal::LabeledByNonInstructor {
-            by: Some(by.to_owned()),
-            labeled_at: labeled_at.to_owned(),
-        };
-        return refuse_start(ctx, issue, &refusal).map(Err);
-    };
-    let Some(why) = director_check(ctx, detail, &record)? else {
-        return Ok(Ok((stopped, record)));
+    label: DirectorLabel,
+    labeled_at: Option<&str>,
+) -> Result<Result<DirectorLabel, ClaimOutcome>, RunError> {
+    let issue = detail.number;
+    let Some(why) = director_check(ctx, detail, &label.record, &label.bots)? else {
+        return Ok(Ok(label));
     };
     ctx.held()?;
-    ctx.set_state(
-        issue,
-        match record.stop {
-            DirectorStop::NeedsInfo { .. } => State::NeedsInfo,
-            DirectorStop::StuckRetry { .. } => State::Stuck,
-        },
-    )?;
+    let refused = Happened {
+        project: Some(ctx.project.id),
+        issue: Some(issue),
+        run: Some(label.stopped.clone()),
+        event: DirectorEventKind::DraftRefused,
+        text: why.clone(),
+        work: None,
+    };
     ctx.director
-        .move_to(
-            &stopped,
+        .move_telling(
+            &label.stopped,
             DirectorStateName::Readied,
             DirectorMove {
                 reason: Some(why.clone()),
+                refused_label: labeled_at.map(str::to_owned),
                 ..DirectorMove::to(DirectorState::Refused)
             },
+            |_| Some(refused.clone()),
         )
         .map_err(director_error)?;
-    Ok(Err(ClaimOutcome::Refused {
+    put_back(ctx, issue, &label.record, &why).map(Err)
+}
+
+fn refused_before(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    labeled_at: Option<&str>,
+) -> Result<Option<DirectorRecord>, RunError> {
+    let next = ctx.ledger.next_attempt(ctx.repo(), issue)?;
+    let Some(stopped) = stopped_run(ctx, issue, next)? else {
+        return Ok(None);
+    };
+    Ok(ctx
+        .director
+        .read(&stopped)?
+        .map(|stored| stored.record)
+        .filter(|record| {
+            record.state == DirectorState::Refused
+                && record.refused_label.is_some()
+                && record.refused_label.as_deref() == labeled_at
+        }))
+}
+
+fn label_time(approval: &Approval) -> Option<&str> {
+    match approval {
+        Approval::Approved { labeled_at, .. }
+        | Approval::Refused(
+            Refusal::LabeledByNonInstructor { labeled_at, .. }
+            | Refusal::EditedAfterLabel { labeled_at }
+            | Refusal::EditHistoryIncomplete { labeled_at }
+            | Refusal::TimelineShortOfLabel { labeled_at },
+        ) => Some(labeled_at),
+        Approval::Refused(Refusal::LabelNotFound | Refusal::LabelHistoryIncomplete) => None,
+    }
+}
+
+fn put_back(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    record: &DirectorRecord,
+    why: &str,
+) -> Result<ClaimOutcome, RunError> {
+    ctx.held()?;
+    ctx.set_state(issue, stop_label(&record.stop))?;
+    Ok(ClaimOutcome::Refused {
         reason: format!("issue #{issue} was not approved: {why}"),
-    }))
+    })
 }
 
 fn stopped_run(ctx: &RunContext<'_>, issue: u64, next: u32) -> Result<Option<RunId>, RunError> {
@@ -387,19 +484,11 @@ fn director_check(
     ctx: &RunContext<'_>,
     detail: &IssueDetail,
     record: &DirectorRecord,
+    bots: &[String],
 ) -> Result<Option<String>, RunError> {
-    if let Some(refusal) = director_refusal(
-        &ctx.settings.project.director,
-        &ctx.project.identity().logins,
-        &ctx.config.instructors,
-    ) {
-        return Ok(Some(refusal.to_string()));
-    }
-    let approves = ctx
-        .project
-        .bot
-        .as_deref()
-        .is_some_and(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
+    let approves = bots
+        .iter()
+        .any(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
         || is_instructor(Some(&record.approved_by), &ctx.config.instructors);
     if !approves {
         return Ok(Some(format!(
@@ -420,7 +509,7 @@ fn director_check(
             detail.number,
             &record.approved_at,
             &ctx.config.instructors,
-            ctx.project.bot.as_deref(),
+            bots,
         )? {
             TextCheck::Unchanged => None,
             TextCheck::Changed => Some(
@@ -1079,7 +1168,7 @@ fn finish_begun_path(
             ctx.repo(),
             issue,
             &ctx.config.instructors,
-            ctx.project.bot.as_deref(),
+            ctx.project.bot.as_slice(),
         )? {
             Approval::Refused(refusal) => Some(refusal),
             Approval::Approved { .. } => None,
@@ -1146,6 +1235,9 @@ fn takeover(ctx: &RunContext<'_>, run: &RunId) -> Result<Option<StartStep>, RunE
         labeled_at,
         labeled_by,
     } = approval
+        && !readied_record(ctx, issue, run.attempt())?.is_some_and(|(_, record)| {
+            director_identity(ctx, &record).is_factory(&labeled_by, None)
+        })
     {
         record_approval(ctx, run, &labeled_at, Some(&labeled_by), CauseStep::Start)?;
     }
@@ -1175,7 +1267,7 @@ fn record_turn_mode(
 /// What a launch continues from.
 #[derive(Clone, Debug)]
 enum Resumed {
-    /// The branch of an earlier attempt that hit its time limit or an API error, or was relaunched.
+    /// The branch of an earlier attempt that [`continuation`] says is continued.
     Earlier {
         run: RunId,
         branch: String,
@@ -1194,6 +1286,7 @@ enum After {
     TimeLimit,
     Interrupted,
     ApiError,
+    Sandbox,
 }
 
 impl Resumed {
@@ -1243,6 +1336,14 @@ impl Resumed {
                 run: run.clone(),
                 branch: branch.clone(),
             },
+            Resumed::Earlier {
+                run,
+                branch,
+                after: After::Sandbox,
+            } => ResumeFrom::Sandbox {
+                run: run.clone(),
+                branch: branch.clone(),
+            },
             Resumed::ExistingPr { branch, pr_url, .. } => ResumeFrom::ExistingPr {
                 branch: branch.clone(),
                 pr_url: pr_url.clone(),
@@ -1278,14 +1379,14 @@ pub(super) fn director_paragraph(
     ctx: &RunContext<'_>,
     events: &[RunEvent],
 ) -> Result<Option<String>, RunError> {
-    let Some(stopped) =
-        events
-            .iter()
-            .filter_map(step_text)
-            .find_map(|step| match Step::parse(&step) {
-                Step::DirectorAccepted { run } => Some(run),
-                _ => None,
-            })
+    let Some(stopped) = events
+        .iter()
+        .filter(|event| !super::resumed::copied(event))
+        .filter_map(step_text)
+        .find_map(|step| match Step::parse(&step) {
+            Step::DirectorAccepted { run } => Some(run),
+            _ => None,
+        })
     else {
         return Ok(None);
     };
@@ -1422,10 +1523,10 @@ struct Continuation {
 }
 
 /// What the attempt before the new one left to continue from: its session's branch, then its own
-/// `resumed_from` for when origin lacks the first (a resumed session pushes there). `None`
-/// unless it hit its time limit or an API error (which win) or was relaunched, and
-/// after `needs-info`: its questions end it. Their branch is the `session_launched` line's, else
-/// the `stuck` line's.
+/// `resumed_from` for when origin lacks the first. `None` unless it hit its time limit or an API
+/// error (which win: the `session_launched` line's branch, else the `stuck` line's), had a launch
+/// refused for the sandbox until it was stuck (its last session's branch, else the one that launch
+/// was to continue) or was relaunched, and after `needs-info`: its questions end it.
 fn continuation(events: &[RunEvent]) -> Option<Continuation> {
     let needs_info = events.iter().any(|event| {
         event.event == names::FINISHED
@@ -1487,6 +1588,15 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
             .find_map(|event| branch_on(names::STUCK, event));
         return with_resumed(launched.or(recorded), after);
     }
+    let launch_failed = stuck_under(StuckCode::LaunchFailed.as_str())
+        || stuck_under(StuckCode::ResumeLaunchFailed.as_str());
+    if launch_failed && stopped_for_sandbox(&seen) {
+        let branch = seen
+            .last_branch
+            .clone()
+            .or(seen.launch_resumed_from.clone());
+        return with_resumed(branch, After::Sandbox);
+    }
     let relaunch = seen.interruption.as_ref()?;
     if !relaunch.relaunch {
         return None;
@@ -1497,8 +1607,8 @@ fn continuation(events: &[RunEvent]) -> Option<Continuation> {
 /// What the new attempt `run` continues from. First the issue's open pull request, if an earlier
 /// attempt left one ([`existing_pull_request`]): it is the work, and a start from `base` beside
 /// it would open a second. Then the branch of an attempt that hit its time limit or an API
-/// error, or was relaunched ([`continuation`]). `None` is a plain start from `base`. `origin`
-/// is the only source of the work.
+/// error, waited too long for the sandbox, or was relaunched ([`continuation`]). `None` is a
+/// plain start from `base`. `origin` is the only source of the work.
 fn resume_from(ctx: &RunContext<'_>, run: &RunId, base: &str) -> Result<Option<Resumed>, RunError> {
     let issue = run.issue();
     let earlier = earlier_runs(ctx, run)?;
@@ -1817,7 +1927,7 @@ fn build(
         issue,
         approved_at,
         &ctx.config.instructors,
-        ctx.project.bot.as_deref(),
+        &known_apps(ctx, seen)?,
     )?;
     // A history that cannot be judged counts as changed.
     if check != TextCheck::Unchanged {
@@ -2012,17 +2122,17 @@ fn start_session(
         workspace,
         message,
         may_exist.as_deref(),
+        CauseStep::Start,
     )? {
         Ok(session) => session,
         // The worker refused: stuck, with the detail in the ledger only. A machine that cannot
         // be reached is no refusal: the next pass starts again.
         Err(stop) => {
+            let reason = stop.reason.clone();
             let end = go_stuck(ctx, issue, at, StuckCode::LaunchFailed, stop, None)?;
             return Ok(stuck_step(
                 end,
-                StartStep::Stuck {
-                    reason: messages::LAUNCH_FAILED.into(),
-                },
+                StartStep::Stuck { reason },
                 StartStep::Abandoned,
                 StartStep::Ended,
             ));
@@ -2097,7 +2207,7 @@ pub(super) fn launched(
         return Ok(StartStep::Started { session });
     }
     let message = match super::resumed::from(run, events) {
-        Some(from) => super::resumed::first_message(ctx, &from)?,
+        Some(from) => super::resumed::first_message(ctx, &from, events)?,
         None => {
             let (base, resumed) = recorded_decision(ctx, run, seen)?;
             launch_message(ctx, run, &base, resumed.as_ref(), ctx.acting_login(seen))?

@@ -9,7 +9,8 @@ import { type Behind, type Hold, holdsOf, waitsFor, type Where } from "./holds";
 import { LucideExternalLink, LucideX } from "./icons";
 import { changeLabels, type LabelChange, useLabels } from "./labels";
 import { pastUsual } from "./lanes";
-import { look, TONE } from "./NeedYou";
+import { look } from "./look";
+import { TONE } from "./NeedYou";
 import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard, minutesText, upNextGroups, waitedSince } from "./place";
 
 const HEAD = "font-flow-mono text-[10px] leading-[normal] font-normal tracking-[1.5px] text-(--flow-muted)";

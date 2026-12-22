@@ -375,6 +375,7 @@ fn build_heavy_fleet(
                     version: Some("0.36.0".to_owned()),
                     update_ready: None,
                     archive_refused: Vec::new(),
+                    cleanup_failed: 0,
                 },
             }));
     }
@@ -749,6 +750,7 @@ async fn start_api_server(
                 claude_json: dir.join("claude.json"),
                 hook_port: 0,
                 gateway_url: Some("http://gateway.invalid:8317".to_owned()),
+                sandbox: None,
             },
         )
         .with_secrets(secrets.clone()),
@@ -900,6 +902,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                         version: Some("0.36.0".to_owned()),
                         update_ready: None,
                         archive_refused: Vec::new(),
+                        cleanup_failed: 0,
                     },
                 });
                 st.apply(&rec, me).expect("apply sample");
@@ -1530,6 +1533,7 @@ async fn bench_s4_session_skills_startup(scale: usize) -> BenchResult {
                 claude_json,
                 hook_port,
                 gateway_url: Some("http://gateway.invalid:8317".to_owned()),
+                sandbox: None,
             },
         )
         .with_secrets(secrets),

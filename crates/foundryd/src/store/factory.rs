@@ -2,8 +2,8 @@
 //!
 //! Factory records are kept apart from P1's `records`, under the same rules: one is taken only
 //! from its owner and only when its version is higher than the copy held. The versions are the
-//! owner's own factory counter, which is not P1's. Nothing here reads or orders by a time:
-//! a run's events are ordered by the lease generation they were written under, then by version.
+//! owner's own factory counter, which is not P1's. A run's events are ordered by
+//! the lease generation they were written under, then by version.
 //!
 //! Every row is written under [`FactoryRecord::key`], and the reads below spell out its kind
 //! names and id layouts (`<run>/<owner>/<version>`, `<project>/<owner>`, the machine,
@@ -14,11 +14,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{
-    AccountRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus, HostRun, HostRunBody,
-    HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId, SessionTurn,
+use foundry_proto::away::{AwayPost, Posted, ScheduleEvent};
+use foundry_proto::director_thread::{
+    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, in_thread_order,
 };
-use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::factory::{
+    AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
+    HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId,
+    SessionTurn,
+};
+use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
+use foundry_proto::settings::Stamp;
+use foundry_proto::units::EpochMs;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::de::Error as _;
@@ -59,11 +66,31 @@ pub struct StoredResumeAsk {
     pub record: ResumeAsk,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredScheduleEvent {
+    pub owner: MachineId,
+    pub version: u64,
+    pub body: ScheduleEvent,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct ChangedSlots {
+    pub slots: Vec<(ScheduleId, EpochMs)>,
+    pub next: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredDirector {
     pub owner: MachineId,
     pub version: u64,
     pub record: DirectorRecord,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredAwayPost {
+    pub owner: MachineId,
+    pub version: u64,
+    pub body: AwayPost,
 }
 
 /// The first key above every id that starts with `prefix/`: `0` is the character after `/`.
@@ -218,6 +245,31 @@ fn decode_row(kind: &str, key: &str, json: &str) -> Result<FactoryBody, StoreErr
         })
 }
 
+fn slot_of_key(key: &str) -> Option<(ScheduleId, EpochMs)> {
+    let named = || {
+        let mut parts = key.split('/');
+        let schedule = ScheduleId(parts.next()?.parse().ok()?);
+        Some((schedule, EpochMs(parts.next()?.parse().ok()?)))
+    };
+    let slot = named();
+    if slot.is_none() {
+        tracing::warn!(%key, "a schedule's trail holds a row whose key names no slot");
+    }
+    slot
+}
+
+fn newer_or_unreadable(json: &str, from: EpochMs) -> bool {
+    #[derive(Deserialize)]
+    struct Timed {
+        body: At,
+    }
+    #[derive(Deserialize)]
+    struct At {
+        ms: u64,
+    }
+    serde_json::from_str::<Timed>(json).map_or(true, |timed| timed.body.ms > from.0)
+}
+
 /// [`wrong_kind`], naming the row's `key` as well.
 fn wrong_kind_of(kind: &str, key: &str, body: &FactoryBody) -> StoreError {
     StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
@@ -335,6 +387,37 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
+
+const NAMED_EVENTS: &str = "SELECT record FROM factory_records \
+     INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
+     AND id >= ?1 AND id < ?2";
+
+const EVENTS_OF_RUN: &str = "SELECT id, record FROM factory_records \
+     WHERE kind = 'run_event' AND id >= ?1 AND id < ?2 ORDER BY version, owner";
+
+const AWAY_POSTS_FOR: &str = "SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_post WHERE kind = 'away_post' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END IS ?1 \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END IS ?2 \
+     UNION SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_post WHERE kind = 'away_post' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END IS NULL \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END IS NULL";
+
+const AWAY_DIGESTS: &str = "SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_post WHERE kind = 'away_post' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END >= 0 \
+     UNION ALL SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_post WHERE kind = 'away_post' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.slot') END IS NULL \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.post.raised_at') END IS NULL";
+
+const NEWEST_AWAY_POST: &str = "SELECT id, owner, version, record FROM factory_records \
+     INDEXED BY factory_records_away_by_owner WHERE kind = 'away_post' AND owner = ?1 \
+     AND version = (SELECT MAX(version) FROM factory_records \
+     INDEXED BY factory_records_away_by_owner \
+     WHERE kind = 'away_post' AND owner = ?1 AND version < ?2)";
 
 const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
      THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \
@@ -583,6 +666,91 @@ impl Store {
         })
     }
 
+    pub fn write_thread_entry(
+        &mut self,
+        owner: MachineId,
+        entry: impl FnOnce(Stamp) -> FactoryBody,
+    ) -> Result<(Stamp, Applied), StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        self.db.write(Touched::Fleet, |tx| {
+            write_thread_entry_in_tx(tx, owner, entry)
+        })
+    }
+
+    pub fn write_own_factory_telling(
+        &mut self,
+        owner: MachineId,
+        body: FactoryBody,
+        entry: impl FnOnce(Stamp) -> FactoryBody,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        #[cfg(test)]
+        let faults = &self.faults;
+        self.db.write(Touched::Fleet, |tx| {
+            let (version, applied) = write_own_in_tx(tx, owner, body)?;
+            if applied == Applied::Stored {
+                #[cfg(test)]
+                super::fault_on(faults, super::Op::ThreadEntry)?;
+                let (_, told) = write_thread_entry_in_tx(tx, owner, entry)?;
+                if told != Applied::Stored {
+                    return Err(StoreError::ThreadEntry(told));
+                }
+            }
+            Ok((version, applied))
+        })
+    }
+
+    pub fn director_thread(&self) -> Result<Vec<FactoryBody>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT kind, id, version, record FROM factory_records
+             WHERE kind IN ('director_event', 'director_message', 'director_reply',
+                            'director_summary')",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut thread = Vec::new();
+        for (kind, id, version, json) in rows {
+            match decode_row(&kind, &id, &json) {
+                Ok(body) => match body.place() {
+                    Some(place) if body.kind() == kind => thread.push((place, body)),
+                    _ => return Err(wrong_kind_of(&kind, &id, &body)),
+                },
+                Err(error) => {
+                    if first_warning(&self.db, &kind, &id, version) {
+                        tracing::warn!(%kind, %id, %error, "a Director thread entry this build cannot read is left out");
+                    }
+                }
+            }
+        }
+        thread.sort_by(|(a, _), (b, _)| in_thread_order(a, b));
+        Ok(thread.into_iter().map(|(_, body)| body).collect())
+    }
+
+    pub fn write_own_council_settles(
+        &mut self,
+        owner: MachineId,
+        settles: Vec<CouncilSettleRecord>,
+    ) -> Result<Vec<(u64, Applied)>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        self.db.write(Touched::Fleet, |tx| {
+            settles
+                .into_iter()
+                .map(|settle| write_own_in_tx(tx, owner, FactoryBody::CouncilSettle(settle)))
+                .collect()
+        })
+    }
+
     pub fn runs_with_event(&self, repo: &str, event: &str) -> Result<BTreeSet<RunId>, StoreError> {
         let Some((repo, from, to)) = run_key_range(repo) else {
             return Ok(BTreeSet::new());
@@ -721,6 +889,45 @@ impl Store {
             events.push(run_event(&json?)?);
         }
         Ok(events)
+    }
+
+    pub fn run_events_if_newer(
+        &self,
+        run: &RunId,
+        named: &[&str],
+        from: EpochMs,
+    ) -> Result<Option<Vec<RunEvent>>, StoreError> {
+        let since = from;
+        let (from, to) = range(&run.to_string());
+        let mut of_name = self.db.read(NAMED_EVENTS)?;
+        let mut found = false;
+        for name in named.iter().copied().map(Some).chain([None]) {
+            let mut rows = of_name.query(params![from, to, name])?;
+            while !found && let Some(row) = rows.next()? {
+                found = newer_or_unreadable(&row.get::<_, String>(0)?, since);
+            }
+        }
+        if !found {
+            return Ok(None);
+        }
+        let mut query = self.db.read(EVENTS_OF_RUN)?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            counted::add(1);
+            match decode_row("run_event", &id, &json)? {
+                FactoryBody::RunEvent(event) => events.push(event),
+                other => {
+                    let held = wrong_kind_of("run_event", &id, &other).to_string();
+                    return Err(StoreError::Json(serde::de::Error::custom(held)));
+                }
+            }
+        }
+        events.sort_by_key(|event| event.generation);
+        Ok(Some(events))
     }
 
     /// The machines that wrote an event of `run`, each once, in the order of their ids. Read
@@ -913,6 +1120,81 @@ impl Store {
         self.newest_host_runs(&from, &to, |run| run.repo() == repo, HostRunsRead::Own)
     }
 
+    pub fn away_posts_for(&self, post: &Posted) -> Result<Vec<StoredAwayPost>, StoreError> {
+        let (slot, raised_at) = match post {
+            Posted::Digest { slot } => (Some(slot), None),
+            Posted::Item { raised_at, .. } => (None, Some(raised_at)),
+            Posted::Unknown => (None, None),
+        };
+        let mut tries = self.away_posts(
+            AWAY_POSTS_FOR,
+            params![
+                slot.map(|at| to_sql("slot", at.0)).transpose()?,
+                raised_at.map(|at| to_sql("raised_at", at.0)).transpose()?
+            ],
+        )?;
+        tries.retain(|held| held.body.post == *post);
+        tries.sort_by_key(|held| (held.owner, held.version));
+        Ok(tries)
+    }
+
+    pub fn last_delivered_digest(&self) -> Result<Option<EpochMs>, StoreError> {
+        let tries = self.away_posts(AWAY_DIGESTS, params![])?;
+        let slots = tries.into_iter().filter_map(|held| match held.body.post {
+            Posted::Digest { slot } if held.body.delivered => Some(slot),
+            _ => None,
+        });
+        Ok(slots.max_by_key(|slot| slot.0))
+    }
+
+    pub fn away_posts_by(
+        &self,
+        writer: MachineId,
+        limit: usize,
+    ) -> Result<Vec<StoredAwayPost>, StoreError> {
+        let mut below = i64::MAX;
+        let mut tries = Vec::new();
+        while tries.len() < limit {
+            let newest = self.away_posts(NEWEST_AWAY_POST, params![writer.to_string(), below])?;
+            let Some(newest) = newest.into_iter().next() else {
+                break;
+            };
+            below = to_sql("version", newest.version)?;
+            tries.push(newest);
+        }
+        Ok(tries)
+    }
+
+    fn away_posts(
+        &self,
+        sql: &str,
+        with: impl rusqlite::Params,
+    ) -> Result<Vec<StoredAwayPost>, StoreError> {
+        let mut query = self.db.read(sql)?;
+        let rows = query.query_map(with, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                parse_machine(1, &row.get::<_, String>(1)?)?,
+                from_sql(row.get::<_, i64>(2)?),
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut tries = Vec::new();
+        for row in rows {
+            let (id, owner, version, json) = row?;
+            let body = match decode_row("away_post", &id, &json)? {
+                FactoryBody::AwayPost(body) => body,
+                other => return Err(wrong_kind_of("away_post", &id, &other)),
+            };
+            tries.push(StoredAwayPost {
+                owner,
+                version,
+                body,
+            });
+        }
+        Ok(tries)
+    }
+
     pub fn director_record(&self, run: &RunId) -> Result<Option<StoredDirector>, StoreError> {
         let (from, to) = range(&run.to_string());
         let mut held = self.newest_directors(&from, &to, |held| held == run)?;
@@ -928,6 +1210,39 @@ impl Store {
             return Ok(Vec::new());
         };
         self.newest_directors(&from, &to, |run| run.repo() == repo && run.issue() == issue)
+    }
+
+    pub fn council_settles_of_issue(
+        &self,
+        repo: &str,
+        issue: u64,
+    ) -> Result<Vec<CouncilSettleRecord>, StoreError> {
+        const KIND: &str = "council_settle";
+        let Some((repo, from, to)) = issue_key_range(repo, issue) else {
+            return Ok(Vec::new());
+        };
+        let mut query = self.db.read(
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'council_settle' AND id >= ?1 AND id < ?2
+             ORDER BY version, owner",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut settles = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            match decode_row(KIND, &id, &json)? {
+                FactoryBody::CouncilSettle(settle)
+                    if settle.run.repo() == repo && settle.run.issue() == issue =>
+                {
+                    settles.push(settle);
+                }
+                FactoryBody::CouncilSettle(_) => {}
+                other => return Err(wrong_kind_of(KIND, &id, &other)),
+            }
+        }
+        Ok(settles)
     }
 
     pub fn director_records(&self, repo: &str) -> Result<Vec<StoredDirector>, StoreError> {
@@ -1040,6 +1355,132 @@ impl Store {
         }
         held.sort_by_key(|held| (held.record.generation, held.version));
         Ok(held)
+    }
+
+    pub fn forget_away_records_before(&mut self, before: EpochMs) -> Result<usize, StoreError> {
+        let before = i64::try_from(before.0).unwrap_or(i64::MAX);
+        self.db.write(Touched::Fleet, |tx| {
+            Ok(tx
+                .prepare_cached(
+                    "DELETE FROM factory_records
+                     WHERE kind IN ('schedule_event', 'away_post')
+                       AND CASE WHEN json_valid(record)
+                                THEN json_extract(record, '$.body.at') END < ?1
+                       AND version < (SELECT MAX(held.version) FROM factory_records AS held
+                                      WHERE held.owner = factory_records.owner)",
+                )?
+                .execute(params![before])?)
+        })
+    }
+
+    pub fn schedule_events(
+        &self,
+        schedule: ScheduleId,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let (from, to) = range(&schedule.to_string());
+        let mut held = self.schedule_events_in(&from, &to)?;
+        held.sort_by_key(|e| (std::cmp::Reverse(e.body.slot), e.owner, e.version));
+        Ok(held)
+    }
+
+    pub fn slot_events(
+        &self,
+        schedule: ScheduleId,
+        slot: EpochMs,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let (from, to) = range(&format!("{schedule}/{}", slot.0));
+        let mut held = self.schedule_events_in(&from, &to)?;
+        held.sort_by_key(|e| (e.owner, e.version));
+        Ok(held)
+    }
+
+    pub fn schedule_events_since(
+        &self,
+        from: EpochMs,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let mut held = self.schedule_events_in("", &char::MAX.to_string())?;
+        held.retain(|e| e.body.at > from);
+        held.sort_by_key(|e| (e.body.schedule, e.body.slot, e.owner, e.version));
+        Ok(held)
+    }
+
+    fn schedule_events_in(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT id, owner, version, record FROM factory_records
+             WHERE kind = 'schedule_event' AND id >= ?1 AND id < ?2",
+        )?;
+        let rows = query.query_map(params![from, to], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                parse_machine(1, &row.get::<_, String>(1)?)?,
+                from_sql(row.get::<_, i64>(2)?),
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut held = Vec::new();
+        for row in rows {
+            let (id, owner, version, json) = row?;
+            let body = match decode_row("schedule_event", &id, &json)? {
+                FactoryBody::ScheduleEvent(body) => body,
+                other => return Err(wrong_kind_of("schedule_event", &id, &other)),
+            };
+            held.push(StoredScheduleEvent {
+                owner,
+                version,
+                body,
+            });
+        }
+        Ok(held)
+    }
+
+    pub fn slots_of(&self, schedule: ScheduleId) -> Result<BTreeSet<EpochMs>, StoreError> {
+        let (from, to) = range(&schedule.to_string());
+        let mut query = self.db.read(
+            "SELECT id FROM factory_records
+             WHERE kind = 'schedule_event' AND id >= ?1 AND id < ?2",
+        )?;
+        let keys = query.query_map(params![from, to], |row| row.get::<_, String>(0))?;
+        let slots = keys.map(|key| Ok(slot_of_key(&key?).map(|(_, slot)| slot)));
+        slots.filter_map(Result::transpose).collect()
+    }
+
+    pub fn slots_changed(
+        &self,
+        after: &str,
+        from: EpochMs,
+        page: u32,
+    ) -> Result<ChangedSlots, StoreError> {
+        let mut bound = self.db.read(
+            "SELECT COUNT(*), MAX(id) FROM (SELECT id FROM factory_records
+             WHERE kind = 'schedule_event' AND id > ?1 LIMIT ?2)",
+        )?;
+        let (read, last) = bound.query_row(params![after, page], |row| {
+            Ok((row.get::<_, u32>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        let Some(last) = last else {
+            return Ok(ChangedSlots::default());
+        };
+        let mut query = self.db.read(
+            "SELECT id FROM factory_records
+             WHERE kind = 'schedule_event' AND id > ?1 AND id <= ?2
+             AND CASE WHEN json_valid(record)
+                 THEN COALESCE(json_extract(record, '$.body.at') > ?3, 1) ELSE 1 END",
+        )?;
+        let from = i64::try_from(from.0).unwrap_or(i64::MAX);
+        let mut slots = Vec::new();
+        let mut rows = query.query(params![after, last, from])?;
+        while let Some(row) = rows.next()? {
+            let slot = slot_of_key(&row.get::<_, String>(0)?);
+            slots.extend(slot.filter(|slot| slots.last() != Some(slot)));
+        }
+        Ok(ChangedSlots {
+            slots,
+            next: (read == page).then_some(last),
+        })
     }
 
     pub fn host_runs_beside(&self, repo: &str) -> Result<Vec<HostRun>, StoreError> {
@@ -1646,6 +2087,55 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
     Ok(from_sql(version))
 }
 
+fn write_thread_entry_in_tx(
+    tx: &Transaction<'_>,
+    owner: MachineId,
+    entry: impl FnOnce(Stamp) -> FactoryBody,
+) -> Result<(Stamp, Applied), StoreError> {
+    let place = Stamp {
+        seq: own_thread_count(tx)?
+            .max(highest_thread_count(tx)?)
+            .saturating_add(1),
+        by: owner,
+    };
+    let (_, applied) = write_own_in_tx(tx, owner, entry(place))?;
+    tx.prepare_cached(
+        "INSERT INTO own_thread_count (only, count) VALUES (1, ?1)
+         ON CONFLICT (only) DO UPDATE SET count = excluded.count",
+    )?
+    .execute([to_sql("place", place.seq)?])?;
+    Ok((place, applied))
+}
+
+fn own_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let count: Option<i64> = tx
+        .prepare_cached("SELECT count FROM own_thread_count")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    Ok(count.map_or(0, from_sql))
+}
+
+fn highest_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let mut query = tx.prepare_cached("SELECT MAX(id) FROM factory_records WHERE kind = ?1")?;
+    let mut highest = 0;
+    for kind in [
+        "director_event",
+        "director_message",
+        "director_reply",
+        "director_summary",
+        "director_saved",
+    ] {
+        let id: Option<String> = query.query_row([kind], |row| row.get(0))?;
+        let count = id
+            .as_deref()
+            .and_then(|id| id.split('/').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        highest = highest.max(count);
+    }
+    Ok(highest)
+}
+
 fn apply_factory_in_tx(
     tx: &Transaction<'_>,
     record: &FactoryRecord,
@@ -1667,12 +2157,20 @@ fn apply_factory_in_tx(
         | FactoryBody::ResumeAsk(ResumeAsk { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
+        FactoryBody::DirectorEvent(DirectorEvent { place, .. })
+        | FactoryBody::DirectorMessage(DirectorMessage { place, .. })
+        | FactoryBody::DirectorReply(DirectorReply { place, .. })
+        | FactoryBody::DirectorSummary(DirectorSummary { place, .. })
+        | FactoryBody::DirectorSaved(DirectorSaved { summary: place, .. }) => {
+            to_sql("place", place.seq)?;
+        }
         FactoryBody::Held(_)
         | FactoryBody::Turn(_)
         | FactoryBody::ManualWorkspace(_)
         | FactoryBody::Account(_)
         | FactoryBody::ScheduleEvent(_)
-        | FactoryBody::AwayPost(_) => {}
+        | FactoryBody::AwayPost(_)
+        | FactoryBody::CouncilSettle(_) => {}
     }
     match &record.body {
         FactoryBody::HostSession(HostSession { owner, .. })
@@ -1680,6 +2178,9 @@ fn apply_factory_in_tx(
         | FactoryBody::Account(AccountRecord { owner, .. })
             if *owner != record.owner =>
         {
+            return Ok(Applied::NotOwner);
+        }
+        body if body.place().is_some_and(|place| place.by != record.owner) => {
             return Ok(Applied::NotOwner);
         }
         _ => {}
@@ -2113,6 +2614,33 @@ mod run_read_tests {
         );
     }
 
+    mod away_posts {
+        use super::super::{AWAY_DIGESTS, AWAY_POSTS_FOR, NEWEST_AWAY_POST};
+        use super::*;
+
+        #[test]
+        fn a_read_of_the_tries_seeks_an_index_of_the_tries_alone() {
+            let (_dir, store) = open();
+            for (sql, index) in [
+                (AWAY_POSTS_FOR, "factory_records_away_by_post"),
+                (AWAY_DIGESTS, "factory_records_away_by_post"),
+                (NEWEST_AWAY_POST, "factory_records_away_by_owner"),
+            ] {
+                let steps = plan(&store, sql);
+                let reads: Vec<_> = steps
+                    .iter()
+                    .filter(|step| step.contains("factory_records"))
+                    .collect();
+                assert!(!reads.is_empty(), "{sql}: {steps:?}");
+                for read in reads {
+                    let read = read.replace("USING COVERING INDEX", "USING INDEX");
+                    let seek = format!("SEARCH factory_records USING INDEX {index} (");
+                    assert!(read.starts_with(&seek), "{sql}: {steps:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_read_above_a_version_keeps_to_the_writers_index_where_the_planner_would_not() {
         // Statistics under which one writer holds every row and a run's key range looks
@@ -2398,6 +2926,217 @@ mod run_read_tests {
                 first,
                 BTreeMap::from([(eight, Some("vims".to_owned())), (nine, None)])
             );
+        }
+    }
+
+    mod digest {
+        use std::collections::BTreeSet;
+
+        use foundry_proto::away::{ScheduleEvent, TrailEvent};
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::units::EpochMs;
+        use rusqlite::params;
+
+        use super::*;
+        use crate::store::StoreError;
+        use crate::store::factory::ChangedSlots;
+
+        const NAMED: [&str; 2] = ["stuck", "finished"];
+
+        fn put_trail(store: &mut Store, version: u64, schedule: ScheduleId, slot: u64, at: u64) {
+            let me = MachineId::random();
+            let record = FactoryRecord {
+                owner: me,
+                version,
+                body: FactoryBody::ScheduleEvent(ScheduleEvent {
+                    schedule,
+                    slot: EpochMs(slot),
+                    at: EpochMs(at),
+                    event: TrailEvent::Archived,
+                }),
+            };
+            store.apply_factory(&record, me).unwrap();
+        }
+
+        fn put_raw_trail(dir: &TempDir, id: &str, record: &str) {
+            let conn = rusqlite::Connection::open(dir.path().join("foundry.db")).unwrap();
+            conn.execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('schedule_event', ?1, 'someone', 1, ?2)",
+                params![id, record],
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn only_a_slot_with_an_event_after_from_has_changed() {
+            let (_dir, mut store) = open();
+            let nightly = ScheduleId::random();
+            put_trail(&mut store, 1, nightly, 7, 100);
+            put_trail(&mut store, 2, nightly, 7, 101);
+            put_trail(&mut store, 3, nightly, 7, 102);
+            put_trail(&mut store, 4, nightly, 8, 100);
+            let changed = store.slots_changed("", EpochMs(100), 9).unwrap();
+            assert_eq!(changed.slots, [(nightly, EpochMs(7))]);
+            assert_eq!(changed.next, None);
+            for from in [102, u64::MAX] {
+                let held = store.slots_changed("", EpochMs(from), 9).unwrap();
+                assert_eq!(held, ChangedSlots::default(), "{from}");
+            }
+        }
+
+        #[test]
+        fn a_trail_row_that_cannot_be_read_counts_its_slot_as_changed() {
+            for record in ["not json", "{}", r#"{"kind":"schedule_event","body":{}}"#] {
+                let (dir, mut store) = open();
+                let nightly = ScheduleId::random();
+                put_trail(&mut store, 1, nightly, 8, 100);
+                put_raw_trail(&dir, &format!("{nightly}/7/someone/1"), record);
+                let changed = store.slots_changed("", EpochMs(100), 9).unwrap().slots;
+                assert_eq!(changed, [(nightly, EpochMs(7))], "{record}");
+            }
+        }
+
+        #[test]
+        fn a_trail_row_whose_key_names_no_slot_is_left_out() {
+            let (dir, mut store) = open();
+            let nightly = ScheduleId::random();
+            put_trail(&mut store, 1, nightly, 7, 101);
+            put_raw_trail(&dir, "nightly/7/someone/1", "{}");
+            put_raw_trail(&dir, &format!("{nightly}/soon/someone/1"), "{}");
+            let changed = store.slots_changed("", EpochMs(100), 9).unwrap().slots;
+            assert_eq!(changed, [(nightly, EpochMs(7))]);
+        }
+
+        #[test]
+        fn a_schedules_slots_are_named_once_from_the_keys_whatever_the_rows_hold() {
+            let (_dir, mut store) = open();
+            let (mine, other) = (ScheduleId::random(), ScheduleId::random());
+            for (version, schedule, slot) in
+                [(1, mine, 9), (2, mine, 10), (3, mine, 9), (4, other, 7)]
+            {
+                put_trail(&mut store, version, schedule, slot, 1);
+            }
+            let damage = "UPDATE factory_records SET record = '{}', owner = 'nobody'";
+            store.db.conn().execute(damage, []).unwrap();
+            let held = store.slots_of(mine).unwrap();
+            assert_eq!(held, BTreeSet::from([EpochMs(9), EpochMs(10)]));
+            assert_eq!(
+                store.slots_of(ScheduleId::random()).unwrap(),
+                BTreeSet::new()
+            );
+        }
+
+        #[test]
+        fn a_trail_is_read_a_page_at_a_time_and_every_changed_slot_is_found() {
+            let (_dir, mut store) = open();
+            let schedules = [ScheduleId::random(), ScheduleId::random()];
+            let mut expected = BTreeSet::new();
+            for (n, slot) in (1..=5).chain(1..=2).enumerate() {
+                let schedule = schedules[n % 2];
+                put_trail(&mut store, 1, schedule, slot, 101);
+                put_trail(&mut store, 2, schedule, slot, 99);
+                expected.insert((schedule, EpochMs(slot)));
+            }
+            for page in [1, 2, 3, 14, 15] {
+                let mut found = BTreeSet::new();
+                let mut after = String::new();
+                let mut pages = 1;
+                loop {
+                    let changed = store.slots_changed(&after, EpochMs(100), page).unwrap();
+                    assert!(changed.slots.len() <= page as usize);
+                    found.extend(changed.slots);
+                    let Some(next) = changed.next else { break };
+                    assert!(next > after);
+                    after = next;
+                    pages += 1;
+                }
+                assert_eq!(found, expected, "{page}");
+                assert_eq!(pages, 14 / page + 1, "{page}");
+            }
+        }
+
+        fn put_at(store: &mut Store, version: u64, generation: u64, ms: u64, event: &str) {
+            let me = MachineId::random();
+            let body = RunEvent {
+                run: run("rawphp/softfac", 8, 1),
+                generation,
+                ms,
+                event: event.into(),
+                ts: String::new(),
+                data: json!({}),
+                cause: None,
+            };
+            let record = FactoryRecord {
+                owner: me,
+                version,
+                body: FactoryBody::RunEvent(body),
+            };
+            store.apply_factory(&record, me).unwrap();
+        }
+
+        #[test]
+        fn a_run_is_read_whole_only_once_a_named_event_is_newer() {
+            let (_dir, mut store) = open();
+            let eight = run("rawphp/softfac", 8, 1);
+            put_at(&mut store, 1, 2, 100, "stuck");
+            put_at(&mut store, 2, 1, 900, "gate_started");
+            let read = Store::run_rows_read();
+            for from in [100, 101, u64::MAX] {
+                let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(from));
+                assert!(held.unwrap().is_none(), "{from}");
+            }
+            assert_eq!(Store::run_rows_read(), read);
+            let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(99));
+            let held = held.unwrap().unwrap();
+            assert_eq!(held, store.run_events(&eight).unwrap());
+            assert_eq!(held[0].event, "gate_started");
+            assert_eq!(held.len(), 2);
+            let other = run("rawphp/softfac", 8, 11);
+            let held = store.run_events_if_newer(&other, &NAMED, EpochMs(0));
+            assert!(held.unwrap().is_none());
+        }
+
+        #[test]
+        fn a_row_that_cannot_be_read_is_a_json_error_that_never_quotes_it() {
+            for record in [
+                "{}",
+                "not json hunter2",
+                r#"{"kind":"run_event","body":{"event":"stuck","ms":"hunter2"}}"#,
+                r#"{"kind":"run_event","owner":"hunter2"}"#,
+            ] {
+                let (dir, store) = open();
+                let eight = run("rawphp/softfac", 8, 1);
+                put_raw(&dir, &eight, record);
+                let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(5));
+                let Err(StoreError::Json(error)) = held else {
+                    panic!("{record}: {held:?}");
+                };
+                let said = StoreError::Json(error).to_string();
+                assert!(!said.contains("hunter2"), "{said}");
+            }
+        }
+
+        #[test]
+        fn a_row_of_another_kind_is_a_json_error() {
+            let (dir, mut store) = open();
+            let me = MachineId::random();
+            let record = FactoryRecord {
+                owner: me,
+                version: 1,
+                body: FactoryBody::ScheduleEvent(foundry_proto::away::ScheduleEvent {
+                    schedule: foundry_proto::ids::ScheduleId::random(),
+                    slot: EpochMs(1),
+                    at: EpochMs(1),
+                    event: foundry_proto::away::TrailEvent::Archived,
+                }),
+            };
+            store.apply_factory(&record, me).unwrap();
+            put_at(&mut store, 1, 1, 9, "stuck");
+            let eight = run("rawphp/softfac", 8, 1);
+            put_raw(&dir, &eight, &serde_json::to_string(&record).unwrap());
+            let held = store.run_events_if_newer(&eight, &NAMED, EpochMs(5));
+            assert!(matches!(held, Err(StoreError::Json(_))), "{held:?}");
         }
     }
 }
@@ -2983,6 +3722,261 @@ mod accounts {
 }
 
 #[cfg(test)]
+mod away {
+    use foundry_proto::away::{AwayPost, Posted, ScheduleEvent, TrailEvent};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord};
+    use foundry_proto::ids::{MachineId, ScheduleId};
+    use foundry_proto::units::EpochMs;
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store, StoreError};
+
+    const EARLY: EpochMs = EpochMs(9_000);
+    const LATE: EpochMs = EpochMs(10_000);
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn machine(n: u128) -> MachineId {
+        MachineId(uuid::Uuid::from_u128(n))
+    }
+
+    fn schedule(n: u128) -> ScheduleId {
+        ScheduleId(uuid::Uuid::from_u128(n))
+    }
+
+    fn apply(store: &mut Store, owner: MachineId, version: u64, body: FactoryBody) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body,
+        };
+        assert_eq!(
+            store.apply_factory(&record, owner).unwrap(),
+            Applied::Stored
+        );
+    }
+
+    fn event(
+        store: &mut Store,
+        (owner, version): (MachineId, u64),
+        (of, slot): (ScheduleId, EpochMs),
+        at: u64,
+    ) {
+        let body = ScheduleEvent {
+            schedule: of,
+            slot,
+            at: EpochMs(at),
+            event: TrailEvent::Prompted,
+        };
+        apply(store, owner, version, FactoryBody::ScheduleEvent(body));
+    }
+
+    fn post(store: &mut Store, owner: MachineId, version: u64, at: u64) {
+        let body = AwayPost {
+            at: EpochMs(at),
+            post: Posted::Digest { slot: EARLY },
+            delivered: true,
+            retry_at: None,
+        };
+        apply(store, owner, version, FactoryBody::AwayPost(body));
+    }
+
+    fn ids(store: &Store) -> Vec<(MachineId, u64)> {
+        let mut held: Vec<_> = [1, 2]
+            .into_iter()
+            .flat_map(|n| {
+                store
+                    .factory_since(machine(n), 0, 100)
+                    .unwrap()
+                    .into_iter()
+                    .map(|record| (record.owner, record.version))
+            })
+            .collect();
+        held.sort();
+        held
+    }
+
+    fn spoil(store: &Store, version: u64, set: &str) {
+        let changed = store
+            .db
+            .conn()
+            .execute(
+                &format!("UPDATE factory_records SET {set} WHERE version = ?1"),
+                [i64::try_from(version).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    #[test]
+    fn a_schedules_events_read_slot_newest_first_then_owner_then_version_whatever_their_times() {
+        let (_dir, mut store) = open();
+        let (one, two) = (machine(1), machine(2));
+        let mine = schedule(7);
+        event(&mut store, (one, 9), (mine, LATE), 5);
+        event(&mut store, (one, 10), (mine, LATE), 1);
+        event(&mut store, (two, 2), (mine, LATE), 900);
+        event(&mut store, (one, 1), (mine, EARLY), 800);
+        event(&mut store, (two, 1), (mine, EARLY), 2);
+        event(&mut store, (one, 3), (schedule(8), LATE), 3);
+
+        let read = store.schedule_events(mine).unwrap();
+
+        let order: Vec<_> = read
+            .iter()
+            .map(|held| (held.body.slot, held.owner, held.version, held.body.at.0))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (LATE, one, 9, 5),
+                (LATE, one, 10, 1),
+                (LATE, two, 2, 900),
+                (EARLY, one, 1, 800),
+                (EARLY, two, 1, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slots_events_are_its_own_by_owner_then_version_whatever_their_times() {
+        let (_dir, mut store) = open();
+        let (one, two) = (machine(1), machine(2));
+        let mine = schedule(7);
+        let slot = EpochMs(100);
+        event(&mut store, (two, 1), (mine, slot), 1);
+        event(&mut store, (one, 9), (mine, slot), 50);
+        event(&mut store, (one, 10), (mine, slot), 40);
+        event(&mut store, (one, 2), (mine, EpochMs(10)), 3);
+        event(&mut store, (one, 3), (mine, EpochMs(1_000)), 4);
+        event(&mut store, (one, 4), (schedule(8), slot), 5);
+
+        let read = store.slot_events(mine, slot).unwrap();
+
+        let order: Vec<_> = read.iter().map(|held| (held.owner, held.version)).collect();
+        assert_eq!(order, vec![(one, 9), (one, 10), (two, 1)]);
+    }
+
+    #[test]
+    fn events_since_a_time_leave_out_that_time_and_read_by_schedule_slot_owner_and_version() {
+        let (_dir, mut store) = open();
+        let (one, two) = (machine(1), machine(2));
+        let (first, second) = (schedule(7), schedule(8));
+        event(&mut store, (one, 1), (first, EARLY), 99);
+        event(&mut store, (one, 2), (first, EARLY), 100);
+        event(&mut store, (one, 3), (second, EARLY), 101);
+        event(&mut store, (one, 4), (first, LATE), 102);
+        event(&mut store, (two, 1), (first, EARLY), 103);
+        event(&mut store, (one, 9), (first, EARLY), 900);
+        event(&mut store, (one, 10), (first, EARLY), 104);
+
+        let read = store.schedule_events_since(EpochMs(100)).unwrap();
+
+        let order: Vec<_> = read
+            .iter()
+            .map(|held| (held.body.schedule, held.body.slot, held.owner, held.version))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (first, EARLY, one, 9),
+                (first, EARLY, one, 10),
+                (first, EARLY, two, 1),
+                (first, LATE, one, 4),
+                (second, EARLY, one, 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_event_this_build_cannot_parse_is_an_error_from_every_reader() {
+        let (_dir, mut store) = open();
+        let mine = schedule(7);
+        event(&mut store, (machine(1), 1), (mine, EARLY), 5);
+        event(&mut store, (machine(1), 2), (mine, EARLY), 6);
+        spoil(&store, 1, "record = '{}'");
+
+        let reads: [Result<_, StoreError>; 3] = [
+            store.schedule_events(mine),
+            store.slot_events(mine, EARLY),
+            store.schedule_events_since(EpochMs(0)),
+        ];
+        for read in reads {
+            assert!(read.is_err(), "{read:?}");
+        }
+    }
+
+    #[test]
+    fn the_drop_takes_every_owners_older_trail_and_webhook_rows_and_no_newer_one() {
+        let (_dir, mut store) = open();
+        let (one, two) = (machine(1), machine(2));
+        let slot = (schedule(7), EARLY);
+        event(&mut store, (one, 1), slot, 999);
+        post(&mut store, one, 2, 999);
+        event(&mut store, (one, 3), slot, 1_000);
+        post(&mut store, one, 4, 1_001);
+        event(&mut store, (one, 5), slot, 2_000);
+        event(&mut store, (two, 1), slot, 1);
+        post(&mut store, two, 2, 1);
+        event(&mut store, (two, 3), slot, 2_000);
+        let versions = store.factory_versions().unwrap();
+
+        assert_eq!(store.forget_away_records_before(EpochMs(1_000)).unwrap(), 4);
+
+        assert_eq!(ids(&store), vec![(one, 3), (one, 4), (one, 5), (two, 3)]);
+        assert_eq!(store.factory_versions().unwrap(), versions);
+        assert_eq!(store.forget_away_records_before(EpochMs(1_000)).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_drop_keeps_the_row_that_holds_its_owners_highest_version_however_old() {
+        let (_dir, mut store) = open();
+        let (one, two) = (machine(1), machine(2));
+        let slot = (schedule(7), EARLY);
+        event(&mut store, (one, 8), slot, 1);
+        event(&mut store, (one, 9), slot, 2);
+        event(&mut store, (two, 3), slot, 1);
+        post(&mut store, two, 4, 2);
+        let versions = store.factory_versions().unwrap();
+
+        assert_eq!(store.forget_away_records_before(EpochMs(1_000)).unwrap(), 2);
+
+        assert_eq!(ids(&store), vec![(one, 9), (two, 4)]);
+        assert_eq!(store.factory_versions().unwrap(), versions);
+    }
+
+    #[test]
+    fn the_drop_takes_no_other_kind_of_record() {
+        let (_dir, mut store) = open();
+        let one = machine(1);
+        event(&mut store, (one, 1), (schedule(7), EARLY), 1);
+        spoil(&store, 1, "kind = 'run_event'");
+        event(&mut store, (one, 2), (schedule(7), EARLY), 2_000);
+
+        assert_eq!(store.forget_away_records_before(EpochMs(1_000)).unwrap(), 0);
+
+        assert_eq!(ids(&store), vec![(one, 1), (one, 2)]);
+    }
+
+    #[test]
+    fn a_row_that_is_not_json_does_not_stop_the_drop() {
+        let (_dir, mut store) = open();
+        let one = machine(1);
+        let slot = (schedule(7), EARLY);
+        for version in 1..=3 {
+            event(&mut store, (one, version), slot, 1);
+        }
+        spoil(&store, 1, "record = 'spoiled'");
+
+        assert_eq!(store.forget_away_records_before(EpochMs(1_000)).unwrap(), 1);
+    }
+}
+
+#[cfg(test)]
 mod director_records {
     use foundry_proto::factory::{
         DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, RunId,
@@ -3020,6 +4014,9 @@ mod director_records {
             comment: None,
             decision: None,
             decided: None,
+            posted_by: None,
+            apps: Vec::new(),
+            refused_label: None,
         }
     }
 
@@ -3219,6 +4216,8 @@ mod resume_asks {
             },
             message: None,
             state,
+            used: Vec::new(),
+            public_reason: false,
         }
     }
 
@@ -3446,6 +4445,10 @@ mod perf_factory_batch {
 
 #[cfg(test)]
 mod arrived_as_sent {
+    use foundry_proto::director_thread::{
+        DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+        DirectorReply, DirectorSaved, DirectorSummary,
+    };
     use foundry_proto::factory::{
         AccountRecord, AccountStatus, FactoryBody, FactoryRecord, FactoryStatus, HostRun,
         HostRunBody, HostSession, IdentityKey, Keyboard, MachineHeld, ManualWorkspace, Plan,
@@ -3453,6 +4456,7 @@ mod arrived_as_sent {
         SessionTurn, VimsRun,
     };
     use foundry_proto::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
+    use foundry_proto::settings::Stamp;
     use foundry_proto::state::SessionState;
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -3560,7 +4564,10 @@ mod arrived_as_sent {
     }
 
     fn every_kind(owner: MachineId) -> Vec<(FactoryBody, &'static str, Value)> {
+        const AT: &str = "2026-12-22T09:00:00.000Z";
         let run = RunId::new("acme/later", 1, 1).unwrap();
+        let place = |seq| Stamp { seq, by: owner };
+        let message = DirectorMessageId(uuid::Uuid::from_u128(7));
         vec![
             (
                 FactoryBody::RunEvent(RunEvent {
@@ -3605,6 +4612,61 @@ mod arrived_as_sent {
             (host_session(owner), "/body/power", json!("hibernating")),
             (manual_workspace(owner), "/body/power", json!("hibernating")),
             (account(owner), "/body/status", json!("disabled")),
+            (
+                FactoryBody::DirectorEvent(DirectorEvent {
+                    place: place(1),
+                    at: AT.into(),
+                    project: Some(ProjectId::random()),
+                    issue: Some(1),
+                    run: None,
+                    event: DirectorEventKind::DraftMade,
+                    text: "Use the lease generation.".into(),
+                    work: None,
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message,
+                    place: place(2),
+                    at: AT.into(),
+                    text: "Why?".into(),
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::DirectorReply(DirectorReply {
+                    message,
+                    place: place(3),
+                    at: AT.into(),
+                    answer: DirectorAnswer::Answered {
+                        text: "It cannot be clicked twice.".into(),
+                    },
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::DirectorSummary(DirectorSummary {
+                    place: place(4),
+                    at: AT.into(),
+                    text: "One draft.".into(),
+                    learnings: vec![],
+                    covers: vec![place(1)],
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::DirectorSaved(DirectorSaved {
+                    summary: place(4),
+                    proposal: 0,
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
         ]
     }
 
@@ -3709,7 +4771,7 @@ mod arrived_as_sent {
                 |record| panic!("refused {record:?}"),
             )
             .unwrap();
-        assert_eq!(stored_versions, (1..=8).collect::<Vec<u64>>());
+        assert_eq!(stored_versions, (1..=13).collect::<Vec<u64>>());
 
         for (kind, json) in &sent_as {
             assert_eq!(&stored(&store, kind), json, "{kind}");
@@ -3748,5 +4810,352 @@ mod arrived_as_sent {
             serde_json::to_value(&record).unwrap()
         );
         assert_eq!(ToStore::record(&record), &record);
+    }
+}
+
+#[cfg(test)]
+mod director_thread {
+    use foundry_proto::director_thread::{
+        DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId, DirectorSaved,
+    };
+    use foundry_proto::factory::{FactoryBody, FactoryRecord};
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::Stamp;
+    use tempfile::TempDir;
+    use uuid::Uuid;
+
+    use crate::store::{Applied, Op, Store, StoreError};
+
+    fn machine(id: u128) -> MachineId {
+        MachineId(Uuid::from_u128(id))
+    }
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn event(place: Stamp, text: &str) -> FactoryBody {
+        FactoryBody::DirectorEvent(DirectorEvent {
+            place,
+            at: "2026-12-22T09:00:00.000Z".into(),
+            project: None,
+            issue: None,
+            run: None,
+            event: DirectorEventKind::DraftMade,
+            text: text.into(),
+            work: None,
+        })
+    }
+
+    fn message(place: Stamp) -> FactoryBody {
+        FactoryBody::DirectorMessage(DirectorMessage {
+            id: DirectorMessageId(Uuid::from_u128(u128::from(place.seq))),
+            place,
+            at: "2026-12-22T09:00:00.000Z".into(),
+            text: "Why?".into(),
+        })
+    }
+
+    fn record(owner: MachineId, version: u64, body: FactoryBody) -> FactoryRecord {
+        FactoryRecord {
+            owner,
+            version,
+            body,
+        }
+    }
+
+    fn places(store: &Store) -> Vec<(u64, MachineId)> {
+        store
+            .director_thread()
+            .unwrap()
+            .iter()
+            .map(|body| body.place().unwrap())
+            .map(|place| (place.seq, place.by))
+            .collect()
+    }
+
+    fn held(store: &Store) -> i64 {
+        store
+            .db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_entry_takes_a_count_one_past_every_stamp_held_of_any_kind_and_any_machine() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        let (first, applied) = store
+            .write_thread_entry(me, |place| event(place, "one"))
+            .unwrap();
+        assert_eq!(
+            (first, applied),
+            (Stamp { seq: 1, by: me }, Applied::Stored)
+        );
+        store
+            .apply_factory(&record(peer, 1, message(Stamp { seq: 9, by: peer })), peer)
+            .unwrap();
+        let (second, _) = store
+            .write_thread_entry(me, |place| event(place, "two"))
+            .unwrap();
+        assert_eq!(second, Stamp { seq: 10, by: me });
+        let summary = Stamp { seq: 40, by: peer };
+        let saved = FactoryBody::DirectorSaved(DirectorSaved {
+            summary,
+            proposal: 0,
+        });
+        store.apply_factory(&record(peer, 2, saved), peer).unwrap();
+        let (third, _) = store.write_thread_entry(me, message).unwrap();
+        assert_eq!(third, Stamp { seq: 41, by: me });
+        assert_eq!(places(&store), [(1, me), (9, peer), (10, me), (41, me)]);
+    }
+
+    #[test]
+    fn a_record_and_the_entry_that_reports_it_are_stored_together_or_not_at_all() {
+        let (_dir, mut store) = open();
+        let me = machine(1);
+        let own = || {
+            FactoryBody::DirectorSaved(DirectorSaved {
+                summary: Stamp { seq: 3, by: me },
+                proposal: 0,
+            })
+        };
+        store.fail(Op::ThreadEntry, 1);
+        store
+            .write_own_factory_telling(me, own(), |place| event(place, "one"))
+            .unwrap_err();
+        assert_eq!(held(&store), 0);
+
+        let (version, applied) = store
+            .write_own_factory_telling(me, own(), |place| event(place, "one"))
+            .unwrap();
+        assert_eq!((version, applied), (1, Applied::Stored));
+        assert_eq!(held(&store), 2);
+        assert_eq!(places(&store), [(4, me)]);
+    }
+
+    #[test]
+    fn a_record_whose_entry_is_refused_is_not_stored() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        let own = FactoryBody::DirectorSaved(DirectorSaved {
+            summary: Stamp { seq: 3, by: me },
+            proposal: 0,
+        });
+        let refused = store.write_own_factory_telling(me, own, |place| {
+            event(
+                Stamp {
+                    seq: place.seq,
+                    by: peer,
+                },
+                "one",
+            )
+        });
+        assert!(
+            matches!(refused, Err(StoreError::ThreadEntry(Applied::NotOwner))),
+            "{refused:?}"
+        );
+        assert_eq!(held(&store), 0);
+    }
+
+    #[test]
+    fn a_count_used_before_the_thread_was_deleted_is_never_used_again() {
+        let (dir, mut store) = open();
+        let me = machine(1);
+        let peer_dir = tempfile::tempdir().unwrap();
+        let mut peer = Store::open(peer_dir.path().join("foundry.db")).unwrap();
+        for text in ["one", "two"] {
+            store
+                .write_thread_entry(me, |place| event(place, text))
+                .unwrap();
+        }
+        let synced = store.factory_since(me, 0, 10).unwrap();
+        for record in &synced {
+            peer.apply_factory(record, me).unwrap();
+        }
+        store
+            .db
+            .conn()
+            .execute("DELETE FROM factory_records", [])
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+
+        let (third, applied) = store
+            .write_thread_entry(me, |place| event(place, "three"))
+            .unwrap();
+        assert_eq!(
+            (third, applied),
+            (Stamp { seq: 3, by: me }, Applied::Stored)
+        );
+        let last = synced.last().unwrap().version;
+        for record in store.factory_since(me, last, 10).unwrap() {
+            peer.apply_factory(&record, me).unwrap();
+        }
+        assert_eq!(places(&peer), [(1, me), (2, me), (3, me)]);
+    }
+
+    #[test]
+    fn a_thread_written_before_its_count_was_kept_goes_on_from_the_rows_held() {
+        let (_dir, mut store) = open();
+        let me = machine(1);
+        store
+            .apply_factory(&record(me, 1, event(Stamp { seq: 6, by: me }, "x")), me)
+            .unwrap();
+        store
+            .db
+            .conn()
+            .execute("DELETE FROM own_thread_count", [])
+            .unwrap();
+        let (next, _) = store
+            .write_thread_entry(me, |place| event(place, "two"))
+            .unwrap();
+        assert_eq!(next, Stamp { seq: 7, by: me });
+    }
+
+    #[test]
+    fn the_thread_reads_by_count_and_then_by_machine() {
+        let (_dir, mut store) = open();
+        let (low, high) = (machine(1), machine(2));
+        for (owner, version, seq) in [(high, 1, 2), (low, 1, 10), (low, 2, 2), (high, 2, 1)] {
+            let body = event(Stamp { seq, by: owner }, "x");
+            store
+                .apply_factory(&record(owner, version, body), owner)
+                .unwrap();
+        }
+        assert_eq!(places(&store), [(1, high), (2, low), (2, high), (10, low)]);
+    }
+
+    #[test]
+    fn an_entry_whose_place_names_another_machine_is_refused() {
+        let (_dir, mut store) = open();
+        let peer = machine(2);
+        let stolen = Stamp {
+            seq: 1,
+            by: machine(1),
+        };
+        assert_eq!(
+            store
+                .apply_factory(&record(peer, 1, event(stolen, "x")), peer)
+                .unwrap(),
+            Applied::NotOwner
+        );
+        assert_eq!(places(&store), []);
+    }
+
+    #[test]
+    fn a_count_sqlite_cannot_hold_is_refused() {
+        let (_dir, mut store) = open();
+        let peer = machine(2);
+        let place = Stamp {
+            seq: u64::MAX,
+            by: peer,
+        };
+        assert!(matches!(
+            store.apply_factory(&record(peer, 1, event(place, "x")), peer),
+            Err(StoreError::TooLarge { what: "place", .. })
+        ));
+    }
+
+    #[test]
+    fn an_entry_this_build_cannot_read_is_left_out_and_still_counted() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        store
+            .apply_factory(
+                &record(peer, 1, event(Stamp { seq: 6, by: peer }, "x")),
+                peer,
+            )
+            .unwrap();
+        store
+            .db
+            .conn()
+            .execute("UPDATE factory_records SET record = '{}'", [])
+            .unwrap();
+        assert_eq!(places(&store), []);
+        let (next, _) = store
+            .write_thread_entry(me, |place| event(place, "two"))
+            .unwrap();
+        assert_eq!(next.seq, 7);
+        assert_eq!(places(&store), [(7, me)]);
+    }
+}
+
+#[cfg(test)]
+mod settle_from_foundry {
+    use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, FactoryRecord, RunId};
+    use foundry_proto::ids::MachineId;
+    use tempfile::TempDir;
+
+    use crate::store::{Applied, Store};
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn settle(repo: &str, issue: u64, attempt: u32, finding: &str) -> CouncilSettleRecord {
+        CouncilSettleRecord {
+            run: RunId::new(repo, issue, attempt).unwrap(),
+            repo: repo.to_owned(),
+            pr: 41,
+            finding: finding.to_owned(),
+            reason: "out of scope".to_owned(),
+            ms: 1,
+        }
+    }
+
+    fn read(store: &Store, repo: &str, issue: u64) -> Vec<(String, String)> {
+        store
+            .council_settles_of_issue(repo, issue)
+            .unwrap()
+            .into_iter()
+            .map(|settle| (settle.run.to_string(), settle.finding))
+            .collect()
+    }
+
+    #[test]
+    fn an_issues_settles_are_read_across_its_attempts_and_no_other_issues_or_repos() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        for settle in [
+            settle("acme/app", 7, 2, "c2"),
+            settle("acme/app", 7, 1, "c1"),
+            settle("acme/app", 70, 1, "c3"),
+            settle("acme/app", 8, 1, "c4"),
+            settle("acme/apps", 7, 1, "c5"),
+        ] {
+            let (_, applied) = store
+                .write_own_factory(me, FactoryBody::CouncilSettle(settle))
+                .unwrap();
+            assert_eq!(applied, Applied::Stored);
+        }
+        let expected = [("acme__app__7__2", "c2"), ("acme__app__7__1", "c1")]
+            .map(|(run, finding)| (run.to_owned(), finding.to_owned()));
+        assert_eq!(read(&store, "acme/app", 7), expected);
+        assert_eq!(read(&store, "ACME/App", 7), expected);
+        assert_eq!(read(&store, "acme/app", 9), []);
+        assert_eq!(read(&store, "not a repo", 7), []);
+    }
+
+    #[test]
+    fn two_machines_settles_of_one_finding_are_both_kept() {
+        let (_dir, mut store) = open();
+        for owner in [MachineId::random(), MachineId::random()] {
+            let record = FactoryRecord {
+                owner,
+                version: 1,
+                body: FactoryBody::CouncilSettle(settle("acme/app", 7, 1, "c1")),
+            };
+            assert_eq!(
+                store.apply_factory(&record, owner).unwrap(),
+                Applied::Stored
+            );
+        }
+        assert_eq!(read(&store, "acme/app", 7).len(), 2);
     }
 }

@@ -284,6 +284,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             logins: vec![LOGIN.into()],
             skill: true,
             review: true,
+            sandbox: Some(true),
             ..Default::default()
         }
     }
@@ -293,7 +294,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             view,
             online,
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         )
     }
 
@@ -309,17 +310,14 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
     }
 
     pub(in crate::factory::runs::gating::tests) fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_with(
-            gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
-        )
+        on_with(gate_machine(), foundry_proto::messages::SANDBOX_SINCE)
     }
 
     pub(in crate::factory::runs::gating::tests) fn on_hiding() -> (Rig, RunId, Arc<Hub>) {
         on_in(
             super::gate_a_failed_attempt_goes_back_into_the_session::built_hiding(),
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         )
     }
 
@@ -329,7 +327,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         on_in(
             built_attempt(attempt),
             gate_machine(),
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         )
     }
 
@@ -384,6 +382,16 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         gone: Option<Duration>,
         turn: u64,
     ) {
+        rig.view = built_at(run, build, gate, gone, turn).build();
+    }
+
+    pub(in crate::factory::runs::gating::tests) fn built_at(
+        run: &RunId,
+        build: SessionState,
+        gate: Option<(u32, SessionState)>,
+        gone: Option<Duration>,
+        turn: u64,
+    ) -> FleetViewBuilder {
         let mut view = session_machine(StoreView::builder(), gone.is_none())
             .session(session_record(builder(), session(), workspace(), build))
             .turn(SessionTurn {
@@ -412,7 +420,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         if let Some(span) = gone {
             view = view.unreachable(machine(), span);
         }
-        rig.view = view.build();
+        view
     }
 
     pub(in crate::factory::runs::gating::tests) fn receipt(text: &str) -> FileRead {
@@ -1115,6 +1123,114 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         assert!(!has_step(&rig, &run, "gate-receipt-failed"));
     }
 
+    mod sandbox {
+        use super::super::gate_session_retries_writes_and_waits::{crash, crashed_four_times};
+        use super::*;
+
+        #[test]
+        fn a_gate_session_the_worker_refuses_for_the_sandbox_backs_off_and_spends_no_retry() {
+            let (rig, run, _hub) = on();
+            let refused =
+                crate::sessions::SessionError::Sandbox(crate::sandbox::SANDBOX_REASON.to_owned())
+                    .to_string();
+            let mut passes = vec![];
+            for pass in 1..=30 {
+                let before = starts(&rig).len();
+                rig.worker.on_create(Ok(gate_ws(1)));
+                rig.worker
+                    .on_start_session(Err(WorkerError::Held(refused.clone())));
+                let step = go(&rig, &run);
+                if starts(&rig).len() > before {
+                    passes.push(pass);
+                }
+                if let GateStep::Stuck { reason } = step {
+                    assert!(reason.contains(&refused), "{reason}");
+                    break;
+                }
+                assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+            }
+            assert_eq!(passes, [1, 3, 6, 11, 20]);
+            assert_eq!(step_count(&rig, &run, "gate-could-not-run "), 5);
+            assert!(!has_step(&rig, &run, "gate-session-retried"));
+            assert!(!has_step(&rig, &run, "gate-failing"));
+            assert_eq!(Log::read(&rig.events(&run)).max_attempt, 1);
+        }
+
+        #[test]
+        fn a_gate_session_that_exits_at_every_start_sticks_and_spends_no_gate_retry() {
+            let (mut rig, run, _hub) = on();
+            placed(&mut rig, &run, 1);
+            crashed_four_times(&mut rig, &run);
+            crash(&mut rig, &run, 1);
+            assert!(matches!(go(&rig, &run), GateStep::Stuck { .. }));
+            assert_eq!(starts(&rig).len(), 5);
+            assert!(!has_step(&rig, &run, "gate-failing"));
+            assert_eq!(Log::read(&rig.events(&run)).max_attempt, 1);
+        }
+
+        #[test]
+        fn a_gate_session_is_not_placed_on_a_machine_that_cannot_start_the_sandbox() {
+            let held = MachineHeld {
+                sandbox: Some(false),
+                ..gate_machine()
+            };
+            let (rig, run, _hub) = on_with(held, foundry_proto::messages::PROTOCOL);
+            no_machine_takes_the_session(&rig, &run);
+        }
+
+        #[test]
+        fn a_council_projects_gate_session_goes_past_an_unable_machine_to_an_able_one() {
+            let able = MachineId(uuid::Uuid::from_u128(0x4));
+            let unable = || MachineHeld {
+                sandbox: Some(false),
+                ..gate_machine()
+            };
+            let (mut rig, run, _hub) = on_with(unable(), foundry_proto::messages::PROTOCOL);
+            rig.config.review = crate::factory::config::Review::Council;
+            no_machine_takes_the_session(&rig, &run);
+
+            let (mut rig, run, _hub) = on_with(unable(), foundry_proto::messages::PROTOCOL);
+            rig.config.review = crate::factory::config::Review::Council;
+            rig.view = machine_as(
+                StoreView::builder(),
+                true,
+                unable(),
+                foundry_proto::messages::PROTOCOL,
+            )
+            .online(able)
+            .sample(sample(able, 3))
+            .held(able, gate_machine())
+            .speaks(able, foundry_proto::messages::PROTOCOL)
+            .session(session_record(
+                builder(),
+                session(),
+                workspace(),
+                SessionState::Idle,
+            ))
+            .turn(SessionTurn {
+                session: session(),
+                workspace: workspace(),
+                project: project_id(),
+                turn: 1,
+                prompts: 1,
+                question: false,
+            })
+            .build();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert_eq!(starts(&rig).len(), 1);
+            let targets: Vec<Target> = calls(&rig)
+                .into_iter()
+                .filter_map(|call| match call {
+                    Call::Create { target, .. } => Some(target),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(targets, [Target::Machine(able)]);
+        }
+    }
+
     fn no_machine_takes_the_session(rig: &Rig, run: &RunId) {
         assert!(matches!(go(rig, run), GateStep::BackingOff { .. }));
         assert_eq!(step_count(rig, run, "gate-could-not-run "), 1);
@@ -1135,7 +1251,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
                 review: false,
                 ..gate_machine()
             },
-            foundry_proto::messages::REVIEW_SESSION_SINCE,
+            foundry_proto::messages::SANDBOX_SINCE,
         );
         no_machine_takes_the_session(&rig, &run);
     }
@@ -2585,13 +2701,13 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
     use crate::factory::github::read::MAX_LISTED_FILES;
     use crate::factory::worker::CreateWorkspace;
     use foundry_proto::factory::HostKind;
-    use foundry_proto::messages::{GATE_SESSION_SINCE, REVIEW_SESSION_SINCE};
+    use foundry_proto::messages::{GATE_SESSION_SINCE, SANDBOX_SINCE};
 
     const AC: &str = "## Acceptance criteria\n\n- [ ] It works.\n";
     const SKIPPED_TAIL: &str = "$ cargo test\ntest src/it.rs::it ... ignored\nrunning 3 tests\n";
 
     pub(in crate::factory::runs::gating::tests) fn on() -> (Rig, RunId, Arc<Hub>) {
-        on_speaking(REVIEW_SESSION_SINCE)
+        on_speaking(SANDBOX_SINCE)
     }
 
     fn on_speaking(protocol: u16) -> (Rig, RunId, Arc<Hub>) {
@@ -2662,7 +2778,7 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
         gates: &[G],
         gate_session: Option<(u32, SessionState)>,
     ) {
-        rig.view = local_view(run, REVIEW_SESSION_SINCE, gates, gate_session, false);
+        rig.view = local_view(run, SANDBOX_SINCE, gates, gate_session, false);
     }
 
     pub(in crate::factory::runs::gating::tests) fn setup_exits(
@@ -2852,7 +2968,7 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
         passed_setup(&mut rig, &run, PASS_TAIL);
         rig.view = local_view(
             &run,
-            REVIEW_SESSION_SINCE,
+            SANDBOX_SINCE,
             &[],
             Some((2, SessionState::Idle)),
             true,
@@ -2974,7 +3090,7 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
             rig.config.required_checks = vec!["lint".into(), "test".into()];
             rig.sim.set_body(AC);
             hub.set_changed(&[("src/lib.rs", None)]);
-            rig.view = local_view(&run, REVIEW_SESSION_SINCE, &[], None, false);
+            rig.view = local_view(&run, SANDBOX_SINCE, &[], None, false);
             rig.project.host = None;
             rig.project.host_login = Some("vims-login".into());
             rig.step(&run, &format!("gate-requested 1 1 {HEAD} {BASE_TIP} vims"));
@@ -3089,7 +3205,7 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
         rig.config.required_checks = vec!["lint".into(), "test".into()];
         rig.sim.set_body(AC);
         hub.set_changed(&[("src/lib.rs", None)]);
-        rig.view = local_view(&run, REVIEW_SESSION_SINCE, &[], None, false);
+        rig.view = local_view(&run, SANDBOX_SINCE, &[], None, false);
         rig.worker.on_create(Ok(gate_ws(1)));
         go(&rig, &run);
         let targets: Vec<Target> = calls(&rig)
@@ -3149,5 +3265,78 @@ pub(in crate::factory::runs::gating::tests) mod local_gate_session {
         assert!(ends_of(&rig, 2) > 0);
         assert!(has_step(&rig, &run, &format!("gate-passed {HEAD} ")));
         assert!(check_reads(&hub) > 0);
+    }
+}
+
+mod first_message_lists_what_the_attempt_is_gated_on {
+    use super::gate_session_in_ci::{gsession, starts};
+    use super::*;
+
+    fn first_body(rig: &Rig) -> String {
+        let [Call::StartGateSession { first, .. }] = &starts(rig)[..] else {
+            panic!("expected one gate session in {:?}", calls(rig));
+        };
+        first.body.clone().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_ci_attempt_lists_the_required_checks_by_name_and_no_command() {
+        let (rig, run, _hub) = super::gate_session_in_ci::on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let body = first_body(&rig);
+        assert!(body.contains("\ncheck: lint\ncheck: test\n"), "{body}");
+        assert!(!body.contains("command: "), "{body}");
+    }
+
+    #[test]
+    fn a_local_attempt_lists_the_gate_commands_and_not_the_required_checks() {
+        let (mut rig, run, _hub) = super::local_gate_session::on();
+        assert!(!rig.config.required_checks.is_empty());
+        assert_eq!(
+            super::local_gate_session::setup_exits(&mut rig, &run, 0, PASS_TAIL),
+            GateStep::Running
+        );
+        let body = first_body(&rig);
+        assert!(body.contains("\ncommand: cargo test\n"), "{body}");
+        assert!(!body.contains("check: "), "{body}");
+    }
+
+    #[test]
+    fn a_local_fallback_while_gate_in_ci_is_on_lists_the_gate_commands() {
+        let (mut rig, run, hub) = super::local_gate_session::on();
+        rig.config.gate_in_ci = true;
+        hub.set_changed(&[(".github/workflows/x.yml", None)]);
+        assert_eq!(
+            super::local_gate_session::setup_exits(&mut rig, &run, 0, PASS_TAIL),
+            GateStep::Running
+        );
+        let body = first_body(&rig);
+        assert!(body.contains("\ncommand: cargo test\n"), "{body}");
+        assert!(!body.contains("check: "), "{body}");
+    }
+
+    #[test]
+    fn a_local_attempt_lists_the_provision_commands_first_with_each_held_secret_hidden() {
+        const HELD: &str = "zq9heldsecretvalue";
+        let (mut rig, run, hub) = super::local_gate_session::on();
+        rig.config.provision = vec!["npm ci".into()];
+        rig.config.gate = vec![format!("cargo test --token {HELD}")];
+        rig.tracker = Hiding::new(
+            hub.clone(),
+            Arc::new(|text: &str| text.replace(HELD, "***")),
+        );
+        assert_eq!(
+            super::local_gate_session::setup_exits(&mut rig, &run, 0, PASS_TAIL),
+            GateStep::Running
+        );
+        let body = first_body(&rig);
+        let provision = body.find("\ncommand: npm ci\n").expect(&body);
+        let gate = body
+            .find("\ncommand: cargo test --token ***\n")
+            .expect(&body);
+        assert!(provision < gate, "{body}");
+        assert!(!body.contains(HELD), "{body}");
     }
 }

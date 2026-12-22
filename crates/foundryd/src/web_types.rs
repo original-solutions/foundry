@@ -4,15 +4,17 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
+use crate::api::away_settings::AwaySaved;
 use crate::api::council_settings::CouncilSaved;
 use crate::api::director_settings::{
     DirectorCounts, DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
 };
 use crate::api::factory::{
-    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, Written,
+    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, RunFindings, Written,
 };
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
+use crate::api::machine_storage::{Cleanups, Storage};
 use crate::api::projects::{ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig};
 use crate::api::schedules::Create;
 use crate::api::search::{FoundIssue, IssueSearch, SkippedProject};
@@ -79,6 +81,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<FactoryOverview>();
     collect.visit::<ProjectFactorySaved>();
     collect.visit::<Written<ProjectFactorySaved>>();
+    collect.visit::<RunFindings>();
     collect.visit::<MachineList>();
     collect.visit::<Made>();
     collect.visit::<Chosen<Made>>();
@@ -94,12 +97,15 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<LessonList>();
     collect.visit::<DirectorSaved>();
     collect.visit::<CouncilSaved>();
+    collect.visit::<AwaySaved>();
     collect.visit::<DirectorLearnings>();
     collect.visit::<DirectorLearningAdded>();
     collect.visit::<DirectorLearningSaved>();
     collect.visit::<DirectorCounts>();
     collect.visit::<Link>();
     collect.visit::<Usage>();
+    collect.visit::<Storage>();
+    collect.visit::<Cleanups>();
     collect.visit::<Share>();
     collect.visit::<FactoryConfig>();
     collect.visit::<ConfigProblem>();
@@ -112,6 +118,8 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<ProjectHostEdit>();
     collect.visit::<Start>();
     collect.visit::<Create>();
+    collect.visit::<crate::digest::shape::Digest>();
+    collect.visit::<crate::api::schedules::ScheduleRuns>();
     collect.visit::<crate::api::schedules::Change>();
     collect.visit::<crate::raise::Item>();
     collect

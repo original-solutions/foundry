@@ -12,7 +12,7 @@ import { SignInWithGithub } from "./SignInWithGithub";
 
 const LOGIN = new RegExp(LOGIN_PATTERN);
 
-const SESSIONS = "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway.";
+const SESSIONS = "Sessions started from now on use the new key, unless the gateway issues theirs. Running sessions keep the old one until they end. Revoke the old key at the gateway.";
 
 type Result = { text: string; tone: "ok" | "refused" | "unconfirmed" } | null;
 
@@ -53,6 +53,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; c
       <Logins machine={machine} held={held} editable={access.editable} here={here} prefill={login} />
       <Keys machine={machine} held={held} editable={access.editable} />
       <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} />
+      <NotifyWebhook machine={machine} held={held} editable={access.editable} capabilities={capabilities} here={here} />
     </Section>
   );
 }
@@ -215,13 +216,22 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
   );
 }
 
+function sessionKeysText(keys: MachineHeld["session_keys"]) {
+  if (!keys) return "unknown";
+  if (keys.mode === "static") return "static key";
+  if (keys.refused) return `refused: ${keys.refused}`;
+  return `${keys.mode === "issued" ? "issued by the gateway" : "issued or static"}, epoch ${keys.epoch ?? "unknown"}`;
+}
+
 function Keys({ machine, held, editable }: { machine: MachineView; held?: MachineHeld; editable: boolean }) {
   const gateway = held?.gateway ?? null;
+  const unused = held?.session_keys?.mode === "issued";
   return (
     <Sub title="Keys">
+      <p className="mt-1 text-xs text-neutral-200">Session keys: {sessionKeysText(held?.session_keys)}</p>
       <div className="mt-1 flex flex-col gap-2">
-        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} clearable />
-        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} clearable />
+        <KeyRow machine={machine} title="Gateway key" name={gatewayKeys.key} flag={gateway?.key} editable={editable} clearable unused={unused} />
+        <KeyRow machine={machine} title="Gateway management key" name={gatewayKeys.management} flag={gateway?.management} editable={editable} clearable unused={unused} />
       </div>
     </Sub>
   );
@@ -253,10 +263,43 @@ function HostTokens({ machine, held, capabilities, here }: { machine: MachineVie
   );
 }
 
+function NotifyWebhook({ machine, held, editable, capabilities, here }: { machine: MachineView; held?: MachineHeld; editable: boolean; capabilities: Record<string, Capabilities>; here?: string }) {
+  const flag = held?.notify_webhook;
+  const takes = machine.id === here || typeof flag === "boolean";
+  const older = typeof held?.vims === "boolean" || !capabilities[machine.id]?.hosts;
+  const why = !held ? (
+    <Unknown>{machine.name} has not reported what it keeps yet.</Unknown>
+  ) : older ? (
+    <Older machine={machine} />
+  ) : (
+    <Unknown>{machine.name} did not report whether it holds a webhook.</Unknown>
+  );
+  return (
+    <Sub title="Notification webhook">
+      <div className="mt-1">
+        <KeyRow
+          machine={machine}
+          title="Notification webhook"
+          name="notify-webhook"
+          flag={flag}
+          editable={editable && takes}
+          lock={editable && !takes ? why : undefined}
+          stored="Stored. Only the acting coordinator posts."
+        />
+        <p className="mt-1 text-xs text-neutral-400">Foundry posts nothing to it yet.</p>
+      </div>
+    </Sub>
+  );
+}
+
 function Older({ machine }: { machine: MachineView }) {
   return (
     <p className="mt-1 text-xs text-amber-200">{olderText(machine)}</p>
   );
+}
+
+function Unknown({ children }: { children: ReactNode }) {
+  return <p className="mt-1 text-xs text-neutral-400">{children}</p>;
 }
 
 const OLDER_REFUSALS = ["only gateway-url can be cleared", "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here"];
@@ -271,9 +314,9 @@ async function clearKey(machine: MachineView, name: string) {
 }
 
 const clearWarning = (lower: string, machine: string, name: string) =>
-  `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "New sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
+  `Clear the ${lower} on ${machine}? ${name === gatewayKeys.key ? "Unless the gateway issues keys to that machine, new sessions there will not start until a new key is stored." : "It cannot be restored, only replaced."}`;
 
-function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean }) {
+function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable, unused, stored = "Stored." }: { machine: MachineView; title: string; name: string; flag?: boolean; editable: boolean; lock?: ReactNode; proper?: boolean; clearable?: boolean; unused?: boolean; stored?: string }) {
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
   const send = useSend(machine.name);
@@ -310,12 +353,12 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable 
           async () => {
             const { healthCheckNext } = await storeSecret(machine.id, name, sent);
             if (name === gatewayKeys.key) return SESSIONS;
-            return healthCheckNext ? "The next health check uses the new key." : "Stored.";
+            return healthCheckNext ? "The next health check uses the new key." : stored;
           },
         );
       }}
     >
-      <span>{title}</span> <span className="text-neutral-400">{state}</span>
+      <span>{title}</span> <span className="text-neutral-400">{unused ? `${state}, not used` : state}</span>
       {editable && (
         <div className="mt-1 flex gap-2">
           <input

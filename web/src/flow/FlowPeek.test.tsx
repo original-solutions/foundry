@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, startShell, type TerminalState } from "../api";
+import { type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import type { MachineView, ShellView, WorkspaceView } from "../fleet";
+import { emptyState, type MachineView, type ShellView, type WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
@@ -88,14 +88,14 @@ const noShell: ShellValue = {
   notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
 };
 
-async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: (held: boolean) => void; shell?: Partial<ShellValue> } = {}) {
+async function peek(card: Placed, opts: { connected?: boolean; here?: string; onClose?: (held: boolean) => void; shell?: Partial<ShellValue>; fleet?: Parameters<typeof withFleet>[1] } = {}) {
   const onClose = opts.onClose ?? vi.fn();
   const shown = await renderApp(
     withFleet(
       <Shell.Provider value={{ ...noShell, ...opts.shell }}>
         <FlowPeek card={card} projects={projects} here={"here" in opts ? opts.here : ME} onClose={onClose} />
       </Shell.Provider>,
-      { connected: opts.connected ?? true },
+      { connected: opts.connected ?? true, ...opts.fleet },
     ),
     "/",
   );
@@ -515,10 +515,10 @@ describe("ended gate session row", () => {
 });
 
 describe("factory build session", () => {
-  const STUCK = "Stuck. Set factory:ready to start a fresh run.";
+  const STUCK = "Stuck. Resume it, or retry for a fresh run.";
   const ended = sessionRow("failed", { terminal: "t9", session: "s9", settled: true });
   const stuck = (extra: Partial<Placed>): Placed =>
-    placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck" }), held: "stuck" }, ...extra });
+    placed({ key: "o__r__42__1", kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Fix the login", run: { item: heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], retryable: true, approved_at: "2026-12-01T00:00:00Z" }), held: "stuck" }, ...extra });
 
   it("shows a stuck run's ended build session as a row that says how to start a fresh run, counted with the others", async () => {
     const lead = sessionRow("idle");
@@ -529,6 +529,20 @@ describe("factory build session", () => {
     expect(within(drawer).getByText("3 sessions · foundry-studio · login-fix")).toBeDefined();
   });
 
+  it("names only Resume on a stuck run that offers no Retry", async () => {
+    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], approved_at: "2026-12-01T00:00:00Z" });
+    await peek(stuck({ terminals: [ended], lead: ended, run: { item, held: "stuck" } }));
+    expect(within(rows()[0]).getByText("Stuck. Resume it.")).toBeDefined();
+    expect(within(rows()[0]).queryByText(STUCK)).toBeNull();
+  });
+
+  it("says a stuck run that offers neither Resume nor Retry needs factory:ready", async () => {
+    const item = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], code: "text-changed-during-build", approved_at: "2026-12-01T00:00:00Z" });
+    await peek(stuck({ terminals: [ended], lead: ended, run: { item, held: "stuck" } }));
+    expect(within(rows()[0]).getByText("Stuck. Set factory:ready to start a fresh run.")).toBeDefined();
+    expect(within(rows()[0]).queryByText(STUCK)).toBeNull();
+  });
+
   it("shows the row when the run has no workspace on the fleet, and counts it", async () => {
     const { drawer } = await peek(stuck({ workspaces: [], terminals: [ended], lead: ended }));
     expect(rows()).toHaveLength(1);
@@ -537,11 +551,249 @@ describe("factory build session", () => {
     expect(within(drawer).queryByText("No workspace on this fleet")).toBeNull();
   });
 
+  it("offers Resume with a message box once, and posts it to the run's resume route", async () => {
+    const daemon = fakeDaemon({ "POST /api/factory/runs/:id/resume": () => json(200, { asked: true }) });
+    const held = heldUp({ run: "o__r__42__1", kind: "stuck", sessions: ["s9"], approved_at: "2026-12-01T00:00:00Z" });
+    const { drawer } = await peek(stuck({ terminals: [ended], lead: ended, run: { item: held, held: "stuck" }, resumable: true }));
+    fireEvent.click(within(drawer).getByTestId("resume-run"));
+    fireEvent.change(within(drawer).getByRole("textbox", { name: "Message for the resumed session" }), { target: { value: "go on" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Resume now" }));
+    await within(drawer).findByText("Resume asked. The factory takes it up on its next pass.");
+    expect(daemon.reads.filter((r) => /resume|settle/.test(r.url))).toEqual([{ url: "/api/factory/runs/o__r__42__1/resume", method: "POST", body: { message: "go on" } }]);
+  });
+
   it("counts no rows it does not show", async () => {
     const { drawer } = await peek(stuck({ workspaces: [], terminals: [sessionRow("idle")], lead: undefined }));
     expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
     expect(within(drawer).getByText("No workspace on this fleet")).toBeDefined();
     expect(within(drawer).queryByText(/^\d+ sessions?/)).toBeNull();
+  });
+});
+
+describe("settle_from_foundry", () => {
+  const RUN = "o__r__42__1";
+  const FINDINGS = `/api/factory/runs/${RUN}/findings`;
+  const SETTLE = `/api/factory/runs/${RUN}/settle`;
+  const DONE = "All findings are settled. Retry reviews this commit again.";
+  const FIRST = "The new attempt must first get past what stopped this run.";
+  const NO_RETRY = "This run has no Retry. Mark the issue ready again instead.";
+  const finding = (id: string, extra: Partial<RunFinding> = {}): RunFinding => ({ id, text: `the ${id} text`, path: "src/a.rs", line: 7, state: "open", ...extra });
+  const settled = (id: string) => finding(id, { state: "settled" });
+  const says = (...findings: RunFinding[]) => () => json(200, { findings } satisfies RunFindings);
+  const over = (...findings: RunFinding[]) => () => json(200, { findings, council_stop: true } satisfies RunFindings);
+  const stuck = (stop: Partial<HeldUp> = {}, retryable = true): Placed => {
+    const item = heldUp({ run: RUN, code: "review-no-progress", ...stop });
+    const kind = item.kind === "stuck" ? "run_stuck" : "run_needs_info";
+    const notice: AttentionItem = { id: "r1", kind, project: null, machine: ME, machine_name: "foundry-studio", what: "Run stuck: o/r#42", todo: "look", terminal: null, issue_url: null, pr_url: null, retryable };
+    return placed({ key: RUN, kind: "run", column: "need", issue: 42, title: "Fix the login", run: { item, held: item.kind }, workspaces: [], terminals: [], lead: undefined, items: [notice] });
+  };
+  const block = () => screen.findByRole("region", { name: "Council findings" });
+  const pick = (name: RegExp) => fireEvent.click(screen.getByRole("checkbox", { name }));
+  const because = (text: string) => fireEvent.change(screen.getByRole("textbox", { name: "Reason" }), { target: { value: text } });
+  const press = () => fireEvent.click(screen.getByRole("button", { name: "Settle" }));
+
+  it("lists each open finding with its id, place and text, and leaves out the settled ones", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1"), settled("c2"), finding("c3", { path: "src/b.rs", line: undefined }), finding("c4", { path: undefined, line: undefined })) });
+    await peek(stuck());
+    const items = within(await block()).getAllByRole("listitem");
+    expect(items.map((i) => i.textContent)).toEqual(["c1src/a.rs:7the c1 text", "c3src/b.rsthe c3 text", "c4the c4 text"]);
+    expect(within(await block()).getAllByRole("checkbox")).toHaveLength(3);
+  });
+
+  it("settles the picked findings with the reason typed, and the list updates", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2"), finding("c3")), [`POST ${SETTLE}`]: says(settled("c1"), finding("c2"), settled("c3")) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    pick(/c3/);
+    because("  known, tracked in #9 ");
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem").map((i) => i.textContent)).toEqual(["c2src/a.rs:7the c2 text"]));
+    expect(daemon.reads.filter((c) => c.method === "POST").map((c) => [c.url, c.body])).toEqual([[SETTLE, { ids: ["c1", "c3"], reason: "known, tracked in #9" }]]);
+    expect((screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByText(DONE)).toBeNull();
+  });
+
+  it("says every finding is settled once none is open, with no list, reason or button", async () => {
+    fakeDaemon({ [FINDINGS]: over(finding("c1")), [`POST ${SETTLE}`]: over(settled("c1")) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    expect(await screen.findByText(DONE)).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe(DONE);
+    expect(within(await block()).queryByRole("listitem")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Reason" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Settle" })).toBeNull();
+  });
+
+  it("says Retry reviews again when the daemon says the council's findings stopped the run, whatever part of the reason was sent", async () => {
+    fakeDaemon({ [FINDINGS]: over(settled("c1"), settled("c3")) });
+    await peek(stuck({ code: "session-stuck", reason: "the session stopped and said it was stuck\n\nI went through the review and" }));
+    expect(within(await block()).getByText(DONE)).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe(DONE);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+  });
+
+  it.each([
+    ["the stop was a rejected acceptance receipt", { code: "review-rounds-spent", reason: "the acceptance receipt was rejected and the review rounds are spent" }, says, true],
+    ["the daemon does not say the findings caused the stop", { code: "review-no-progress", reason: "the same findings, open findings c3" }, says, true],
+    ["Retry is not offered", { code: "review-no-progress" }, over, false],
+  ] as const)("shows no block in a peek that listed no open finding when %s", async (_, stop, answer, retryable) => {
+    const daemon = fakeDaemon({ [FINDINGS]: answer(settled("c3")) });
+    await peek(stuck(stop, retryable));
+    await waitFor(() => expect(daemon.reads.some((c) => c.url === FINDINGS)).toBe(true));
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    expect(screen.queryByText(DONE)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Council findings" })).toBeNull();
+  });
+
+  it.each([
+    ["on a stop the findings did not cause", { code: "time-limit" }, true, FIRST],
+    ["on a rejected acceptance receipt", { code: "review-rounds-spent", reason: "the acceptance receipt was rejected and the review rounds are spent" }, true, FIRST],
+    ["with no Retry offered", { code: "text-changed-during-build" }, false, NO_RETRY],
+  ] as const)("says every finding is settled once the last one listed is settled, and what stands before that review, %s", async (_, stop, retryable, next) => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: says(settled("c1"), finding("c2")) });
+    await peek(stuck(stop, retryable));
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+    expect(screen.queryByText(DONE)).toBeNull();
+    daemon.answer(`POST ${SETTLE}`, says(settled("c1"), settled("c2")));
+    pick(/c2/);
+    because("known too");
+    press();
+    expect(await screen.findByText(DONE)).toBeDefined();
+    expect(Array.from(screen.getByRole("status").children, (line) => line.textContent)).toEqual([DONE, next]);
+    expect(within(await block()).queryByRole("listitem")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Settle" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" }) !== null).toBe(retryable);
+  });
+
+  it("lists the open findings whatever stopped the run", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1"), settled("c3")) });
+    await peek(stuck({ code: "time-limit" }, false));
+    expect(within(await block()).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("reads the findings again when the answer to a settle came back hidden", async () => {
+    const hidden = finding("[hidden]", { state: "[hidden]" as RunFinding["state"] });
+    let reads = 0;
+    fakeDaemon({
+      [FINDINGS]: () => json(200, { findings: ++reads === 1 ? [finding("c1"), finding("c2")] : [settled("c1"), finding("c2")] }),
+      [`POST ${SETTLE}`]: () => json(200, { findings: [hidden, hidden], unreadable: true }),
+    });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem").map((i) => i.textContent)).toEqual(["c2src/a.rs:7the c2 text"]));
+    expect(screen.queryByText(DONE)).toBeNull();
+  });
+
+  it("never says every finding is settled over an answer whose states came back hidden", async () => {
+    const hidden = finding("[hidden]", { state: "[hidden]" as RunFinding["state"] });
+    const unread = () => json(200, { findings: [hidden], council_stop: true, unreadable: true });
+    const daemon = fakeDaemon({ [FINDINGS]: over(finding("c1")), [`POST ${SETTLE}`]: unread });
+    await peek(stuck());
+    await block();
+    daemon.answer(FINDINGS, unread);
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
+    expect(screen.queryByText(DONE)).toBeNull();
+  });
+
+  it("offers Settle only with a finding picked and a reason that is not blank", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1")) });
+    await peek(stuck());
+    await block();
+    const button = screen.getByRole("button", { name: "Settle" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    pick(/c1/);
+    because("   ");
+    expect(button.disabled).toBe(true);
+    because("known");
+    expect(button.disabled).toBe(false);
+    pick(/c1/);
+    expect(button.disabled).toBe(true);
+  });
+
+  it("shows a refusal's message and keeps the typed reason", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1")), [`POST ${SETTLE}`]: () => json(422, { field: "ids", error: "not an open finding of this run's pull request: c1" }) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    expect((await screen.findByRole("alert")).textContent).toBe("not an open finding of this run's pull request: c1");
+    expect((screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value).toBe("known");
+  });
+
+  it("reads the findings again after a refusal, and never sends one settled meanwhile", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: () => json(422, { field: "ids", error: "no" }) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    pick(/c2/);
+    because("known");
+    daemon.answer(FINDINGS, says(settled("c1"), finding("c2")));
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+    daemon.answer(`POST ${SETTLE}`, over(settled("c1"), settled("c2")));
+    press();
+    expect(await screen.findByText(DONE)).toBeDefined();
+    expect(daemon.reads.filter((c) => c.method === "POST").at(-1)?.body).toEqual({ ids: ["c2"], reason: "known" });
+  });
+
+  it("shows no block for a run with no council finding", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says() });
+    await peek(stuck());
+    await waitFor(() => expect(daemon.reads.some((c) => c.url === FINDINGS)).toBe(true));
+    expect(screen.queryByRole("region", { name: "Council findings" })).toBeNull();
+  });
+
+  it("shows no block for a run with no ledger, and says so when the findings cannot be read", async () => {
+    fakeDaemon({ [FINDINGS]: () => json(404, { error: "no ledger" }) });
+    await peek(stuck());
+    await act(async () => {});
+    expect(screen.queryByRole("region", { name: "Council findings" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    cleanup();
+    fakeDaemon({ [FINDINGS]: () => json(500, { error: "the store is busy" }) });
+    await peek(stuck());
+    expect((await screen.findByRole("alert")).textContent).toBe("The council findings could not be read: the store is busy");
+  });
+
+  it("reads no findings for a run that is not stuck", async () => {
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1")) });
+    await peek(stuck({ kind: "needs_info" }));
+    await act(async () => {});
+    expect(daemon.reads.some((c) => c.url === FINDINGS)).toBe(false);
+  });
+
+  it("shows the findings and says to update an acting coordinator that takes no settle, in place of the button", async () => {
+    const taking = (council_settle?: boolean) => ({
+      here: ME,
+      machines: [studio, { ...elsewhere, acting: true }],
+      state: { ...emptyState, synced: true, capabilities: { m2: { machine_settings: true, hosts: true, council_settle } } },
+    });
+    fakeDaemon({ [FINDINGS]: says(finding("c1")) });
+    await peek(stuck(), { fleet: taking() });
+    const older = within(await block());
+    expect(older.getAllByRole("listitem")).toHaveLength(1);
+    expect(older.getByText("foundry-mini runs an older Foundry. Update it to settle findings from here.")).toBeDefined();
+    expect(older.queryByRole("button", { name: "Settle" })).toBeNull();
+    expect(older.queryByRole("checkbox")).toBeNull();
+    cleanup();
+    await peek(stuck(), { fleet: taking(true) });
+    expect(within(await block()).getByRole("button", { name: "Settle" })).toBeDefined();
+    expect(screen.queryByText(/runs an older Foundry/)).toBeNull();
   });
 });
 
@@ -1597,10 +1849,10 @@ describe("flow peek director", () => {
     return placed({ key: up.run, kind: "run", column: "need", issue: 42, issueUrl: "https://github.com/o/r/issues/42", title: "Demo seed", run: { item: up, held: up.kind }, items: [notice], terminals: [], lead: undefined });
   };
 
-  async function peekAs(placedCard: Placed, director: string | null = "foundry-director") {
+  async function peekAs(placedCard: Placed) {
     await renderApp(
       withFleet(
-        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", ...(director && { director }) } }}>
+        <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
           <Shell.Provider value={noShell}>
             <FlowPeek card={placedCard} projects={projects} here={ME} onClose={vi.fn()} />
           </Shell.Provider>
@@ -1617,11 +1869,11 @@ describe("flow peek director", () => {
   const posted = (daemon: ReturnType<typeof fakeDaemon>, url: string) => daemon.reads.some((c) => c.method === "POST" && c.url === url);
   const footOf = (drawer: HTMLElement) => drawer.querySelector("[data-peek-foot]") as HTMLElement;
 
-  it("shows the Director line, the run's questions whole, the draft and its citations, then Sends as and Then, in that order", async () => {
+  it("shows the Director line, the run's questions whole, the draft and its citations, then Then, in that order", async () => {
     const drawer = await peekAs(card(drafted()));
     const part = partOf(drawer)!;
     const text = part.textContent!;
-    const order = ["Director", "drafted", "THE RUN ASKED", QUESTIONS, "unverified text from the build session", "DRAFT ANSWER", ANSWER, "Learning 7", "Seed data follows the last quarter's seed", "read database/seeders/Q3FundingSeeder.php:41", "read issue", "Sends as", "foundry-director", "Then", "comments on #42, sets factory:ready"];
+    const order = ["Director", "drafted", "THE RUN ASKED", QUESTIONS, "unverified text from the build session", "DRAFT ANSWER", ANSWER, "Learning 7", "Seed data follows the last quarter's seed", "read database/seeders/Q3FundingSeeder.php:41", "read issue", "Then", "comments on #42, sets factory:ready"];
     let at = -1;
     for (const piece of order) {
       const next = text.indexOf(piece, at + 1);
@@ -1724,8 +1976,8 @@ describe("flow peek director", () => {
     expect(part.textContent).toContain(ANSWER);
   });
 
-  it("leaves out Sends as when the project names no director login", async () => {
-    const drawer = await peekAs(card(drafted()), null);
+  it("names no login an answer posts as, whatever the project's Director field holds", async () => {
+    const drawer = await peekAs(card(drafted()));
     expect(partOf(drawer)!.textContent).not.toContain("Sends as");
     expect(partOf(drawer)!.textContent).toContain("comments on #42, sets factory:ready");
   });
@@ -2179,13 +2431,13 @@ describe("flow peek director", () => {
     };
     const rowsOf = (part: HTMLElement) => [...part.querySelectorAll("dl > div")].map((r) => [r.querySelector("dt")!.textContent, r.querySelector("dd")!.textContent]);
 
-    it("shows the Director line, RETRY DRAFT with the reason, then each failing check with the default branch commit, Sends as and Then, in that order", async () => {
+    it("shows the Director line, RETRY DRAFT with the reason, then each failing check with the default branch commit, and Then, in that order", async () => {
       fakeDaemon({});
       const drawer = await peekAs(stuckCard(retryDraft()));
       const part = partOf(drawer)!;
       expect(part.getAttribute("data-director-peek")).toBe("drafted");
       const text = part.textContent!;
-      const order = ["Director", "drafted", "RETRY DRAFT", REASON, "test (6)", "lint", "Sends as", "foundry-director", "Then", "comments on #42, sets factory:ready"];
+      const order = ["Director", "drafted", "RETRY DRAFT", REASON, "test (6)", "lint", "Then", "comments on #42, sets factory:ready"];
       let at = -1;
       for (const piece of order) {
         const next = text.indexOf(piece, at + 1);
@@ -2195,7 +2447,6 @@ describe("flow peek director", () => {
       expect(rowsOf(part)).toEqual([
         ["test (6)", "failing on the default branch at 1ab261f"],
         ["lint", "failing on the default branch at 1ab261f"],
-        ["Sends as", "foundry-director"],
         ["Then", "comments on #42, sets factory:ready"],
       ]);
       expect(text).not.toContain("DRAFT ANSWER");
@@ -2231,7 +2482,6 @@ describe("flow peek director", () => {
         ),
       );
       expect(rowsOf(partOf(drawer)!)).toEqual([
-        ["Sends as", "foundry-director"],
         ["Then", "comments on #42, sets factory:ready"],
       ]);
     });
@@ -2309,13 +2559,13 @@ describe("flow peek director", () => {
       const WAITS = "Waits for `test (6)` and `lint` to pass on `main`.";
       const held = () => retryDraft({ state: "held", reason: WAITS });
 
-      it("shows the Director line, what it waits for in the plain tone, the retry with its checks, Sends as and Then", async () => {
+      it("shows the Director line, what it waits for in the plain tone, the retry with its checks, and Then", async () => {
         fakeDaemon({});
         const drawer = await peekAs(stuckCard(held()));
         const part = partOf(drawer)!;
         expect(part.getAttribute("data-director-peek")).toBe("held");
         const text = part.textContent!;
-        const order = ["Director", "held", WAITS, "RETRY DRAFT", REASON, "test (6)", "lint", "Sends as"];
+        const order = ["Director", "held", WAITS, "RETRY DRAFT", REASON, "test (6)", "lint", "Then"];
         let at = -1;
         for (const piece of order) {
           const next = text.indexOf(piece, at + 1);
@@ -2326,7 +2576,6 @@ describe("flow peek director", () => {
         expect(rowsOf(part)).toEqual([
           ["test (6)", "failing on the default branch at 1ab261f"],
           ["lint", "failing on the default branch at 1ab261f"],
-          ["Sends as", "foundry-director"],
           ["Then", "comments on #42, sets factory:ready"],
         ]);
       });

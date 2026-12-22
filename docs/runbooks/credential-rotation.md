@@ -1,13 +1,21 @@
 # Credential rotation
 
-Status: outline, drafted with [scoped-session-credentials.md](../specs/scoped-session-credentials.md) on 2026-12-05. That spec is a draft and little of it is built, so "Before you start", "The drill" and "Retiring the old secrets" describe a fleet that does not exist yet. No machine page shows a **Session keys** line, the gateway's epoch or a **Sessions use the static gateway key** notice, and no session takes a key issued by the gateway. What is built: `foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page. What works today is [A machine on the static key](#a-machine-on-the-static-key) and the steps of [One machine is suspected of a leak](#one-machine-is-suspected-of-a-leak) that do not name an item or a mode. Fill in each "Record" line on the first drill.
+Status: outline, drafted with [scoped-session-credentials.md](../specs/scoped-session-credentials.md) on 2026-12-05 and not drilled yet. Fill in each "Record" line on the first drill.
+
+What a machine's sessions hold decides which part applies, and a session keeps the kind of key it started with until it ends, whatever the machine is set to since:
+
+- Issued keys: [The drill](#the-drill-revoke-every-key). Sessions and review rounds take them on a machine whose `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static`. Its daemon log names the mode at start on the line `gateway key mode`.
+- The static key: [A machine on the static key](#a-machine-on-the-static-key). Sessions take it on `static`, the default. A machine on another mode that shows **Sessions use the static gateway key** has such sessions too.
+- Both, on `issued-or-static`, and on a machine whose mode changed while sessions ran, in either direction. If you are not sure, do both.
+
+`foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
 
 Run the drill once a quarter, and at once after any suspected leak. The goal is to revoke every model key the fleet holds in minutes, without stopping a running session or needing a person at any machine.
 
 ## Before you start
 
 1. Open **Settings → Machines** and each machine's page. Under "Kept on this machine", every online machine should say **Session keys: issued by the gateway** with the same epoch. Note the epoch.
-   - A machine that says **static key**, or **issued or static**: the drill for it is the old one, under "A machine on the static key". Do it as well, or move the machine to `issued` first.
+   - A machine that says **static key**, or **issued or static**: do "A machine on the static key" for it as well. Moving it to `issued` first replaces that only once every session it started on the static key has ended.
    - A machine that says **refused**: fix that first. Its reason says what to do.
    - An offline machine: it shows the new epoch at its first pool read when it comes back. Note it, and check it later.
 2. On the board, note the running sessions: how many, on which machines, and at least one manual and one factory session to watch.
@@ -19,23 +27,23 @@ Record: date, epoch before, machines and their modes, sessions running.
 
 1. **Raise the epoch on the gateway.** This is the gateway's own operation. Every key issued under the old epoch stops working at once.
    Record: the time.
-2. **Watch the machines move.** Each machine reads the pool every 10 seconds (the spec bounds it at 60), sees the new epoch and drops the keys it holds. Its page shows the epoch of that read, so a machine with no sessions moves too. Its sessions take keys under the new epoch at their next helper call (step 3).
-   Record: the time the last online machine showed the new epoch. Target: under 2 minutes from step 1.
-3. **Watch the sessions.** Open the manual and factory sessions you noted. Each should keep working. Model calls between the raise and the session's next helper call are refused, for at most the time its machine takes to see the new epoch (up to 60 seconds) plus the helper's 5 minutes; a machine that cannot read the pool takes up to 10 minutes. A review round running during the raise ends as could-not-run, which spends no review round (P2b R10); to avoid that, raise the epoch with no round running. Claude Code reports each refusal, and the call after the next helper run carries the new key.
+2. **Watch the machines move.** Each machine on `issued` or `issued-or-static` reads the pool every 10 seconds (the spec bounds it at 60), sees the new epoch and drops the keys it holds. Its page shows the epoch of that read, so a machine with no sessions moves too. A machine on `static` does not read the pool, so do not wait for it: a session there that started on an issued key, before the machine moved to `static`, takes a new one within the 10 minutes in step 3. Sessions on the other machines take keys under the new epoch at their next helper call (step 3).
+   Record: the time the last online machine that reads the pool showed the new epoch. Target: under 2 minutes from step 1.
+3. **Watch the sessions.** Open the manual and factory sessions you noted. Each that started on an issued key should keep working, and one on the static key is not touched by the raise. Model calls between the raise and the session's next helper call are refused, for at most the time its machine takes to see the new epoch (up to 60 seconds) plus the helper's 5 minutes; a machine that cannot read the pool, or is on `static` and does not, takes up to 10 minutes. A review round running during the raise ends as could-not-run, which spends no review round (P2b R10); to avoid that, raise the epoch with no round running. Claude Code reports each refusal, and the call after the next helper run carries the new key.
    Record: any session that stopped, or needed a person, and why.
 4. **Check the gateway's refusals.** Compare the refusal count by machine with the baseline. A spike should end within the helper's 5 minutes of each machine's move.
    Record: refusals per machine during the drill.
-5. **Done** when every online machine shows the new epoch, no session stopped, and refusals are back at the baseline.
+5. **Done** when every online machine that reads the pool shows the new epoch, no session stopped, and refusals are back at the baseline.
    Record: total time from step 1. Target: under 10 minutes.
 
 ## A machine on the static key
 
-The static key is one value, shared by every machine on `static` or `issued-or-static`. Rotating it is a fleet step, never one machine's:
+The static key is one value, shared by every machine on `static` or `issued-or-static`, and by any machine on `issued` that still stores it or still runs a session that started on it. Rotating it is a fleet step, never one machine's:
 
 1. Make a new client key on the gateway.
-2. On the Settings page of every machine that holds the `gateway` secret, **Replace** it with the new key.
-3. Only once every one of them holds the new key, remove the old key on the gateway.
-4. Every session, on every one of those machines, that started with the old key now fails its model calls. Restart each one.
+2. On the Settings page of every machine that holds the `gateway` secret, **Replace** it with the new key. A machine on `issued` needs no new key: **Clear** the old one there. Its row cannot tell you whether it holds one, because it goes on showing `Set` after a clear.
+3. Only once every machine on `static` or `issued-or-static` holds the new key, remove the old key on the gateway.
+4. Every session on any machine, whatever its mode, that started with the old key now fails its model calls. Restart each one.
 
 Record: how long it took, and how many sessions had to be restarted across all those machines. This is the cost the issued mode removes. Keep timing it until no machine needs it.
 
@@ -46,7 +54,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
 3. If the machine also held the `vims` token, rotate that token in Vims and on every machine that holds it. Removal does not touch it (see "The Vims path" in the spec).
 4. If it held `github:<login>` tokens or a GitHub App key, rotate those on GitHub and on every machine that holds them.
 5. Run the drill above, so keys the machine may have copied from other machines' sessions stop too.
-   If the machine was on **issued or static** or **static key**, it holds the static `gateway` key itself, and revoking it on the gateway does not stop that key: also run "A machine on the static key".
+   If the machine still had the `gateway` key stored, or ran any session that started on the static key, whatever its mode, it held the static key itself, and revoking the machine on the gateway does not stop that key: also run "A machine on the static key". If you are not sure, run it.
 6. To bring the machine back: on a Mac, first delete the old keychain copies, which Foundry copies back into a missing secrets file: `security delete-generic-password -s foundry -a <name>` for `machine`, `machine-keys`, `gateway` and `gateway-management` (a name that is not there is fine). Then wipe its Foundry data directory, join it again (it gets a new id and key), and enroll the new key on the gateway.
 
 ## Retiring the old secrets
@@ -54,7 +62,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
 Once every machine is on `issued`, the first drill passed, and no machine shows **Sessions use the static gateway key** (a session started on the static key before its machine moved keeps that key until it ends; restart any such session first):
 
 1. On each machine, clear `gateway` and `gateway-management`: `foundryd secret clear gateway` and `foundryd secret clear gateway-management`, or **Clear** on each row of the machine's page. On a Mac, also delete the keychain copies a keychain-era release left: `security delete-generic-password -s foundry -a gateway` and the same for `gateway-management`.
-2. Check each machine's page shows both rows as "not used", and that "Gateway unhealthy" and the Factory view's pool line still work on each.
+2. Check each clear by what the command or the page says when it is done. The rows cannot confirm it: a machine on `issued` goes on showing both as `Set` after a clear. Then check that "Gateway unhealthy" and the Factory view's pool line still work on each.
 3. On the gateway, remove the old static client key and rotate the management key, so any copy of either left on a disk or in a backup is worthless.
 
 ## Not covered here

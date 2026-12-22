@@ -1876,6 +1876,57 @@ mod foundry {
     }
 
     #[test]
+    fn a_start_the_machine_refuses_for_the_sandbox_waits_and_resumes_when_it_can() {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        resume_workspace_made(&mut rig, &run);
+        for _ in 0..3 {
+            rig.worker.on_start_session(Err(WorkerError::Held(
+                crate::sandbox::SANDBOX_REASON.into(),
+            )));
+            let error = advance(&rig.ctx(), &run).unwrap_err().to_string();
+            assert!(error.contains(crate::sandbox::SANDBOX_REASON), "{error}");
+        }
+        assert!(!rig.finished(&run));
+        rig.worker.on_start_session(Ok(resumed_session()));
+        assert!(matches!(pass(&rig, &run), ResumeStep::Started { .. }));
+        assert_eq!(start_calls(&rig).len(), 4);
+    }
+
+    mod sandbox_wait {
+        use std::sync::atomic::Ordering;
+
+        use super::*;
+        use crate::sandbox::SANDBOX_REASON;
+
+        #[test]
+        fn a_resume_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
+            let (mut rig, run) = archived_and_waiting_for_a_machine();
+            resume_workspace_made(&mut rig, &run);
+            let cell = clocked(&mut rig);
+            let refuse = |rig: &Rig| {
+                rig.worker
+                    .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
+            };
+            for after in [0, SANDBOX_LAST_WAIT - 1] {
+                cell.fetch_add(after, Ordering::SeqCst);
+                refuse(&rig);
+                assert!(advance(&rig.ctx(), &run).is_err());
+            }
+            cell.fetch_add(1, Ordering::SeqCst);
+            refuse(&rig);
+            assert_eq!(
+                pass(&rig, &run),
+                ResumeStep::Stuck {
+                    reason: SANDBOX_REASON.into()
+                }
+            );
+            let events = rig.events(&run);
+            let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+            assert_eq!(stuck.data["reason"], SANDBOX_REFUSAL);
+        }
+    }
+
+    #[test]
     fn a_start_the_worker_refused_is_stuck() {
         let (mut rig, run) = archived_and_waiting_for_a_machine();
         resume_workspace_made(&mut rig, &run);
@@ -7427,6 +7478,7 @@ mod director {
                 body: "Do the thing.",
                 approved_at: LABELED_AT,
                 approved_by: "tom",
+                apps: &[],
                 state: DirectorState::Waiting,
                 reason: None,
             })
@@ -7464,15 +7516,23 @@ mod director {
         }
     }
 
-    fn resumed_to_the_end(director_accepted: bool) -> (Rig, RunId, RunId) {
+    fn resumed_to_the_end(director_accepted: Option<&str>) -> (Rig, RunId, RunId) {
         let mut rig = Rig::on_fake();
         rig.settings.machines = vec![named_machine(m1(), "foundry-w2")];
         let stopped = run_id(1);
         let run = run_id(2);
         answered(&rig, &stopped, 2);
         building(&rig, &run);
-        if director_accepted {
-            rig.step(&run, &format!("director-accepted {stopped}"));
+        if let Some(reason) = director_accepted {
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::StepChanged {
+                        step: format!("director-accepted {stopped}"),
+                    },
+                    &Cause::new(CauseStep::Start, reason),
+                )
+                .unwrap();
         }
         never_written(&rig);
         rig.view = gone();
@@ -7495,7 +7555,7 @@ mod director {
 
     #[test]
     fn an_in_attempt_resume_carries_the_director_s_answer_again() {
-        let (rig, run, stopped) = resumed_to_the_end(true);
+        let (rig, run, stopped) = resumed_to_the_end(Some("director-accepted"));
         let paragraph = messages::director_paragraph(
             REPO,
             ISSUE,
@@ -7524,7 +7584,13 @@ mod director {
 
     #[test]
     fn a_resume_of_a_run_the_director_did_not_ready_carries_no_answer() {
-        let (rig, run, _) = resumed_to_the_end(false);
+        let (rig, run, _) = resumed_to_the_end(None);
+        assert_eq!(first_message(&rig), resumed_message(&run, BRANCH));
+    }
+
+    #[test]
+    fn a_run_a_person_resumed_after_the_answered_one_carries_no_answer() {
+        let (rig, run, _) = resumed_to_the_end(Some(crate::factory::runs::resumed::COPIED));
         assert_eq!(first_message(&rig), resumed_message(&run, BRANCH));
     }
 }

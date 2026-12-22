@@ -11,18 +11,16 @@ use serde::Serialize;
 use serde_yaml_ng::Value;
 use uuid::Uuid;
 
-use crate::accounts::{SAY_FIRST, TOO_LATE, Watch, private_folder, remove, watch};
-use crate::factory::github::app::{Http, Method, Reply, Request};
+use crate::accounts::{GITHUB_SIGN_INS, SAY_FIRST, TOO_LATE, Watch, private_folder, remove, watch};
 use crate::factory::github_repo;
 use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
+use crate::github_http::{Http, Method, Reply, Request};
 use crate::lock::lock;
 use crate::process::output_within;
 use crate::secrets::{Secrets, store_confirmed};
 use crate::store::Store;
 use crate::sync::on_store;
 use crate::terminals::{TerminalError, Terminals};
-
-const FOLDER: &str = "github-sign-ins";
 
 const HOST: &str = "github.com";
 
@@ -143,7 +141,7 @@ enum Credential {
 }
 
 pub fn sweep(home: &Path) {
-    let dir = home.join(FOLDER);
+    let dir = home.join(GITHUB_SIGN_INS);
     match std::fs::remove_dir_all(&dir) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             tracing::warn!(folder = %dir.display(), %error, "the GitHub sign-in folders left behind were not deleted");
@@ -165,7 +163,7 @@ impl SignIns {
         Self {
             inner: Arc::new(Inner {
                 me,
-                dir: home.join(FOLDER),
+                dir: home.join(GITHUB_SIGN_INS),
                 gh,
                 store,
                 terminals,
@@ -779,7 +777,7 @@ mod tests {
         }
 
         fn folders(&self) -> PathBuf {
-            self.data.path().join("home").join(FOLDER)
+            self.data.path().join("home").join(GITHUB_SIGN_INS)
         }
 
         fn folder(&self, id: Uuid) -> PathBuf {
@@ -1298,7 +1296,10 @@ mod tests {
     fn folders_a_crash_left_are_swept_and_the_rest_of_the_home_is_not() {
         let home = tempfile::tempdir().unwrap();
         sweep(home.path());
-        let left = home.path().join(FOLDER).join(Uuid::new_v4().to_string());
+        let left = home
+            .path()
+            .join(GITHUB_SIGN_INS)
+            .join(Uuid::new_v4().to_string());
         std::fs::create_dir_all(&left).unwrap();
         std::fs::write(left.join("hosts.yml"), hosts("octocat", TOKEN)).unwrap();
         std::fs::write(home.path().join("secrets.json"), "{}").unwrap();

@@ -9,7 +9,7 @@ import { CardMenu, type LabelChoices, LabelMenuButton, useCardActs } from "./Car
 import { ChangeFlag } from "./ChangeFlag";
 import { Head, INNER, titleOf } from "./FlowCard";
 import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labels";
-import { BUTTON, look } from "./NeedYou";
+import { BUTTON, look } from "./look";
 import { type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
 
 export type QueueGroup = "postponed" | "waiting";

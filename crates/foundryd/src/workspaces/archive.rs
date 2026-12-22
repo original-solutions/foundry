@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
-use super::sweep::not_moved;
+use super::cleanups::Cause;
+use super::settle::Settled;
+use super::sweep::{Went, not_moved};
 use super::tidy::QuietArchive;
-use super::{
-    Dirty, Inner, Removing, WorkspaceError, delete_in_background, legacy_able, remove_any,
-};
+use super::{Dirty, Inner, Removing, WorkspaceError, legacy_able, remove_any};
 use crate::terminals::TerminalError;
+use crate::usage::unix_now;
 
 impl Inner {
     pub(super) async fn archive(
@@ -19,12 +20,20 @@ impl Inner {
         running: impl FnOnce() -> Vec<SessionId>,
         quiet: Option<QuietArchive>,
     ) -> Result<(), WorkspaceError> {
+        let cause = self.archive_cause(id, quiet.as_ref());
         let project = self.live(id).await?.project;
         let lock = self.lock(project);
         let _held = lock.lock().await;
         let body = self.live(id).await?;
         let clone = self.clone_path(project);
+        let settled = self.settle(id, Cause::Left).await;
         let worktree = self.folder(&body).await;
+        if let Settled::Left(why) = settled
+            && !force
+            && !tokio::fs::try_exists(&worktree).await?
+        {
+            return Err(WorkspaceError::Stranded { workspace: id, why });
+        }
         let detached = self.detached(&clone, &body, &worktree).await?;
         if !force {
             let factory_sessions = self.factory_sessions_in(id, running()).await?;
@@ -73,27 +82,37 @@ impl Inner {
                 .await?;
         }
         let _removing = Removing::mark(self, id);
-        if there && detached {
+        let at = unix_now();
+        let went = if there && detached {
             tracing::warn!(
                 workspace = %id,
                 folder = %worktree.display(),
                 "archive anyway deletes a folder git no longer lists as a worktree, unread"
             );
             match self.move_aside(id, &worktree).await {
-                Ok(aside) => delete_in_background(aside),
+                Ok(_) => Went::Aside,
                 Err(error) => {
                     not_moved(&worktree, &error);
                     remove_any(&worktree).await?;
+                    Went::InPlace
                 }
             }
         } else if there {
             self.remove_worktree_aside(id, &clone, &worktree, force)
-                .await?;
-        } else if let Some((listed, _)) = self.registered_either(&clone, &body).await? {
-            self.remove_worktree(&clone, &listed, force).await?;
-        }
+                .await?
+        } else {
+            if let Some((listed, _)) = self.registered_either(&clone, &body).await? {
+                self.remove_worktree(&clone, &listed, force).await?;
+            }
+            Went::Nowhere
+        };
         let (project, id) = (body.project, body.id);
+        let cleaned = cause.cleans(&body);
         self.write(body, true).await?;
+        if went == Went::InPlace {
+            self.cleanup_log().in_place(at, cleaned).await;
+        }
+        self.settle(id, cause).await;
         self.drop_marker(
             project,
             id,

@@ -31,6 +31,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use serde_json::Value;
 
+use super::start::known_apps;
 use super::{RunContext, RunError, StuckCode, TextAnswer};
 use crate::factory::gate;
 use crate::factory::github::read::{CheckState, CheckStatus};
@@ -223,6 +224,7 @@ pub struct Seen {
     pub approved_at: Option<String>,
     /// The instructor on that step's cause (`actor`), who applied the label; `None` when the line names none.
     pub approved_by: Option<String>,
+    pub director_accepted: Option<RunId>,
     /// From the last `state_changed`; `None` before any.
     pub state: Option<State>,
     /// The `session_launched` line's thread.
@@ -286,6 +288,7 @@ pub struct Seen {
     /// The `stuck-commenting` step: the stuck comment may be on the issue with no `stuck` line.
     /// The id of the newest marked comment of the factory when the step was written (0 if none).
     pub stuck_commenting: Option<u64>,
+    pub resume_by_comment: bool,
     /// The text after the `stuck-stop` step: the recorded decision to go stuck, with no `stuck`
     /// line yet when `stuck` is `None`.
     pub stuck_stop: Option<String>,
@@ -808,11 +811,15 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                             .filter(|actor| !actor.is_empty())
                             .map(str::to_owned);
                     }
+                    Step::DirectorAccepted { run } if seen.director_accepted.is_none() => {
+                        seen.director_accepted = Some(run.clone());
+                    }
                     Step::GateFailing { attempt, kind } => {
                         failing.insert(*attempt, kind.clone());
                     }
                     Step::ApprovalRechecked => seen.rechecked = true,
                     Step::ApprovalWithdrawn => seen.withdrawn = true,
+                    Step::ResumeByComment => seen.resume_by_comment = true,
                     Step::StuckCommenting { above } => {
                         seen.stuck_commenting = Some(above.unwrap_or(0));
                     }
@@ -1953,9 +1960,21 @@ fn highest(events: &[RunEvent], name: &str, count: impl Fn(Event) -> Option<u32>
         .unwrap_or(0)
 }
 
+const FACTORY_WORKSPACE: &str = "fac/";
+
 /// The build workspace's name: `fac/<N>-<attempt>`.
 pub(crate) fn build_name(run: &RunId) -> String {
-    format!("fac/{}-{}", run.issue(), run.attempt())
+    format!("{FACTORY_WORKSPACE}{}-{}", run.issue(), run.attempt())
+}
+
+pub(crate) fn names_a_factory_workspace(name: &str) -> bool {
+    name.starts_with(FACTORY_WORKSPACE)
+}
+
+pub(crate) fn run_of_build_name(repo: &str, name: &str) -> Option<RunId> {
+    let (issue, attempt) = name.strip_prefix(FACTORY_WORKSPACE)?.rsplit_once('-')?;
+    let run = RunId::new(repo, issue.parse().ok()?, attempt.parse().ok()?).ok()?;
+    (build_name(&run) == name).then_some(run)
 }
 
 pub(crate) fn resumed_in_place(run: &RunId, seen: &Seen) -> Option<RunId> {
@@ -2098,7 +2117,7 @@ pub(super) fn text_stop(
         issue,
         approved_at,
         &ctx.config.instructors,
-        ctx.project.bot.as_deref(),
+        &known_apps(ctx, seen)?,
     )?;
     Ok(match check {
         TextCheck::Unchanged => None,
@@ -2232,6 +2251,47 @@ mod tests {
 
     fn plus(base: &[Line], more: Vec<Line>) -> Vec<Line> {
         [base, &more].concat()
+    }
+
+    mod a_build_name_read_back {
+        use super::*;
+
+        const REPO: &str = "rawphp/softfac";
+
+        #[test]
+        fn is_the_run_it_was_made_from() {
+            let run = RunId::new(REPO, 1304, 3).unwrap();
+            assert_eq!(run_of_build_name(REPO, &build_name(&run)), Some(run));
+        }
+
+        #[test]
+        fn is_no_run_when_the_name_is_not_a_builds() {
+            for name in [
+                "8-1",
+                "fac/8",
+                "fac/8-",
+                "fac/-1",
+                "fac/8-1-s2",
+                "fac/08-1",
+                "my-8-1",
+                "",
+            ] {
+                assert_eq!(run_of_build_name(REPO, name), None, "{name}");
+            }
+        }
+
+        #[test]
+        fn a_factory_workspace_is_any_name_a_run_gives_one() {
+            let run = RunId::new(REPO, 8, 1).unwrap();
+            for name in [
+                build_name(&run),
+                resume_name(&run, 1),
+                feedback_name(&run, 2),
+            ] {
+                assert!(names_a_factory_workspace(&name), "{name}");
+            }
+            assert!(!names_a_factory_workspace("my-branch"));
+        }
     }
 
     mod the_pull_request {
@@ -6143,6 +6203,69 @@ mod tests {
                 Some((StuckCode::TextChangedDuringBuild, CHANGED_DURING_BUILD))
             );
         }
+
+        #[test]
+        fn the_first_director_accepted_step_names_the_stopped_run() {
+            assert_eq!(read_progress(&read_lines(&[])).director_accepted, None);
+            let events = read_lines(&[
+                step(0, &format!("director-accepted {}", run_of(8))),
+                step(1, &format!("director-accepted {}", run_of(9))),
+            ]);
+            assert_eq!(read_progress(&events).director_accepted, Some(run_of(8)));
+        }
+
+        fn answered_with_the_app_recorded(rig: &Rig) -> RunId {
+            let stopped = run_of(ISSUE);
+            rig.ctx()
+                .director
+                .write(crate::factory::director_records::New {
+                    run: stopped.clone(),
+                    stop: foundry_proto::factory::DirectorStop::NeedsInfo {
+                        mode: foundry_proto::settings::NeedsInfoMode::Draft,
+                    },
+                    title: "Fix it",
+                    body: "Do the thing.",
+                    approved_at: LABELED_AT,
+                    approved_by: "tom",
+                    apps: &[APP_BOT.into()],
+                    state: foundry_proto::factory::DirectorState::Waiting,
+                    reason: None,
+                })
+                .unwrap();
+            stopped
+        }
+
+        #[test]
+        fn stands_after_the_recorded_app_s_edit_only_in_a_run_the_director_answered() {
+            for (accepted, editor, stands) in [
+                (true, APP_SLUG, true),
+                (false, APP_SLUG, false),
+                (true, "another-app", false),
+            ] {
+                let rig = Rig::new();
+                let stopped = answered_with_the_app_recorded(&rig);
+                rig.sim.set_approval(
+                    approval_answer(
+                        "2026-10-04T12:00:00Z",
+                        "tom",
+                        &[("2026-10-04T10:30:00Z", APP_SLUG)],
+                    )
+                    .replace(
+                        &format!(r#""__typename":"User","login":"{APP_SLUG}""#),
+                        &format!(r#""__typename":"Bot","login":"{editor}""#),
+                    ),
+                );
+                let seen = Seen {
+                    director_accepted: accepted.then_some(stopped),
+                    ..seen()
+                };
+                assert_eq!(
+                    text_stop(&rig.ctx(), ISSUE, &seen).unwrap().is_none(),
+                    stands,
+                    "{accepted} {editor}"
+                );
+            }
+        }
     }
 
     mod placement {
@@ -6793,6 +6916,7 @@ mod tests {
                 "Approved" => seen.approved_at = Some(rest),
                 "ApprovalWithdrawn" => seen.withdrawn = true,
                 "ApprovalRechecked" => seen.rechecked = true,
+                "ResumeByComment" => seen.resume_by_comment = true,
                 "StuckCommenting" => seen.stuck_commenting = Some(rest.parse().unwrap_or(0)),
                 "StuckStop" => seen.stuck_stop = Some(rest),
                 "StuckDetail" => seen.stuck_detail = Some(rest),
@@ -6807,6 +6931,7 @@ mod tests {
                 "LaunchPullRequest"
                 | "LaunchResending"
                 | "LaunchEndingSessions"
+                | "SandboxWaiting"
                 | "LaunchTaken"
                 | "LaunchResent" => {}
                 other => panic!("{other} has no reading here"),

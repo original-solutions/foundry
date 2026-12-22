@@ -25,58 +25,19 @@
 use super::arbiter::{Finding, REASON_LIMIT, Ruling, Verdict};
 use super::lifecycle::State;
 use super::lifecycle::approval::{Refusal, unapproved_comment};
-use super::receipt::{Reason, Rejection};
+use super::receipt::{NeedsPerson, Reason, Rejection};
 use super::review::Saved;
 use super::text::{command_line, sanitize, short_sha, tail};
 use super::worker::Target;
-use foundry_proto::factory::{HostKind, RunId};
+use crate::sessions::message::tail_bytes;
+pub use crate::sessions::message::{BODY_LIMIT, LINE_LIMIT, Message};
+use foundry_proto::factory::{HostKind, ResumeFailure, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::settings::{Machine, machine_name};
-
-/// A typed line is shorter than this many characters: Claude Code wraps a longer paste in
-/// `<pasted_content>` tags, and the line would not start with `/factory-build` (F12).
-pub const LINE_LIMIT: usize = 800;
-
-/// The most a body holds, in bytes.
-pub const BODY_LIMIT: usize = 64 * 1024;
 
 /// The most characters of command output a comment quotes: its last 20,000, since GitHub takes
 /// at most 65,536 characters in one comment.
 pub const OUTPUT_TAIL_LIMIT: usize = 20_000;
-
-/// What the factory sends a session: a line it types, and the text of the file the line names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Message {
-    /// One line, under [`LINE_LIMIT`] characters.
-    pub line: String,
-    /// At most [`BODY_LIMIT`] bytes. `None` for a line that names no file.
-    pub body: Option<String>,
-}
-
-impl Message {
-    /// A line with a body, the body cut to its last [`BODY_LIMIT`] bytes on a character
-    /// boundary.
-    pub fn new(line: String, body: String) -> Message {
-        let body = if body.len() > BODY_LIMIT {
-            tail_bytes(&body, BODY_LIMIT).to_string()
-        } else {
-            body
-        };
-        Message {
-            line,
-            body: Some(body),
-        }
-    }
-}
-
-/// The last `max` bytes of `text` at most, cut on a character boundary.
-fn tail_bytes(text: &str, max: usize) -> &str {
-    let mut at = text.len().saturating_sub(max);
-    while !text.is_char_boundary(at) {
-        at += 1;
-    }
-    &text[at..]
-}
 
 /// The first `max` bytes of `text` at most, cut on a character boundary.
 fn head_bytes(text: &str, max: usize) -> &str {
@@ -339,11 +300,32 @@ pub fn resumed_status(machine: &str, session: Option<&str>, pr: Option<u64>, by:
     )
 }
 
+pub fn asking_comment(repo: &str, issue: u64, body: &str) -> String {
+    instruction_text(body, repo, issue)
+}
+
+const RESUME_FAILED: &str = "Resume failed (";
+
 pub fn resume_failed(cause: &str, reason: &str) -> String {
     format!(
-        "Resume failed ({cause}): {}. Set `factory:ready` to start a fresh run.",
+        "{RESUME_FAILED}{cause}): {}. Set `factory:ready` to start a fresh run.",
         one_line(reason.trim_end_matches('.'), NAME_LIMIT)
     )
+}
+
+pub fn is_resume_failed(body: &str) -> bool {
+    body.trim_start().starts_with(RESUME_FAILED)
+}
+
+pub fn resume_failed_publicly(cause: ResumeFailure, reason: Option<&str>) -> String {
+    let said = reason.unwrap_or(match cause {
+        ResumeFailure::Gone => "the session or its workspace is no longer on its machine",
+        ResumeFailure::Unknown => "the session's machine does not know the session",
+        ResumeFailure::Error => "the session could not be started on its machine",
+        ResumeFailure::Refused => "the session's machine refused to resume it",
+        ResumeFailure::Unreachable => "the session's machine could not be reached",
+    });
+    resume_failed(cause.word(), said)
 }
 
 pub const DIRECTOR_TOKEN_WAITING: &str = "Waiting: the Director's token is not set on";
@@ -393,7 +375,7 @@ pub fn session_may_exist_note(what: &str, command_id: &str) -> String {
 pub const WRONG_ACCOUNT_PREFIX: &str = "the session's gh account is ";
 
 /// What a resumed launch continues from. The worktree is made from `branch`. `TimeLimit`,
-/// `Interrupted` and `ApiError` continue an earlier run (`run`); `ExistingPr`
+/// `Interrupted`, `ApiError` and `Sandbox` continue an earlier run (`run`); `ExistingPr`
 /// continues the open pull request at `pr_url` that an earlier attempt opened. A feedback round
 /// and a failed re-gate continue the run's own pull request with text of their own below, so
 /// they have their own messages, [`feedback`] and [`regate`].
@@ -402,6 +384,7 @@ pub enum ResumeFrom {
     TimeLimit { run: RunId, branch: String },
     Interrupted { run: RunId, branch: String },
     ApiError { run: RunId, branch: String },
+    Sandbox { run: RunId, branch: String },
     ExistingPr { branch: String, pr_url: String },
 }
 
@@ -448,6 +431,10 @@ fn resume_paragraph(from: &ResumeFrom) -> String {
             "A previous attempt of this issue ({run}) stopped when its model request failed. The worktree already holds its commits: continue from them, do not start over. {}",
             push_words(branch)
         ),
+        ResumeFrom::Sandbox { run, branch } => format!(
+            "A previous attempt of this issue ({run}) stopped while it waited for the sandbox to start on its machine. The worktree already holds the commits pushed before that: continue from them, do not start over. {}",
+            push_words(branch)
+        ),
         ResumeFrom::ExistingPr { branch, pr_url } => format!(
             "An earlier attempt of this issue opened the pull request {}, which is still open. The worktree holds that pull request's branch at its tip on origin: continue from its commits, do not start over, and push your commits to the same branch with `git push origin {}`, so the same pull request is updated. Do not open another pull request.",
             one_line(pr_url, NAME_LIMIT),
@@ -475,7 +462,7 @@ fn regate_paragraph(branch: &str, pr_url: &str) -> String {
 
 /// Keeps the session on the branch its worktree was launched on. A resume's own
 /// `git push origin HEAD:<branch>` below it wins.
-const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push -u origin HEAD`, unless told below to push to a named branch.";
+const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push origin HEAD`, unless told below to push to a named branch.";
 
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 
@@ -1270,6 +1257,73 @@ pub fn checks_failure_text(sha: &str, failed: &[FailedCheck]) -> String {
     text
 }
 
+const MAX_NEEDS_PERSON: usize = 10;
+
+fn needs_person_field(text: &str) -> String {
+    let text = check_field(text)
+        .replace('&', "&\u{200b}")
+        .replace(']', "]\u{200b}")
+        .replace('<', "<\u{200b}")
+        .replace('@', "@\u{200b}")
+        .replace("://", ":\u{200b}//")
+        .replace('#', "#\u{200b}");
+    break_word(&break_word(&text, "www."), "gh-")
+}
+
+fn break_word(text: &str, word: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (at, _) in lower.match_indices(word) {
+        let split = at + word.len() - 1;
+        out.push_str(&text[last..split]);
+        out.push('\u{200b}');
+        last = split;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+pub fn needs_person_kept(items: Vec<NeedsPerson>) -> Vec<NeedsPerson> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(at, item)| {
+            if at < MAX_NEEDS_PERSON {
+                NeedsPerson {
+                    criterion: check_field(&item.criterion),
+                    what: check_field(&item.what),
+                }
+            } else {
+                NeedsPerson {
+                    criterion: String::new(),
+                    what: String::new(),
+                }
+            }
+        })
+        .collect()
+}
+
+pub fn needs_person_section(sha: &str, items: &[NeedsPerson]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut text = format!(
+        "\n\n**Needs a person before merge**\n\nThe factory did not check these on `{}`:\n",
+        short_sha(sha)
+    );
+    let entries = items.iter().take(MAX_NEEDS_PERSON).map(|item| {
+        let mut entry = format!("\n- [ ] {}", needs_person_field(&item.criterion));
+        let what = needs_person_field(&item.what);
+        if !what.trim().is_empty() {
+            entry.push_str(&format!(": {what}"));
+        }
+        entry
+    });
+    list_then_more(&mut text, entries, items.len());
+    text
+}
+
 fn list_then_more(text: &mut String, entries: impl IntoIterator<Item = String>, total: usize) {
     let mut shown = 0;
     for entry in entries {
@@ -1292,20 +1346,50 @@ pub fn check_failed(sha: &str, failed: &[FailedCheck], body_path: &str) -> Messa
 
 pub const RECEIPT_PATH: &str = ".factory/ac-receipt.txt";
 
-pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateRuns {
+    Checks(Vec<String>),
+    Commands(Vec<String>),
+}
+
+fn gate_runs_text(runs: &GateRuns) -> String {
+    let (head, prefix, items) = match runs {
+        GateRuns::Checks(names) => (
+            "The factory's list, the checks it reads on this commit itself, each by its name:",
+            "check",
+            names,
+        ),
+        GateRuns::Commands(commands) => (
+            "The factory's list, the commands it runs on this commit itself, in order:",
+            "command",
+            commands,
+        ),
+    };
+    if items.is_empty() {
+        return "The factory runs no check and no command on this commit itself, so the factory's list is empty and every result you cannot see needs a person.\n\n".to_owned();
+    }
+    let lines: String = items
+        .iter()
+        .map(|item| format!("{prefix}: {}\n", item.replace(['\r', '\n'], " ")))
+        .collect();
+    format!("{head}\n\n{lines}\n")
+}
+
+pub fn gate_session_first(body_path: &str, criteria: &[String], runs: &GateRuns) -> Message {
     let listed: String = criteria
         .iter()
         .map(|criterion| format!("criterion: {criterion}\n"))
         .collect();
+    let runs = gate_runs_text(runs);
     Message::new(
         format!("Read {}", on_the_line(body_path)),
         format!(
             "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write {RECEIPT_PATH} before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run.\n\n\
-             The acceptance criteria of the issue, each as the line its block starts with:\n\n{listed}\nWrite the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
+             The acceptance criteria of the issue, each as the line its block starts with:\n\n{listed}\n{runs}Write the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\
-             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the project's configured checks for this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one line `reason: not seen here: <what you could not see>`. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory gets the results of the factory's list on this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here` or `needs a person`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one `reason:` line. Write `reason: not seen here: <what you could not see>` only for a result something on the factory's list gives on this commit. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a check or command that is not on the factory's list, whatever the project's files say. When you cannot tell which it is, write `reason: needs a person: <what you could not see>`. When one criterion has both kinds, the line is `reason: needs a person:` and names only the part the factory's list does not give. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
         ),
     )
 }
@@ -1724,7 +1808,7 @@ mod tests {
     const IDENTITY_WORDS: &str = "You act on GitHub as rawphp. Foundry set GH_TOKEN for rawphp when it started this session. Before anything else run gh api user --jq .login exactly as written, in the environment you were started with. Never set GH_CONFIG_DIR, GH_TOKEN or GH_HOST, and never use gh auth token or gh auth switch, on any command. If it prints any other login, end with FACTORY-STOP: stuck and make the first line of your message \"the session's gh account is <x>, not rawphp\".";
 
     /// The sentence that keeps a session on the branch its worktree was launched on.
-    const BRANCH_WORDS: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push -u origin HEAD`, unless told below to push to a named branch.";
+    const BRANCH_WORDS: &str = "Stay on the branch the worktree was launched on: never run `git checkout -b`, `git switch -c` or any command that creates or switches branches, and push the current branch with `git push origin HEAD`, unless told below to push to a named branch.";
 
     /// The opening of every launch body.
     fn opening() -> String {
@@ -1744,6 +1828,7 @@ mod tests {
             "time-limit" => ResumeFrom::TimeLimit { run, branch },
             "interrupted" => ResumeFrom::Interrupted { run, branch },
             "api-error" => ResumeFrom::ApiError { run, branch },
+            "sandbox" => ResumeFrom::Sandbox { run, branch },
             other => panic!("not an earlier run: {other}"),
         }
     }
@@ -1995,6 +2080,17 @@ mod tests {
         }
 
         #[test]
+        fn adds_the_sandbox_paragraph_which_names_the_branch_to_push_to() {
+            assert_eq!(
+                resumed_body(&earlier_run("sandbox")),
+                format!(
+                    "{}\n\nA previous attempt of this issue (acme__widgets__42__1) stopped while it waited for the sandbox to start on its machine. The worktree already holds the commits pushed before that: continue from them, do not start over. {PUSH_WORDS}\n\n{IDENTITY_WORDS}",
+                    opening()
+                )
+            );
+        }
+
+        #[test]
         fn adds_the_open_pull_request_paragraph_for_a_resume_onto_an_earlier_attempts_pull_request()
         {
             assert_eq!(
@@ -2033,6 +2129,7 @@ mod tests {
                 earlier_run("time-limit"),
                 earlier_run("interrupted"),
                 earlier_run("api-error"),
+                earlier_run("sandbox"),
                 existing_pr(pr),
             ];
             for from in &resumes {
@@ -3732,6 +3829,7 @@ mod tests {
                 earlier_run("time-limit"),
                 earlier_run("interrupted"),
                 earlier_run("api-error"),
+                earlier_run("sandbox"),
             ] {
                 messages.push(resumed(&repo, issue, "rawphp", &from, None, &path));
             }
@@ -3798,30 +3896,10 @@ mod tests {
         }
 
         #[test]
-        fn a_body_over_64_kb_is_cut_to_its_tail() {
-            assert_eq!(BODY_LIMIT, 64 * 1024);
-            let within = "a".repeat(BODY_LIMIT);
-            assert_eq!(
-                Message::new("l".to_string(), within.clone()).body.unwrap(),
-                within
-            );
-            // A three-byte character at the cut is dropped whole, never split.
-            let over = format!("head{}€tail", "é".repeat(BODY_LIMIT / 2));
-            let cut = Message::new("l".to_string(), over.clone()).body.unwrap();
-            assert!(cut.len() <= BODY_LIMIT, "{}", cut.len());
-            assert!(over.ends_with(&cut));
-            assert!(cut.ends_with("é€tail"));
-            assert!(!cut.contains("head"));
-        }
-
-        #[test]
         fn a_cut_in_bytes_never_splits_a_character() {
             assert_eq!(head_bytes("aé", 2), "a");
             assert_eq!(head_bytes("aé", 3), "aé");
             assert_eq!(head_bytes("€", 2), "");
-            assert_eq!(tail_bytes("éa", 2), "a");
-            assert_eq!(tail_bytes("éa", 3), "éa");
-            assert_eq!(tail_bytes("€", 2), "");
         }
 
         #[test]
@@ -4206,6 +4284,7 @@ mod tests {
             gate_session_first(
                 ".factory/issue.md",
                 &["Tests first.".to_owned(), "The page says hello.".to_owned()],
+                &GateRuns::Checks(vec!["lint".to_owned(), "test (1)".to_owned()]),
             )
         }
 
@@ -4257,11 +4336,14 @@ mod tests {
                      The acceptance criteria of the issue, each as the line its block starts with:\n\n\
                      criterion: Tests first.\n\
                      criterion: The page says hello.\n\n\
+                     The factory's list, the checks it reads on this commit itself, each by its name:\n\n\
+                     check: lint\n\
+                     check: test (1)\n\n\
                      Write the acceptance receipt to .factory/ac-receipt.txt, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
                      test: <path in the git tree at this commit>\n\
                      implementation: <path in the git tree at this commit>\n\
                      result: pass\n\n\
-                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the project's configured checks for this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one line `reason: not seen here: <what you could not see>`. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
+                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` when anything the criterion asks for that a file at this commit can show is missing, incomplete or wrong: code, a test, a doc, a config. A result you cannot see from here is not a failure by itself: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory gets the results of the factory's list on this commit itself. Judge every part of the criterion the tree can show, and judge behaviour by reading the code, whether or not a test runs it. A test or case the criterion asks for that is not in the tree is something you can see: write `result: fail`, never `not seen here` or `needs a person`. Only when each of those parts is there and right, and all that is left is a result you cannot see, write `result: pass` and one `reason:` line. Write `reason: not seen here: <what you could not see>` only for a result something on the factory's list gives on this commit. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a check or command that is not on the factory's list, whatever the project's files say. When you cannot tell which it is, write `reason: needs a person: <what you could not see>`. When one criterion has both kinds, the line is `reason: needs a person:` and names only the part the factory's list does not give. Name a result there, never something missing from the tree. That block still names files that are in the tree at this commit. `test:` is a test's own file when the criterion asks for or names a test the suite runs. For a whole command, a CI job, the pull request's text, a measurement or a person's check it is `test: verified <path>` with the file closest to the criterion, such as the workflow or manifest that defines the command. `implementation:` is the file that does what the criterion asks for, or that same closest file when no other fits."
                 )
             );
         }
@@ -4284,6 +4366,93 @@ mod tests {
             assert!(
                 body.contains(
                     "The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed."
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    mod gate_session_names_what_the_attempt_is_gated_on {
+        use super::*;
+
+        fn body_for(runs: &GateRuns) -> String {
+            gate_session_first(".factory/issue.md", &["Tests first.".to_owned()], runs)
+                .body
+                .expect("the first message has a body")
+        }
+
+        #[test]
+        fn a_ci_attempt_lists_the_checks_the_factory_reads_by_name() {
+            let body = body_for(&GateRuns::Checks(vec!["lint".into(), "web".into()]));
+            assert!(
+                body.contains(
+                    "criterion: Tests first.\n\nThe factory's list, the checks it reads on this commit itself, each by its name:\n\ncheck: lint\ncheck: web\n\nWrite the acceptance receipt"
+                ),
+                "{body}"
+            );
+            assert!(!body.contains("command: "), "{body}");
+        }
+
+        #[test]
+        fn a_local_attempt_lists_the_commands_the_factory_runs_in_order() {
+            let body = body_for(&GateRuns::Commands(vec![
+                "cargo fmt --check".into(),
+                "cargo test".into(),
+            ]));
+            assert!(
+                body.contains(
+                    "criterion: Tests first.\n\nThe factory's list, the commands it runs on this commit itself, in order:\n\ncommand: cargo fmt --check\ncommand: cargo test\n\nWrite the acceptance receipt"
+                ),
+                "{body}"
+            );
+            assert!(!body.contains("check: "), "{body}");
+        }
+
+        #[test]
+        fn neither_kind_points_the_session_at_the_config_in_its_worktree() {
+            for runs in [
+                GateRuns::Checks(vec!["lint".into()]),
+                GateRuns::Commands(vec!["cargo test".into()]),
+            ] {
+                let body = body_for(&runs);
+                assert!(!body.contains(".dw/config.yml"), "{body}");
+                assert!(!body.contains("factory.required_checks"), "{body}");
+                assert!(!body.contains("factory.gate"), "{body}");
+            }
+        }
+
+        #[test]
+        fn anything_not_on_the_list_needs_a_person() {
+            let body = body_for(&GateRuns::Checks(vec!["lint".into()]));
+            assert!(
+                body.contains(
+                    "Write `reason: not seen here: <what you could not see>` only for a result something on the factory's list gives on this commit. Write `reason: needs a person: <what you could not see>` for everything else you cannot see: the pull request's text, a measurement, a person's check, or a check or command that is not on the factory's list, whatever the project's files say."
+                ),
+                "{body}"
+            );
+            assert!(
+                body.contains("Name a result there, never something missing from the tree."),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn a_command_written_over_several_lines_is_listed_on_one() {
+            let body = body_for(&GateRuns::Commands(vec![
+                "cargo test \\\n  --locked".into(),
+            ]));
+            assert!(
+                body.contains("\ncommand: cargo test \\   --locked\n\n"),
+                "{body}"
+            );
+        }
+
+        #[test]
+        fn an_empty_list_says_nothing_gives_a_result_so_every_unseen_one_needs_a_person() {
+            let body = body_for(&GateRuns::Commands(Vec::new()));
+            assert!(
+                body.contains(
+                    "criterion: Tests first.\n\nThe factory runs no check and no command on this commit itself, so the factory's list is empty and every result you cannot see needs a person.\n\nWrite the acceptance receipt"
                 ),
                 "{body}"
             );
@@ -4353,9 +4522,13 @@ mod tests {
 
         #[test]
         fn the_first_message_says_it_is_one_the_suite_does_not_run_so_it_uses_test_verified() {
-            let body = gate_session_first(".factory/issue.md", &["Tests first.".to_owned()])
-                .body
-                .expect("the first message has a body");
+            let body = gate_session_first(
+                ".factory/issue.md",
+                &["Tests first.".to_owned()],
+                &GateRuns::Commands(vec!["cargo test".to_owned()]),
+            )
+            .body
+            .expect("the first message has a body");
             assert!(
                 body.contains(
                     "A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected."
@@ -4546,5 +4719,182 @@ mod arbiter_ruled {
             !body.lines().any(|line| line.starts_with("FACTORY-DONE")),
             "{body}"
         );
+    }
+
+    mod needs_person_section {
+        use crate::factory::receipt::NeedsPerson;
+
+        const SHA: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+
+        fn item(criterion: &str, what: &str) -> NeedsPerson {
+            NeedsPerson {
+                criterion: criterion.to_string(),
+                what: what.to_string(),
+            }
+        }
+
+        #[test]
+        fn an_empty_list_adds_nothing() {
+            assert_eq!(super::super::needs_person_section(SHA, &[]), "");
+        }
+
+        #[test]
+        fn the_heading_the_commit_line_and_one_box_for_each_criterion() {
+            assert_eq!(
+                super::super::needs_person_section(
+                    SHA,
+                    &[
+                        item("It works.", "a person opens the page"),
+                        item("It is fast.", "a person times it"),
+                    ]
+                ),
+                "\n\n**Needs a person before merge**\n\nThe factory did not check these on `4f1c2d3`:\n\n- [ ] It works.: a person opens the page\n- [ ] It is fast.: a person times it"
+            );
+        }
+
+        #[test]
+        fn a_criterion_with_no_words_after_the_prefix_is_listed_alone() {
+            assert!(
+                super::super::needs_person_section(SHA, &[item("It works.", "")])
+                    .ends_with(":\n\n- [ ] It works.")
+            );
+        }
+
+        #[test]
+        fn a_reason_with_a_newline_a_mention_a_link_and_an_html_comment_stays_inert_on_its_line() {
+            let text = super::super::needs_person_section(
+                SHA,
+                &[item(
+                    "It works.",
+                    "first\nsecond @name [click](https://evil.example) <!-- hidden",
+                )],
+            );
+            let last = text.lines().last().unwrap();
+            assert!(last.starts_with("- [ ] It works.: first second "), "{text}");
+            assert_eq!(
+                text.lines()
+                    .filter(|line| line.starts_with("- [ ]"))
+                    .count(),
+                1
+            );
+            assert!(!text.contains("@name"), "{text}");
+            assert!(!text.contains("]("), "{text}");
+            assert!(!text.contains("https://"), "{text}");
+            assert!(!text.contains("<!--"), "{text}");
+            assert!(!text.contains("<!"), "{text}");
+        }
+
+        #[test]
+        fn text_in_backticks_reads_as_written_once_the_breaks_are_taken_out() {
+            let criterion =
+                "It writes `gate-receipt-needs-person <k> <json>` and keeps `#[ignore]`.";
+            let what = "a person runs `a && b` and reads `\\n` in `[x]`";
+            let text = super::super::needs_person_section(SHA, &[item(criterion, what)]);
+            let last = text.lines().last().unwrap();
+            for escape in ["&lt;", "&amp;", "\\[", "\\]", "\\\\"] {
+                assert!(!last.contains(escape), "{escape} in {last}");
+            }
+            assert_eq!(
+                last.replace('\u{200b}', ""),
+                format!("- [ ] {criterion}: {what}")
+            );
+        }
+
+        #[test]
+        fn a_www_host_an_issue_reference_and_an_entity_open_nothing() {
+            let text = super::super::needs_person_section(
+                SHA,
+                &[item(
+                    "Www.crit.example #4",
+                    "see www.evil.example/login, WWW.x.example, #1, o/r#2, gh-3 and &#64;team https&#58;//x",
+                )],
+            );
+            for live in [
+                "Www.crit", "#4", "www.evil", "WWW.x", "#1", "#2", "gh-3", "&#64;", "&#58;",
+            ] {
+                assert!(!text.contains(live), "{live} in {text}");
+            }
+            assert_eq!(
+                text.lines()
+                    .filter(|line| line.starts_with("- [ ]"))
+                    .count(),
+                1
+            );
+        }
+
+        #[test]
+        fn a_kept_list_cuts_each_text_and_keeps_only_a_count_past_ten() {
+            let items: Vec<NeedsPerson> = (1..=12)
+                .map(|n| item(&format!("{n}{}", "c".repeat(300)), &"w\n".repeat(300)))
+                .collect();
+            let kept = super::super::needs_person_kept(items.clone());
+            assert_eq!(kept.len(), 12);
+            for kept in &kept[..10] {
+                assert_eq!(kept.criterion.chars().count(), 201);
+                assert_eq!(kept.what.chars().count(), 201);
+                assert!(!kept.what.contains('\n'));
+            }
+            for kept in &kept[10..] {
+                assert_eq!(kept, &item("", ""));
+            }
+            assert_eq!(
+                super::super::needs_person_section(SHA, &kept),
+                super::super::needs_person_section(SHA, &items)
+            );
+        }
+
+        #[test]
+        fn a_short_list_is_kept_as_it_is() {
+            let items = vec![item("It works.", "a person opens the page")];
+            assert_eq!(super::super::needs_person_kept(items.clone()), items);
+        }
+
+        #[test]
+        fn a_criterion_is_cleaned_the_same_way() {
+            let text = super::super::needs_person_section(
+                SHA,
+                &[item("a\u{202e}b @team [x](y) <!-- z", "w")],
+            );
+            assert!(!text.contains('\u{202e}'), "{text}");
+            assert!(!text.contains("@team"), "{text}");
+            assert!(!text.contains("]("), "{text}");
+            assert!(!text.contains("<!--"), "{text}");
+        }
+
+        #[test]
+        fn criterion_and_reason_are_each_cut_at_200_characters() {
+            let text = super::super::needs_person_section(
+                SHA,
+                &[item(&"c".repeat(300), &"w".repeat(300))],
+            );
+            assert!(
+                text.ends_with(&format!(
+                    "- [ ] {}\u{2026}: {}\u{2026}",
+                    "c".repeat(200),
+                    "w".repeat(200)
+                )),
+                "{text}"
+            );
+        }
+
+        #[test]
+        fn at_most_ten_are_listed_then_the_rest_are_counted() {
+            let items: Vec<NeedsPerson> = (1..=12)
+                .map(|n| item(&format!("Criterion {n}."), "a person checks it"))
+                .collect();
+            let text = super::super::needs_person_section(SHA, &items);
+            assert_eq!(
+                text.lines()
+                    .filter(|line| line.starts_with("- [ ]"))
+                    .count(),
+                10
+            );
+            assert!(
+                text.contains("- [ ] Criterion 10.: a person checks it"),
+                "{text}"
+            );
+            assert!(!text.contains("Criterion 11."), "{text}");
+            assert!(text.ends_with("\n\nand 2 more"), "{text}");
+        }
     }
 }

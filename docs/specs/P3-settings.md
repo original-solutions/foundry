@@ -118,7 +118,7 @@ Each project whose factory is on and has a login gets a coverage line under the 
 
 When every known machine holds the login, the line is the compact "held on 3/3 machines" instead, with the login as its title. The line comes from `held` on the events state (see "What reaches the browser"). It uses the saved login, matched with the same case as placement, until a changed login is saved. A machine with no held record shows as "unknown", not "not on". Each machine name links to that machine's page. When no online machine reports holding the login, the line is amber and reads "No online machine reports holding this login.", unless every known machine holds it, when the compact line shows, in amber. A project with no login has no line.
 
-The Director login gets the same line under its field, from the same `coverage` and the same component, while the project's saved factory is on and has a saved Director login. A ruling or an answer reads the Director's token from the acting coordinator, so when the acting coordinator does not hold the login, or holds no record that says, the line is amber even when other machines hold it, and ends with that machine:
+The Director login gets the same line under its field, from the same `coverage` and the same component, while the project's saved factory is on and has a saved Director login. A ruling reads the Director's token from the acting coordinator, and an answer or a retry reads none ([director.md](director.md), D10), so when the acting coordinator does not hold the login, or holds no record that says, the line is amber even when other machines hold it, and ends with that machine:
 
 > fm-director · held on personal-mac · not on studio-mini · not on build-box, the acting coordinator
 
@@ -134,7 +134,8 @@ A machine's page, with the same sections in the same order for every machine:
 2. In the shared settings. Name, and placement limits.
 3. Kept on this machine.
    - GitHub logins: each login the machine holds, by name, with the default marked. "Make default" on any other held login. "Add token" takes a login and a token. Adding a login the machine already holds replaces its token. A login is the same whatever its letter case: adding `OCTO` while `octo` is held replaces `octo`'s token and keeps the name `octo`, unless `OCTO` is the machine's default login, which keeps its own spelling so its token can be added. A default set with the CLI for a login with no token shows as "default, no token held".
-   - Gateway key and gateway management key, each "Set" or "Not set", with Replace or Set.
+   - Session keys, one line that says how the machine's sessions get their model keys: "issued by the gateway, epoch 7", "issued or static, epoch 7", "static key", or "refused: not-enrolled". The epoch is "epoch unknown" until the first pool read answers, and the line says "unknown" when the machine reports nothing for it (see [scoped-session-credentials.md](scoped-session-credentials.md)).
+   - Gateway key and gateway management key, each "Set" or "Not set", with Replace or Set. In `issued` key mode each also says "not used".
 4. Remove from the fleet, which asks once more. It isn't offered on the machine serving the page, as today.
 
 Landing on a control: a link to a machine's page can name one control in its hash, as `#update`, `#max_sessions`, `#max_load_per_core`, `#min_free_disk_gb`, `#gateway`, `#gateway-management`, an integration's token name such as `#vims`, or `#github:<login>`. The page scrolls that control into view once, focuses its field and lights its row for a moment. `#github:<login>` types the login into Add token and focuses the token field. While "Kept on this machine" is locked, a kept control's link lands on the banner that says why. The link only places focus: nothing is sent until the person sends it, by the rules under "Saving".
@@ -218,7 +219,7 @@ Today the daemon reads the gateway key once at start (`daemon.rs`). When the key
 
 Instead, the daemon keeps `FOUNDRY_GATEWAY_URL` whether or not the key is set. Each manual and factory session start reads the key from the secret store and decides there whether to refuse. A missing URL, with neither `FOUNDRY_GATEWAY_URL` nor the machine's `gateway-url` set, means each start runs on the account it chose (see [optional-gateway.md](optional-gateway.md), G1, and [ai-accounts.md](ai-accounts.md), A6). With a URL, a missing key refuses the start only while it is still missing. `api.sessions_refused` goes.
 
-A running session keeps the key it started with. After a replace, the page says: "Sessions started from now on use the new key. Running sessions keep the old one until they end. Revoke the old key at the gateway."
+A running session keeps the key it started with. After a replace, the page says: "Sessions started from now on use the new key, unless the gateway issues theirs. Running sessions keep the old one until they end. Revoke the old key at the gateway."
 
 `foundryd secret set gateway` no longer says a restart is needed.
 

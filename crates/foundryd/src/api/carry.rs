@@ -169,13 +169,14 @@ pub(super) enum Worker {
     /// A read of a factory session's turn.
     Turn(SessionId),
     Resume(SessionId),
+    Resumed(SessionId),
     /// A read of a terminal's tail.
     Tail(TerminalId),
 }
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 18] = [
+pub(super) const WORKER_ROUTES: [&str; 19] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -193,6 +194,7 @@ pub(super) const WORKER_ROUTES: [&str; 18] = [
     "/api/sessions/{id}/factory/message",
     "/api/sessions/{id}/factory/turn",
     "/api/sessions/{id}/factory/resume",
+    "/api/sessions/{id}/factory/resumed",
     "/api/terminals/{id}/tail",
 ];
 
@@ -240,7 +242,7 @@ fn target(path: &str) -> Option<Target> {
         ["machines", id, "update"]
         | ["machines", id, "secrets"]
         | ["machines", id, "secrets", "clear"]
-        | ["machines", id, "usage"]
+        | ["machines", id, "usage" | "storage" | "cleanups"]
         | ["machines", id, "github", "default"]
         | ["machines", id, "accounts", "sign-in"]
         | ["machines", id, "accounts", "sign-in", _]
@@ -298,6 +300,9 @@ fn target(path: &str) -> Option<Target> {
         ["sessions", id, "factory", "resume"] => {
             Some(Target::Worker(Worker::Resume(SessionId(id.parse().ok()?))))
         }
+        ["sessions", id, "factory", "resumed"] => {
+            Some(Target::Worker(Worker::Resumed(SessionId(id.parse().ok()?))))
+        }
         ["terminals", id, "tail"] => {
             Some(Target::Worker(Worker::Tail(TerminalId(id.parse().ok()?))))
         }
@@ -305,7 +310,7 @@ fn target(path: &str) -> Option<Target> {
             "factory",
             "runs",
             run,
-            "stop" | "merge" | "resolve-conflicts" | "resume",
+            "stop" | "merge" | "resolve-conflicts" | "resume" | "settle",
         ] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
@@ -572,8 +577,8 @@ pub(super) async fn worker_owner(
             .map(|record| (record.owner, record.deleted)),
         // A deleted session record names no owner, as it never did: the call is refused until
         // a live record names one, and is sent nowhere.
-        Worker::Message(id) | Worker::Turn(id) | Worker::Resume(id) => {
-            let resumes = matches!(worker, Worker::Resume(_));
+        Worker::Message(id) | Worker::Turn(id) | Worker::Resume(id) | Worker::Resumed(id) => {
+            let resumes = matches!(worker, Worker::Resume(_) | Worker::Resumed(_));
             on_store(&api.store, move |store| store.session(id))
                 .await?
                 .and_then(|record| session_owner(record.owner, record.deleted, resumes))
@@ -893,11 +898,34 @@ mod tests {
         }
     }
 
+    mod machine_storage {
+        use super::*;
+
+        #[test]
+        fn a_machines_storage_and_cleanups_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            for route in ["storage", "cleanups"] {
+                let path = format!("/api/machines/{id}/{route}");
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+                for other in [
+                    format!("/api/machines/not-an-id/{route}"),
+                    format!("/api/machines/{id}/{route}/more"),
+                    format!("/api/machines/{route}"),
+                ] {
+                    assert!(!carries(&other), "{other}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 18);
+        assert_eq!(WORKER_ROUTES.len(), 19);
     }
 
     #[test]
@@ -983,6 +1011,25 @@ mod tests {
         }
     }
 
+    mod settle_from_foundry {
+        use super::*;
+
+        #[test]
+        fn a_settle_is_taken_from_a_peer_and_carried_by_its_handler() {
+            let path = "/api/factory/runs/rawphp__softfac__8__1/settle";
+            assert!(carries(path));
+            assert!(matches!(target(path), Some(Target::View)));
+            assert!(worker(path).is_none());
+            for path in [
+                "/api/factory/runs/not-a-run/settle",
+                "/api/factory/runs/rawphp__softfac__8__1/settle/more",
+                "/api/factory/runs/rawphp__softfac__8__1/findings",
+            ] {
+                assert!(!carries(path), "{path}");
+            }
+        }
+    }
+
     #[test]
     fn no_skill_route_is_taken_from_a_peer() {
         let id = uuid::Uuid::new_v4();
@@ -1056,12 +1103,25 @@ mod tests {
         fn the_resume_route_is_mounted_and_read_as_a_resume_of_the_session_it_names() {
             let id = uuid::Uuid::new_v4();
             assert!(WORKER_ROUTES.contains(&"/api/sessions/{id}/factory/resume"));
-            assert_eq!(WORKER_ROUTES.len(), 18);
+            assert_eq!(WORKER_ROUTES.len(), 19);
             let path = format!("/api/sessions/{id}/factory/resume");
             assert!(carries(&path));
             assert_eq!(worker(&path), Some(Worker::Resume(SessionId(id))));
             assert!(!carries("/api/sessions/not-an-id/factory/resume"));
             assert!(!carries(&format!("/api/sessions/{id}/factory/resume/more")));
+        }
+
+        #[test]
+        fn the_resumed_route_is_mounted_and_read_as_a_question_about_the_session_it_names() {
+            let id = uuid::Uuid::new_v4();
+            assert!(WORKER_ROUTES.contains(&"/api/sessions/{id}/factory/resumed"));
+            let path = format!("/api/sessions/{id}/factory/resumed");
+            assert!(carries(&path));
+            assert_eq!(worker(&path), Some(Worker::Resumed(SessionId(id))));
+            assert!(!carries("/api/sessions/not-an-id/factory/resumed"));
+            assert!(!carries(&format!(
+                "/api/sessions/{id}/factory/resumed/more"
+            )));
         }
 
         #[test]
@@ -1530,6 +1590,7 @@ mod tests {
                     claude_json: dir.path().join(".claude.json"),
                     hook_port: 9,
                     gateway_url: None,
+                    sandbox: None,
                 },
             ));
             let api = Api::new(
@@ -1561,6 +1622,15 @@ mod tests {
                 .route("/api/sessions/{id}/hand-back", post(answer.clone()))
                 .route("/api/workspaces/{id}/sessions", post(answer.clone()))
                 .route("/api/workspaces/{id}/archive", post(answer))
+                .route(
+                    "/api/machines/{id}/storage",
+                    post(crate::api::machine_storage::storage),
+                )
+                .route(
+                    "/api/machines/{id}/cleanups",
+                    post(crate::api::machine_storage::cleanups),
+                )
+                .with_state(api.clone())
                 .layer(axum::middleware::from_fn_with_state(api.clone(), carry));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -1678,10 +1748,15 @@ mod tests {
         }
 
         async fn post_to(machine: &Machine1, path: &str) -> (u16, serde_json::Value) {
+            post_body(machine, path, "").await
+        }
+
+        async fn post_body(machine: &Machine1, path: &str, body: &str) -> (u16, serde_json::Value) {
             let mut stream = tokio::net::TcpStream::connect(machine.addr).await.unwrap();
             let request = format!(
-                "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-                machine.addr
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                machine.addr,
+                body.len()
             );
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut response = Vec::new();
@@ -2049,6 +2124,98 @@ mod tests {
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
             }
 
+            mod machine_storage {
+                use foundry_proto::messages::STORAGE_SINCE;
+
+                use super::*;
+                use crate::store::cleanups::Cleaned;
+
+                fn calls(owner: MachineId) -> [String; 2] {
+                    ["storage", "cleanups"].map(|call| format!("/api/machines/{owner}/{call}"))
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn both_calls_are_answered_by_the_machine_they_name() {
+                    let (calling, owner, owning) = pair(true).await;
+                    let owning = owning.unwrap();
+                    let rows: Vec<i64> = {
+                        let mut store = owning.store.lock().unwrap();
+                        store
+                            .keep_measurement(&crate::store::Measurement {
+                                at: 1_700_000_000,
+                                size: 1_000,
+                                free: 400,
+                                worktrees: 100,
+                                build_files: 200,
+                                clones: 50,
+                                foundry: 25,
+                                other: None,
+                                unread: 0,
+                                workspaces: Vec::new(),
+                                unclaimed: Vec::new(),
+                                outside: Vec::new(),
+                            })
+                            .unwrap();
+                        (0..2)
+                            .map(|at| {
+                                let id = store
+                                    .start_cleanup(
+                                        WorkspaceId::random(),
+                                        at,
+                                        &Cleaned {
+                                            project: None,
+                                            workspace: None,
+                                            name: None,
+                                            kind: "worktree",
+                                            reason: "by_hand",
+                                        },
+                                    )
+                                    .unwrap();
+                                store.finish_cleanup(id, at).unwrap();
+                                id
+                            })
+                            .collect()
+                    };
+                    let [storage, cleanups] = calls(owner);
+
+                    let (status, answer) = post_to(&calling, &storage).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["measured"]["at"], 1_700_000_000);
+
+                    let (status, answer) = post_to(&calling, &cleanups).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["rows"].as_array().unwrap().len(), 2, "{answer}");
+
+                    let before = format!("{{\"before\":{}}}", rows[1]);
+                    let (status, answer) = post_body(&calling, &cleanups, &before).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["rows"].as_array().unwrap().len(), 1, "{answer}");
+                    assert_eq!(answer["rows"][0]["id"], rows[0]);
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn an_offline_owner_is_503_naming_the_cause() {
+                    let (calling, owner, _) = pair(false).await;
+                    for path in calls(owner) {
+                        let (status, answer) = post_to(&calling, &path).await;
+                        assert_eq!(status, 503, "{path}: {answer}");
+                        assert_eq!(answer["error"], "vps is offline", "{path}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn an_owner_below_storage_since_is_503_naming_the_cause_and_is_never_asked() {
+                    let (calling, owner, heard) = pair_speaking(STORAGE_SINCE - 1).await;
+                    for path in calls(owner) {
+                        let (status, answer) = post_to(&calling, &path).await;
+                        assert_eq!(status, 503, "{path}: {answer}");
+                        let error = answer["error"].as_str().unwrap();
+                        assert!(error.starts_with("vps runs an older Foundry"), "{error}");
+                    }
+                    assert!(heard.lock().unwrap().is_empty(), "an older owner was asked");
+                }
+            }
+
             mod schedule_effort {
                 use foundry_proto::ids::WorkspaceId;
                 use foundry_proto::messages::PROTOCOL;
@@ -2216,7 +2383,7 @@ mod tests {
         fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
-            assert_eq!(WORKER_ROUTES.len(), 18);
+            assert_eq!(WORKER_ROUTES.len(), 19);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/arbiter")),
@@ -2255,7 +2422,7 @@ mod tests {
             ] {
                 assert!(WORKER_ROUTES.contains(&route), "{route}");
             }
-            assert_eq!(WORKER_ROUTES.len(), 18);
+            assert_eq!(WORKER_ROUTES.len(), 19);
             let id = uuid::Uuid::new_v4();
             assert!(carries(&format!("/api/workspaces/{id}/factory/council")));
             assert_eq!(
@@ -2317,7 +2484,7 @@ mod tests {
         fn the_director_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director/state"));
-            assert_eq!(WORKER_ROUTES.len(), 18);
+            assert_eq!(WORKER_ROUTES.len(), 19);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/director")),

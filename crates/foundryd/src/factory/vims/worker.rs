@@ -3439,11 +3439,23 @@ impl Worker for VimsWorker<'_> {
         ))
     }
 
+    fn already_resumed(
+        &self,
+        _: SessionId,
+        _: &RunId,
+    ) -> Result<Option<crate::factory::worker::Resumed>, crate::factory::worker::ResumeRefused>
+    {
+        Err(crate::factory::worker::ResumeRefused::Refused(
+            "a run on Vims cannot be resumed".into(),
+        ))
+    }
+
     fn resume_session(
         &self,
         _: SessionId,
         _: FactoryStart,
         _: Message,
+        _: Option<u64>,
     ) -> Result<crate::factory::worker::Resumed, crate::factory::worker::ResumeRefused> {
         Err(crate::factory::worker::ResumeRefused::Refused(
             "a run on Vims cannot be resumed".into(),

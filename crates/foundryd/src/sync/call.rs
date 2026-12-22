@@ -41,9 +41,10 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE,
-    HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
-    SETTLE_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_SINCE, FACTORY_CONFIG_SINCE,
+    FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE,
+    UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -115,6 +116,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
             .map(HostKind::since)
             .fold(MACHINE_SETTINGS_SINCE, u16::max),
         ["", "api", "machines", _, "github", "default"] => MACHINE_SETTINGS_SINCE,
+        ["", "api", "machines", _, "storage" | "cleanups"] => STORAGE_SINCE,
         ["", "api", "machines", _, "accounts", "sign-in"]
         | ["", "api", "machines", _, "accounts", "sign-in", _]
         | ["", "api", "machines", _, "secrets", "clear"] => ACCOUNTS_SINCE,
@@ -124,13 +126,25 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
+        ["", "api", "sessions", _, "factory", "resume"] if names_a_comment(body) => {
+            RESUME_COMMENTS_SINCE
+        }
+        ["", "api", "sessions", _, "factory", "resumed"] => RESUME_COMMENTS_SINCE,
         ["", "api", "sessions", _, "factory", "resume"]
         | ["", "api", "factory", "runs", _, "resume"] => FACTORY_RESUME_SINCE,
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         ["", "api", "workspaces", _, "factory", "director"]
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
+        ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
         _ => MIN_PROTOCOL,
     }
+}
+
+fn names_a_comment(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|body| {
+        body.get("comment")
+            .is_some_and(|comment| !comment.is_null())
+    })
 }
 
 /// Stops this daemon once, however many ask: the route that asked, after its answer left or
@@ -829,6 +843,21 @@ mod tests {
         }
     }
 
+    mod settle_from_foundry {
+        use foundry_proto::messages::COUNCIL_SETTLE_SINCE;
+
+        use super::*;
+
+        #[test]
+        fn only_the_settle_of_a_runs_findings_needs_the_constant() {
+            let run = "/api/factory/runs/rawphp__softfac__8__1";
+            assert_eq!(needs(&format!("{run}/settle"), b"{}"), COUNCIL_SETTLE_SINCE);
+            for other in ["stop", "merge", "findings"] {
+                assert_eq!(needs(&format!("{run}/{other}"), b"{}"), MIN_PROTOCOL);
+            }
+        }
+    }
+
     #[test]
     fn a_factory_resume_needs_factory_resume_since() {
         use foundry_proto::messages::FACTORY_RESUME_SINCE;
@@ -864,6 +893,65 @@ mod tests {
             other => panic!("not refused as older: {other:?}"),
         }
         assert!(lock(&dialed).is_empty(), "a resume call was sent");
+    }
+
+    mod resume_by_comment {
+        use foundry_proto::messages::{FACTORY_RESUME_SINCE, RESUME_COMMENTS_SINCE};
+
+        use super::*;
+
+        fn path() -> String {
+            format!("/api/sessions/{}/factory/resume", uuid::Uuid::new_v4())
+        }
+
+        #[test]
+        fn only_a_resume_that_names_a_comment_needs_resume_comments_since() {
+            for (body, since) in [
+                (&br#"{"comment":31}"#[..], RESUME_COMMENTS_SINCE),
+                (&br#"{"comment":null}"#[..], FACTORY_RESUME_SINCE),
+                (
+                    &br#"{"run":"rawphp__softfac__8__2"}"#[..],
+                    FACTORY_RESUME_SINCE,
+                ),
+                (&b"not json"[..], FACTORY_RESUME_SINCE),
+            ] {
+                assert_eq!(
+                    needs(&path(), body),
+                    since,
+                    "{}",
+                    String::from_utf8_lossy(body)
+                );
+            }
+        }
+
+        #[test]
+        fn asking_whether_a_resume_started_needs_resume_comments_since() {
+            assert_eq!(
+                needs(
+                    &format!("{}d", path()),
+                    br#"{"run":"rawphp__softfac__8__2"}"#
+                ),
+                RESUME_COMMENTS_SINCE
+            );
+        }
+
+        #[tokio::test]
+        async fn a_peer_below_resume_comments_since_is_older_and_never_dialled() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, RESUME_COMMENTS_SINCE - 1, link);
+            let body = br#"{"comment":31}"#;
+            match peers
+                .call(old, &path(), Some("application/json"), body)
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "a resume call was sent");
+        }
     }
 
     mod resume_route {
@@ -1594,6 +1682,47 @@ mod tests {
                 ),
                 ACCOUNTS_SINCE
             );
+        }
+    }
+
+    mod storage {
+        use foundry_proto::messages::STORAGE_SINCE;
+
+        use super::*;
+
+        fn paths() -> [String; 2] {
+            let id = uuid::Uuid::new_v4();
+            ["storage", "cleanups"].map(|route| format!("/api/machines/{id}/{route}"))
+        }
+
+        #[test]
+        fn only_a_machines_storage_and_cleanups_need_the_constant() {
+            for path in paths() {
+                assert_eq!(needs(&path, b""), STORAGE_SINCE, "{path}");
+                assert_eq!(needs(&path, br#"{"before":7}"#), STORAGE_SINCE, "{path}");
+                assert_eq!(needs(&format!("{path}/more"), b""), MIN_PROTOCOL, "{path}");
+            }
+            let id = uuid::Uuid::new_v4();
+            assert_eq!(
+                needs(&format!("/api/machines/{id}/usage"), b"{}"),
+                MIN_PROTOCOL
+            );
+        }
+
+        #[tokio::test]
+        async fn neither_call_is_sent_to_a_machine_below_the_constant() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, STORAGE_SINCE - 1, link);
+            for path in paths() {
+                match peers.call(old, &path, None, b"").await {
+                    Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                    other => panic!("{path} not refused as older: {other:?}"),
+                }
+            }
+            assert!(lock(&dialed).is_empty(), "a storage call was sent");
         }
     }
 

@@ -350,8 +350,8 @@ impl Inner {
         prepared: &mut bool,
     ) -> Result<SessionState, SessionError> {
         let mut body = live.body.lock().await;
-        let project = lock(&self.factory).marks.get(&live.id).copied();
-        let Some(project) = project.filter(|_| self.is_live(live)) else {
+        let mark = lock(&self.factory).marks.get(&live.id).copied();
+        let Some(mark) = mark.filter(|_| self.is_live(live)) else {
             return self.event_locked(live, &mut body, Event::Hook(hook)).await;
         };
         if !*prepared {
@@ -373,7 +373,9 @@ impl Inner {
                 return Err(error);
             }
         };
-        self.flush(&body, project).await?;
+        if let Some(project) = mark.project() {
+            self.flush(&body, project).await?;
+        }
         Ok(state)
     }
 
@@ -831,5 +833,21 @@ mod tests {
         let folder = std::path::Path::new("/data/sessions/s");
         assert_eq!(turn_file(folder, 3), folder.join("turns").join("3.txt"));
         assert_eq!(question_file(folder), folder.join("question.txt"));
+    }
+
+    mod issued_keys {
+        use super::*;
+
+        #[test]
+        fn an_issued_key_is_hidden_by_its_form_though_no_session_was_given_it() {
+            let key = format!("fsk_{}", "k".repeat(48));
+            let hider = Hider {
+                memory: Vec::new(),
+                secrets: Some(Arc::new(crate::secrets::MemorySecrets::default())),
+            };
+            let hidden = hider.hide(&format!("the key was {key} here"));
+            assert!(!hidden.contains(&key), "{hidden}");
+            assert!(hidden.starts_with("the key was "), "{hidden}");
+        }
     }
 }

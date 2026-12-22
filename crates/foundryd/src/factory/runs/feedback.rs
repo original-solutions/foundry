@@ -2021,6 +2021,7 @@ mod tests {
                 MachineHeld {
                     logins: vec![LOGIN.into()],
                     skill: true,
+                    sandbox: Some(true),
                     ..Default::default()
                 },
             )
@@ -5206,6 +5207,7 @@ mod tests {
                         MachineHeld {
                             logins: vec![LOGIN.into()],
                             skill: true,
+                            sandbox: Some(true),
                             ..Default::default()
                         },
                     )
@@ -5509,6 +5511,67 @@ mod tests {
                 .position(|s| s == "feedback-ending-sessions 1")
                 .unwrap();
             assert!(sending < ending);
+        }
+
+        #[test]
+        fn a_start_the_machine_refuses_for_the_sandbox_waits_and_starts_when_it_can() {
+            let mut world = World::reviewed();
+            world.rig.worker.on_create(Ok(fresh()));
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = round_view();
+            for _ in 0..3 {
+                world.rig.worker.on_start_session(Err(WorkerError::Held(
+                    crate::sandbox::SANDBOX_REASON.into(),
+                )));
+                let error = world.try_go().unwrap_err().to_string();
+                assert!(error.contains(crate::sandbox::SANDBOX_REASON), "{error}");
+            }
+            assert!(!world.rig.finished(&world.run));
+            assert!(!world.labels().contains(&"factory:stuck".to_owned()));
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+            assert_eq!(world.starts().len(), 4);
+        }
+
+        mod sandbox_wait {
+            use std::sync::atomic::Ordering;
+
+            use super::*;
+            use crate::sandbox::SANDBOX_REASON;
+
+            #[test]
+            fn a_round_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
+                let mut world = World::reviewed();
+                world.rig.worker.on_create(Ok(fresh()));
+                assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+                assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+                world.rig.view = round_view();
+                let cell = clocked(&mut world.rig);
+                let refuse = |world: &World| {
+                    world
+                        .rig
+                        .worker
+                        .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
+                };
+                for after in [0, SANDBOX_LAST_WAIT - 1] {
+                    cell.fetch_add(after, Ordering::SeqCst);
+                    refuse(&world);
+                    assert!(world.try_go().is_err());
+                }
+                cell.fetch_add(1, Ordering::SeqCst);
+                refuse(&world);
+                assert_eq!(
+                    world.go(),
+                    FeedbackStep::Stuck {
+                        reason: SANDBOX_REFUSAL.into()
+                    }
+                );
+                assert_eq!(world.labels(), ["factory:stuck"]);
+                let comments = format!("{:?}", world.comments());
+                assert!(comments.contains(SANDBOX_REASON), "{comments}");
+                assert!(!comments.contains("No permissions"), "{comments}");
+            }
         }
 
         #[test]
@@ -8207,6 +8270,7 @@ mod tests {
                     MachineHeld {
                         logins: vec![LOGIN.into()],
                         skill: true,
+                        sandbox: Some(true),
                         ..Default::default()
                     },
                 )

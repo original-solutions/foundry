@@ -3,11 +3,11 @@
 //! sessions of their own, so a stopped daemon leaves every terminal's child running.
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -27,21 +27,23 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
-use crate::factory::github::app::{Http, UreqHttp};
 use crate::factory::status::Freshness;
 use crate::gateway;
-use crate::home::port;
+use crate::github_http::{Http, UreqHttp};
+use crate::home::{HomeError, make_home, port};
 use crate::join::{self, JoinError, KeyedDialer, Keys};
 use crate::lister::Lister;
 use crate::machine;
 use crate::placement;
+use crate::sandbox::SandboxCheck;
 use crate::secrets::{self, GATEWAY, GATEWAY_URL, Secrets, SecretsError};
 use crate::sessions::{self, Sessions};
+use crate::storage;
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::Stop;
 use crate::sync::ws::WsDialer;
-use crate::tailscale::{host_names, own_entry, tailscale_ips};
+use crate::tailscale::{host_names, own_entry, tailscale_cli, tailscale_ips};
 use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
@@ -60,6 +62,7 @@ use listen::{Tailscale, list_this_machine, serve_on};
 const EXIT_WITHIN: Duration = Duration::from_secs(5);
 
 const READ_SENDER_WITHIN: Duration = Duration::from_secs(2);
+const POST_WITHIN: Duration = Duration::from_secs(10);
 
 const OPEN_FILES: u64 = 10240;
 
@@ -75,12 +78,8 @@ pub(crate) enum DaemonError {
     Io { what: String, source: io::Error },
     #[error("another daemon holds the lock {}", .0.display())]
     Locked(PathBuf),
-    #[error(
-        "the data directory {} is open to other users (mode {mode:o}); run `chmod 700 {}`",
-        .home.display(),
-        .home.display()
-    )]
-    HomeOpen { home: PathBuf, mode: u32 },
+    #[error(transparent)]
+    Home(#[from] HomeError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -157,13 +156,24 @@ fn start() -> Result<(), DaemonError> {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().with_writer(io::stderr))
         .try_init();
+    let installed = update::runs_from_current(&home);
+    let ready_for_the_next = || {
+        if installed && update::went_back_before_mark_kinds(&home) {
+            crate::sessions::factory::cut_marks_for_an_earlier_build(&home);
+        }
+    };
     if !update::starting(&home) {
+        ready_for_the_next();
         return Ok(());
+    }
+    if installed && let Err(error) = update::note_mark_kinds(&home) {
+        tracing::warn!(%error, "this version's folder cannot be written, so a later version that goes back to it cuts the factory marks");
     }
     raise_open_files();
     let runtime = tokio::runtime::Runtime::new().map_err(io_error("cannot start the runtime"))?;
-    let result = runtime.block_on(serve(home, port));
+    let result = runtime.block_on(serve(home.clone(), port));
     runtime.shutdown_timeout(EXIT_WITHIN);
+    ready_for_the_next();
     result
 }
 
@@ -232,30 +242,6 @@ fn log_filter(rust_log: Option<&str>) -> Targets {
     rust_log
         .and_then(|spec| spec.parse().ok())
         .unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO))
-}
-
-/// Makes the data directory, readable only by this user, as the terminals' directory is. A
-/// directory that already exists is never changed: it may be shared, or the user's home. One
-/// that other users can reach (`foundryd join` and `foundryd secret set` make it with the
-/// default mode) is refused, naming the `chmod` that fixes it.
-pub(crate) fn make_home(home: &Path) -> Result<(), DaemonError> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(home)
-        .map_err(io_error(format!("cannot make {}", home.display())))?;
-    let mode = std::fs::metadata(home)
-        .map_err(io_error(format!("cannot read {}", home.display())))?
-        .permissions()
-        .mode()
-        & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(DaemonError::HomeOpen {
-            home: home.to_owned(),
-            mode,
-        });
-    }
-    Ok(())
 }
 
 /// Takes an exclusive lock on `<home>/daemon.lock`, so two daemons never share a data
@@ -340,6 +326,7 @@ pub(crate) struct NodeConfig {
     pub gateway_url: Option<String>,
     pub gateway_keys: KeysMode,
     pub clock: Arc<dyn Clock>,
+    pub sandbox: Option<SandboxCheck>,
     pub seams: Seams,
 }
 
@@ -350,6 +337,7 @@ pub(crate) struct Seams {
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
     pub user_home: Option<PathBuf>,
+    pub tailscale: Option<PathBuf>,
     pub stop: Option<Stop>,
     pub github: Option<Arc<dyn Http>>,
     #[cfg(test)]
@@ -392,7 +380,9 @@ fn node_config(
         gateway_url,
         gateway_keys,
         clock: daemon_clock(),
+        sandbox: SandboxCheck::of_this_machine(),
         seams: Seams {
+            tailscale: Some(tailscale_cli()),
             github: Some(Arc::new(UreqHttp::github())),
             ..Seams::default()
         },
@@ -496,6 +486,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         gateway_url,
         gateway_keys,
         clock,
+        sandbox,
         seams,
     } = config;
     tracing::info!(
@@ -518,16 +509,28 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .await?
     };
     let me = keys.me();
+    let session_keys = Arc::new(
+        crate::session_keys::SessionKeys::new(
+            clock.clone(),
+            Arc::new(crate::session_keys::Http),
+            keys.clone(),
+        )
+        .with_mode(gateway_keys, &home),
+    );
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
+    let user_home: Option<PathBuf> = match &seams.user_home {
+        Some(home) => Some(home.clone()),
+        None => std::env::var_os("HOME").map(PathBuf::from),
+    };
     let workspaces = Workspaces::new(me, store.clone(), &home, terminals.clone())
         .with_secrets(secrets.clone())
         .with_gateway_url(gateway_url.clone())
-        .with_review_link(crate::factory::held::review_link(match &seams.user_home {
-            Some(home) => Some(home.clone().into()),
-            None => std::env::var_os("HOME"),
-        }))
+        .with_keys_mode(gateway_keys)
+        .with_review_link(crate::factory::held::review_link(
+            user_home.clone().map(Into::into),
+        ))
         .with_clock(clock.clone());
     #[cfg(test)]
     let workspaces = match &seams.gh {
@@ -545,10 +548,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         None => {}
     }
     let lessons = crate::lessons::Queue::new();
-    let lessons_hub = crate::skills::hub::path(match &seams.user_home {
-        Some(home) => Some(home.clone().into()),
-        None => std::env::var_os("HOME"),
-    });
+    let lessons_hub = crate::skills::hub::path(user_home.clone().map(Into::into));
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
     let sessions = Sessions::new(
@@ -561,11 +561,17 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
+            sandbox: sandbox.clone(),
         },
     )
     .with_secrets(secrets.clone())
+    .with_session_keys(gateway_keys, session_keys.clone())
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
+    let sessions = match seams.tailscale {
+        Some(cli) => sessions.with_tailscale(cli),
+        None => sessions,
+    };
     let sessions = match seams.github.clone() {
         Some(http) => sessions.with_github(http),
         None => sessions,
@@ -674,10 +680,13 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     // The leases of the projects the factory runs here, which the factory routes read.
     let leases = Arc::new(crate::factory::Leases::default());
     let gateway_reader = Arc::new(
-        gateway::Reader::new(gateway_url.clone(), secrets.clone()).with_clock(clock.clone()),
+        gateway::Reader::new(gateway_url.clone(), secrets.clone())
+            .with_clock(clock.clone())
+            .with_keys(gateway_keys, keys.clone(), session_keys.clone()),
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
+    let webhook = Arc::new(crate::digest::webhook::Failing::default());
     let attention = attention(
         me,
         &store,
@@ -695,9 +704,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         trackers.clone(),
         secrets.clone(),
         leases.clone(),
+        session_keys.clone(),
+        webhook.clone(),
     );
     let placing = api.clone();
-    let attention_routes = api::attention::router(attention, peers.clone());
+    let attention_routes = api::attention::router(attention.clone(), peers.clone());
     let project_routes = api::projects::router(coordinator.clone(), store.clone()).merge(
         api::projects::config_router(
             coordinator.clone(),
@@ -719,7 +730,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         }),
         clock.clone(),
     ));
-    let schedule_routes = api::schedules::router(coordinator.clone(), store.clone());
+    let schedule_routes =
+        api::schedules::router(coordinator.clone(), store.clone(), me, secrets.clone());
+    let digest_routes = api::digest::router(
+        attention.clone(),
+        store.clone(),
+        peers.clone(),
+        secrets.clone(),
+    );
     let skill_routes = api::skills::router(coordinator.clone(), store.clone());
     let lesson_routes = api::lessons::router(coordinator.clone(), store.clone());
     let machine_name_routes = api::machine_names::router(coordinator.clone(), store.clone());
@@ -736,6 +754,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
+    let away_routes = api::away_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
     let shares = api.shares();
     tokio::task::spawn_blocking({
@@ -772,6 +791,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             attention: attention_routes,
             projects: project_routes,
             schedules: schedule_routes,
+            digest: digest_routes,
             skills: skill_routes,
             lessons: lesson_routes,
             machine_names: machine_name_routes,
@@ -784,6 +804,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             machine_priority: machine_priority_routes,
             director: director_routes,
             council: council_routes,
+            away: away_routes,
             accounts: account_routes,
             factory: factory_routes,
             sign_ins: sign_in_routes,
@@ -804,7 +825,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 secrets.clone(),
                 gateway_url,
-                gateway_keys,
+                session_keys,
+                gateway_reader.clone(),
+                sandbox,
                 claude,
                 home.clone(),
             )),
@@ -819,6 +842,14 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             )),
         ),
         ("usage recording", Box::pin(usage::run(store.clone()))),
+        (
+            "disk measuring",
+            Box::pin(storage::run(
+                store.clone(),
+                workspaces.clone(),
+                storage::Places::new(home.clone(), user_home),
+            )),
+        ),
         ("peer sync", {
             let peers = peers.clone();
             Box::pin(async move { peers.run().await })
@@ -841,8 +872,28 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 me,
                 store.clone(),
                 placing.placements.clone(),
-                wall,
+                wall.clone(),
             )),
+        ),
+        (
+            "the notify webhook",
+            Box::pin(
+                crate::digest::webhook::Poster::new(crate::digest::webhook::Parts {
+                    me,
+                    attention,
+                    store: store.clone(),
+                    peers: peers.clone(),
+                    coordinator: coordinator.clone(),
+                    secrets: secrets.clone(),
+                    wall,
+                    clock: clock.clone(),
+                    port,
+                    within: POST_WITHIN,
+                    statuses: crate::api::factory::believed_statuses,
+                    failing: webhook,
+                })
+                .run(),
+            ),
         ),
         (
             "the factory",
@@ -934,6 +985,8 @@ fn attention(
     trackers: crate::factory::Trackers,
     secrets: Arc<dyn secrets::Secrets>,
     leases: Arc<crate::factory::Leases>,
+    session_keys: Arc<crate::session_keys::SessionKeys>,
+    webhook: Arc<crate::digest::webhook::Failing>,
 ) -> Arc<Attention> {
     let desk = FactoryDesk {
         me,
@@ -947,9 +1000,14 @@ fn attention(
             .with_factory(clock, freshness, marks)
             .with_retrier(Arc::new(FactoryRetrier { trackers, secrets }))
             .with_desk(Arc::new(desk))
-            .with_source(gateway)
+            .with_source(gateway.clone())
             .with_source(login)
-            .with_source(placements.clone()),
+            .with_source(placements.clone())
+            .with_source(Arc::new(gateway::SessionKeyItems::new(
+                session_keys,
+                gateway,
+            )))
+            .with_source(webhook),
     )
 }
 
@@ -998,7 +1056,9 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
             .into_iter()
             .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
         {
-            Some(watched) => self.trackers.director_posting(&watched.director),
+            Some(watched) => self
+                .trackers
+                .director_posting(&watched.repo, &watched.logins),
             None => crate::factory::github::DirectorPosting::never(format!(
                 "no project whose factory is on works {repo}"
             )),
@@ -1268,48 +1328,6 @@ mod tests {
         assert_eq!(*reached.lock().unwrap(), ["/api/workspaces"]);
     }
 
-    #[test]
-    fn the_data_directory_is_made_private() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let parent = tempfile::tempdir().unwrap();
-        let home = parent.path().join("a/b");
-
-        make_home(&home).unwrap();
-
-        let mode = std::fs::metadata(&home).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-
-    /// A directory that exists may be shared or the user's own home: it is never chmodded.
-    #[test]
-    fn a_wider_existing_data_directory_is_refused_and_left_as_it_is() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let parent = tempfile::tempdir().unwrap();
-        let home = parent.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        for wider in [0o755, 0o750, 0o701] {
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(wider)).unwrap();
-
-            let error = make_home(&home).unwrap_err().to_string();
-
-            assert!(error.contains(&home.display().to_string()), "{error}");
-            assert!(error.contains("chmod 700"), "{error}");
-            let mode = std::fs::metadata(&home).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, wider, "{wider:o}");
-        }
-    }
-
-    #[test]
-    fn an_existing_private_data_directory_is_used() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let parent = tempfile::tempdir().unwrap();
-        let home = parent.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        make_home(&home).unwrap();
-    }
-
     fn addr(text: &str) -> SocketAddr {
         text.parse().unwrap()
     }
@@ -1355,6 +1373,7 @@ mod tests {
         let placements = Arc::new(Queue::new(me));
         let clock: Arc<dyn crate::clock::Clock> = Arc::new(crate::clock::FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
+        let webhook = Arc::new(crate::digest::webhook::Failing::default());
         let attention = attention(
             me,
             &store,
@@ -1372,6 +1391,12 @@ mod tests {
             ),
             Arc::new(crate::secrets::MemorySecrets::default()),
             Arc::new(crate::factory::Leases::default()),
+            Arc::new(crate::session_keys::SessionKeys::new(
+                Arc::new(crate::clock::FakeClock::new()),
+                Arc::new(crate::session_keys::Http),
+                Keys::open(Arc::new(crate::secrets::MemorySecrets::default())).unwrap(),
+            )),
+            webhook.clone(),
         );
         placements.wait(
             Want {
@@ -1390,6 +1415,19 @@ mod tests {
             items.iter().any(|item| item.kind == Kind::PlacementWaiting),
             "{items:?}"
         );
+        webhook.stand(true);
+        let items = attention.items().await.unwrap();
+        assert!(
+            items.iter().any(|item| item.kind == Kind::WebhookFailing),
+            "{items:?}"
+        );
+    }
+
+    mod webhook {
+        #[test]
+        fn one_post_to_the_webhook_has_10_seconds() {
+            assert_eq!(super::POST_WITHIN, std::time::Duration::from_secs(10));
+        }
     }
 
     /// A retry reaches GitHub only as a login the store holds a usable token for, and a GitHub
@@ -1471,19 +1509,19 @@ mod tests {
             }
         }
 
-        #[test]
-        fn beside_the_retrier_the_director_posts_as_the_login_the_repos_project_names() {
-            let poster = retrier()
-                .director_posting(&settings("foundry-director", true), "RawPHP/softfac")
-                .poster()
-                .unwrap();
-            assert_eq!(poster.login(), "foundry-director");
-        }
+        mod project_connection {
+            use super::*;
 
-        #[test]
-        fn beside_the_retrier_a_project_naming_no_director_never_posts_as_its_factory_login() {
-            let reason = never(retrier().director_posting(&settings("", true), "rawphp/softfac"));
-            assert!(reason.contains("director"), "{reason}");
+            #[test]
+            fn beside_the_retrier_the_director_posts_as_the_projects_login_whatever_its_field_names()
+             {
+                for director in ["foundry-director", "", "bad login"] {
+                    let posting =
+                        retrier().director_posting(&settings(director, true), "RawPHP/softfac");
+                    posting.could_post().unwrap();
+                    assert_eq!(posting.poster().unwrap().login(), "other-login");
+                }
+            }
         }
 
         #[test]
@@ -1767,6 +1805,7 @@ mod tests {
 
         #[test]
         fn a_store_whose_last_read_held_no_url_is_logged_as_their_own_login() {
+            use std::os::unix::fs::PermissionsExt as _;
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("secrets.json");
             let secrets = secrets::Kept::new(Arc::new(secrets::FileSecrets::new(path.clone())));
@@ -1803,7 +1842,7 @@ mod tests {
 
         impl Secrets for NoGatewayRead {
             fn get(&self, name: &str) -> Result<Option<String>, SecretsError> {
-                if name == GATEWAY {
+                if name == GATEWAY || name == secrets::GATEWAY_MANAGEMENT {
                     self.reads.fetch_add(1, Ordering::SeqCst);
                     return Err(SecretsError::Unreadable {
                         path: PathBuf::from("/home/x/secrets.json"),
@@ -1835,6 +1874,15 @@ mod tests {
             home: &Path,
             keys: KeysMode,
         ) -> (Result<Node, DaemonError>, usize, String) {
+            let (node, reads, text) = started_with(home, keys, URL).await;
+            (node, reads.load(Ordering::SeqCst), text)
+        }
+
+        async fn started_with(
+            home: &Path,
+            keys: KeysMode,
+            url: &str,
+        ) -> (Result<Node, DaemonError>, Arc<AtomicUsize>, String) {
             make_home(&home.join("data")).unwrap();
             let reads = Arc::new(AtomicUsize::new(0));
             let logged = crate::test_log::Logged::default();
@@ -1850,14 +1898,15 @@ mod tests {
                     exe: home.join("foundryd"),
                     holder: home.join("foundry-holder"),
                     claude_json: home.join(".claude.json"),
-                    gateway_url: Some(URL.into()),
+                    gateway_url: Some(url.into()),
                     gateway_keys: keys,
                     clock: clock::system(),
+                    sandbox: None,
                     seams: Seams::default(),
                 })
                 .await
             };
-            (node, reads.load(Ordering::SeqCst), logged.text())
+            (node, reads, logged.text())
         }
 
         #[test]
@@ -1916,8 +1965,80 @@ mod tests {
                 assert_eq!(config.gateway_url.as_deref(), Some(URL));
                 assert_eq!(config.holder, dir.path().join("foundry-holder"));
                 assert_eq!(config.claude_json, dir.path().join(".claude.json"));
+                assert_eq!(config.seams.tailscale, Some(tailscale_cli()));
             }
             assert!(matches!(config_for("isued"), Err(DaemonError::KeysMode)));
+        }
+
+        async fn held_reported(node: &mut Node) -> Option<foundry_proto::factory::MachineHeld> {
+            let at = node
+                .services
+                .iter()
+                .position(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let (_, held) = node.services.swap_remove(at);
+            let task = tokio::spawn(held);
+            let mut reported = None;
+            for _ in 0..2_000 {
+                reported = node
+                    .store
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .held(node.me)
+                    .unwrap();
+                if reported.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            task.abort();
+            reported
+        }
+
+        async fn pool_of(epoch: u64) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/gateway", listener.local_addr().unwrap());
+            let app = Router::new().route(
+                "/gateway/v0/foundry/pool",
+                axum::routing::get(move || async move {
+                    axum::Json(serde_json::json!({
+                        "version": 1,
+                        "keys_epoch": epoch,
+                        "enrolled_machines": [],
+                        "fleet": { "state": "free", "horizon": null },
+                    }))
+                }),
+            );
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        }
+
+        #[tokio::test]
+        async fn an_issued_daemon_reads_health_and_reports_the_epoch_with_no_read_of_a_gateway_key()
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let url = pool_of(7).await;
+            let (node, reads, text) = started_with(dir.path(), KeysMode::Issued, &url).await;
+            let mut node = node.unwrap();
+            node.gateway.read_once().await;
+            assert_eq!(node.gateway.health(), Some(gateway::Health::Healthy));
+            let held = held_reported(&mut node).await.unwrap();
+            assert_eq!(held.session_keys.unwrap().epoch, Some(7));
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "{text}");
+        }
+
+        #[tokio::test]
+        async fn an_issued_or_static_daemon_reads_health_from_the_pool_too() {
+            let dir = tempfile::tempdir().unwrap();
+            let url = pool_of(7).await;
+            let (node, _, _) = started_with(dir.path(), KeysMode::IssuedOrStatic, &url).await;
+            let node = node.unwrap();
+            node.gateway.read_once().await;
+            assert_eq!(node.gateway.health(), Some(gateway::Health::Healthy));
+            assert_eq!(
+                node.gateway.pool_reading().map(|pool| pool.keys_epoch),
+                Some(7)
+            );
         }
 
         #[tokio::test]
@@ -1925,28 +2046,7 @@ mod tests {
             for keys in [KeysMode::Issued, KeysMode::IssuedOrStatic, KeysMode::Static] {
                 let dir = tempfile::tempdir().unwrap();
                 let (node, _, _) = started_in(dir.path(), keys).await;
-                let mut node = node.unwrap();
-                let at = node
-                    .services
-                    .iter()
-                    .position(|(name, _)| *name == "the logins and skill this machine holds")
-                    .unwrap();
-                let (_, held) = node.services.swap_remove(at);
-                let task = tokio::spawn(held);
-                let mut reported = None;
-                for _ in 0..2_000 {
-                    reported = node
-                        .store
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .held(node.me)
-                        .unwrap();
-                    if reported.is_some() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                task.abort();
+                let reported = held_reported(&mut node.unwrap()).await;
                 assert_eq!(
                     reported.and_then(|held| held.session_keys),
                     Some(foundry_proto::factory::SessionKeys {
@@ -1955,6 +2055,84 @@ mod tests {
                         refused: None,
                     }),
                     "{keys:?}"
+                );
+            }
+        }
+
+        struct Revokes;
+
+        impl crate::session_keys::Transport for Revokes {
+            fn post(
+                &self,
+                _: &str,
+                _: &[(&'static str, String)],
+                _: &[u8],
+            ) -> Result<crate::session_keys::Answer, crate::session_keys::Unreached> {
+                Ok(crate::session_keys::Answer {
+                    status: 403,
+                    retry_after: None,
+                    body: br#"{"error":"revoked"}"#.to_vec(),
+                })
+            }
+        }
+
+        fn revoke_in(data: &Path) {
+            make_home(data).unwrap();
+            let keys = crate::session_keys::SessionKeys::new(
+                clock::system(),
+                Arc::new(Revokes),
+                Keys::open(Arc::new(secrets::MemorySecrets::default())).unwrap(),
+            )
+            .with_mode(KeysMode::IssuedOrStatic, data);
+            let refused = keys.start(URL, "s-1", None).unwrap_err();
+            assert_eq!(refused.why, crate::session_keys::Refusal::Revoked);
+        }
+
+        async fn raised(node: &Node) -> Vec<String> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let app = node.app.clone();
+            let served = tokio::spawn(async move { axum::serve(listener, app).await });
+            let body = tokio::task::spawn_blocking(move || {
+                ureq::get(format!("http://{at}/api/attention"))
+                    .call()
+                    .unwrap()
+                    .body_mut()
+                    .read_to_string()
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            served.abort();
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let items = body["items"].as_array().unwrap();
+            items
+                .iter()
+                .map(|item| item["kind"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_revoke_kept_before_the_start_is_raised_and_reported_under_the_opt_in_alone() {
+            for (keys, stands) in [(KeysMode::IssuedOrStatic, true), (KeysMode::Issued, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                revoke_in(&dir.path().join("data"));
+                let (node, _, _) = started_in(dir.path(), keys).await;
+                let mut node = node.unwrap();
+                let raised = raised(&node).await;
+                assert_eq!(
+                    raised.iter().any(|kind| kind == "gateway_refuses_keys"),
+                    stands,
+                    "{raised:?}"
+                );
+                assert_eq!(
+                    held_reported(&mut node)
+                        .await
+                        .and_then(|held| held.session_keys)
+                        .unwrap()
+                        .refused
+                        .as_deref(),
+                    stands.then_some("revoked")
                 );
             }
         }
@@ -2048,8 +2226,8 @@ mod tests {
 
         const PORT: u16 = 17_433;
 
-        async fn built(home: &Path) -> Node {
-            build(NodeConfig {
+        fn config(home: &Path) -> NodeConfig {
+            NodeConfig {
                 home: home.join("data"),
                 port: PORT,
                 secrets: shared_store(secrets::MemorySecrets::default()),
@@ -2059,10 +2237,120 @@ mod tests {
                 gateway_url: None,
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
+                sandbox: None,
                 seams: Seams::default(),
+            }
+        }
+
+        async fn built(home: &Path) -> Node {
+            build(config(home)).await.unwrap()
+        }
+
+        async fn built_with(
+            home: &Path,
+            holder: PathBuf,
+            gateway_url: Option<String>,
+            seams: Seams,
+        ) -> Node {
+            build(NodeConfig {
+                holder,
+                gateway_url,
+                seams,
+                ..config(home)
             })
             .await
             .unwrap()
+        }
+
+        fn binary(name: &str) -> PathBuf {
+            let exe = std::env::current_exe().unwrap();
+            let path = exe.parent().and_then(Path::parent).unwrap().join(name);
+            assert!(path.exists(), "{} is not built", path.display());
+            path
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_factory_build_is_denied_the_names_its_tailscale_gives() {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let home = dir.path();
+            make_home(&home.join("data")).unwrap();
+            let skill = home.join(".claude/skills/factory-build");
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: factory-build\ndescription: build\n---\nbody\n",
+            )
+            .unwrap();
+            let script = home.join("script.yaml");
+            std::fs::write(&script, "- wait_input\n").unwrap();
+            let cli = home.join("tailscale");
+            let status = r#"{"Self": {}, "Peer": {"k": {"DNSName": "box.tail1.ts.net.", "TailscaleIPs": ["100.64.0.9"]}}}"#;
+            std::fs::write(&cli, format!("#!/bin/sh\necho '{status}'\n")).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let seams = Seams {
+                claude: Some(vec![
+                    binary("foundry-fake-agent").to_string_lossy().into_owned(),
+                    "--script".into(),
+                    script.to_string_lossy().into_owned(),
+                ]),
+                user_home: Some(home.to_path_buf()),
+                tailscale: Some(cli),
+                ..Seams::default()
+            };
+            let gateway = Some("http://127.0.0.1:9/gateway".into());
+            let node = built_with(home, binary("foundry-holder"), gateway, seams).await;
+            {
+                let mut store = node.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: MachineId::random(),
+                    name: "worker-one".into(),
+                    address: "100.64.0.9".into(),
+                    key: Hex::default(),
+                });
+                assert!(store.apply_settings(settings).unwrap());
+            }
+            let kept = node.api.secrets.clone().unwrap();
+            kept.set(secrets::GATEWAY, "vk_madeUpGatewayKey").unwrap();
+            kept.set(
+                "github:os-factory",
+                "ghp_madeUpFactoryToken1234567890abcdEFGH",
+            )
+            .unwrap();
+            let worktree = home.join("worktree");
+            std::fs::create_dir(&worktree).unwrap();
+
+            let id = node
+                .sessions
+                .start_factory(
+                    foundry_proto::ids::WorkspaceId::random(),
+                    &worktree,
+                    sessions::factory::FactoryStart {
+                        project: foundry_proto::ids::ProjectId::random(),
+                        login: "os-factory".into(),
+                        model: "sonnet".into(),
+                        effort: "low".into(),
+                        run: None,
+                    },
+                    crate::factory::messages::Message {
+                        line: "/factory-build acme/widgets#7".into(),
+                        body: None,
+                    },
+                )
+                .await
+                .unwrap();
+
+            let settings = home.join(format!("data/sessions/{id}.json"));
+            let settings: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+            node.sessions.end_factory_session(id).await.unwrap();
+            assert_eq!(
+                settings["sandbox"]["network"]["deniedDomains"],
+                serde_json::json!(["100.64.0.9", "worker-one", "box", "box.tail1.ts.net"])
+            );
         }
 
         #[tokio::test]
@@ -2080,6 +2368,7 @@ mod tests {
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
+                sandbox: None,
                 seams: Seams::default(),
             })
             .await
@@ -2090,6 +2379,65 @@ mod tests {
                 node.api.workspaces.review_wiring(),
                 (link.as_deref(), Some("http://127.0.0.1:9/gateway"))
             );
+        }
+
+        mod the_key_mode_reaches_the_review {
+            use super::*;
+
+            const URL: &str = "http://127.0.0.1:9/gateway";
+            const STORED: &str = "gw-stored-key-0123";
+
+            async fn built_with(home: &Path, keys: KeysMode) -> Node {
+                make_home(&home.join("data")).unwrap();
+                let store = secrets::MemorySecrets::default();
+                store.set(GATEWAY, STORED).unwrap();
+                build(NodeConfig {
+                    home: home.join("data"),
+                    port: PORT,
+                    secrets: shared_store(store),
+                    exe: home.join("foundryd"),
+                    holder: home.join("foundry-holder"),
+                    claude_json: home.join(".claude.json"),
+                    gateway_url: Some(URL.into()),
+                    gateway_keys: keys,
+                    clock: clock::system(),
+                    sandbox: None,
+                    seams: Seams::default(),
+                })
+                .await
+                .unwrap()
+            }
+
+            fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
+                env.iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.as_str())
+            }
+
+            #[tokio::test]
+            async fn an_issued_node_gives_a_review_no_stored_key_and_its_rounds_issued_keys() {
+                let dir = tempfile::tempdir().unwrap();
+                let node = built_with(dir.path(), KeysMode::Issued).await;
+
+                let env = node.api.workspaces.review_env("tok").await.unwrap();
+                assert_eq!(value(&env, "ANTHROPIC_BASE_URL"), Some(URL), "{env:?}");
+                assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(""), "{env:?}");
+                assert!(!env.iter().any(|(_, value)| value == STORED), "{env:?}");
+                assert_eq!(
+                    node.sessions.round_keys().map(|found| found.keys.mode()),
+                    Some(KeysMode::Issued)
+                );
+            }
+
+            #[tokio::test]
+            async fn a_static_node_gives_a_review_the_stored_key_and_its_rounds_no_issued_keys() {
+                let dir = tempfile::tempdir().unwrap();
+                let node = built_with(dir.path(), KeysMode::Static).await;
+
+                let env = node.api.workspaces.review_env("tok").await.unwrap();
+                assert_eq!(value(&env, "ANTHROPIC_AUTH_TOKEN"), Some(STORED), "{env:?}");
+                assert!(node.sessions.round_keys().is_none());
+            }
         }
 
         #[test]
@@ -2107,7 +2455,7 @@ mod tests {
             .unwrap();
 
             let github = config.seams.github.expect("no way to reach GitHub");
-            assert_eq!(github.api(), crate::factory::github::app::API);
+            assert_eq!(github.api(), crate::github_http::API);
         }
 
         #[tokio::test]
@@ -2124,6 +2472,7 @@ mod tests {
                 gateway_url: None,
                 gateway_keys: KeysMode::Static,
                 clock: clock::system(),
+                sandbox: None,
                 seams: Seams {
                     github: Some(Arc::new(UreqHttp::at("http://127.0.0.1:9"))),
                     ..Seams::default()
@@ -2136,6 +2485,76 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             make_home(&dir.path().join("data")).unwrap();
             assert_eq!(built(dir.path()).await.sessions.github_wiring(), None);
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_sessions_hold_the_sandbox_check_it_was_given() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                sandbox: Some(SandboxCheck {
+                    bwrap: "given-bwrap".into(),
+                    socat: "given-socat".into(),
+                }),
+                ..config(dir.path())
+            })
+            .await
+            .unwrap();
+            let tools = node
+                .sessions
+                .sandbox()
+                .map(|check| (check.bwrap.clone(), check.socat.clone()));
+            assert_eq!(tools, Some(("given-bwrap".into(), "given-socat".into())));
+        }
+
+        #[tokio::test]
+        async fn a_built_nodes_held_record_says_what_the_sandbox_check_it_was_given_found() {
+            let dir = tempfile::tempdir().unwrap();
+            make_home(&dir.path().join("data")).unwrap();
+            let node = build(NodeConfig {
+                sandbox: Some(SandboxCheck {
+                    bwrap: dir.path().join("no-bwrap"),
+                    socat: dir.path().join("no-socat"),
+                }),
+                seams: Seams {
+                    claude: Some(vec!["false".into()]),
+                    ..Seams::default()
+                },
+                ..config(dir.path())
+            })
+            .await
+            .unwrap();
+            let (_, watch) = node
+                .services
+                .into_iter()
+                .find(|(name, _)| *name == "the logins and skill this machine holds")
+                .unwrap();
+            let watch = tokio::spawn(watch);
+            let mut held = None;
+            for _ in 0..600 {
+                held = node.store.lock().unwrap().held(node.me).unwrap();
+                if held.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            watch.abort();
+            assert_eq!(held.expect("a record").sandbox, Some(false));
+        }
+
+        #[test]
+        fn a_daemon_is_given_this_machines_sandbox_check() {
+            let config = node_config(
+                "/x".into(),
+                PORT,
+                shared_store(secrets::MemorySecrets::default()),
+                "/x/foundryd".into(),
+                |name| (name == "HOME").then(|| "/home/x".into()),
+            )
+            .unwrap();
+            let tools = config.sandbox.map(|check| (check.bwrap, check.socat));
+            let expected = cfg!(target_os = "linux").then(|| ("bwrap".into(), "socat".into()));
+            assert_eq!(tools, expected);
         }
 
         #[tokio::test]
@@ -2174,6 +2593,7 @@ mod tests {
                     "the logins and skill this machine holds",
                     "machine sampling",
                     "usage recording",
+                    "disk measuring",
                     "peer sync",
                     "the keys the machine list carries",
                     "updates",
@@ -2181,6 +2601,7 @@ mod tests {
                     "the Claude Code login check",
                     "placement",
                     "schedules",
+                    "the notify webhook",
                     "the factory",
                     "the relay",
                     "the cut-off",
@@ -2253,6 +2674,51 @@ mod tests {
                     std::env::var_os("HOME"),
                 )
             );
+        }
+
+        mod away {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_built_node_serves_the_away_save() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let node = built(dir.path()).await;
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = node
+                    .app
+                    .clone()
+                    .into_make_service_with_connect_info::<SocketAddr>();
+                let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+                let body = serde_json::json!({
+                    "digest_at": "07:30",
+                    "zone": "Europe/London",
+                    "notify": ["session_stuck"],
+                })
+                .to_string();
+                let request = format!(
+                    "POST /api/away/settings HTTP/1.1\r\nHost: localhost:{PORT}\r\n\
+                     Connection: close\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut answer = String::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_string(&mut answer))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                server.abort();
+
+                assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+                let saved = node.store.lock().unwrap().settings().unwrap().away;
+                assert_eq!(saved.expect("nothing was saved").digest_at, "07:30");
+            }
         }
     }
 

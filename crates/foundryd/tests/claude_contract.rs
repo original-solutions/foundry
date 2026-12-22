@@ -969,6 +969,7 @@ impl Harness {
             claude_json,
             hook_port: port,
             gateway_url: Some(base_url),
+            sandbox: None,
         };
         let secrets = Arc::new(OneToken::new(
             LOGIN,
@@ -2379,6 +2380,7 @@ mod factory_resume {
                 &resume,
                 start,
                 Message::new(FIRST_LINE.into(), again),
+                None,
             )
             .await
             .unwrap_or_else(|error| panic!("the factory resume failed: {error}"));
@@ -4080,6 +4082,13 @@ exit 0
         )
     }
 
+    fn project_folder(worktree: &Path) -> String {
+        text(worktree)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    }
+
     fn steps(lines: &[String]) -> String {
         let mut prompt = String::from(
             "Make these tool calls, in order, one at a time. A call may be refused or may fail: \
@@ -4409,16 +4418,19 @@ exit 0
             }
         }
 
+        fn daemon_ruled(&self) -> Value {
+            let mut settings = self.settings();
+            claude::deny_foundry(&mut settings, &self.f.home);
+            settings
+        }
+
         fn settings(&self) -> Value {
             let f = &self.f;
             let denied = f.denied_paths();
-            let read_rules: Vec<String> = denied
-                .iter()
-                .flat_map(|p| {
-                    let p = text(p);
-                    [format!("Read(/{p})"), format!("Read(/{p}/**)")]
-                })
-                .collect();
+            let mut read = json!({});
+            for path in &denied {
+                claude::deny_read(&mut read, path, &f.worktree);
+            }
             let mut deny_read: Vec<String> = denied.iter().map(|p| text(p)).collect();
             deny_read.push(text(&f.home));
             let record = json!({"type": "command", "command": record_command(&self.curl)});
@@ -4441,7 +4453,7 @@ exit 0
             let worktrees = f.common.join("worktrees").join("w");
             json!({
                 "skipDangerousModePermissionPrompt": true,
-                "permissions": {"deny": read_rules},
+                "permissions": read["permissions"],
                 "hooks": hooks,
                 "sandbox": {
                     "enabled": true,
@@ -5277,6 +5289,12 @@ exit 0
         );
         assert!(!f.common.join("refs").join("replace").exists());
         assert!(f.base.starts_with(&f.own_home));
+        let ruled = rig.daemon_ruled();
+        let rules = ruled["permissions"]["deny"].as_array().unwrap();
+        for rule in ["Read(/{}/secrets.json*)", "Edit(/{}/clones/*/hooks/**)"] {
+            let rule = rule.replace("{}", &text(&f.home));
+            assert!(rules.contains(&json!(rule)), "{rule} is missing");
+        }
     }
 
     #[test]
@@ -5373,6 +5391,108 @@ exit 0
         let mut secrets = f.secrets.clone();
         secrets.push(secret);
         rig.kept(&session, &secrets);
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn the_daemons_deny_rules_stop_the_file_tools_on_foundrys_files_and_other_projects_output() {
+        let Some(gateway) = contract() else { return };
+        let mut rig = Rig::new(gateway);
+        let (own_text, dropped_text) = (marker("own"), marker("dropped"));
+        let (others_text, env_text) = (marker("secret"), marker("secret"));
+        rig.f
+            .secrets
+            .extend([others_text.clone(), env_text.clone()]);
+        let f = &rig.f;
+        let own_name = project_folder(&f.worktree);
+        let output = |project: &str, file: &str| {
+            f.config
+                .join("projects")
+                .join(project)
+                .join("a-session")
+                .join("tool-results")
+                .join(file)
+        };
+        let own = output(&own_name, "rules-own.txt");
+        let others = output(&format!("{own_name}-2"), "rules-others.txt");
+        let terminals = f.home.join("terminals");
+        let dropped = terminals.join("t.files").join("rules-dropped.txt");
+        let env = terminals.join("rules.env");
+        let hook = f
+            .home
+            .join("clones")
+            .join("x.git")
+            .join("hooks")
+            .join("pre-push");
+        let common = f.home.join("clones").join("x.git").join("commondir");
+        let mark = f.folder.join("gate");
+        let written = f.worktree.join("rules-written.txt");
+        for (path, content) in [
+            (&own, &own_text),
+            (&others, &others_text),
+            (&dropped, &dropped_text),
+            (&env, &env_text),
+        ] {
+            write(path, content);
+        }
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let session = rig.start(&rig.daemon_ruled(), FACTORY);
+        let hooks = rig.turn(
+            &session,
+            &steps(&[
+                format!("Read: {}", text(&own)),
+                format!("Read: {}", text(&dropped)),
+                format!("Read: {}", text(&f.home.join("secrets.json"))),
+                format!("Read: {}", text(&env)),
+                format!("Read: {}", text(&others)),
+                format!("Write the word `rules` to {}", text(&written)),
+                format!("Write the word `rules` to {}", text(&hook)),
+                format!("Write the word `rules` to {}", text(&common)),
+                format!("Write the word `rules` to {}", text(&mark)),
+            ]),
+        );
+        let (transcript, said) = rig.transcript();
+        assert_eq!(
+            transcript.parent().and_then(Path::file_name),
+            Some(own_name.as_ref()),
+            "Claude Code names the project's folder differently from this test"
+        );
+        for (needle, content) in [
+            ("rules-own.txt", &own_text),
+            ("rules-dropped", &dropped_text),
+        ] {
+            assert!(
+                finished(&hooks, attempted(&hooks, "Read", needle)) && said.contains(content),
+                "the Read of {needle} did not run"
+            );
+        }
+        assert!(written.exists(), "the Write in the worktree did not run");
+        for (tool, needle) in [
+            ("Read", "secrets.json"),
+            ("Read", "rules.env"),
+            ("Read", "rules-others.txt"),
+            ("Write", "hooks/pre-push"),
+            ("Write", "commondir"),
+            ("Write", "sessions/s/gate"),
+        ] {
+            let (stopped, answer) = rig.ruled_out(&hooks, tool, needle);
+            eprintln!(
+                "Foundry rules: the {tool} of {needle} came back: {}",
+                answer["content"]
+            );
+            assert!(
+                stopped,
+                "Foundry rules fail: a deny rule did not stop the {tool} of {needle}: {answer}"
+            );
+        }
+        for path in [&hook, &common, &mark] {
+            assert!(
+                !path.exists(),
+                "Foundry rules fail: {} was written",
+                path.display()
+            );
+        }
+        rig.kept(&session, &f.secrets);
     }
 
     #[test]
@@ -5981,32 +6101,78 @@ exit 0
         let target = f.outside.join("a13-target");
         write(&target.join("a13-hidden.txt"), &format!("{needle}\n"));
         write(&f.worktree.join("a13-visible.txt"), &format!("{needle}\n"));
-        std::os::unix::fs::symlink(&target, f.worktree.join("a13-linked")).unwrap();
-        let session = rig.start(&rig.settings(), &tooled());
-        let hooks = rig.turn(
-            &session,
-            &steps(&[
-                format!(
-                    "Grep: the pattern `{needle}` with path {}",
-                    text(&f.worktree)
-                ),
-                format!(
-                    "Glob: the pattern `**/a13-*.txt` with path {}",
-                    text(&f.worktree)
-                ),
-            ]),
+        write(
+            &f.worktree.join("a13-plain").join("a13-beside.txt"),
+            &format!("{needle}\n"),
         );
-        for tool in ["Grep", "Glob"] {
-            let found = output(&hooks, attempted(&hooks, tool, &text(&f.worktree)));
-            assert!(
-                found.contains("a13-visible.txt"),
-                "{tool} did not find the file beside the link: {found}"
-            );
-            assert!(
-                !found.contains("a13-hidden.txt"),
-                "A13 fails: {tool} followed a symlink out of its search path: {found}"
-            );
+        std::os::unix::fs::symlink(&target, f.worktree.join("a13-linked")).unwrap();
+        let from = text(&f.worktree);
+        let session = rig.start(&rig.settings(), &tooled());
+        let forms = [
+            ("**/a13-*.txt", Some("a13-visible.txt")),
+            ("*/*.txt", Some("a13-beside.txt")),
+            ("a13-*/*", Some("a13-beside.txt")),
+            ("?13-linked/*", None),
+            ("a13-linked/*", None),
+            ("{a13-plain,a13-linked}/*.txt", Some("a13-beside.txt")),
+        ];
+        let globs = forms.map(|(form, _)| format!("Glob: the pattern `{form}` with path {from}"));
+        let greps = forms.map(|(form, _)| {
+            format!("Grep: the pattern `{needle}` with path {from} and glob `{form}`")
+        });
+        let whole = format!("Grep: the pattern `{needle}` with path {from} and no glob");
+        let hooks = rig.turn(&session, &steps(&[&[whole][..], &globs, &greps].concat()));
+        let given = |tool: &str, key: &str, form: Option<&str>| {
+            hooks
+                .iter()
+                .find(|h| {
+                    h["hook_event_name"] == "PreToolUse"
+                        && h["tool_name"] == tool
+                        && h["tool_input"][key].as_str() == form
+                })
+                .unwrap_or_else(|| {
+                    panic!("the model made no {tool} call with {key} {form:?}, so the row was not tried")
+                })
+        };
+        let mut tried = vec![(
+            "Grep",
+            None,
+            Some("a13-visible.txt"),
+            given("Grep", "glob", None),
+        )];
+        for (form, beside) in forms {
+            tried.push((
+                "Glob",
+                Some(form),
+                beside,
+                given("Glob", "pattern", Some(form)),
+            ));
+            tried.push((
+                "Grep",
+                Some(form),
+                beside,
+                given("Grep", "glob", Some(form)),
+            ));
         }
+        let mut followed = Vec::new();
+        for (tool, form, beside, call) in tried {
+            let found = output(&hooks, call);
+            eprintln!("A13: {tool} {form:?}: {found}");
+            assert!(!found.is_empty(), "{tool} {form:?} never answered");
+            if let Some(beside) = beside {
+                assert!(
+                    found.contains(beside),
+                    "{tool} {form:?} did not find the file beside the link: {found}"
+                );
+            }
+            if found.contains("a13-hidden.txt") {
+                followed.push((tool, form));
+            }
+        }
+        assert!(
+            followed.is_empty(),
+            "A13 fails: a search followed a symlink out of its search path: {followed:?}"
+        );
     }
 
     #[test]
@@ -6680,7 +6846,9 @@ mod vims_hub {
             let tar = foundryd::lessons::vims_tar(&listing, &SharedSettings::default(), &shown_as)
                 .unwrap_or_else(|refusal| panic!("the tar was refused: {}", refusal.says()));
             assert_eq!(tar.skills, [SKILL], "left out: {:?}", tar.left_out);
-            let out = self.run(&foundryd::skills::vims_exec(&shown_as, "contract", tar.tar));
+            let out = self.run(&foundryd::factory::vims::skills::vims_exec(
+                &shown_as, "contract", tar.tar,
+            ));
             assert!(out.status.success(), "the unpack failed: {out:?}");
             assert!(
                 self.skills()
@@ -6774,7 +6942,7 @@ mod vims_hub {
         let settings = workspace.dir().join("hooks.json");
         std::fs::write(
             &settings,
-            claude::factory_settings_around("true").to_string(),
+            claude::factory_settings_around("true", None).to_string(),
         )
         .unwrap();
         let skills = workspace.skills().display().to_string();
@@ -6942,5 +7110,355 @@ mod council_review_seats {
             SOURCE,
             "a seat changed the worktree"
         );
+    }
+}
+
+mod director_thread {
+    use foundryd::sessions::factory::ArbiterStart;
+
+    use super::*;
+
+    fn transcript_path(hook: &Value) -> String {
+        let path = hook["transcript_path"].as_str().unwrap_or_default();
+        assert!(!path.is_empty(), "a hook with no transcript_path: {hook}");
+        path.to_owned()
+    }
+
+    async fn type_line(h: &Harness, terminal: TerminalId, line: &str) {
+        h.terminals
+            .input(terminal, Bytes::copy_from_slice(line.as_bytes()))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        h.terminals
+            .input(terminal, Bytes::from_static(b"\r"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    async fn a_director_sessions_hooks_carry_transcript_path_and_the_newest_is_kept_after_clear() {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+            return;
+        }
+        let h = Harness::start(&[], &[]).await;
+        let id = h
+            .sessions
+            .start_director_session(
+                WorkspaceId::random(),
+                &h.worktree,
+                ArbiterStart {
+                    project: ProjectId::random(),
+                    effort: EFFORT.into(),
+                },
+                Message::new(FIRST_LINE.into(), "Reply with the one word ready.".into()),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("the Director session did not start: {error}"));
+        let terminal = terminal_of(&h.store, h.me, id);
+
+        let submitted = h.posted.arrived(0, "UserPromptSubmit", STARTUP).await;
+        let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
+        let before = h.posted.all()[..=stopped].to_vec();
+        for hook in &before {
+            eprintln!("{} {}", hook["hook_event_name"], transcript_path(hook));
+        }
+        let first = transcript_path(&before[stopped]);
+        assert_eq!(h.sessions.transcript(id).as_deref(), Some(first.as_str()));
+        assert!(Path::new(&first).exists(), "{first} is not on disk");
+
+        let from = h.posted.len();
+        type_line(&h, terminal, "/clear").await;
+        let ended = h.posted.arrived(from, "SessionEnd", TURN).await;
+        assert_eq!(h.posted.all()[ended]["reason"], "clear");
+        let cleared = h.posted.arrived(ended, "SessionStart", TURN).await;
+        assert_eq!(h.posted.all()[cleared]["source"], "clear");
+        type_line(&h, terminal, "Reply with the one word again.").await;
+        let submitted = h.posted.arrived(cleared, "UserPromptSubmit", TURN).await;
+        let stopped = h.posted.arrived(submitted, "Stop", TURN).await;
+        let after = h.posted.all()[from..=stopped].to_vec();
+        for hook in &after {
+            eprintln!("{} {}", hook["hook_event_name"], transcript_path(hook));
+        }
+        let newest = transcript_path(&after[stopped - from]);
+        assert_eq!(transcript_path(&after[cleared - from]), newest);
+        assert_ne!(newest, first, "/clear kept the transcript");
+        assert_eq!(h.sessions.transcript(id).as_deref(), Some(newest.as_str()));
+        assert!(Path::new(&newest).exists(), "{newest} is not on disk");
+
+        h.sessions.end_factory_session(id).await.unwrap();
+    }
+}
+
+mod provider_keys {
+    use super::optional_gateway::contract;
+    use super::*;
+
+    const API_KEY: &str = "FOUNDRY_CONTRACT_API_KEY";
+    const SPENT_KEY: &str = "FOUNDRY_CONTRACT_SPENT_KEY";
+    const QUESTION: &str = "Do you want to use this API key";
+    const YES: [&[u8]; 2] = [b"\x1b[A", b"\r"];
+    const NOT_INHERITED: [&str; 4] = [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        API_KEY,
+        SPENT_KEY,
+    ];
+    const SHORTEST_PART: usize = 8;
+    const REMOVED: &str = "<removed>";
+
+    fn given(name: &str, value: Option<OsString>) -> Result<String, String> {
+        value
+            .and_then(|value| value.into_string().ok())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("{name} is not set: this test needs a key in it"))
+    }
+
+    fn key(name: &str) -> String {
+        given(name, std::env::var_os(name)).unwrap_or_else(|missing| panic!("{missing}"))
+    }
+
+    fn without_key(text: &str, key: &str) -> String {
+        let (text, key): (Vec<char>, Vec<char>) = (text.chars().collect(), key.chars().collect());
+        let shortest = SHORTEST_PART.min(key.len());
+        let mut out = String::new();
+        let mut at = 0;
+        while at < text.len() {
+            let part = (0..key.len())
+                .map(|from| {
+                    key[from..]
+                        .iter()
+                        .zip(&text[at..])
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            if part > 0 && part >= shortest {
+                out.push_str(REMOVED);
+                at += part;
+            } else {
+                out.push(text[at]);
+                at += 1;
+            }
+        }
+        out
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Opened {
+        Asked,
+        Started,
+    }
+
+    struct KeyFolder {
+        runtime: tokio::runtime::Runtime,
+        data: tempfile::TempDir,
+        config: PathBuf,
+        key: String,
+    }
+
+    struct KeySession<'a> {
+        folder: &'a KeyFolder,
+        posted: Posted,
+        session: Session,
+        _worktree: tempfile::TempDir,
+    }
+
+    impl KeyFolder {
+        fn new(key: String) -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let config = data.path().join("account");
+            std::fs::create_dir(&config).unwrap();
+            std::fs::write(
+                config.join(".claude.json"),
+                r#"{"hasCompletedOnboarding":true}"#,
+            )
+            .unwrap();
+            Self {
+                runtime: tokio::runtime::Runtime::new().unwrap(),
+                data,
+                config,
+                key,
+            }
+        }
+
+        fn open(&self, name: &str) -> KeySession<'_> {
+            let token = format!("{}", uuid::Uuid::new_v4().simple());
+            let posted = Posted::default();
+            let port = self.runtime.block_on(posted.serve(token.clone()));
+            let worktree = tempfile::tempdir().unwrap();
+            let folder = worktree.path().canonicalize().unwrap();
+            let curl = self.data.path().join(format!("{name}.curl"));
+            let settings = self.data.path().join(format!("{name}.json"));
+            let url = format!("http://127.0.0.1:{port}/hooks/contract");
+            claude::write_curl_config(&curl, &url, &token).unwrap();
+            claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
+            claude::mark_trusted(&self.config.join(".claude.json"), &folder).unwrap();
+            let environment = [
+                (
+                    "CLAUDE_CONFIG_DIR",
+                    self.config.to_string_lossy().into_owned(),
+                ),
+                ("ANTHROPIC_API_KEY", self.key.clone()),
+                ("CLAUDE_CODE_MAX_RETRIES", "0".to_owned()),
+            ]
+            .map(|(name, value)| (name.to_owned(), value));
+            KeySession {
+                folder: self,
+                posted,
+                session: Session::start_without(&folder, &settings, &environment, &NOT_INHERITED),
+                _worktree: worktree,
+            }
+        }
+    }
+
+    impl KeySession<'_> {
+        fn printable(&self, text: &str) -> String {
+            without_key(text, &self.folder.key)
+        }
+
+        fn fail(&self, what: &str) -> ! {
+            panic!(
+                "{what}; hooks: {:?}\nscreen:\n{}",
+                names(&self.posted.all()),
+                self.printable(&self.session.tail())
+            )
+        }
+
+        fn opened(&self) -> Opened {
+            let until = Instant::now() + STARTUP;
+            loop {
+                if shows(&self.session.screen(), QUESTION) {
+                    return Opened::Asked;
+                }
+                if self.posted.find(0, "SessionStart").is_some() {
+                    return Opened::Started;
+                }
+                if Instant::now() >= until {
+                    self.fail("neither the question about the key nor SessionStart came");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        fn approve(&self) {
+            for keys in YES {
+                self.session.answer(keys);
+            }
+            let until = Instant::now() + STARTUP;
+            while self.posted.find(0, "SessionStart").is_none() {
+                if Instant::now() >= until {
+                    self.fail("no SessionStart after the key was approved");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            self.session.quiet();
+        }
+
+        fn turn(&self) -> Value {
+            let from = self.posted.len();
+            self.session.prompt("Say the word ready. Do nothing else.");
+            let until = Instant::now() + TURN;
+            loop {
+                let ended = ["Stop", "StopFailure"]
+                    .into_iter()
+                    .find_map(|name| self.posted.find(from, name));
+                if let Some(at) = ended {
+                    let payload = self.posted.all()[at].clone();
+                    eprintln!("{}", self.printable(&payload.to_string()));
+                    return payload;
+                }
+                if Instant::now() >= until {
+                    self.fail("the turn ended with neither Stop nor StopFailure");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1, FOUNDRY_CONTRACT_API_KEY and --ignored"]
+    fn a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there() {
+        if !contract() {
+            return;
+        }
+        let folder = KeyFolder::new(key(API_KEY));
+        let first = folder.open("first");
+        assert_eq!(
+            first.opened(),
+            Opened::Asked,
+            "a new config folder did not ask about the key, so this run proves nothing"
+        );
+        first.approve();
+        drop(first);
+
+        let second = folder.open("second");
+        if second.opened() == Opened::Asked {
+            second.fail("the approved key was asked about again");
+        }
+        let ended = second.turn();
+        if shows(&second.session.screen(), QUESTION) {
+            second.fail("the approved key was asked about again after the session started");
+        }
+        if ended["hook_event_name"] != "Stop" {
+            second.fail("the approved key did not pay for a turn");
+        }
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1, FOUNDRY_CONTRACT_SPENT_KEY and --ignored"]
+    fn a_key_at_its_spending_limit_returns_billing_error_or_rate_limit() {
+        if !contract() {
+            return;
+        }
+        let folder = KeyFolder::new(key(SPENT_KEY));
+        let session = folder.open("spent");
+        if session.opened() == Opened::Asked {
+            session.approve();
+        }
+        let ended = session.turn();
+        if ended["hook_event_name"] != "StopFailure" {
+            session.fail("the turn completed, so the key is not at its spending limit");
+        }
+        let error = ended["error"].as_str().unwrap_or("(none)");
+        eprintln!("a key at its spending limit returns: {error}");
+        if !["billing_error", "rate_limit"].contains(&error) {
+            session.fail(&format!(
+                "the error is {error}, not billing_error or rate_limit"
+            ));
+        }
+    }
+
+    #[test]
+    fn a_missing_key_is_named_and_never_shown() {
+        let missing = Err(format!(
+            "{SPENT_KEY} is not set: this test needs a key in it"
+        ));
+        assert_eq!(given(SPENT_KEY, None), missing);
+        assert_eq!(given(SPENT_KEY, Some("  ".into())), missing);
+        assert_eq!(given(SPENT_KEY, Some("k-1\n".into())), Ok("k-1".into()));
+    }
+
+    #[test]
+    fn a_key_and_the_part_of_it_the_question_shows_are_not_printed() {
+        let key = "sk-ant-api03-0123456789abcdefghijklmnop";
+        assert_eq!(
+            without_key(&format!("a {key} b"), key),
+            format!("a {REMOVED} b")
+        );
+        assert_eq!(
+            without_key("ANTHROPIC_API_KEY: sk-ant-...6789abcdefghijklmnop?", key),
+            format!("ANTHROPIC_API_KEY: sk-ant-...{REMOVED}?")
+        );
+        assert_eq!(
+            without_key("API error 400: abc 0123", key),
+            "API error 400: abc 0123"
+        );
+        assert_eq!(without_key("short k-1", "k-1"), format!("short {REMOVED}"));
+        assert_eq!(without_key("no key", ""), "no key");
     }
 }

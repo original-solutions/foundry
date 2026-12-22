@@ -129,17 +129,31 @@ pub fn load_per_core(load: &LoadAvg, logical_cores: usize) -> f64 {
 
 /// Bytes free to an unprivileged writer on the volume holding `path`.
 pub fn free_disk(path: &Path) -> Result<u64, MachineError> {
+    Ok(volume(path)?.free)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Volume {
+    pub size: u64,
+    pub free: u64,
+}
+
+pub fn volume(path: &Path) -> Result<Volume, MachineError> {
     let stat = statvfs(path).map_err(|source| MachineError::Disk {
         path: path.to_path_buf(),
         source,
     })?;
     // The field types differ by platform: u32 or u64 on macOS, u64 on Linux.
     #[allow(clippy::useless_conversion)]
-    let (blocks, block_size) = (
+    let (size, free, block_size) = (
+        u64::from(stat.blocks()),
         u64::from(stat.blocks_available()),
         u64::from(stat.fragment_size()),
     );
-    Ok(blocks.saturating_mul(block_size))
+    Ok(Volume {
+        size: size.saturating_mul(block_size),
+        free: free.saturating_mul(block_size),
+    })
 }
 
 /// Reads this machine's load, memory and the free disk for `data_dir`, with `sessions`.
@@ -176,6 +190,7 @@ fn read_with(
         version: None,
         update_ready: None,
         archive_refused: Vec::new(),
+        cleanup_failed: 0,
     })
 }
 
@@ -225,7 +240,7 @@ fn write_sample_with(
 
 const REASON_AT_MOST: usize = 240;
 
-fn cut(reason: String) -> String {
+pub(crate) fn cut(reason: String) -> String {
     if reason.len() <= REASON_AT_MOST {
         return reason;
     }
@@ -266,6 +281,7 @@ fn store_sample(
         version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         update_ready,
         archive_refused: kept,
+        cleanup_failed: store.stuck_cleanups()?,
         ..machine
     };
     let mut record = Record {
@@ -446,6 +462,28 @@ mod tests {
             ours.abs_diff(df) < 512 * 1024 * 1024,
             "free_disk {ours} and df {df} disagree"
         );
+    }
+
+    #[test]
+    fn a_volume_has_its_whole_size_with_the_blocks_kept_for_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = volume(dir.path()).unwrap();
+
+        let stat = statvfs(dir.path()).unwrap();
+        #[allow(clippy::useless_conversion)]
+        let (blocks, unit, usable) = (
+            u64::from(stat.blocks()),
+            u64::from(stat.fragment_size()),
+            u64::from(stat.blocks_available()),
+        );
+        assert_eq!(ours.size, blocks * unit);
+        assert!(
+            ours.free.abs_diff(usable * unit) < 512 * 1024 * 1024,
+            "{} and {} disagree",
+            ours.free,
+            usable * unit
+        );
+        assert!(volume(&dir.path().join("missing")).is_err());
     }
 
     #[test]
@@ -1251,6 +1289,85 @@ mod tests {
             slept < holds / 2,
             "the runtime stalled {slept:?} while the sampler waited for the store"
         );
+    }
+
+    mod cleanup_failed {
+        use super::*;
+        use crate::store::cleanups::Cleaned;
+
+        struct Folder {
+            store: Mutex<Store>,
+            me: MachineId,
+            folder: WorkspaceId,
+            dir: tempfile::TempDir,
+        }
+
+        impl Folder {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                Self {
+                    store: Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap()),
+                    me: MachineId::random(),
+                    folder: WorkspaceId::random(),
+                    dir,
+                }
+            }
+
+            fn starts(&self) -> i64 {
+                let cleaned = Cleaned {
+                    project: None,
+                    workspace: None,
+                    name: None,
+                    kind: "worktree",
+                    reason: "archived",
+                };
+                let mut store = self.store.lock().unwrap();
+                store.start_cleanup(self.folder, 1, &cleaned).unwrap()
+            }
+
+            fn fails(&self) {
+                let id = self.starts();
+                let mut store = self.store.lock().unwrap();
+                store.fail_cleanup(id, "permission denied").unwrap();
+            }
+
+            fn sampled(&self) -> u32 {
+                let refusals = ArchiveRefusals::default();
+                write_sample(&self.store, self.me, self.dir.path(), &refusals)
+                    .unwrap()
+                    .body
+                    .cleanup_failed
+            }
+        }
+
+        #[test]
+        fn a_folder_counts_from_its_third_failed_try_until_it_is_deleted() {
+            let folder = Folder::new();
+            assert_eq!(folder.sampled(), 0);
+            folder.fails();
+            folder.fails();
+            assert_eq!(folder.sampled(), 0, "two failed tries");
+            folder.fails();
+            assert_eq!(folder.sampled(), 1, "three failed tries");
+            let fourth = folder.starts();
+            assert_eq!(folder.sampled(), 1, "a fourth try in progress");
+            folder
+                .store
+                .lock()
+                .unwrap()
+                .finish_cleanup(fourth, 9)
+                .unwrap();
+            assert_eq!(folder.sampled(), 0, "deleted");
+        }
+
+        #[test]
+        fn a_deletion_that_only_takes_long_is_never_counted() {
+            let folder = Folder::new();
+            for _ in 0..5 {
+                folder.starts();
+                assert_eq!(folder.sampled(), 0);
+            }
+        }
     }
 
     mod title_and_detail {

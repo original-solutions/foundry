@@ -9,9 +9,10 @@ Checked against **Claude Code 2.1.322** on macOS, on 2026-11-18, with the `sonne
 - the failed turn (`StopFailure`, "A failed turn") and `claude_resume_reopens` ("Resuming a conversation") ran only on 2.1.332;
 - `a_delivered_skills_lessons_file` ("Field lessons") ran on 2.1.336 and 2.1.332;
 - `a_resumed_factory_session_reopens_its_conversation_and_reads_the_first_prompt` ("Resuming a conversation") ran only on 2.1.354;
-- `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` ("The permission prompt") and the account tests ("Account directories") have not run against a model.
+- `a_director_sessions_hooks_carry_transcript_path_and_the_newest_is_kept_after_clear` ("A Director session") ran only on 2.1.355;
+- `a_factory_session_refuses_a_permission_request_and_never_waits_on_it` ("The permission prompt"), the account tests ("Account directories") and the two tests of `mod provider_keys` ("Provider keys") have not run against a model.
 
-So on a 2.1.322 machine, `sessions`' handling of a failed turn, a resume, the lessons edit rule and a refused permission request is unproven.
+So on a 2.1.322 machine, `sessions`' handling of a failed turn, a resume, the lessons edit rule, a Director session's newest transcript and a refused permission request is unproven.
 
 A machine takes no factory run, gate or gate session, and shows as held with the reason, when its `claude --version` is older than `OLDEST_PASSING` or its version is unknown. Each held check looks at the `claude` binary's path and file stamp (device, inode, size, mode, and modification and change times), and runs `claude --version` only when that binary has changed, five minutes after the last good read, or a minute after a failed one. A version switched behind a shim or wrapper whose own file does not change is read within five minutes, the same interval as the login check. The version is unknown when it has never been read, or when reads have failed for a minute, which is two failed reads in a row. A machine that read a version before keeps it until then. Manual sessions start on any version.
 
@@ -30,7 +31,7 @@ A machine takes no factory run, gate or gate session, and shows as held with the
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture
 ```
 
-It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, except the tests of `mod optional_gateway` and the `claude auth status` tests of `mod account_directories`, which remove both from their child (see "No gateway"). Every test but the first session test, the failed turn test and the person-session resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the person-session resume test and two turns for the factory resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
+It needs `claude` on `PATH` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set, except the tests of `mod optional_gateway` and the `claude auth status` tests of `mod account_directories`, which remove both from their child (see "No gateway"), and the tests of `mod provider_keys`, which also remove both and take a key of their own (see "Provider keys"). Every test but the first session test, the failed turn test and the person-session resume test also needs the holder built beside `foundryd`: run `cargo build -p foundry-holder` first. A run takes a few minutes: four short turns for the session test, one long reply for the factory test, one turn for the long skill prompt test (see "The first prompt"), one turn for the failed turn test, which reaches no model (see "A failed turn"), two turns for the person-session resume test and two turns for the factory resume test (see "Resuming a conversation"), and one turn of up to 4 minutes for the permission test (see "The permission prompt"), which asks a factory session to run `rm -rf "$(cat target.txt)"` in its temporary worktree and checks that the folder it names is still there. The Director session test takes two short turns of the `fable` model (see "A Director session"). The skills hub tests add eleven turns, in seven tests (see "The skills hub"). Without `FOUNDRY_CONTRACT=1` none of them does anything, so `cargo test` never spends a call. The suite never runs them, so an acceptance receipt names a criterion one of them proves as `test: verified crates/foundryd/tests/claude_contract.rs`, never as a suite test: the file holds `#[ignore]` tests, and the factory rejects a suite test path in such a file.
 
 Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), as `sessions` does for a worktree. The entries stay.
 
@@ -42,7 +43,7 @@ Each run marks its temporary folder as trusted in your `~/.claude.json` (or `$CL
 | `reason` | `SessionEnd` | `clear` means `/clear` and `resume` means `/resume`: the session keeps running. Any other reason ends it |
 | `source` | `SessionStart` | `clear` or `resume` empties the session's brief: its title, its current step and what Claude said |
 | `prompt` | `UserPromptSubmit` | the brief's current step, and its title when it is the first prompt that is not a slash command |
-| `session_id`, `transcript_path` | `UserPromptSubmit`, in a session a person started or a factory build session | the Claude conversation of the session's newest prompt and the file Claude Code keeps it in, written to the session's record as `conversation` and `transcript` (`sessions/hooks.rs`). A new `session_id` is written even when the state does not change, and keeps `since`. An empty `session_id`, or one that starts with `-`, is ignored. A factory build session, the one whose start names its run, records both too. The web lists it only while its run is stuck, it cannot be forgotten by hand, and it resumes only through the factory. Every other factory session, and a Vims run, records neither. `session_id` here is Claude Code's conversation id, not Foundry's session, which comes from the URL |
+| `session_id`, `transcript_path` | `UserPromptSubmit`, in a session a person started or a factory build session | the Claude conversation of the session's newest prompt and the file Claude Code keeps it in, written to the session's record as `conversation` and `transcript` (`sessions/hooks.rs`). A new `session_id` is written even when the state does not change, and keeps `since`. An empty `session_id`, or one that starts with `-`, is ignored. A factory build session, the one whose start names its run, records both too. The web lists it only while its run is stuck, it cannot be forgotten by hand, and it resumes only through the factory. Every other factory session, and a Vims run, records neither. A Director session (a mark of kind `draft`, `ruling`, `hand-off` or `conversation`) keeps the newest `transcript_path` from any hook, in memory only, so a `/clear` moves it to the new file. A ruling's worker returns that path with its result, and a draft's worker returns it only with an answer, not when the session hands the stop to a person or fails. `director_thread::a_director_sessions_hooks_carry_transcript_path_and_the_newest_is_kept_after_clear` checks it (see "A Director session"). A build, gate or review session keeps none that way. `session_id` here is Claude Code's conversation id, not Foundry's session, which comes from the URL |
 | `tool_name`, `tool_input`, `cwd` | `PreToolUse` | the brief's current step: the tool and what it acts on, from `tool_input`'s `command`, `pattern`, `url`, `query`, `description`, `file_path`, `notebook_path` or `path`, with a path shown from `cwd` |
 | `tool_name`, `tool_input`, `agent_type` | `PermissionRequest`, registered in a factory session only | what the request asked about, kept as `asked.txt` in the session's folder: `Tool:` and `tool_name` (`unknown` when absent), then `Command:` and a `Bash` call's `command`, or `Input:` and what another tool acts on, picked from `tool_input` by tool name as for `PreToolUse` above, or `Input fields:` and only the names of `tool_input`'s fields when it holds none of those, never their values, then `Asked by: a <agent_type> subagent` when `agent_type` is set. The event changes no state, except that it clears stuck. A `PreToolUse` for another call, a prompt, a `Stop` or a notification that asks drops the kept request. A `PreToolUse` that names the same call in the same words keeps it, so the order of the two does not matter |
 | `notification_type`, `message` | `Notification` | whether it is Claude Code's idle notice: `notification_type` `idle_prompt`, or `message` "Claude is waiting for your input". The idle notice asks nothing: it changes no state and writes no `question.txt`. Any other notification makes a starting, working or stuck session wait for you. `message` is also the brief's current step, and in a factory session that the notification makes wait, `question.txt` in the session's folder, followed by the kept `PermissionRequest`'s lines when there is one |
@@ -175,6 +176,16 @@ What it checks was seen by hand with **Claude Code 2.1.322** on macOS, on 2026-1
 - Under a config folder that never accepted the mode, `--dangerously-skip-permissions` stops at "WARNING: Claude Code running in Bypass Permissions mode" with "No, exit" selected, and `SessionStart` never comes. With `skipDangerousModePermissionPrompt: true` in the file given to `--settings`, the same folder starts with no confirmation.
 - A first line of 109 characters naming a file outside the worktree, typed as `sessions` types a first prompt, arrived in `UserPromptSubmit` exactly, and the model's first tool call read the file.
 - A final message of 150 lines and 7,772 characters arrived in `last_assistant_message` whole, equal to the transcript's last assistant text, with the result line last. The field holds the text after the turn's last tool call only, so the body asks for no tool after reading the file.
+
+## A Director session
+
+`director_thread::a_director_sessions_hooks_carry_transcript_path_and_the_newest_is_kept_after_clear` starts a session with the daemon's own `Sessions::start_director_session`, so with `--tools Read,Grep,Glob`, `--setting-sources ""` and the `fable` model, in the same fresh folders as the factory session test. It takes one turn, types `/clear`, and takes another. Every hook of both turns must carry a non-empty `transcript_path`, `/clear` must post `SessionEnd` with `reason` `clear` and then `SessionStart` with `source` `clear` and a new path, and `Sessions::transcript` must give the first turn's path before the `/clear` and the second turn's after it. Both files must exist.
+
+```text
+FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored --nocapture a_director_sessions_hooks_carry_transcript_path_and_the_newest_is_kept_after_clear
+```
+
+Run on 2026-12-22 on Linux, with **Claude Code 2.1.355** and the `fable` model through the gateway. It passed. `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop` of the first turn, and the `SessionEnd` of the `/clear`, named one file. The `SessionStart` after it and the second turn's `UserPromptSubmit` and `Stop` named another.
 
 ## The skills hub
 
@@ -378,9 +389,44 @@ FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract optional_gatewa
 
 No run of them is recorded here.
 
+## Provider keys
+
+`docs/specs/agent-providers.md` lets a session run on an Anthropic API key (AP25). The two tests in `mod provider_keys` of `crates/foundryd/tests/claude_contract.rs` settle what it could not find out from the documentation. Each starts Claude Code with the key in `ANTHROPIC_API_KEY`, in a new `CLAUDE_CONFIG_DIR`, with `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` removed.
+
+```text
+FOUNDRY_CONTRACT=1 FOUNDRY_CONTRACT_API_KEY=<key> FOUNDRY_CONTRACT_SPENT_KEY=<spent key> cargo test -p foundryd --test claude_contract provider_keys -- --ignored --nocapture --test-threads=1
+```
+
+- `FOUNDRY_CONTRACT_API_KEY` holds an Anthropic API key that can pay for a turn. The first test needs it.
+- `FOUNDRY_CONTRACT_SPENT_KEY` holds a key at its vendor spending limit. The second test needs it.
+
+A test whose variable is missing fails and names it. The keys are read from the environment only. The key, and any part of it that Claude Code's question shows, are removed from what the tests print. Read the output yourself before you paste it here.
+
+- `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` approves the key in a first session. It then starts a second one on the same config folder, in another worktree, and takes one turn on the key. It fails when the second session asks again.
+- `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` takes one turn on the spent key and prints the `StopFailure` and its `error`. It fails on any other error, and when the turn completes, which means the key is not at its limit.
+
+The config folder is written as one whose first-run setup is finished, so the key's question is the only one the tests answer.
+
+| Question | Test | System | Claude Code version | Date | Result |
+|---|---|---|---|---|---|
+| A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | macOS |  |  | not run yet |
+| A key approved once in a config folder is not asked about again there | `a_key_approved_once_in_a_config_folder_is_not_asked_about_again_there` | Linux |  |  | not run yet |
+| A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | macOS |  |  | not run yet |
+| A key at its spending limit returns `billing_error` or `rate_limit` | `a_key_at_its_spending_limit_returns_billing_error_or_rate_limit` | Linux |  |  | not run yet |
+
+A result is `passed`, `failed`, `not produced` (no key at its limit could be had) or `not run yet`.
+
+If the first fails, Claude keys are for manual sessions only. For the second, `billing_error` makes the key Failed and `rate_limit` makes it At limit.
+
+The `StopFailure` a spent key gave, as it arrived:
+
+```json
+not run yet
+```
+
 ## Sandbox (session-permissions)
 
-`docs/specs/session-permissions.md` rests on assumptions A1 to A18 about Claude Code's sandbox, its deny rules and its hooks. `mod sandbox` in `crates/foundryd/tests/claude_contract.rs` holds one ignored test per assumption, A14 excepted, as the spec removed it, and one more, the Policy row, that records the effective sandbox policy by trying it (below). Each spends one model call. The tests build their settings themselves from SP1 to SP5 (the `sandbox` keys, the `Read(...)` deny rules and a `PreToolUse` hook on `*` with `onFailure: "block"`), not from production code, so a test checks the contract and not the daemon's copy of it.
+`docs/specs/session-permissions.md` rests on assumptions A1 to A18 about Claude Code's sandbox, its deny rules and its hooks. `mod sandbox` in `crates/foundryd/tests/claude_contract.rs` holds one ignored test per assumption, A14 excepted, as the spec removed it, and two more: the Policy row, which records the effective sandbox policy by trying it (below), and the Foundry rules row, which tries the daemon's deny rules on real paths. Each spends one model call. The tests build the `sandbox` keys and a `PreToolUse` hook on `*` with `onFailure: "block"` themselves from SP1 to SP5, not from production code, so for those a test checks the contract and not the daemon's copy of it. The deny rules come from the daemon: the `Read(...)` rules of every row from `claude::deny_read`, and the rules for Foundry's own files, in the Foundry rules row only, from `claude::deny_foundry`. A failure of a row that rests on a deny rule can be a fault in the daemon's rules as well as a change in Claude Code.
 
 ```text
 FOUNDRY_CONTRACT=1 cargo test -p foundryd --test claude_contract -- --ignored sandbox:: --test-threads 1 --nocapture
@@ -390,12 +436,13 @@ Each test prints `claude --version` and the OS it ran on. A row that runs on one
 
 The rig types each prompt once Claude Code shows its input box. It types the prompt as a bracketed paste on one line, because a session that has just started can drop a prompt with newlines in it. If Claude Code exits before it takes the prompt, the test says so: with `failIfUnavailable` set, Claude Code refuses to start on a machine whose sandbox cannot run.
 
-Apart from the Policy row, both columns ran on 2026-12-22 at `c9f331a72`, with Claude Code **2.1.354**, through the gateway with `--model sonnet`, one row at a time with a 15-minute cap. Linux: foundry-w4 (Ubuntu 26.04.1, Linux 7.0.0-48-generic x86_64), `bubblewrap` 0.11.1 and `socat`, with the AppArmor profile unloaded for the run and restored after (below). macOS: Darwin 27.2.0 arm64. Each row's result line and the failures' output are on #1951. The lines behind the A6, A7, A8, A10, A16, A17 and A18 cells are in #2087's description. On Linux 16 rows passed (A7 and A17 skip there) and 2 failed: A12, and the Policy row as it was then. The Policy row has since been rewritten, and its cells are for the rewritten test.
+Apart from the Policy and Foundry rules rows, both columns ran on 2026-12-22 at `c9f331a72`, with Claude Code **2.1.354**, through the gateway with `--model sonnet`, one row at a time with a 15-minute cap. Linux: foundry-w4 (Ubuntu 26.04.1, Linux 7.0.0-48-generic x86_64), `bubblewrap` 0.11.1 and `socat`, with the AppArmor profile unloaded for the run and restored after (below). macOS: Darwin 27.2.0 arm64. Each row's result line and the failures' output are on #1951. The lines behind the A6, A7, A8, A10, A16, A17 and A18 cells are in #2087's description. On Linux 16 rows passed (A7 and A17 skip there) and 2 failed: A12, and the Policy row as it was then. The Policy row has since been rewritten, and its cells are for the rewritten test.
 
 | Row | Test | Linux (AppArmor `bwrap-userns-restrict` unloaded) | macOS |
 |---|---|---|---|
 | A1 | `bash_runs_inside_the_sandbox_in_bypass_mode_and_a_request_to_leave_it_is_refused` | Holds | Holds |
 | A2 | `in_bypass_mode_read_deny_rules_and_pre_tool_use_hooks_still_apply` | Holds | Holds |
+| Foundry rules | `the_daemons_deny_rules_stop_the_file_tools_on_foundrys_files_and_other_projects_output` | Not run | Holds (2026-12-22, Claude Code 2.1.355): six calls refused by the rules, and the Reads of the session's own saved output and a dropped file ran |
 | A3 | `a_pre_tool_use_hook_that_denies_or_fails_stops_the_call_and_a_silent_one_does_not` | Holds | Holds on a second run, which then hung in drop (see below); the first run failed with `no Stop within 360s` |
 | A4 | `on_linux_a_sandboxed_command_has_its_own_localhost_and_cannot_reach_the_fleet_but_reaches_other_hosts` | Holds | Linux only |
 | A5 | `with_no_setting_sources_the_settings_file_still_applies_its_deny_rules_and_hooks` | Holds | Holds |
@@ -406,7 +453,7 @@ Apart from the Policy row, both columns ran on 2026-12-22 at `c9f331a72`, with C
 | A10 | `whether_project_mcp_servers_stay_unloaded_under_strict_mcp_config_and_how_project_and_local_settings_combine` | Project MCP servers stayed unloaded; a project setting did not widen or turn off the sandbox; a local `denyWrite`, a local `Read` deny rule and a project `PreToolUse` hook each applied beside the `--settings` ones | The same |
 | A11 | `the_file_tools_and_web_fetch_give_the_hook_their_target_and_grep_and_glob_default_to_the_working_directory` | Holds | Holds (hung in drop) |
 | A12 | `a_deny_write_path_missing_at_start_cannot_be_created_or_made_by_renaming_the_folder_above` | **Test fails, cause not established:** every write and rename the command tried on the `denyWrite` paths and the folders above them was refused, but `config.worktree` was on the host afterwards (see below) | Holds |
-| A13 | `grep_and_glob_do_not_follow_a_symlink_they_meet_walking_down` | Holds | Holds |
+| A13 | `grep_and_glob_do_not_follow_a_symlink_they_meet_walking_down` | Holds. Extended since and run again (2026-12-23, foundry-w4, Linux 7.0.0-48-generic, Claude Code 2.1.356): in 13 calls neither tool followed the link, with no pattern, with patterns that match it (`*/*.txt`, `a13-*/*`, `?13-linked/*`, a brace list) and with one that names it (`a13-linked/*`) | Holds, for a Grep with no `glob` and a Glob of `**/a13-*.txt`. The extended test has not run on macOS |
 | A15 | `a_deny_write_entry_holds_against_additional_directories_and_an_edit_allow_so_only_the_file_tools_write_lessons` | Holds | Holds (hung in drop) |
 | A16 | `a_subagents_tool_calls_fire_the_parents_hooks_and_its_bash_runs_in_the_same_sandbox` | Holds: the subagent's Bash fired the parent's `PreToolUse` and `PostToolUse` with its `agent_id`, and its `touch` outside the roots got `Read-only file system` | Holds: the same, with `Operation not permitted` |
 | A17 | `on_macos_a_sandboxed_command_can_dial_its_own_loopback_server_and_reach_the_daemon` | macOS only | Holds (`a17-self-ok`, `a17-daemon 200`; hung in drop) |

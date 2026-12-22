@@ -170,6 +170,10 @@ impl<K: Kind> LiveHost<K> {
         })
     }
 
+    pub(super) fn transcript_of(&self, session: SessionId) -> Option<String> {
+        self.sessions.transcript(session)
+    }
+
     pub(super) fn end_sessions(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
@@ -397,6 +401,7 @@ mod shared_host_and_result {
                 claude_json: dir.join(".claude.json"),
                 hook_port: 9,
                 gateway_url: None,
+                sandbox: None,
             },
         ));
         let id = WorkspaceId::random();

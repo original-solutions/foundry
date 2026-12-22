@@ -2,6 +2,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use foundry_proto::director_thread::{DirectorEventKind, DirectorWork};
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecision, DirectorDraft, DirectorRecord, DirectorState,
     DirectorStateName, DirectorStop, HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind,
@@ -16,12 +17,15 @@ use super::gating::read_required_checks;
 use super::progress::Seen;
 use super::{RunProject, StuckCode, StuckStop};
 use crate::factory::director;
-use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move, New};
+use crate::factory::director_records::{
+    DirectorRecordError, DirectorRecords, Move, New, add_app, is_app_login, names_app,
+};
+use crate::factory::director_thread::Happened;
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{
-    CheckState, CheckStatus, Commenting, DirectorPoster, Hider, Hiding, IssueComment,
-    IssueSnapshot, NoPoster, PullRequest, Tracker, TrackerError,
+    CheckState, CheckStatus, Commenting, DirectorPoster, FactoryIdentity, Hider, Hiding,
+    IssueComment, IssueSnapshot, NoPoster, PullRequest, Tracker, TrackerError,
 };
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Event, names};
@@ -63,6 +67,7 @@ pub const TIMED_OUT_CODE: &str = "timed-out";
 pub const WROTE: &str = "The director session wrote in its workspace.";
 pub const LEFT_DRAFTING: &str = "The issue left factory:needs-info before the draft was ready.";
 pub const NOT_REACHED: &str = "The post did not reach GitHub. Send again.";
+pub const APP_UNKNOWN: &str = "A GitHub App posted the Director's comment, and this machine could not read whether it is the project's own App. It looks again on the next pass.";
 pub const KIND_OFF: &str = "The Director is off for this kind of stop.";
 pub const LABEL_GONE: &str = "The issue no longer carries the stop's label.";
 pub const COMMENTED: &str = "Someone commented on the issue after the factory's stop comment.";
@@ -261,21 +266,18 @@ pub fn answered(records: &[StoredDirector]) -> usize {
         .count()
 }
 
-pub fn waiting_reason(
-    paused: bool,
-    refusal: Option<String>,
-    never: impl FnOnce() -> Option<String>,
-) -> Option<String> {
+pub fn waiting_reason(paused: bool, never: impl FnOnce() -> Option<String>) -> Option<String> {
     if paused {
         return Some(PAUSED.into());
     }
-    refusal.or_else(never)
+    never()
 }
 
 pub struct First<'a> {
     pub run: &'a RunId,
     pub mode: NeedsInfoMode,
     pub text: Option<(&'a str, &'a str)>,
+    pub apps: &'a [String],
     pub seen: &'a Seen,
 }
 
@@ -296,6 +298,7 @@ pub fn settle(
             body,
             approved_at: first.seen.approved_at.as_deref().unwrap_or_default(),
             approved_by: first.seen.approved_by.as_deref().unwrap_or_default(),
+            apps: first.apps,
             state,
             reason: reason.as_deref(),
         })?;
@@ -353,7 +356,6 @@ pub struct Director<'a> {
     pub ledger: &'a Ledger,
     pub tracker: &'a dyn Commenting,
     pub settings: &'a DirectorSettings,
-    pub refusal: Option<String>,
     pub snapshot: Option<&'a IssueSnapshot>,
     pub endings: Vec<(u64, Option<Ending>)>,
     pub rounds: Rounds,
@@ -375,9 +377,10 @@ impl Director<'_> {
         let read = self
             .ledger
             .director_records()
-            .of_issue(&self.project.repo, issue);
-        let records = match read {
-            Ok(records) => records,
+            .of_issue(&self.project.repo, issue)
+            .and_then(|records| Ok((records, self.apps(seen)?)));
+        let (records, apps) = match read {
+            Ok(read) => read,
             Err(error) => {
                 tracing::warn!(
                     project = %self.project.id,
@@ -401,7 +404,7 @@ impl Director<'_> {
             Some(reason) => (DirectorState::LeftForPerson, Some(reason)),
             None => (
                 DirectorState::Waiting,
-                waiting_reason(self.settings.paused, self.refusal.clone(), || self.never()),
+                waiting_reason(self.settings.paused, || self.never()),
             ),
         };
         let ready = state == DirectorState::Waiting && reason.is_none();
@@ -424,6 +427,7 @@ impl Director<'_> {
             text: text
                 .as_ref()
                 .map(|(title, body)| (title.as_str(), body.as_str())),
+            apps: &apps,
             seen,
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
@@ -604,6 +608,10 @@ impl Director<'_> {
             },
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let apps = match self.apps(seen) {
+            Ok(apps) => apps,
+            Err(error) => return Ok(Err(error.into())),
+        };
         let records = self.records()?;
         let new = New {
             run: run.clone(),
@@ -614,6 +622,7 @@ impl Director<'_> {
             body: &body,
             approved_at: seen.approved_at.as_deref().unwrap_or_default(),
             approved_by: seen.approved_by.as_deref().unwrap_or_default(),
+            apps: &apps,
             state: state.clone(),
             reason: reason.as_deref(),
         };
@@ -665,6 +674,14 @@ impl Director<'_> {
         Ok(self.place(&records, run, draft, mode))
     }
 
+    fn apps(&self, seen: &Seen) -> Result<Vec<String>, StoreError> {
+        known_apps(
+            &self.ledger.director_records(),
+            seen.director_accepted.as_ref(),
+            self.project.bot.clone(),
+        )
+    }
+
     fn classified(&self, run: &RunId, seen: &Seen) -> Option<Option<DirectorDraft>> {
         match classify(self.tracker, &self.project.repo, run, seen, &self.checks) {
             Ok(draft) => Some(draft),
@@ -695,7 +712,8 @@ impl Director<'_> {
         } else {
             DirectorState::Drafted
         };
-        moved(records.move_to(
+        let made = happened(self.project.id, run, DirectorEventKind::DraftMade, &draft);
+        moved(records.move_telling(
             run,
             DirectorStateName::Waiting,
             Move {
@@ -703,6 +721,7 @@ impl Director<'_> {
                 draft: Some(draft),
                 ..Move::to(state)
             },
+            |_| Some(made.clone()),
         ))
     }
 
@@ -714,7 +733,7 @@ impl Director<'_> {
     }
 
     fn holding(&self) -> Option<String> {
-        waiting_reason(self.settings.paused, self.refusal.clone(), || self.never())
+        waiting_reason(self.settings.paused, || self.never())
     }
 
     fn records(&self) -> Result<DirectorRecords, LeaseLost> {
@@ -1022,20 +1041,26 @@ impl Drafter<'_> {
         reason: Option<String>,
         draft: Option<DirectorDraft>,
     ) -> Result<bool, LeaseLost> {
-        self.write_text(run, from, to, reason, draft, None)
+        let to = Move {
+            reason,
+            draft,
+            ..Move::to(to)
+        };
+        self.write_text(run, from, to, None)
     }
 
     fn write_text(
         &self,
         run: &RunId,
         from: &DirectorState,
-        to: DirectorState,
-        reason: Option<String>,
-        draft: Option<DirectorDraft>,
-        digests: Option<(String, String)>,
+        to: Move,
+        tell: Option<Happened>,
     ) -> Result<bool, LeaseLost> {
         self.guard.check()?;
-        let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let to = Move {
+            reason: to.reason.map(|reason| self.tracker.hide(&reason)),
+            ..to
+        };
         let held = match self.director.read(run) {
             Ok(Some(held)) => held,
             Ok(None) => return Ok(false),
@@ -1050,25 +1075,18 @@ impl Drafter<'_> {
         };
         let unchanged = held.owner == self.me
             && held.record.generation == self.director.generation()
-            && held.record.state == to
-            && held.record.reason == reason
-            && draft.is_none()
-            && digests.as_ref().is_none_or(|(title, body)| {
+            && held.record.state == to.to
+            && held.record.reason == to.reason
+            && to.draft.is_none()
+            && to.digests.as_ref().is_none_or(|(title, body)| {
                 *title == held.record.title_digest && *body == held.record.body_digest
             });
         if held.record.state != *from || unchanged {
             return Ok(false);
         }
-        let moved = self.director.move_to(
-            run,
-            from.named(),
-            Move {
-                reason,
-                draft,
-                digests,
-                ..Move::to(to)
-            },
-        );
+        let moved = self
+            .director
+            .move_telling(run, from.named(), to, |_| tell.clone());
         match moved {
             Ok(record) => {
                 self.upsert(self.me, held.version, record);
@@ -1131,7 +1149,11 @@ impl Drafter<'_> {
         match self.launch(run, seen, machine, &name)? {
             Launched::Started(workspace, digests) => {
                 let drafting = DirectorState::Drafting { machine, workspace };
-                if !self.write_text(run, &waiting, drafting, None, None, Some(digests))? {
+                let drafting = Move {
+                    digests: Some(digests),
+                    ..Move::to(drafting)
+                };
+                if !self.write_text(run, &waiting, drafting, None)? {
                     self.room.give();
                 }
             }
@@ -1458,16 +1480,21 @@ impl Drafter<'_> {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(run.clone());
-                    self.write_text(run, from, from.clone(), None, None, Some(digests))?;
+                    let again = Move {
+                        digests: Some(digests),
+                        ..Move::to(from.clone())
+                    };
+                    self.write_text(run, from, again, None)?;
                 }
                 Ok(())
             }
             Reading::Done { result } => {
-                let (to, reason, draft) = match result {
+                let (to, reason, draft, transcript) = match result {
                     DirectorResult::Answer {
                         text,
                         citations,
                         learnings,
+                        transcript,
                     } => (
                         DirectorState::Drafted,
                         None,
@@ -1482,6 +1509,7 @@ impl Drafter<'_> {
                                 })
                                 .collect(),
                         }),
+                        transcript,
                     ),
                     DirectorResult::Person { reason } => (
                         DirectorState::LeftForPerson,
@@ -1490,6 +1518,7 @@ impl Drafter<'_> {
                                 .filter(|reason| !reason.is_empty())
                                 .unwrap_or_else(|| NO_ANSWER.into()),
                         ),
+                        None,
                         None,
                     ),
                     DirectorResult::Failed { code } => (
@@ -1503,10 +1532,24 @@ impl Drafter<'_> {
                             .into(),
                         ),
                         None,
+                        None,
                     ),
                     DirectorResult::Unknown => return Ok(()),
                 };
-                self.write(run, from, to, reason, draft)?;
+                let made = draft.as_ref().map(|draft| Happened {
+                    work: transcript.map(|transcript| DirectorWork {
+                        machine,
+                        transcript,
+                        turn: None,
+                    }),
+                    ..happened(self.project.id, run, DirectorEventKind::DraftMade, draft)
+                });
+                let to = Move {
+                    reason,
+                    draft,
+                    ..Move::to(to)
+                };
+                self.write_text(run, from, to, made)?;
                 Ok(())
             }
         }
@@ -1661,7 +1704,27 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
     }
 }
 
+fn happened(
+    project: ProjectId,
+    run: &RunId,
+    event: DirectorEventKind,
+    draft: &DirectorDraft,
+) -> Happened {
+    Happened {
+        project: Some(project),
+        issue: Some(run.issue()),
+        run: Some(run.clone()),
+        event,
+        text: match draft {
+            DirectorDraft::Answer { text, .. } => text.clone(),
+            DirectorDraft::Retry { reason, .. } => reason.clone(),
+        },
+        work: None,
+    }
+}
+
 pub struct Desk<'a> {
+    pub project: ProjectId,
     pub repo: &'a str,
     pub me: MachineId,
     pub sending: &'a Sending,
@@ -1669,9 +1732,43 @@ pub struct Desk<'a> {
     pub tracker: &'a dyn Commenting,
     pub records: &'a DirectorRecords,
     pub settings: &'a DirectorSettings,
-    pub refusal: Option<String>,
     pub instructors: &'a [String],
-    pub bot: Option<&'a str>,
+    pub authors: FactoryIdentity,
+}
+
+pub fn authors(mut identity: FactoryIdentity, director: &str) -> FactoryIdentity {
+    if !director.is_empty() && !identity.is_own_login(director) {
+        identity.logins.push(director.to_owned());
+    }
+    identity
+}
+
+fn add_known_apps(bots: &mut Vec<String>, record: &DirectorRecord) {
+    for app in std::iter::once(&record.approved_by).chain(&record.apps) {
+        add_app(bots, app);
+    }
+}
+
+pub(super) fn known_apps(
+    records: &DirectorRecords,
+    answered: Option<&RunId>,
+    bot: Option<String>,
+) -> Result<Vec<String>, StoreError> {
+    let mut bots: Vec<String> = bot.into_iter().collect();
+    if let Some(stopped) = answered
+        && let Some(stored) = records.read(stopped)?
+    {
+        add_known_apps(&mut bots, &stored.record);
+    }
+    Ok(bots)
+}
+
+pub fn authors_of(mut identity: FactoryIdentity, record: &DirectorRecord) -> FactoryIdentity {
+    add_known_apps(&mut identity.bots, record);
+    match record.posted_by.as_deref() {
+        Some(login) if !is_app_login(login) => authors(identity, login),
+        _ => identity,
+    }
 }
 
 enum Read {
@@ -1804,7 +1901,11 @@ impl Desk<'_> {
             decision: Some(DirectorDecision::Left { machine }),
             ..Move::to(DirectorState::Left)
         };
-        Ok(self.decide(run, record.state.named(), left)?.map(drop))
+        Ok(self
+            .decide(run, record.state.named(), left, |record| {
+                self.told(run, DirectorEventKind::DraftLeft, record)
+            })?
+            .map(drop))
     }
 
     pub fn send(
@@ -1877,7 +1978,7 @@ impl Desk<'_> {
             decision: Some(decision),
             ..Move::to(DirectorState::Sending)
         };
-        let sending = match self.decide(run, record.state.named(), sending)? {
+        let sending = match self.decide(run, record.state.named(), sending, |_| None)? {
             Ok(sending) => sending,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -2004,7 +2105,7 @@ impl Desk<'_> {
             decision: Some(DirectorDecision::Director),
             ..Move::to(DirectorState::Sending)
         };
-        let Ok(sending) = self.decide(run, from.named(), sending)? else {
+        let Ok(sending) = self.decide(run, from.named(), sending, |_| None)? else {
             return Ok(());
         };
         let body =
@@ -2123,6 +2224,19 @@ impl Desk<'_> {
                 return Ok(());
             }
         }
+        let Some(sending) = &self.settle(
+            run,
+            &from,
+            Move {
+                posted_by: Some(poster.login().to_owned()),
+                apps: self.authors.bots.clone(),
+                ..Move::to(DirectorState::Sending)
+            },
+            None,
+        )?
+        else {
+            return Ok(());
+        };
         self.guard.check()?;
         let posted = match poster.post_comment(self.repo, run.issue(), body) {
             Ok(url) => self.settle(
@@ -2165,14 +2279,11 @@ impl Desk<'_> {
                 return Ok(None);
             }
         };
-        let login = poster.login();
-        let found = comments.iter().rev().find(|comment| {
-            comment
-                .author
-                .as_deref()
-                .is_some_and(|author| author.eq_ignore_ascii_case(login))
-                && director::read_comment(&comment.body, run.issue(), run.attempt())
-        });
+        let known = authors_of(self.authors.clone(), sending);
+        let found = comments
+            .iter()
+            .rev()
+            .find(|comment| posted_for(comment, sending, &known, poster.login()));
         match found {
             Some(comment) => {
                 let url = format!(
@@ -2187,12 +2298,15 @@ impl Desk<'_> {
                 self.settle(run, &from, posted, None)
             }
             None => {
-                self.settle(
-                    run,
-                    &from,
-                    Move::to(DirectorState::Drafted),
-                    Some(NOT_REACHED.into()),
-                )?;
+                let unknown = comments
+                    .iter()
+                    .any(|comment| self.may_be_the_app_s(comment, sending));
+                let (to, reason) = if unknown {
+                    (DirectorState::Sending, APP_UNKNOWN)
+                } else {
+                    (DirectorState::Drafted, NOT_REACHED)
+                };
+                self.settle(run, &from, Move::to(to), Some(reason.into()))?;
                 Ok(None)
             }
         }
@@ -2233,15 +2347,14 @@ impl Desk<'_> {
         let readied = DirectorState::Readied {
             attempt: run.attempt() + 1,
         };
-        let mut reason = record.reason.clone();
-        if from != readied {
-            if self
-                .settle(run, &from, Move::to(readied.clone()), None)?
-                .is_none()
-            {
-                return Ok(());
-            }
-            reason = None;
+        let reason = record.reason.clone().filter(|_| from == readied);
+        let moving = Move {
+            posted_by: Some(poster.login().to_owned()),
+            apps: self.authors.bots.clone(),
+            ..Move::to(readied.clone())
+        };
+        if self.settle(run, &from, moving, reason.clone())?.is_none() {
+            return Ok(());
         }
         self.guard.check()?;
         match poster.move_label(
@@ -2278,9 +2391,6 @@ impl Desk<'_> {
         if off {
             return Err(KIND_OFF.into());
         }
-        if let Some(refusal) = &self.refusal {
-            return Err(refusal.clone());
-        }
         self.tracker
             .director_poster()
             .map_err(|no| self.no_poster(no))
@@ -2291,6 +2401,14 @@ impl Desk<'_> {
             NoPoster::Never(reason) | NoPoster::Missing(reason) => self.tracker.hide(&reason),
             NoPoster::Later(error) => self.tracker.hide(&error.to_string()),
         }
+    }
+
+    fn may_be_the_app_s(&self, comment: &IssueComment, record: &DirectorRecord) -> bool {
+        let run = &record.run;
+        self.authors.bots.is_empty()
+            && record.posted_by.is_none()
+            && comment.author.as_deref().is_some_and(is_app_login)
+            && director::read_comment(&comment.body, run.issue(), run.attempt())
     }
 
     fn read(
@@ -2323,14 +2441,9 @@ impl Desk<'_> {
         else {
             return Ok(Read::Dead(NO_STOP_COMMENT));
         };
+        let known = authors_of(self.authors.clone(), record);
         let own_comment = |comment: &IssueComment| {
-            own.is_some_and(|login| {
-                comment
-                    .author
-                    .as_deref()
-                    .is_some_and(|author| author.eq_ignore_ascii_case(login))
-                    && director::read_comment(&comment.body, issue, run.attempt())
-            })
+            own.is_some_and(|login| posted_for(comment, record, &known, login))
         };
         if comments
             .iter()
@@ -2350,7 +2463,7 @@ impl Desk<'_> {
                 issue,
                 &record.approved_at,
                 self.instructors,
-                self.bot,
+                &known.bots,
             )
             .map_err(hidden)?;
         match check {
@@ -2372,11 +2485,12 @@ impl Desk<'_> {
         run: &RunId,
         from: DirectorStateName,
         to: Move,
+        tell: impl Fn(&DirectorRecord) -> Option<Happened>,
     ) -> Result<Result<DirectorRecord, String>, LeaseLost> {
         self.guard.check()?;
         Ok(self
             .records
-            .move_to(run, from, to)
+            .move_telling(run, from, to, tell)
             .map_err(|error| match error {
                 DirectorRecordError::NotIn { .. } | DirectorRecordError::Decided { .. } => {
                     match self.record(run) {
@@ -2406,10 +2520,17 @@ impl Desk<'_> {
             && let Ok(Some(held)) = self.records.read(run)
             && held.record.state == *from
             && held.record.reason == to.reason
+            && (to.posted_by.is_none() || held.record.posted_by == to.posted_by)
+            && to.apps.iter().all(|app| names_app(&held.record.apps, app))
         {
             return Ok(Some(held.record));
         }
-        match self.records.move_to(run, from.named(), to) {
+        let sent = |record: &DirectorRecord| {
+            (*from == DirectorState::Sending && record.state == DirectorState::Posted)
+                .then(|| self.sent(run, record))
+                .flatten()
+        };
+        match self.records.move_telling(run, from.named(), to, sent) {
             Ok(record) => Ok(Some(record)),
             Err(error) => {
                 tracing::warn!(
@@ -2421,6 +2542,49 @@ impl Desk<'_> {
             }
         }
     }
+
+    fn sent(&self, run: &RunId, record: &DirectorRecord) -> Option<Happened> {
+        let Some(DirectorDecision::SentEdited { text, .. }) = &record.decision else {
+            return self.told(run, DirectorEventKind::DraftSent, record);
+        };
+        Some(Happened {
+            project: Some(self.project),
+            issue: Some(run.issue()),
+            run: Some(run.clone()),
+            event: DirectorEventKind::DraftEdited,
+            text: text.clone(),
+            work: None,
+        })
+    }
+
+    fn told(
+        &self,
+        run: &RunId,
+        event: DirectorEventKind,
+        record: &DirectorRecord,
+    ) -> Option<Happened> {
+        let draft = record.draft.as_ref()?;
+        Some(happened(self.project, run, event, draft))
+    }
+}
+
+fn posted_for(
+    comment: &IssueComment,
+    record: &DirectorRecord,
+    known: &FactoryIdentity,
+    poster: &str,
+) -> bool {
+    let run = &record.run;
+    let author = comment.author.as_deref();
+    let recorded = record
+        .comment
+        .as_deref()
+        .and_then(|url| url.rsplit_once("#issuecomment-"))
+        .is_some_and(|(_, id)| id == comment.id.to_string());
+    (recorded
+        || known.is_own_comment(author)
+        || author.is_some_and(|author| author.eq_ignore_ascii_case(poster)))
+        && director::read_comment(&comment.body, run.issue(), run.attempt())
 }
 
 pub fn refusal(director: &str, logins: &[String], instructors: &[String]) -> Option<String> {
@@ -2438,7 +2602,7 @@ impl Reach for crate::factory::Trackers {
         let (gh, _) = crate::factory::Trackers::tracker(self, &watched.repo, &watched.logins)?;
         Some(
             Hiding::new(Arc::new(gh), hide)
-                .with_director_poster(self.director_posting(&watched.director)),
+                .with_director_poster(self.director_posting(&watched.repo, &watched.logins)),
         )
     }
 
@@ -2517,7 +2681,6 @@ impl Counter<'_> {
             }
         };
         let owner = repo.split_once('/').map_or(repo, |(owner, _)| owner);
-        let bot = self.reach.bot(owner);
         let ledger = crate::factory::ledger::Ledger::new(
             self.store.clone(),
             self.me,
@@ -2526,6 +2689,7 @@ impl Counter<'_> {
         );
         let records = ledger.director_records();
         let desk = Desk {
+            project: watched.project,
             repo: &watched.repo,
             me: self.me,
             sending: self.sending,
@@ -2533,9 +2697,14 @@ impl Counter<'_> {
             tracker: &tracker,
             records: &records,
             settings: &settings.director,
-            refusal: refusal(&watched.director, &watched.logins, &instructors),
             instructors: &instructors,
-            bot: bot.as_deref(),
+            authors: authors(
+                FactoryIdentity {
+                    logins: watched.logins.clone(),
+                    bots: self.reach.bot(owner).into_iter().collect(),
+                },
+                &watched.director,
+            ),
         };
         let decided = match asked {
             Asked::Leave => desk.leave(run, machine),
@@ -2602,6 +2771,7 @@ mod tests {
             run,
             mode: NeedsInfoMode::Draft,
             text: Some(("Add the director record", "## Outcome")),
+            apps: &[],
             seen,
         }
     }
@@ -2945,7 +3115,6 @@ mod tests {
             ledger: &ledger,
             tracker: &tracker,
             settings: &settings,
-            refusal: None,
             snapshot: None,
             endings: Vec::new(),
             rounds: Rounds {
@@ -3423,7 +3592,6 @@ mod tests {
             settings: DirectorSettings,
             project: RunProject,
             required: Vec<String>,
-            refusal: Option<String>,
             endings: Vec<(u64, Option<Ending>)>,
             stuck_rounds: u64,
         }
@@ -3468,7 +3636,6 @@ mod tests {
                         overflow: None,
                     },
                     required: names(&["test"]),
-                    refusal: None,
                     endings: Vec::new(),
                     stuck_rounds: 0,
                 }
@@ -3481,7 +3648,6 @@ mod tests {
                     ledger: &self.ledger,
                     tracker: &self.hub,
                     settings: &self.settings,
-                    refusal: self.refusal.clone(),
                     snapshot: None,
                     endings: self.endings.clone(),
                     rounds: Rounds {
@@ -3646,6 +3812,7 @@ mod tests {
                     body: "## Outcome",
                     approved_at: "2026-12-18T09:00:00Z",
                     approved_by: "tomkaczocha",
+                    apps: &[],
                     state: DirectorState::Waiting,
                     reason: None,
                 })
@@ -3707,18 +3874,7 @@ mod tests {
         }
 
         #[test]
-        fn a_refused_login_or_a_poster_that_never_answers_keeps_the_retry_waiting() {
-            let mut rig = Rig::new();
-            rig.refusal = Some("The director login is an instructor.".into());
-            rig.retry(&stopped(StuckCode::SessionStuck, None));
-            let held = rig.record().unwrap().record;
-            assert_eq!(held.state, DirectorState::Waiting);
-            assert_eq!(
-                held.reason.as_deref(),
-                Some("The director login is an instructor.")
-            );
-            assert_eq!(held.draft, Some(the_test_retry()));
-
+        fn a_poster_that_never_answers_keeps_the_retry_waiting() {
             let rig = Rig::new();
             rig.hub.set_director(None);
             rig.retry(&stopped(StuckCode::SessionStuck, None));
@@ -3735,14 +3891,12 @@ mod tests {
             let seen = stopped(StuckCode::SessionStuck, None);
             rig.retry(&seen);
             rig.settings.paused = false;
-            rig.refusal = Some("The director login is an instructor.".into());
+            rig.hub.set_director(None);
             rig.retry(&seen);
             let held = rig.record().unwrap().record;
             assert_eq!(held.state, DirectorState::Waiting);
-            assert_eq!(
-                held.reason.as_deref(),
-                Some("The director login is an instructor.")
-            );
+            let reason = held.reason.expect("a reason to wait");
+            assert_ne!(reason, PAUSED);
             assert_eq!(held.draft, Some(the_test_retry()));
         }
 
@@ -3850,6 +4004,7 @@ mod tests {
                     body: "## Outcome",
                     approved_at: "2026-12-18T09:00:00Z",
                     approved_by: "tomkaczocha",
+                    apps: &[],
                     state: DirectorState::Waiting,
                     reason: None,
                 })
@@ -4003,13 +4158,13 @@ mod tests {
             }
 
             #[test]
-            fn a_draft_first_written_waiting_on_a_refused_login_is_a_persons_once_it_clears() {
-                let mut rig = sending();
-                rig.refusal = Some("The director login is an instructor.".into());
+            fn a_draft_first_written_waiting_on_a_poster_is_a_persons_once_it_can_post() {
+                let rig = sending();
+                rig.hub.set_director(None);
                 let seen = stopped(StuckCode::SessionStuck, None);
                 rig.retry(&seen);
                 assert_eq!(rig.record().unwrap().record.state, DirectorState::Waiting);
-                rig.refusal = None;
+                rig.hub.set_director(Some("ada"));
                 rig.retry(&seen);
                 assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
             }
@@ -4027,6 +4182,7 @@ mod tests {
                         body: "## Outcome",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })
@@ -4049,6 +4205,7 @@ mod tests {
                 let records = rig.records();
                 let sending = Sending::default();
                 let desk = Desk {
+                    project: rig.project.id,
                     repo: REPO,
                     me: rig.me,
                     sending: &sending,
@@ -4056,9 +4213,8 @@ mod tests {
                     tracker: &rig.hub,
                     records: &records,
                     settings: &rig.settings,
-                    refusal: None,
                     instructors: &[],
-                    bot: None,
+                    authors: rig.project.identity(),
                 };
                 desk.send_held(&run(), &[], false).unwrap();
 
@@ -4107,6 +4263,7 @@ mod tests {
                         body: "## Outcome",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })
@@ -4131,6 +4288,7 @@ mod tests {
                         body: "## Outcome",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })
@@ -4171,6 +4329,7 @@ mod tests {
                         body: "## Outcome",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })
@@ -4219,6 +4378,69 @@ mod tests {
                     .record;
                 assert_eq!(left.state, DirectorState::LeftForPerson);
                 assert_eq!(left.reason.as_deref(), Some(ANSWERED));
+            }
+        }
+
+        mod director_thread {
+            use super::*;
+            use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
+            use foundry_proto::factory::FactoryBody;
+
+            fn events(rig: &Rig) -> Vec<DirectorEvent> {
+                rig.ledger
+                    .director_thread()
+                    .read()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|body| match body {
+                        FactoryBody::DirectorEvent(event) => Some(event),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn one_drafted_retry(rig: &Rig) {
+                let events = events(rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                let DirectorDraft::Retry { reason, .. } = the_test_retry() else {
+                    panic!("not a retry");
+                };
+                let made = &events[0];
+                assert_eq!(made.event, DirectorEventKind::DraftMade);
+                assert_eq!(made.text, reason);
+                assert_eq!(made.work, None);
+                assert_eq!(made.project, Some(rig.project.id));
+                assert_eq!((made.issue, made.run.clone()), (Some(5), Some(run())));
+            }
+
+            #[test]
+            fn a_retry_draft_writes_one_event_with_its_reason_and_no_work() {
+                let rig = Rig::new();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                one_drafted_retry(&rig);
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                one_drafted_retry(&rig);
+            }
+
+            #[test]
+            fn a_retry_that_waits_out_a_pause_writes_its_event_once_when_it_is_drafted() {
+                let mut rig = Rig::new();
+                rig.settings.paused = true;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                rig.settings.paused = false;
+                for _ in 0..3 {
+                    rig.retry(&stopped(StuckCode::SessionStuck, None));
+                }
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+                one_drafted_retry(&rig);
+            }
+
+            #[test]
+            fn a_stop_with_no_retry_draft_writes_no_event() {
+                let mut rig = Rig::new();
+                rig.settings.stuck_retry = StuckRetryMode::Off;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                assert!(events(&rig).is_empty());
             }
         }
     }

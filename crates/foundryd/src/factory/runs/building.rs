@@ -101,6 +101,8 @@
 //!   [`end_run`], [`abandon`] and [`end_own_merge`]; the cases
 //!   here are Foundry's own.
 
+use std::time::Duration;
+
 use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
@@ -124,15 +126,13 @@ use crate::factory::arbiter;
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, names};
 use crate::factory::ledger::steps;
-use crate::factory::lifecycle::result_line::{
-    self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult,
-};
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
     self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text,
     time_limit_reason,
 };
 use crate::sessions::factory::SendRefused;
+use crate::sessions::result_line::{self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult};
 use crate::sessions::turns::TurnText;
 
 /// The public reason of a session that stopped to wait for a person.
@@ -512,6 +512,56 @@ pub(crate) fn server_error_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, 
         waits.push((from, now_ms));
     }
     waits
+}
+
+pub(crate) const SANDBOX_WAIT: Duration = Duration::from_secs(15 * 60);
+
+struct SandboxWaits {
+    ended: Vec<(u64, u64)>,
+    open: Option<u64>,
+}
+
+fn read_sandbox_waits(events: &[RunEvent]) -> SandboxWaits {
+    let mut waits = SandboxWaits {
+        ended: Vec::new(),
+        open: None,
+    };
+    for event in events {
+        let step = progress::step_text(event).map(|text| steps::Step::parse(&text));
+        if step == Some(steps::Step::SandboxWaiting) {
+            waits.open.get_or_insert(event.ms);
+            continue;
+        }
+        let ended = event.event == names::SESSION_LAUNCHED
+            || matches!(
+                step,
+                Some(
+                    steps::Step::WorkspaceRequested { .. }
+                        | steps::Step::WorkspaceCreated { .. }
+                        | steps::Step::RoundArchiving { .. }
+                        | steps::Step::RoundRequested { .. }
+                        | steps::Step::RoundWorkspace { .. }
+                )
+            );
+        if ended && let Some(from) = waits.open.take() {
+            waits.ended.push((from, event.ms));
+        }
+    }
+    waits
+}
+
+pub(crate) fn sandbox_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
+    let SandboxWaits { mut ended, open } = read_sandbox_waits(events);
+    ended.extend(open.map(|from| (from, now_ms)));
+    let longest = SANDBOX_WAIT.as_millis() as u64;
+    ended
+        .into_iter()
+        .map(|(from, to)| (from, to.min(from.saturating_add(longest))))
+        .collect()
+}
+
+pub(super) fn sandbox_waiting_since(events: &[RunEvent]) -> Option<u64> {
+    read_sandbox_waits(events).open
 }
 
 /// Gives back an issue that an older version's claim left `factory:building` and assigned to
@@ -1298,6 +1348,7 @@ fn time_limit_at(
     }
     let mut excused = excused.to_vec();
     excused.extend(server_error_waits(&events, now_ms));
+    excused.extend(sandbox_waits(&events, now_ms));
     let worked = progress::worked_ms_at(&seen, now_ms, &excused);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
@@ -1352,14 +1403,14 @@ mod tests {
     use crate::factory::ledger::events::{Event, ResumedFrom};
     use crate::factory::ledger::testing::T0;
     use crate::factory::lifecycle::State;
-    use crate::factory::lifecycle::result_line::{
-        MALFORMED_URL, NO_MESSAGE, NO_QUESTIONS, NO_RESULT_LINE, NOT_ON_REPO, SAID_STUCK,
-    };
     use crate::factory::messages::{
         self, SESSION_GONE, TIME_LIMIT, WRONG_ACCOUNT, WorkLeft, reminder,
     };
     use crate::factory::worker::{Call, StoreView, WorkerError};
     use crate::sessions::factory::{BODY_PATH, FactoryStart, SendRefused};
+    use crate::sessions::result_line::{
+        MALFORMED_URL, NO_MESSAGE, NO_QUESTIONS, NO_RESULT_LINE, NOT_ON_REPO, SAID_STUCK,
+    };
     use crate::sessions::turns::TurnText;
 
     const SESSION: &str = "00000000-0000-0000-0000-0000000005e5";
@@ -4958,6 +5009,106 @@ mod tests {
         }
     }
 
+    mod sandbox_wait {
+        use super::*;
+
+        const WAIT_MS: u64 = 15 * MINUTE;
+
+        fn waits(steps: &[(u64, &str)], now: u64) -> Vec<(u64, u64)> {
+            let (rig, cell) = timed();
+            let run = run_id(1);
+            building(&rig, &run);
+            for (at, step) in steps {
+                stamp(&cell, at * MINUTE);
+                rig.step(&run, step);
+            }
+            sandbox_waits(&rig.events(&run), T0 + now * MINUTE)
+                .into_iter()
+                .map(|(from, to)| ((from - T0) / MINUTE, (to - T0) / MINUTE))
+                .collect()
+        }
+
+        #[test]
+        fn a_wait_runs_from_the_first_refusal_to_now_and_a_new_try_does_not_end_it() {
+            assert_eq!(waits(&[], 9), vec![]);
+            assert_eq!(waits(&[(2, "sandbox-waiting")], 9), vec![(2, 9)]);
+            for again in [
+                "launch-ending-sessions",
+                "resume-ending-sessions 1",
+                "feedback-ending-sessions 1",
+                "sandbox-waiting",
+            ] {
+                assert_eq!(
+                    waits(&[(2, "sandbox-waiting"), (4, again)], 9),
+                    vec![(2, 9)],
+                    "{again}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_wait_is_never_longer_than_the_time_a_start_is_tried_for() {
+            assert_eq!(waits(&[(2, "sandbox-waiting")], 17), vec![(2, 17)]);
+            assert_eq!(waits(&[(2, "sandbox-waiting")], 60), vec![(2, 17)]);
+            assert_eq!(
+                waits(
+                    &[
+                        (2, "sandbox-waiting"),
+                        (40, "resume-requested 1 fac/8-1-r1")
+                    ],
+                    60
+                ),
+                vec![(2, 17)]
+            );
+        }
+
+        #[test]
+        fn a_new_workspace_ends_a_wait_and_a_later_refusal_opens_another() {
+            for step in [
+                "workspace-requested o-r-8-1",
+                "workspace-created 00000000-0000-0000-0000-000000000b11",
+                "resume-archiving 2 00000000-0000-0000-0000-000000000b11",
+                "resume-requested 2 fac/8-1-r2",
+                "resume-workspace 2 00000000-0000-0000-0000-000000000b11",
+                "feedback-requested 1 fac/8-1-f1",
+            ] {
+                assert_eq!(
+                    waits(
+                        &[(2, "sandbox-waiting"), (5, step), (7, "sandbox-waiting")],
+                        9
+                    ),
+                    vec![(2, 5), (7, 9)],
+                    "{step}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_launched_session_ends_a_wait() {
+            let (rig, cell) = timed();
+            let run = run_id(1);
+            rig.step(&run, "sandbox-waiting");
+            stamp(&cell, 3 * MINUTE);
+            building(&rig, &run);
+            assert_eq!(
+                sandbox_waits(&rig.events(&run), T0 + 9 * MINUTE),
+                vec![(T0, T0 + 3 * MINUTE)]
+            );
+        }
+
+        #[test]
+        fn the_time_a_start_waited_for_the_sandbox_does_not_count_toward_the_limit() {
+            let (rig, run, cell) = timed_built();
+            stamp(&cell, MINUTE);
+            rig.step(&run, "resume-sending 1");
+            rig.step(&run, "sandbox-waiting");
+            clock_to(&cell, LIMIT_MS + WAIT_MS);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, LIMIT_MS + WAIT_MS + 1);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+        }
+    }
+
     mod the_live_location {
         use super::*;
 
@@ -6938,6 +7089,12 @@ mod tests {
                 name: &str,
             ) -> Vec<&foundry_proto::record::Record<foundry_proto::record::Workspace>> {
                 self.inner.workspaces_named(project, name)
+            }
+            fn live_workspaces(
+                &self,
+                project: ProjectId,
+            ) -> Vec<&foundry_proto::record::Record<foundry_proto::record::Workspace>> {
+                self.inner.live_workspaces(project)
             }
             fn archived(&self, workspace: WorkspaceId) -> bool {
                 self.inner.archived(workspace)

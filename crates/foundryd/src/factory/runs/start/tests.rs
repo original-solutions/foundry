@@ -56,7 +56,7 @@ fn claimed(rig: &Rig) -> RunId {
 fn login_identity(bot: Option<&str>) -> FactoryIdentity {
     FactoryIdentity {
         logins: vec![LOGIN.into()],
-        bot: bot.map(str::to_string),
+        bots: bot.map(str::to_string).into_iter().collect(),
     }
 }
 
@@ -1658,7 +1658,12 @@ mod the_launch {
 
         #[test]
         fn a_launch_on_a_machine_whose_protocol_is_unknown_names_no_run() {
-            let (rig, run) = workspace_shown();
+            let (mut rig, run) = workspace_shown();
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .protocol_unknown(rig.machine)
+                .workspace(workspace_record(rig.machine, ws_id(), "fac/8-1"))
+                .build();
             assert_eq!(pass(&rig, &run), StartStep::Started { session: session() });
             assert_eq!(rig.worker.started_runs(), [None]);
         }
@@ -3083,7 +3088,7 @@ mod the_launch {
             rig.sim.set_approval(answer.to_string());
             assert_eq!(
                 rig.sim
-                    .approval(REPO, ISSUE, &rig.ctx().config.instructors, None)
+                    .approval(REPO, ISSUE, &rig.ctx().config.instructors, &[])
                     .unwrap(),
                 Approval::Refused(Refusal::LabelNotFound)
             );
@@ -3165,7 +3170,7 @@ mod the_launch {
             rig.sim.set_approval(answer.to_string());
             assert_eq!(
                 rig.sim
-                    .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors, None)
+                    .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors, &[])
                     .unwrap(),
                 TextCheck::Unjudged
             );
@@ -3325,6 +3330,74 @@ mod the_launch {
             let reason = stuck.data["reason"].as_str().unwrap();
             assert!(reason.contains("no such skill factory-build"));
             assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+        }
+
+        #[test]
+        fn a_launch_the_machine_refuses_for_the_sandbox_waits_and_starts_when_it_can() {
+            let mut rig = Rig::new();
+            rig.worker.on_create(Ok(ws_id()));
+            let run = claim_run(&rig);
+            pass(&rig, &run);
+            show_workspace(&mut rig);
+            for _ in 0..3 {
+                rig.worker.on_start_session(Err(WorkerError::Held(
+                    crate::sandbox::SANDBOX_REASON.into(),
+                )));
+                let error = advance(&rig.ctx(), &run).unwrap_err().to_string();
+                assert!(error.contains(crate::sandbox::SANDBOX_REASON), "{error}");
+            }
+            assert!(!rig.finished(&run));
+            assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+            rig.worker.on_start_session(Ok(session()));
+            assert!(matches!(pass(&rig, &run), StartStep::Started { .. }));
+            assert_eq!(start_sessions(&rig).len(), 4);
+        }
+
+        mod sandbox_wait {
+            use std::sync::atomic::Ordering;
+
+            use super::*;
+            use crate::sandbox::SANDBOX_REASON;
+
+            #[test]
+            fn a_launch_refused_for_the_sandbox_for_fifteen_minutes_is_stuck_with_that_reason() {
+                let mut rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                let run = claim_run(&rig);
+                pass(&rig, &run);
+                show_workspace(&mut rig);
+                let cell = clocked(&mut rig);
+                let refuse = |rig: &Rig| {
+                    rig.worker
+                        .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
+                };
+                for after in [0, SANDBOX_LAST_WAIT / 2, SANDBOX_LAST_WAIT / 2 - 1] {
+                    cell.fetch_add(after, Ordering::SeqCst);
+                    refuse(&rig);
+                    assert!(advance(&rig.ctx(), &run).is_err());
+                    assert_eq!(rig.sim.labels(), vec!["factory:triage"]);
+                }
+                cell.fetch_add(1, Ordering::SeqCst);
+                refuse(&rig);
+                assert_eq!(
+                    pass(&rig, &run),
+                    StartStep::Stuck {
+                        reason: SANDBOX_REASON.into()
+                    }
+                );
+                assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                let events = rig.events(&run);
+                let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+                assert_eq!(stuck.data["reason"], SANDBOX_REFUSAL);
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains(SANDBOX_REASON), "{comment}");
+                assert!(!comment.contains("No permissions"), "{comment}");
+                let waiting = events
+                    .iter()
+                    .filter(|e| e.data["step"] == "sandbox-waiting")
+                    .count();
+                assert_eq!(waiting, 1);
+            }
         }
 
         mod the_live_location {
@@ -4294,7 +4367,6 @@ mod the_launch {
         use crate::factory::director_records::{DirectorRecordError, Move, New};
         use crate::store::StoreError;
 
-        const DIRECTOR: &str = "dora";
         const READIED_AT: &str = "2026-10-05T10:00:00Z";
         const ANSWER: &str = "Use the second option.";
 
@@ -4319,11 +4391,10 @@ mod the_launch {
 
         fn rig_stopped(outcome: Outcome, state: State) -> Rig {
             let mut rig = rig_for_second_attempt();
-            rig.settings.project.director = DIRECTOR.into();
             rig.settings.machines = vec![named_machine(rig.machine, "foundry-w2")];
             stop_run(&rig, outcome, state);
             rig.sim
-                .set_approval(approval_answer(READIED_AT, DIRECTOR, &[]));
+                .set_approval(approval_answer(READIED_AT, LOGIN, &[]));
             rig
         }
 
@@ -4373,6 +4444,7 @@ mod the_launch {
                     body: "Do the thing.",
                     approved_at: LABELED_AT,
                     approved_by,
+                    apps: &[],
                     state: DirectorState::Waiting,
                     reason: None,
                 })
@@ -4505,10 +4577,9 @@ mod the_launch {
 
         #[test]
         fn a_director_s_label_on_a_first_attempt_is_refused_as_a_non_instructor_s() {
-            let mut rig = Rig::new();
-            rig.settings.project.director = DIRECTOR.into();
+            let rig = Rig::new();
             rig.sim
-                .set_approval(approval_answer(READIED_AT, DIRECTOR, &[]));
+                .set_approval(approval_answer(READIED_AT, LOGIN, &[]));
             assert_eq!(
                 claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).unwrap(),
                 ClaimOutcome::Refused {
@@ -4571,11 +4642,11 @@ mod the_launch {
         }
 
         #[test]
-        fn a_label_the_director_s_login_applied_in_another_case_is_judged_as_the_director_s() {
+        fn a_label_a_project_login_applied_in_another_case_is_judged_as_the_director_s() {
             let rig = needs_info_rig();
             answered(&rig, 2, sent(&rig));
             rig.sim
-                .set_approval(approval_answer(READIED_AT, "Dora", &[]));
+                .set_approval(approval_answer(READIED_AT, "SoftFac-Bot", &[]));
             accepted(&rig);
         }
 
@@ -4602,7 +4673,7 @@ mod the_launch {
             answered(&rig, 2, sent(&rig));
             rig.sim.set_approval(approval_answer(
                 READIED_AT,
-                DIRECTOR,
+                LOGIN,
                 &[("2026-10-04T12:00:00Z", "mallory")],
             ));
             moved_back(&rig, "factory:needs-info");
@@ -4616,29 +4687,6 @@ mod the_launch {
             readied(&rig, 2, DirectorDecision::Director);
             rig.sim.set_body("Do another thing.");
             moved_back(&rig, "factory:stuck");
-        }
-
-        #[test]
-        fn a_director_who_is_also_an_instructor_is_judged_by_the_director_rule_only() {
-            let mut rig = needs_info_rig();
-            rig.config.instructors.push(DIRECTOR.into());
-            refused_as_a_non_instructor_s_label(&rig);
-
-            let mut rig = needs_info_rig();
-            rig.config.instructors.push(DIRECTOR.into());
-            answered(&rig, 2, sent(&rig));
-            moved_back(&rig, "factory:needs-info");
-            assert!(record(&rig).reason.unwrap().contains("an instructor in"),);
-        }
-
-        #[test]
-        fn a_director_who_is_one_of_the_project_s_logins_is_moved_back() {
-            let mut rig = needs_info_rig();
-            rig.settings.project.director = LOGIN.into();
-            rig.sim
-                .set_approval(approval_answer(READIED_AT, LOGIN, &[]));
-            answered(&rig, 2, sent(&rig));
-            moved_back(&rig, "factory:needs-info");
         }
 
         #[test]
@@ -4890,7 +4938,7 @@ mod the_launch {
             answered(&rig, 2, sent(&rig));
             let mut answer: serde_json::Value = serde_json::from_str(&approval_answer(
                 READIED_AT,
-                DIRECTOR,
+                LOGIN,
                 &[("2026-10-04T10:30:00Z", "tom")],
             ))
             .unwrap();
@@ -4903,20 +4951,6 @@ mod the_launch {
                     labeled_at: LABELED_AT.into()
                 }))
             );
-        }
-
-        #[test]
-        fn a_director_who_is_an_instructor_with_an_edit_after_the_label_is_moved_back() {
-            let mut rig = needs_info_rig();
-            rig.config.instructors.push(DIRECTOR.into());
-            answered(&rig, 2, sent(&rig));
-            rig.sim.set_approval(approval_answer(
-                READIED_AT,
-                DIRECTOR,
-                &[("2026-10-05T12:00:00Z", "mallory")],
-            ));
-            moved_back(&rig, "factory:needs-info");
-            assert!(record(&rig).reason.unwrap().contains("an instructor in"));
         }
 
         #[test]
@@ -4979,7 +5013,7 @@ mod the_launch {
             }
 
             #[test]
-            fn a_host_projects_director_label_with_a_sent_answer_is_accepted() {
+            fn a_host_projects_label_with_a_sent_answer_is_accepted_with_no_director_named() {
                 let mut rig = needs_info_rig();
                 let host = at_vims(&mut rig);
                 answered(&rig, 2, sent(&rig));
@@ -4994,22 +5028,673 @@ mod the_launch {
                     rig.steps(&run_id(2))
                 );
             }
+        }
 
-            #[test]
-            fn a_host_project_naming_no_director_refuses_the_same_label_as_a_non_instructor_s() {
+        mod project_connection {
+            use super::*;
+            use crate::factory::runs::start::tests::claim_it;
+
+            const EDITED_AT: &str = "2026-10-05T12:00:00Z";
+
+            fn labelled(rig: &Rig, by: &str, edits: &[(&str, &str)]) {
+                rig.sim
+                    .set_approval(with_the_bot(&approval_answer(READIED_AT, by, edits)));
+            }
+
+            fn app_rig() -> Rig {
                 let mut rig = needs_info_rig();
-                let host = at_vims(&mut rig);
-                answered(&rig, 2, sent(&rig));
-                rig.settings.project.director.clear();
+                rig.project.bot = Some(APP_BOT.into());
+                labelled(&rig, APP_SLUG, &[]);
+                rig
+            }
+
+            fn sole_login_rig() -> Rig {
+                let mut rig = needs_info_rig();
+                rig.config.instructors = vec![LOGIN.into()];
+                rig
+            }
+
+            fn answered_for(rig: &Rig, approved_by: &str) {
+                recorded_by(rig, needs_info(), "Make it faster", approved_by);
+                drafted(rig, answer());
+                readied(rig, 2, sent(rig));
+            }
+
+            fn taken_as_the_director_s(rig: &Rig, approved_by: &str) -> RunId {
+                let run = accepted(rig);
                 assert_eq!(
-                    claim(&rig.ctx(), ISSUE, host).unwrap(),
+                    rig.steps(&run)[..2],
+                    [
+                        format!("approved {LABELED_AT}"),
+                        format!("director-accepted {}", stopped()),
+                    ]
+                );
+                assert_eq!(
+                    rig.events(&run)[0].cause.as_ref().unwrap()["actor"],
+                    approved_by
+                );
+                run
+            }
+
+            fn taken_as_an_ordinary_approval(rig: &Rig, by: &str) {
+                let run = accepted(rig);
+                let steps = rig.steps(&run);
+                assert_eq!(steps[0], format!("approved {READIED_AT}"));
+                assert!(
+                    !steps.iter().any(|s| s.starts_with("director-accepted")),
+                    "{steps:?}"
+                );
+                assert_eq!(rig.events(&run)[0].cause.as_ref().unwrap()["actor"], by);
+            }
+
+            fn refused_for_the_edit(rig: &Rig) {
+                assert_eq!(
+                    claim_it(rig).unwrap(),
                     ClaimOutcome::Refused {
-                        reason:
-                            "issue #8 was not approved: factory:ready was not applied by an instructor"
-                                .into()
+                        reason: format!(
+                            "issue #8 was not approved: {}",
+                            refusal_reason(&Refusal::EditedAfterLabel {
+                                labeled_at: READIED_AT.into()
+                            })
+                        )
                     }
                 );
-                no_second_run(&rig);
+                assert_eq!(rig.sim.labels(), vec!["factory:proposed"]);
+                no_second_run(rig);
+            }
+
+            #[test]
+            fn the_app_bot_s_label_with_a_readied_record_delivers_the_answer() {
+                let mut rig = app_rig();
+                answered(&rig, 2, sent(&rig));
+                let run = taken_as_the_director_s(&rig, "tom");
+                assert_eq!(launched(&mut rig, &run), directed(None, &person()));
+            }
+
+            #[test]
+            fn the_app_bot_s_label_with_no_readied_record_is_an_ordinary_approval() {
+                taken_as_an_ordinary_approval(&app_rig(), APP_BOT);
+
+                let rig = app_rig();
+                recorded(&rig, needs_info(), "Make it faster");
+                drafted(&rig, answer());
+                taken_as_an_ordinary_approval(&rig, APP_BOT);
+            }
+
+            #[test]
+            fn a_person_named_as_the_app_s_slug_is_not_the_app() {
+                let rig = app_rig();
+                rig.sim
+                    .set_approval(approval_answer(READIED_AT, APP_SLUG, &[]));
+                answered(&rig, 2, sent(&rig));
+                refused_as_a_non_instructor_s_label(&rig);
+                assert_eq!(record(&rig).state, DirectorState::Readied { attempt: 2 });
+            }
+
+            #[test]
+            fn the_only_login_and_only_instructor_with_a_readied_record_delivers_the_answer() {
+                let mut rig = sole_login_rig();
+                answered_for(&rig, LOGIN);
+                let run = taken_as_the_director_s(&rig, LOGIN);
+                assert_eq!(launched(&mut rig, &run), directed(None, &person()));
+            }
+
+            #[test]
+            fn the_only_login_and_only_instructor_with_no_record_is_an_ordinary_approval() {
+                taken_as_an_ordinary_approval(&sole_login_rig(), LOGIN);
+            }
+
+            #[test]
+            fn a_project_login_s_label_is_refused_or_accepted_by_the_record_alone() {
+                refused_as_a_non_instructor_s_label(&needs_info_rig());
+
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                taken_as_the_director_s(&rig, "tom");
+            }
+
+            #[test]
+            fn another_instructor_s_label_beside_a_readied_record_is_an_ordinary_approval() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                labelled(&rig, "tom", &[]);
+                taken_as_an_ordinary_approval(&rig, "tom");
+            }
+
+            fn moved_by(rig: &Rig, login: &str) {
+                rig.ctx()
+                    .director
+                    .move_to(
+                        &stopped(),
+                        DirectorStateName::Readied,
+                        Move {
+                            posted_by: Some(login.into()),
+                            ..Move::to(DirectorState::Readied { attempt: 2 })
+                        },
+                    )
+                    .unwrap();
+            }
+
+            fn dora_rig() -> Rig {
+                let mut rig = needs_info_rig();
+                rig.settings.project.director = "dora".into();
+                labelled(&rig, "Dora", &[]);
+                rig
+            }
+
+            #[test]
+            fn the_stored_director_login_s_label_needs_a_readied_record() {
+                let rig = dora_rig();
+                answered(&rig, 2, sent(&rig));
+                taken_as_the_director_s(&rig, "tom");
+
+                refused_as_a_non_instructor_s_label(&dora_rig());
+
+                let rig = dora_rig();
+                recorded(&rig, needs_info(), "Make it faster");
+                drafted(&rig, answer());
+                refused_as_a_non_instructor_s_label(&rig);
+
+                let mut rig = dora_rig();
+                rig.settings.project.director = String::new();
+                answered(&rig, 2, sent(&rig));
+                refused_as_a_non_instructor_s_label(&rig);
+
+                let mut rig = needs_info_rig();
+                rig.settings.project.director = LOGIN.into();
+                answered(&rig, 2, sent(&rig));
+                taken_as_the_director_s(&rig, "tom");
+            }
+
+            #[test]
+            fn a_stranger_s_edit_after_the_project_s_label_moves_the_issue_back() {
+                for by in [LOGIN, APP_SLUG] {
+                    let mut rig = sole_login_rig();
+                    rig.project.bot = Some(APP_BOT.into());
+                    answered_for(&rig, LOGIN);
+                    labelled(&rig, by, &[(EDITED_AT, "mallory")]);
+                    moved_back(&rig, "factory:needs-info");
+                    assert_eq!(
+                        record(&rig).reason.as_deref(),
+                        Some(refusal_reason(&Refusal::EditedAfterLabel {
+                            labeled_at: LABELED_AT.into()
+                        })),
+                        "{by}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_stranger_s_edit_after_the_stored_director_login_s_label_moves_the_issue_back() {
+                let rig = dora_rig();
+                answered(&rig, 2, sent(&rig));
+                labelled(&rig, "dora", &[(EDITED_AT, "mallory")]);
+                moved_back(&rig, "factory:needs-info");
+            }
+
+            #[test]
+            fn the_label_of_the_login_the_record_names_is_the_director_s() {
+                for (by, named) in [(APP_SLUG, APP_BOT), ("former-bot", "former-bot")] {
+                    let rig = needs_info_rig();
+                    answered(&rig, 2, sent(&rig));
+                    moved_by(&rig, named);
+                    labelled(&rig, by, &[]);
+                    let run = taken_as_the_director_s(&rig, "tom");
+                    assert_eq!(rig.events(&run)[0].cause.as_ref().unwrap()["actor"], "tom");
+                }
+            }
+
+            #[test]
+            fn an_answer_the_unread_app_itself_approved_is_still_delivered() {
+                let rig = needs_info_rig();
+                answered_for(&rig, APP_BOT);
+                moved_by(&rig, APP_BOT);
+                labelled(&rig, APP_SLUG, &[]);
+                taken_as_the_director_s(&rig, APP_BOT);
+            }
+
+            #[test]
+            fn the_unread_app_s_own_edit_after_its_label_is_passed_over_at_the_claim() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, APP_BOT);
+                labelled(&rig, APP_SLUG, &[(EDITED_AT, APP_SLUG)]);
+                taken_as_the_director_s(&rig, "tom");
+            }
+
+            #[test]
+            fn a_stranger_s_edit_after_the_unread_app_s_label_moves_the_issue_back() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, APP_BOT);
+                labelled(&rig, APP_SLUG, &[(EDITED_AT, "mallory")]);
+                moved_back(&rig, "factory:needs-info");
+            }
+
+            #[test]
+            fn the_app_that_posted_is_still_known_once_a_login_moved_the_label() {
+                for (approved_by, edits) in [
+                    (APP_BOT, &[][..]),
+                    ("tom", &[(EDITED_AT, APP_SLUG)][..]),
+                    (APP_BOT, &[(EDITED_AT, APP_SLUG)][..]),
+                ] {
+                    for mover in [LOGIN, "former-bot"] {
+                        let rig = needs_info_rig();
+                        answered_for(&rig, approved_by);
+                        moved_by(&rig, APP_BOT);
+                        moved_by(&rig, mover);
+                        labelled(&rig, mover, edits);
+                        taken_as_the_director_s(&rig, approved_by);
+                    }
+                }
+            }
+
+            #[test]
+            fn an_app_s_approval_stands_when_only_a_login_ever_wrote() {
+                let mut rig = needs_info_rig();
+                answered_for(&rig, APP_BOT);
+                moved_by(&rig, LOGIN);
+                labelled(&rig, LOGIN, &[(EDITED_AT, APP_SLUG)]);
+                let run = taken_as_the_director_s(&rig, APP_BOT);
+                assert_eq!(launched(&mut rig, &run), directed(None, &person()));
+            }
+
+            #[test]
+            fn every_app_that_wrote_is_still_known_once_the_project_has_another() {
+                for approved_by in [APP_BOT, "tom"] {
+                    let mut rig = needs_info_rig();
+                    rig.project.bot = Some("another-app[bot]".into());
+                    answered_for(&rig, approved_by);
+                    moved_by(&rig, APP_BOT);
+                    moved_by(&rig, "another-app[bot]");
+                    labelled(&rig, LOGIN, &[(EDITED_AT, APP_SLUG)]);
+                    let run = taken_as_the_director_s(&rig, approved_by);
+                    assert_eq!(launched(&mut rig, &run), directed(None, &person()));
+                }
+            }
+
+            #[test]
+            fn the_unread_app_s_own_edit_is_passed_over_before_the_launch() {
+                let mut rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, APP_BOT);
+                labelled(&rig, APP_SLUG, &[(EDITED_AT, APP_SLUG)]);
+                let run = taken_as_the_director_s(&rig, "tom");
+                assert_eq!(launched(&mut rig, &run), directed(None, &person()));
+            }
+
+            #[test]
+            fn a_stranger_s_edit_after_the_claim_still_stops_the_launch() {
+                for editor in ["mallory", "another-app"] {
+                    let mut rig = needs_info_rig();
+                    answered(&rig, 2, sent(&rig));
+                    moved_by(&rig, APP_BOT);
+                    labelled(&rig, APP_SLUG, &[(EDITED_AT, APP_SLUG)]);
+                    let run = taken_as_the_director_s(&rig, "tom");
+                    assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+                    labelled(&rig, APP_SLUG, &[(EDITED_AT, editor)]);
+                    show_second(&mut rig, "fac/8-2");
+                    assert_eq!(
+                        pass(&rig, &run),
+                        StartStep::Stuck {
+                            reason: messages::TEXT_CHANGED.into()
+                        },
+                        "{editor}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_person_named_as_the_recorded_app_s_slug_is_not_the_app() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, APP_BOT);
+                rig.sim
+                    .set_approval(approval_answer(READIED_AT, APP_SLUG, &[]));
+                refused_as_a_non_instructor_s_label(&rig);
+            }
+
+            #[test]
+            fn the_app_s_label_is_refused_when_neither_the_project_nor_the_record_names_it() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, LOGIN);
+                labelled(&rig, APP_SLUG, &[]);
+                refused_as_a_non_instructor_s_label(&rig);
+            }
+
+            fn cut_off(rig: &Rig, by: &str, connection: &str) {
+                let mut history: serde_json::Value =
+                    serde_json::from_str(&with_the_bot(&approval_answer(READIED_AT, by, &[])))
+                        .unwrap();
+                history["data"]["repository"]["issue"][connection]["totalCount"] = 500.into();
+                rig.sim.set_approval(history.to_string());
+            }
+
+            #[test]
+            fn a_history_too_long_to_judge_after_the_project_s_label_moves_the_issue_back() {
+                for connection in ["userContentEdits", "timelineItems"] {
+                    for by in [LOGIN, APP_SLUG] {
+                        let mut rig = sole_login_rig();
+                        rig.project.bot = Some(APP_BOT.into());
+                        answered_for(&rig, LOGIN);
+                        cut_off(&rig, by, connection);
+                        let judged = rig
+                            .ctx()
+                            .tracker()
+                            .unwrap()
+                            .approval(REPO, ISSUE, &rig.config.instructors, &[APP_BOT.into()])
+                            .unwrap();
+                        assert!(
+                            matches!(
+                                (connection, &judged),
+                                (
+                                    "userContentEdits",
+                                    Approval::Refused(Refusal::EditHistoryIncomplete { .. })
+                                ) | (
+                                    "timelineItems",
+                                    Approval::Refused(Refusal::TimelineShortOfLabel { .. })
+                                )
+                            ),
+                            "{connection}: {judged:?}"
+                        );
+                        moved_back(&rig, "factory:needs-info");
+                        assert_eq!(
+                            record(&rig).reason.as_deref(),
+                            Some(refusal_reason(&Refusal::EditHistoryIncomplete {
+                                labeled_at: LABELED_AT.into()
+                            })),
+                            "{connection} {by}"
+                        );
+                    }
+                }
+            }
+
+            fn taken_over(rig: &Rig) -> (RunId, StartStep) {
+                let run = run_id(2);
+                rig.sim.set_labels(&["factory:triage"]);
+                rig.sim.set_assignees(&[LOGIN]);
+                rig.foundry_claim(&run, rig.machine);
+                let step = pass(rig, &run);
+                (run, step)
+            }
+
+            #[test]
+            fn a_takeover_of_the_project_s_own_readied_label_goes_stuck_unconfirmed() {
+                let sole = sole_login_rig();
+                answered_for(&sole, LOGIN);
+                let app = app_rig();
+                answered(&app, 2, sent(&app));
+                for rig in [sole, app] {
+                    let (run, step) = taken_over(&rig);
+                    assert_eq!(
+                        step,
+                        StartStep::Stuck {
+                            reason: CANNOT_CONFIRM.into()
+                        }
+                    );
+                    assert_eq!(rig.sim.labels(), vec!["factory:stuck"]);
+                    let steps = rig.steps(&run);
+                    assert!(
+                        !steps.iter().any(
+                            |s| s.starts_with("approved") || s.starts_with("director-accepted")
+                        ),
+                        "{steps:?}"
+                    );
+                    assert!(calls(&rig).is_empty());
+                    assert_eq!(record(&rig).state, DirectorState::Readied { attempt: 2 });
+                }
+            }
+
+            #[test]
+            fn a_takeover_keeps_an_ordinary_approval() {
+                let beside = needs_info_rig();
+                answered(&beside, 2, sent(&beside));
+                labelled(&beside, "tom", &[]);
+                let unready = sole_login_rig();
+                recorded_by(&unready, needs_info(), "Make it faster", LOGIN);
+                drafted(&unready, answer());
+                for rig in [sole_login_rig(), app_rig(), beside, unready] {
+                    let (run, step) = taken_over(&rig);
+                    assert!(!matches!(step, StartStep::Stuck { .. }), "{step:?}");
+                    assert!(
+                        rig.steps(&run).contains(&format!("approved {READIED_AT}")),
+                        "{:?}",
+                        rig.steps(&run)
+                    );
+                }
+            }
+
+            #[test]
+            fn a_stranger_s_edit_with_no_record_is_refused_as_an_ordinary_approval_s_is() {
+                let rig = sole_login_rig();
+                labelled(&rig, LOGIN, &[(EDITED_AT, "mallory")]);
+                refused_for_the_edit(&rig);
+            }
+
+            #[test]
+            fn a_stranger_s_edit_after_another_instructor_s_label_leaves_the_record_alone() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                labelled(&rig, "tom", &[(EDITED_AT, "mallory")]);
+                refused_for_the_edit(&rig);
+                assert_eq!(record(&rig).state, DirectorState::Readied { attempt: 2 });
+            }
+        }
+
+        mod director_thread {
+            use super::*;
+            use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
+            use foundry_proto::factory::FactoryBody;
+            use foundry_proto::settings::DirectorSettings;
+            use std::sync::Arc;
+
+            use crate::factory::github::{
+                DirectorPoster, DirectorPosting, Hiding, IssueComment, TrackerError,
+            };
+            use crate::factory::runs::directing::{Desk, Sending};
+
+            fn events(rig: &Rig) -> Vec<DirectorEvent> {
+                rig.ledger
+                    .director_thread()
+                    .read()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|body| match body {
+                        FactoryBody::DirectorEvent(event) => Some(event),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            #[test]
+            fn a_refused_answer_writes_one_refused_event_with_its_reason() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                rig.sim.set_body("Do another thing.");
+                moved_back(&rig, "factory:needs-info");
+
+                let events = events(&rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftRefused);
+                assert_eq!(Some(events[0].text.clone()), record(&rig).reason);
+                assert_eq!(events[0].project, Some(rig.ctx().project.id));
+                assert_eq!(
+                    (events[0].issue, events[0].run.clone()),
+                    (Some(ISSUE), Some(stopped()))
+                );
+                assert_eq!(events[0].work, None);
+            }
+
+            #[derive(Debug)]
+            struct Director;
+
+            impl DirectorPoster for Director {
+                fn login(&self) -> &str {
+                    "foundry-director"
+                }
+
+                fn post_comment(&self, _: &str, _: u64, _: &str) -> Result<String, TrackerError> {
+                    panic!("a readied answer posts no comment")
+                }
+
+                fn issue_comments(
+                    &self,
+                    _: &str,
+                    _: u64,
+                ) -> Result<Vec<IssueComment>, TrackerError> {
+                    panic!("a readied answer reads no comment as the director")
+                }
+
+                fn move_label(
+                    &self,
+                    _: &str,
+                    _: u64,
+                    _: State,
+                    _: State,
+                ) -> Result<(), TrackerError> {
+                    panic!("an answer whose label landed moves no label")
+                }
+            }
+
+            fn carried_on(rig: &Rig) {
+                let tracker = Hiding::new(rig.sim.clone(), Arc::new(|text: &str| text.into()))
+                    .with_director_poster(DirectorPosting::new(
+                        || Ok(()),
+                        || Ok(Arc::new(Director) as Arc<dyn DirectorPoster>),
+                    ));
+                let mut settings = DirectorSettings::default();
+                settings.needs_info = NeedsInfoMode::Draft;
+                let records = rig.ledger.director_records();
+                Desk {
+                    project: rig.ctx().project.id,
+                    repo: REPO,
+                    me: rig.machine,
+                    sending: &Sending::default(),
+                    guard: rig.guard.as_ref(),
+                    tracker: &tracker,
+                    records: &records,
+                    settings: &settings,
+                    instructors: &["tom".into()],
+                    authors: rig.project.identity(),
+                }
+                .carry_on(&stopped(), &rig.ledger.read(&stopped()).unwrap())
+                .expect("the lease is held");
+            }
+
+            fn one_refusal(rig: &Rig) {
+                let events = events(rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                assert_eq!(events[0].event, DirectorEventKind::DraftRefused);
+                assert_eq!(Some(events[0].text.clone()), record(rig).reason);
+            }
+
+            #[test]
+            fn a_refusal_whose_event_was_not_stored_is_not_stored_and_the_next_claim_writes_both() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                let readied = record(&rig);
+                rig.sim.set_body("Do another thing.");
+                rig.ledger.fail(crate::store::Op::ThreadEntry, 1);
+                assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
+                assert!(events(&rig).is_empty());
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
+
+                carried_on(&rig);
+                assert_eq!(record(&rig), readied);
+
+                moved_back(&rig, "factory:needs-info");
+                one_refusal(&rig);
+            }
+
+            fn a_label_that_did_not_move_is_moved_by_the_next_claim(rig: &Rig, label: &str) {
+                rig.sim.set_body("Do another thing.");
+                rig.sim.fail("--add-label", 1);
+                assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
+                assert_eq!(record(rig).state, DirectorState::Refused);
+                one_refusal(rig);
+
+                moved_back(rig, label);
+                one_refusal(rig);
+            }
+
+            #[test]
+            fn a_refused_answer_whose_label_did_not_move_is_moved_by_the_next_claim_with_no_second_event()
+             {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                a_label_that_did_not_move_is_moved_by_the_next_claim(&rig, "factory:needs-info");
+            }
+
+            #[test]
+            fn a_refused_retry_whose_label_did_not_move_is_moved_by_the_next_claim_with_no_second_event()
+             {
+                let rig = rig_stopped(Outcome::Stuck, State::Stuck);
+                recorded(&rig, stuck_retry(), "Make it faster");
+                drafted(&rig, retry());
+                readied(&rig, 2, DirectorDecision::Director);
+                a_label_that_did_not_move_is_moved_by_the_next_claim(&rig, "factory:stuck");
+            }
+
+            const LATER: &str = "2026-10-05T14:00:00Z";
+
+            fn refused_with_its_label_left(rig: &Rig) {
+                rig.sim.set_body("Do another thing.");
+                rig.sim.fail("--add-label", 1);
+                assert!(claim(&rig.ctx(), ISSUE, Target::Machine(rig.machine)).is_err());
+                assert_eq!(rig.sim.labels(), ["factory:ready"]);
+                let refused = record(rig);
+                assert_eq!(refused.state, DirectorState::Refused);
+                assert_eq!(refused.refused_label.as_deref(), Some(READIED_AT));
+                one_refusal(rig);
+            }
+
+            fn trusted_labellers() -> [(Rig, &'static str); 2] {
+                let mut by_the_bot = needs_info_rig();
+                by_the_bot.project.bot = Some(APP_BOT.into());
+                by_the_bot.sim.set_approval(with_the_bot(&approval_answer(
+                    READIED_AT,
+                    APP_SLUG,
+                    &[],
+                )));
+                answered(&by_the_bot, 2, sent(&by_the_bot));
+
+                let mut by_the_login = needs_info_rig();
+                by_the_login.config.instructors = vec![LOGIN.into()];
+                recorded_by(&by_the_login, needs_info(), "Make it faster", LOGIN);
+                drafted(&by_the_login, answer());
+                readied(&by_the_login, 2, sent(&by_the_login));
+                [(by_the_bot, APP_SLUG), (by_the_login, LOGIN)]
+            }
+
+            #[test]
+            fn a_trusted_label_left_by_a_refusal_is_moved_back_and_not_taken_as_an_approval() {
+                for (rig, _) in trusted_labellers() {
+                    refused_with_its_label_left(&rig);
+                    moved_back(&rig, "factory:needs-info");
+                    one_refusal(&rig);
+                }
+            }
+
+            #[test]
+            fn a_trusted_label_put_on_after_a_refusal_is_an_ordinary_approval() {
+                for (rig, by) in trusted_labellers() {
+                    refused_with_its_label_left(&rig);
+                    rig.sim
+                        .set_approval(with_the_bot(&approval_answer(LATER, by, &[])));
+                    let run = accepted(&rig);
+                    assert_eq!(rig.steps(&run)[0], format!("approved {LATER}"));
+                    one_refusal(&rig);
+                }
+            }
+
+            #[test]
+            fn an_accepted_answer_writes_no_refused_event() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                accepted(&rig);
+                assert!(events(&rig).is_empty());
             }
         }
     }
@@ -5842,7 +6527,17 @@ mod the_launch {
             pr: Option<u64>,
             reason: &'a str,
             interrupted: Option<(bool, Option<&'a str>)>,
+            sandbox_waiting: bool,
+            stop: Option<Stop>,
             questions: bool,
+        }
+
+        fn stuck_stop(code: &str, stop: &Stop) -> String {
+            let decision = crate::factory::runs::StuckStop {
+                code: code.into(),
+                stop: stop.clone(),
+            };
+            format!("stuck-stop {}", serde_json::to_string(&decision).unwrap())
         }
 
         fn earlier(rig: &Rig, attempt: u32, e: &Earlier<'_>) {
@@ -5883,6 +6578,12 @@ mod the_launch {
                         ended_in_pass: 2,
                     },
                 );
+            }
+            if e.sandbox_waiting {
+                rig.step(&run, "sandbox-waiting");
+            }
+            if let Some(stop) = &e.stop {
+                rig.step(&run, &stuck_stop(e.reason, stop));
             }
             if e.questions {
                 rig.write(
@@ -6023,6 +6724,251 @@ mod the_launch {
             pass(&rig, &run);
             assert_eq!(first_create(&rig).checkout, on_branch("fac/own"));
             assert_eq!(lookups(&rig), vec!["fac/own"]);
+        }
+
+        mod after_a_sandbox_wait {
+            use std::sync::atomic::Ordering;
+
+            use super::*;
+            use crate::sandbox::SANDBOX_REASON;
+
+            fn held_too_long(reason: &str) -> Stop {
+                Stop {
+                    sandbox: true,
+                    ..Stop::new(reason)
+                }
+            }
+
+            fn refused_resume() -> Earlier<'static> {
+                Earlier {
+                    launched: Some("fac/8-1"),
+                    interrupted: Some((false, Some("fac/8-1"))),
+                    sandbox_waiting: true,
+                    stop: Some(held_too_long(SANDBOX_REASON)),
+                    reason: StuckCode::ResumeLaunchFailed.as_str(),
+                    ..Earlier::default()
+                }
+            }
+
+            fn never_launched(rig: &Rig, attempt: u32, steps: &[&str]) {
+                let run = run_id(attempt);
+                let end = Cause::new(CauseStep::Watch, StuckCode::LaunchFailed.as_str());
+                rig.step(&run, &format!("approved {LABELED_AT}"));
+                rig.moved(&run, State::Ready, State::Triage);
+                for step in steps {
+                    rig.step(&run, step);
+                }
+                rig.step(
+                    &run,
+                    &stuck_stop(
+                        StuckCode::LaunchFailed.as_str(),
+                        &held_too_long(SANDBOX_REASON),
+                    ),
+                );
+                rig.ledger
+                    .write(
+                        &run,
+                        &Event::Stuck {
+                            reason: SANDBOX_REFUSAL.into(),
+                            branch: None,
+                            commits_ahead: None,
+                        },
+                        &end,
+                    )
+                    .unwrap();
+                rig.moved(&run, State::Triage, State::Stuck);
+                rig.ledger
+                    .finish(&run, Outcome::Stuck, None, None, &end, None)
+                    .unwrap();
+            }
+
+            #[test]
+            fn of_a_resume_continues_from_the_interrupted_sessions_branch() {
+                let mut rig = rig_for_second_attempt();
+                earlier(&rig, 1, &refused_resume());
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                show_second(&mut rig, "fac/8-2");
+                pass(&rig, &run);
+                match &start_sessions(&rig)[..] {
+                    [Call::StartSession { first, .. }] => assert_eq!(
+                        first,
+                        &messages::resumed(
+                            REPO,
+                            ISSUE,
+                            LOGIN,
+                            &ResumeFrom::Sandbox {
+                                run: run_id(1),
+                                branch: "fac/8-1".into()
+                            },
+                            None,
+                            BODY_PATH
+                        )
+                    ),
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            #[test]
+            fn of_a_resume_falls_back_to_the_branch_the_run_itself_continued() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), Some("fac/8-1")));
+                earlier(
+                    &rig,
+                    2,
+                    &Earlier {
+                        launched: Some("fac/8-2"),
+                        resumed_from: Some((run_id(1), "fac/8-1")),
+                        interrupted: Some((false, Some("fac/8-2"))),
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                assert_eq!(lookups(&rig), vec!["fac/8-2", "fac/8-1"]);
+            }
+
+            #[test]
+            fn before_a_first_session_continues_from_the_branch_that_launch_was_to_continue() {
+                let rig = rig_for_second_attempt();
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), Some("fac/8-1")));
+                never_launched(&rig, 2, &["launch-resuming fac/8-1", "sandbox-waiting"]);
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                assert_eq!(run, run_id(3));
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+            }
+
+            #[test]
+            fn of_a_first_launch_from_base_starts_from_base() {
+                let rig = rig_for_second_attempt();
+                never_launched(&rig, 1, &["sandbox-waiting"]);
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+                assert!(lookups(&rig).is_empty());
+            }
+
+            #[test]
+            fn that_ended_before_a_resume_launch_failed_starts_from_base() {
+                for sandbox_waiting in [true, false] {
+                    let rig = rig_for_second_attempt();
+                    earlier(
+                        &rig,
+                        1,
+                        &Earlier {
+                            sandbox_waiting,
+                            stop: Some(Stop::new(messages::LAUNCH_FAILED)),
+                            ..refused_resume()
+                        },
+                    );
+                    rig.sim.add_branch("fac/8-1");
+                    let run = next(&rig);
+                    pass(&rig, &run);
+                    plain(&rig);
+                    assert!(lookups(&rig).is_empty());
+                }
+            }
+
+            #[test]
+            fn is_known_by_the_recorded_cause_whatever_the_stop_says() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        stop: Some(held_too_long("an earlier wording of the reason")),
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        stop: Some(Stop::new(SANDBOX_REASON)),
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+            }
+
+            fn retried_after_a_held_launch_ends_with(refusal: WorkerError) -> Checkout {
+                let mut rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                rig.worker.on_create(Ok(ws_id()));
+                earlier(&rig, 1, &time_limited(Some("fac/8-1"), Some("fac/8-1")));
+                rig.sim.add_branch("fac/8-1");
+                let second = next(&rig);
+                pass(&rig, &second);
+                assert_eq!(first_create(&rig).checkout, on_branch("fac/8-1"));
+                show_second(&mut rig, "fac/8-2");
+                let cell = clocked(&mut rig);
+                rig.worker
+                    .on_start_session(Err(WorkerError::Held(SANDBOX_REFUSAL.into())));
+                assert!(advance(&rig.ctx(), &second).is_err());
+                cell.fetch_add(SANDBOX_LAST_WAIT, Ordering::SeqCst);
+                rig.worker.on_start_session(Err(refusal));
+                assert!(matches!(pass(&rig, &second), StartStep::Stuck { .. }));
+                let third = next(&rig);
+                assert_eq!(third, run_id(3));
+                pass(&rig, &third);
+                match &creates(&rig)[..] {
+                    [_, Call::Create { request, .. }] => request.checkout.clone(),
+                    other => panic!("{other:?}"),
+                }
+            }
+
+            #[test]
+            fn that_lasted_until_the_run_was_stuck_continues_from_the_branch() {
+                assert_eq!(
+                    retried_after_a_held_launch_ends_with(WorkerError::Held(
+                        SANDBOX_REFUSAL.into()
+                    )),
+                    on_branch("fac/8-1")
+                );
+            }
+
+            #[test]
+            fn that_ended_before_the_launch_failed_for_another_cause_says_nothing_of_the_sandbox() {
+                let checkout = retried_after_a_held_launch_ends_with(WorkerError::Failed(
+                    "this machine's skills hub has no factory-build".into(),
+                ));
+                assert!(
+                    matches!(checkout, Checkout::NewBranch { .. }),
+                    "{checkout:?}"
+                );
+            }
+
+            #[test]
+            fn at_a_feedback_round_with_no_open_pull_request_starts_from_base() {
+                let rig = rig_for_second_attempt();
+                earlier(
+                    &rig,
+                    1,
+                    &Earlier {
+                        reason: StuckCode::FeedbackLaunchFailed.as_str(),
+                        ..refused_resume()
+                    },
+                );
+                rig.sim.add_branch("fac/8-1");
+                let run = next(&rig);
+                pass(&rig, &run);
+                plain(&rig);
+            }
         }
 
         mod after_a_session_api_error {
@@ -8068,6 +9014,8 @@ mod guarding_a_resumed_run {
                 },
                 message: None,
                 state,
+                used: Vec::new(),
+                public_reason: false,
             },
         );
     }
@@ -8226,7 +9174,7 @@ mod factory_identity {
     fn a_pull_request_by_an_earlier_login_is_the_runs_own_after_a_fallback() {
         let identity = FactoryIdentity {
             logins: vec!["second".into(), LOGIN.into()],
-            bot: None,
+            bots: Vec::new(),
         };
         assert!(is_own_pull(Some(LOGIN), &identity));
         assert!(is_own_pull(Some("SECOND"), &identity));

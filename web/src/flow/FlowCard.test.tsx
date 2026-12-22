@@ -15,7 +15,7 @@ import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { button, primaryButton } from "../Modal";
 import { FlowCard, Head, leadOf } from "./FlowCard";
 import { clearFlowFilter, setFlowFilter } from "./filter";
-import { look } from "./NeedYou";
+import { look } from "./look";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
 
 const NOW = 1_800_000_000_000;

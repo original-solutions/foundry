@@ -193,7 +193,7 @@ pub fn retry_stuck<G: Gh + ?Sized, T: Tracker + ?Sized>(
         Ok(instructors) => instructors,
         Err(why) => return Ok(Retried::NoInstructors(why)),
     };
-    if tracker.text_check(repo, issue, approved_at, &instructors, None)? != TextCheck::Unchanged {
+    if tracker.text_check(repo, issue, approved_at, &instructors, &[])? != TextCheck::Unchanged {
         return Ok(Retried::TextNotApproved);
     }
     move_to(gh, repo, issue, &current, State::Ready)?;
@@ -303,12 +303,12 @@ pub fn as_posted_body(body: &str) -> String {
     body.replace("\r\n", "\n").trim_end().to_owned()
 }
 
-pub fn newest_own<G: Tracker + ?Sized>(
+pub fn own_comments<G: Tracker + ?Sized>(
     tracker: &G,
     repo: &str,
     issue: u64,
     identity: &FactoryIdentity,
-) -> Result<Option<OwnComment>, TrackerError> {
+) -> Result<Vec<OwnComment>, TrackerError> {
     Ok(tracker
         .issue_comments(repo, issue)?
         .into_iter()
@@ -319,6 +319,17 @@ pub fn newest_own<G: Tracker + ?Sized>(
             created_at: comment.created_at,
         })
         .filter(|comment| comment.body.ends_with(MARKER))
+        .collect())
+}
+
+pub fn newest_own<G: Tracker + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    issue: u64,
+    identity: &FactoryIdentity,
+) -> Result<Option<OwnComment>, TrackerError> {
+    Ok(own_comments(tracker, repo, issue, identity)?
+        .into_iter()
         .max_by_key(|comment| comment.id))
 }
 
@@ -1061,7 +1072,7 @@ mod tests {
     fn rawphp(bot: Option<&str>) -> FactoryIdentity {
         FactoryIdentity {
             logins: vec!["rawphp".into()],
-            bot: bot.map(str::to_string),
+            bots: bot.map(str::to_string).into_iter().collect(),
         }
     }
     const HEAD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -2714,7 +2725,7 @@ mod tests {
         fn fallen_back() -> FactoryIdentity {
             FactoryIdentity {
                 logins: vec!["second".into(), "rawphp".into()],
-                bot: None,
+                bots: Vec::new(),
             }
         }
 
@@ -2729,7 +2740,7 @@ mod tests {
             );
             let only_second = FactoryIdentity {
                 logins: vec!["second".into()],
-                bot: None,
+                bots: Vec::new(),
             };
             assert_eq!(
                 newest_claim(&[foundry_claim(7, "rawphp")], &only_second),

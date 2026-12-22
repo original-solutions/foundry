@@ -2177,9 +2177,9 @@ async fn a_start_puts_back_the_folder_of_a_live_workspace_git_already_forgot() {
 }
 
 /// The sweep's one deadline covers what archives left in removing/ too: one it cannot get
-/// through in time is left for the next start, with a WARN line saying so.
+/// through in time is left for the next tidy, with a WARN line saying so.
 #[tokio::test]
-async fn sweep_leaves_removing_to_the_next_start_at_its_deadline() {
+async fn sweep_leaves_removing_to_the_next_tidy_at_its_deadline() {
     let setup = Setup::new();
     let remote = setup.project(&[("README.md", "hello\n")]);
     let id = setup.create(&remote, "main", "late").await;
@@ -2201,7 +2201,7 @@ async fn sweep_leaves_removing_to_the_next_start_at_its_deadline() {
         .find(|l| l.contains("removing/"))
         .unwrap_or_else(|| panic!("no line names removing/: {text}"));
     assert!(line.contains("WARN"), "{line}");
-    assert!(line.contains("next start"), "{line}");
+    assert!(line.contains("next tidy"), "{line}");
 }
 
 /// A worktree that cannot be moved aside, here as `removing` is a file, is removed where it
@@ -3419,7 +3419,15 @@ async fn an_archive_whose_last_write_fails_is_still_live_and_can_be_archived_aga
     assert!(!setup.record(id).unwrap().deleted);
     assert!(!worktree.exists());
 
-    setup.workspaces.archive(id, false).await.unwrap();
+    let refused = setup.workspaces.archive(id, false).await;
+    assert!(
+        matches!(&refused, Err(WorkspaceError::Dirty(dirty)) if dirty.detached),
+        "{refused:?}"
+    );
+    assert!(worktree.join("README.md").exists());
+    assert!(!setup.record(id).unwrap().deleted);
+
+    setup.workspaces.archive(id, true).await.unwrap();
     assert!(setup.record(id).unwrap().deleted);
     let clone = setup.clone_of(remote.project);
     let branches = git(
@@ -7714,6 +7722,332 @@ mod checkout_workers {
     }
 }
 
+mod disk_measuring {
+    use super::*;
+    use crate::workspaces::{LiveWorktree, Unclaimed};
+
+    const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
+    const IGNORES: &str = "target/\nnode_modules/\nplain/\n.cached/\n.venv/\n.DS_Store\n";
+
+    fn started() -> (Setup, Remote) {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n"), (".gitignore", IGNORES)]);
+        (setup, remote)
+    }
+
+    fn write(path: PathBuf, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn names(found: &[Unclaimed]) -> Vec<&str> {
+        found.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn build_files_are_the_ignored_folders_that_are_caches_or_made_again_at_any_depth() {
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let worktree = setup.workspaces.worktree(id).await.unwrap();
+        write(worktree.join("target/debug/a"), "a");
+        write(worktree.join("web/app/node_modules/b"), "b");
+        write(worktree.join("deep/.cached/CACHEDIR.TAG"), CACHE_TAG);
+        write(worktree.join("plain/kept"), "kept");
+        write(worktree.join(".venv/pyvenv.cfg"), "home = /usr/bin");
+        write(worktree.join(".venv/CACHEDIR.TAG"), CACHE_TAG);
+        write(worktree.join("web/.DS_Store"), "finder");
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        assert_eq!(
+            found.workspaces,
+            [LiveWorktree {
+                id,
+                build_files: vec![
+                    worktree.join("deep/.cached/"),
+                    worktree.join("target/"),
+                    worktree.join("web/app/node_modules/"),
+                ],
+                folder: worktree,
+            }]
+        );
+        assert_eq!(names(&found.unclaimed), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_git_cannot_answer_for_has_no_build_files() {
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let worktree = setup.workspaces.worktree(id).await.unwrap();
+        write(worktree.join("target/debug/a"), "a");
+        std::fs::write(worktree.join(".git"), "gitdir: /nowhere\n").unwrap();
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        assert_eq!(
+            found.workspaces,
+            [LiveWorktree {
+                id,
+                folder: worktree,
+                build_files: Vec::new(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_named_for_a_live_branch_and_a_marker_are_claimed_and_the_rest_are_not() {
+        let (setup, remote) = started();
+        let (id, worktree) = setup.p1_workspace(&remote, "fix-login").await;
+        let gone = setup.create(&remote, "main", "gone").await;
+        let left = setup.workspaces.worktree(gone).await.unwrap();
+        {
+            let mut record = setup.record(gone).unwrap();
+            record.deleted = true;
+            record.version += 100;
+            let mut store = setup.store.lock().unwrap();
+            store
+                .apply(&AnyRecord::Workspace(record), setup.me)
+                .unwrap();
+        }
+        let project = remote.project;
+        let worktrees = setup.data.path().join("worktrees");
+        let folder = worktrees.join(project.to_string());
+        write(folder.join(format!("{gone}.factory")), "{}");
+        write(folder.join("notes.txt"), "a file");
+        write(worktrees.join("scratch/a"), "a");
+        let upper_case = "ABCDEF00-0000-4000-8000-000000000000";
+        write(worktrees.join(upper_case).join("a"), "a");
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        let live: Vec<_> = found.workspaces.iter().map(|w| (w.id, &w.folder)).collect();
+        assert_eq!(live, [(id, &worktree)]);
+        let mut unclaimed = names(&found.unclaimed);
+        unclaimed.sort();
+        let mut expected = vec![
+            format!("{project}/{gone}"),
+            format!("{project}/notes.txt"),
+            upper_case.to_owned(),
+            "scratch".to_owned(),
+        ];
+        expected.sort();
+        assert_eq!(unclaimed, expected);
+        assert!(found.unclaimed.iter().any(|entry| entry.path == left));
+    }
+
+    #[tokio::test]
+    async fn a_worktree_that_has_a_live_workspaces_branch_is_claimed_under_any_folder_name() {
+        let (setup, remote) = started();
+        let (_, worktree) = setup.p1_workspace(&remote, "fix-login").await;
+        let moved = worktree.with_file_name("elsewhere");
+        let clone = setup.clone_of(remote.project);
+        git(
+            &clone,
+            &[
+                "worktree",
+                "move",
+                worktree.to_str().unwrap(),
+                moved.to_str().unwrap(),
+            ],
+        );
+        let found = setup.workspaces.on_disk().await.unwrap();
+        assert_eq!(names(&found.unclaimed), Vec::<&str>::new());
+
+        git(&moved, &["checkout", "-q", "--detach"]);
+        let found = setup.workspaces.on_disk().await.unwrap();
+        assert_eq!(
+            names(&found.unclaimed),
+            [format!("{}/elsewhere", remote.project)]
+        );
+    }
+
+    #[tokio::test]
+    async fn another_machines_live_workspace_claims_its_folder() {
+        let (setup, remote) = started();
+        let mine = setup.create(&remote, "main", "mine").await;
+        let mut record = setup.record(mine).unwrap();
+        record.owner = MachineId::random();
+        record.body.id = WorkspaceId::random();
+        record.body.branch = "theirs".into();
+        let theirs = record.body.id;
+        write(setup.folder_of(remote.project, theirs).join("a"), "a");
+        let from = record.owner;
+        setup
+            .store
+            .lock()
+            .unwrap()
+            .apply(&AnyRecord::Workspace(record), from)
+            .unwrap();
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        let live: Vec<_> = found.workspaces.iter().map(|w| w.id).collect();
+        assert_eq!(live, [mine, theirs]);
+        assert_eq!(names(&found.unclaimed), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_folder_being_made_under_its_projects_lock_is_not_seen_before_its_record() {
+        let (setup, remote) = started();
+        let folder = setup.folder_of(remote.project, WorkspaceId::random());
+        let lock = setup.workspaces.inner.lock(remote.project);
+        let held = lock.lock().await;
+        write(folder.join("a"), "a");
+
+        let mut listing = Box::pin(setup.workspaces.on_disk());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut listing)
+                .await
+                .is_err()
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+        drop(held);
+        assert_eq!(names(&listing.await.unwrap().unclaimed), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn two_live_records_that_lead_to_one_folder_give_one_entry_and_this_machines_wins() {
+        let (setup, remote) = started();
+        let (mine, worktree) = setup.p1_workspace(&remote, "fix-login").await;
+        let mut record = setup.record(mine).unwrap();
+        record.version += 100;
+        let mut theirs = record.clone();
+        theirs.owner = MachineId::random();
+        theirs.body.id = WorkspaceId::random();
+        theirs.version = 1;
+        let first = theirs.body.id;
+        for record in [record, theirs] {
+            let from = record.owner;
+            let mut store = setup.store.lock().unwrap();
+            store.apply(&AnyRecord::Workspace(record), from).unwrap();
+        }
+        let held = setup.store.lock().unwrap().live_workspaces().unwrap();
+        let held: Vec<_> = held.iter().map(|record| record.body.id).collect();
+        assert_eq!(held, [first, mine]);
+
+        let found = setup.workspaces.on_disk().await.unwrap();
+        let live: Vec<_> = found.workspaces.iter().map(|w| (w.id, &w.folder)).collect();
+        assert_eq!(live, [(mine, &worktree)]);
+    }
+
+    #[tokio::test]
+    async fn a_clone_git_cannot_list_fails_the_plan_and_a_missing_one_does_not() {
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let clone = setup.clone_of(remote.project);
+        std::fs::remove_file(clone.join("HEAD")).unwrap();
+        let failed = setup.workspaces.on_disk().await;
+        assert!(
+            matches!(failed, Err(WorkspaceError::Git { .. })),
+            "{failed:?}"
+        );
+
+        std::fs::remove_dir_all(&clone).unwrap();
+        let found = setup.workspaces.on_disk().await.unwrap();
+        let live: Vec<_> = found.workspaces.iter().map(|w| w.id).collect();
+        assert_eq!(live, [id]);
+        assert_eq!(names(&found.unclaimed), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_folder_the_plan_cannot_list_fails_it() {
+        let setup = Setup::new();
+        let worktrees = setup.data.path().join("worktrees");
+        let looped = |path: &Path| std::os::unix::fs::symlink(path, path).unwrap();
+
+        let project = worktrees.join(ProjectId::random().to_string());
+        std::fs::create_dir_all(&worktrees).unwrap();
+        looped(&project);
+        let failed = setup.workspaces.on_disk().await;
+        assert!(matches!(failed, Err(WorkspaceError::Io(_))), "{failed:?}");
+
+        std::fs::remove_file(&project).unwrap();
+        std::fs::remove_dir(&worktrees).unwrap();
+        looped(&worktrees);
+        let failed = setup.workspaces.on_disk().await;
+        assert!(matches!(failed, Err(WorkspaceError::Io(_))), "{failed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_looked_at_is_an_error_and_a_missing_one_is_not() {
+        use crate::workspaces::storage::is_folder;
+        let dir = tempfile::tempdir().unwrap();
+        let looped = dir.path().join("looped");
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        assert!(is_folder(dir.path()).await.unwrap());
+        assert!(!is_folder(&looped).await.unwrap());
+        assert!(!is_folder(&dir.path().join("missing")).await.unwrap());
+        assert!(is_folder(&looped.join("inside")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_shut_folder_and_a_file_in_a_projects_place_do_not_fail_the_plan() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (setup, remote) = started();
+        setup.create(&remote, "main", "one").await;
+        let worktrees = setup.data.path().join("worktrees");
+        write(worktrees.join(ProjectId::random().to_string()), "a file");
+        let shut = worktrees.join(remote.project.to_string());
+        let mode = |mode| {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let found = setup.workspaces.on_disk().await;
+        mode(0o700);
+        assert_eq!(found.unwrap(), crate::workspaces::OnDisk::default());
+    }
+
+    #[tokio::test]
+    async fn a_shut_clone_and_a_file_in_its_place_do_not_fail_the_plan() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (setup, remote) = started();
+        let id = setup.create(&remote, "main", "one").await;
+        let folder = setup.folder_of(remote.project, id);
+        write(folder.with_file_name("left").join("a"), "a");
+        let clone = setup.clone_of(remote.project);
+        let clones = clone.parent().unwrap();
+        let assert_planned = |place: &Path, found: Result<_, WorkspaceError>| {
+            let found: crate::workspaces::OnDisk =
+                found.unwrap_or_else(|error| panic!("{}: {error}", place.display()));
+            let live: Vec<_> = found.workspaces.iter().map(|w| (w.id, &w.folder)).collect();
+            assert_eq!(live, [(id, &folder)]);
+            assert_eq!(
+                names(&found.unclaimed),
+                [format!("{}/left", remote.project)]
+            );
+        };
+        for place in [&clone, clones] {
+            let mode = |mode| {
+                std::fs::set_permissions(place, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            mode(0o000);
+            let found = setup.workspaces.on_disk().await;
+            mode(0o700);
+            assert_planned(place, found);
+
+            std::fs::remove_dir_all(place).unwrap();
+            std::fs::write(place, "a file").unwrap();
+            assert_planned(place, setup.workspaces.on_disk().await);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clone_that_cannot_be_looked_at_for_another_reason_fails_the_plan() {
+        let (setup, remote) = started();
+        setup.create(&remote, "main", "one").await;
+        let clone = setup.clone_of(remote.project);
+        std::fs::remove_dir_all(&clone).unwrap();
+        std::os::unix::fs::symlink(&clone, &clone).unwrap();
+        let failed = setup.workspaces.on_disk().await;
+        assert!(matches!(failed, Err(WorkspaceError::Io(_))), "{failed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_machine_with_no_worktrees_has_nothing_on_disk() {
+        let setup = Setup::new();
+        assert_eq!(
+            setup.workspaces.on_disk().await.unwrap(),
+            crate::workspaces::OnDisk::default()
+        );
+    }
+}
+
 mod tidy_workspaces {
     use super::*;
     use crate::clock::FakeClock;
@@ -7721,7 +8055,7 @@ mod tidy_workspaces {
         ArchiveRefusals, BUILD_QUIET_FOR, MERGED_QUIET_FOR, QuietArchive, Running, Tidy,
     };
 
-    const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
+    pub(super) const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
 
     #[derive(Default)]
     struct Sessions {
@@ -7743,15 +8077,15 @@ mod tidy_workspaces {
         }
     }
 
-    struct Tidying {
-        setup: Setup,
+    pub(super) struct Tidying {
+        pub(super) setup: Setup,
         remote: Remote,
-        clock: Arc<FakeClock>,
+        pub(super) clock: Arc<FakeClock>,
         sessions: Arc<Sessions>,
     }
 
     impl Tidying {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let setup = Setup::new();
             let remote = setup.project(&[
                 ("README.md", "hello\n"),
@@ -7768,7 +8102,7 @@ mod tidy_workspaces {
             }
         }
 
-        async fn pushed(&self, name: &str) -> (WorkspaceId, PathBuf, String) {
+        pub(super) async fn pushed(&self, name: &str) -> (WorkspaceId, PathBuf, String) {
             let id = self.setup.create(&self.remote, "main", name).await;
             let worktree = self.setup.workspaces.worktree(id).await.unwrap();
             git(&worktree, &["commit", "-q", "--allow-empty", "-m", "done"]);
@@ -7777,7 +8111,7 @@ mod tidy_workspaces {
             (id, worktree, head)
         }
 
-        fn tidy(&self, state: &str, head: &str) -> Tidy {
+        pub(super) fn tidy(&self, state: &str, head: &str) -> Tidy {
             let (workspaces, _) = with_gh(
                 &self.setup,
                 &format!(
@@ -7844,7 +8178,7 @@ mod tidy_workspaces {
         }
     }
 
-    fn cache(worktree: &Path, name: &str, tag: Option<&str>) -> PathBuf {
+    pub(super) fn cache(worktree: &Path, name: &str, tag: Option<&str>) -> PathBuf {
         let dir = worktree.join(name);
         std::fs::create_dir_all(dir.join("debug")).unwrap();
         std::fs::write(dir.join("debug").join("big.bin"), "build output").unwrap();
@@ -8510,6 +8844,7 @@ mod settled_expiry {
                         claude_json: setup.data.path().join(".claude.json"),
                         hook_port: 9,
                         gateway_url: None,
+                        sandbox: None,
                     },
                 )
                 .with_wall(wall.clone()),
@@ -8769,7 +9104,7 @@ mod widened_archive {
     use foundry_proto::record::ArchiveRefused;
 
     #[derive(Default)]
-    struct Factory(Mutex<Vec<SessionId>>);
+    pub(super) struct Factory(Mutex<Vec<SessionId>>);
 
     impl Running for Factory {
         fn factory_sessions(&self) -> Vec<SessionId> {
@@ -8785,16 +9120,16 @@ mod widened_archive {
         }
     }
 
-    struct Widening {
-        setup: Setup,
-        remote: Remote,
-        clock: Arc<FakeClock>,
-        factory: Arc<Factory>,
+    pub(super) struct Widening {
+        pub(super) setup: Setup,
+        pub(super) remote: Remote,
+        pub(super) clock: Arc<FakeClock>,
+        pub(super) factory: Arc<Factory>,
         refusals: ArchiveRefusals,
     }
 
     impl Widening {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let setup = Setup::new();
             let remote = setup.project(&[
                 ("README.md", "hello\n"),
@@ -8812,14 +9147,14 @@ mod widened_archive {
             }
         }
 
-        async fn unshipped(&self, name: &str) -> (WorkspaceId, PathBuf) {
+        pub(super) async fn unshipped(&self, name: &str) -> (WorkspaceId, PathBuf) {
             let id = self.setup.create(&self.remote, "main", name).await;
             let worktree = self.setup.workspaces.worktree(id).await.unwrap();
             self.exited(id, &worktree).await;
             (id, worktree)
         }
 
-        async fn pushed(&self, name: &str) -> (WorkspaceId, PathBuf, String) {
+        pub(super) async fn pushed(&self, name: &str) -> (WorkspaceId, PathBuf, String) {
             let (id, worktree) = self.unshipped(name).await;
             Self::push(id, worktree)
         }
@@ -8846,7 +9181,7 @@ mod widened_archive {
             (id, worktree, head)
         }
 
-        async fn exited(&self, id: WorkspaceId, cwd: &Path) -> TerminalId {
+        pub(super) async fn exited(&self, id: WorkspaceId, cwd: &Path) -> TerminalId {
             let argv = ["/bin/sh", "-c", "exit 0"].map(String::from);
             let terminal = self
                 .setup
@@ -8867,7 +9202,7 @@ mod widened_archive {
             terminal
         }
 
-        fn tidy(&self, answer: &str) -> Tidy {
+        pub(super) fn tidy(&self, answer: &str) -> Tidy {
             let (workspaces, _) = with_gh(&self.setup, answer);
             Tidy::new(
                 Arc::new(workspaces),
@@ -8877,13 +9212,18 @@ mod widened_archive {
             )
         }
 
-        async fn quiet(&self, tidy: &mut Tidy, quiet_for: Duration) {
+        pub(super) async fn quiet(&self, tidy: &mut Tidy, quiet_for: Duration) {
             tidy.pass().await;
             self.clock.advance(quiet_for);
             tidy.pass().await;
         }
 
-        fn session(&self, id: WorkspaceId, terminal: TerminalId, state: SessionState) -> SessionId {
+        pub(super) fn session(
+            &self,
+            id: WorkspaceId,
+            terminal: TerminalId,
+            state: SessionState,
+        ) -> SessionId {
             let session = SessionId::random();
             let mut store = self.setup.store.lock().unwrap();
             let record = AnyRecord::Session(Record {
@@ -8911,7 +9251,7 @@ mod widened_archive {
             session
         }
 
-        fn live(&self, id: WorkspaceId) -> bool {
+        pub(super) fn live(&self, id: WorkspaceId) -> bool {
             !self.setup.record(id).unwrap().deleted
         }
 
@@ -8922,7 +9262,7 @@ mod widened_archive {
                 .collect()
         }
 
-        fn sampled(&self) -> Vec<ArchiveRefused> {
+        pub(super) fn sampled(&self) -> Vec<ArchiveRefused> {
             crate::machine::write_sample(
                 &self.setup.store,
                 self.setup.me,
@@ -8952,7 +9292,7 @@ mod widened_archive {
         }
     }
 
-    fn pr(state: &str, head: &str) -> String {
+    pub(super) fn pr(state: &str, head: &str) -> String {
         format!(
             r#"[{{"number":7,"title":"Ship it","url":"https://github.com/o/r/pull/7","state":"{state}","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[],"headRefOid":"{head}"}}]"#
         )
@@ -9288,7 +9628,10 @@ mod widened_archive {
         );
     }
 
-    async fn moved_on_elsewhere(t: &Widening, name: &str) -> (WorkspaceId, PathBuf, String) {
+    pub(super) async fn moved_on_elsewhere(
+        t: &Widening,
+        name: &str,
+    ) -> (WorkspaceId, PathBuf, String) {
         moved_on(t.pushed(name).await)
     }
 
@@ -11664,6 +12007,108 @@ mod review_session_setup {
             assert!(env_has(&env, "ANTHROPIC_BASE_URL", "https://gw.example"));
         }
     }
+
+    mod issued_keys {
+        use super::*;
+        use foundry_proto::factory::KeysMode;
+
+        fn in_mode(secrets: Arc<MemorySecrets>, mode: KeysMode) -> Setup {
+            let mut setup = Setup::with_secrets(secrets);
+            let inner = Arc::get_mut(&mut setup.workspaces.inner).unwrap();
+            inner.gateway_url = Some("https://gw.example".into());
+            inner.keys_mode = mode;
+            setup
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_names_the_gateway_and_holds_no_model_key() {
+            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic] {
+                let secrets = Arc::new(MemorySecrets::default());
+                secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+                let setup = in_mode(secrets, mode);
+
+                let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+                for (key, value) in [
+                    ("GITHUB_TOKEN", REVIEW_TOKEN),
+                    ("ANTHROPIC_BASE_URL", "https://gw.example"),
+                    ("ANTHROPIC_AUTH_TOKEN", ""),
+                    ("ANTHROPIC_API_KEY", ""),
+                ] {
+                    assert!(env_has(&env, key, value), "no {key}={value} in {mode:?}");
+                }
+                assert!(
+                    !env.iter().any(|(_, value)| value.contains(GATEWAY_KEY)),
+                    "the gateway key reached the review env in {mode:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_needs_no_stored_gateway_key() {
+            let setup = in_mode(Arc::new(MemorySecrets::default()), KeysMode::Issued);
+
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+            assert!(env_has(&env, "ANTHROPIC_BASE_URL", "https://gw.example"));
+            assert!(env_has(&env, "ANTHROPIC_AUTH_TOKEN", ""));
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_static_mode_is_as_before() {
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+            let setup = in_mode(secrets, KeysMode::Static);
+
+            let env = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap();
+
+            assert!(env_has(&env, "ANTHROPIC_AUTH_TOKEN", GATEWAY_KEY));
+            assert!(!env.iter().any(|(key, _)| key == "ANTHROPIC_API_KEY"));
+        }
+
+        struct NoUrlReads(MemorySecrets);
+
+        impl Secrets for NoUrlReads {
+            fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+                if name == crate::secrets::GATEWAY_URL {
+                    return Err(crate::secrets::SecretsError::Unreadable {
+                        path: PathBuf::from("/data/secrets.json"),
+                    });
+                }
+                self.0.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> Result<(), crate::secrets::SecretsError> {
+                self.0.set(name, value)
+            }
+            fn update(
+                &self,
+                name: &str,
+                edit: crate::secrets::Edit<'_>,
+            ) -> Result<(), crate::secrets::SecretsError> {
+                self.0.update(name, edit)
+            }
+        }
+
+        #[tokio::test]
+        async fn a_review_env_in_issued_mode_whose_gateway_url_cannot_be_read_is_not_ready() {
+            for mode in [KeysMode::Issued, KeysMode::IssuedOrStatic] {
+                let secrets = NoUrlReads(MemorySecrets::default());
+                secrets.set(crate::secrets::GATEWAY, GATEWAY_KEY).unwrap();
+                let mut setup = Setup::with_secrets(Arc::new(secrets));
+                let inner = Arc::get_mut(&mut setup.workspaces.inner).unwrap();
+                inner.gateway_url = None;
+                inner.keys_mode = mode;
+
+                let error = setup.workspaces.review_env(REVIEW_TOKEN).await.unwrap_err();
+
+                assert!(
+                    matches!(&error, WorkspaceError::ReviewNotReady(said) if said.contains(crate::secrets::GATEWAY_URL)),
+                    "{error:?} in {mode:?}"
+                );
+                assert!(!format!("{error:?}").contains(GATEWAY_KEY));
+            }
+        }
+    }
 }
 
 mod review_session {
@@ -11746,6 +12191,1744 @@ mod provision_of {
                 None => assert!(got.is_err(), "{text:?} gave {got:?}"),
             }
         }
+    }
+}
+
+mod settling {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::clock::FakeClock;
+    use crate::workspaces::tidy::{ArchiveRefusals, Running, Tidy};
+    use crate::workspaces::writable::{self, MountsIn};
+
+    struct NoSessions;
+
+    impl Running for NoSessions {
+        fn factory_sessions(&self) -> Vec<SessionId> {
+            Vec::new()
+        }
+
+        fn at_rest(&self, _session: SessionId) -> bool {
+            true
+        }
+
+        fn expire_settled(&self) -> futures::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum By {
+        Start,
+        Tidy,
+    }
+
+    pub(super) const BOTH: [By; 2] = [By::Start, By::Tidy];
+
+    impl By {
+        pub(super) async fn settles(self, workspaces: &Workspaces) {
+            let workspaces = Workspaces {
+                inner: Arc::clone(&workspaces.inner),
+            };
+            match self {
+                By::Start => workspaces.sweep().await.unwrap(),
+                By::Tidy => {
+                    Tidy::new(
+                        Arc::new(workspaces),
+                        Arc::new(NoSessions),
+                        Arc::new(FakeClock::new()),
+                        ArchiveRefusals::default(),
+                    )
+                    .pass()
+                    .await;
+                }
+            }
+        }
+
+        pub(super) async fn settles_after_a_stop(self, setup: &Setup) {
+            self.settles(&setup.workspaces_as(setup.me, setup.store.clone()))
+                .await;
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct Paused {
+        seen: Mutex<Vec<PathBuf>>,
+        open: AtomicBool,
+    }
+
+    impl Paused {
+        pub(super) fn mounts(self: &Arc<Self>) -> MountsIn {
+            let paused = Arc::clone(self);
+            Arc::new(move |folder| {
+                paused.seen.lock().unwrap().push(folder.to_path_buf());
+                let start = Instant::now();
+                while !paused.open.load(Ordering::SeqCst) && start.elapsed() < WAIT {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None)
+            })
+        }
+
+        fn seen(&self) -> Vec<PathBuf> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        pub(super) fn go(&self) {
+            self.open.store(true, Ordering::SeqCst);
+        }
+
+        pub(super) async fn reached(&self, deletions: usize) {
+            until(|| self.seen().len() >= deletions).await;
+        }
+    }
+
+    pub(super) async fn until(done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < WAIT, "it never came");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    pub(super) fn chmod(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    pub(super) fn with_mounts(setup: &mut Setup, mounts: MountsIn) {
+        setup.workspaces = setup
+            .workspaces_as(setup.me, setup.store.clone())
+            .with_mounts(mounts);
+    }
+
+    fn read_only_tree(top: &Path) {
+        let deep = top.join("cache").join("mod@v1").join("pkg");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(top.join("cache").join("shut")).unwrap();
+        for folder in [top, &top.join("cache"), &top.join("cache/mod@v1"), &deep] {
+            std::fs::write(folder.join("file.go"), "package pkg\n").unwrap();
+            chmod(&folder.join("file.go"), 0o444);
+        }
+        chmod(&top.join("cache").join("shut"), 0o000);
+        for folder in [
+            &deep,
+            &top.join("cache/mod@v1"),
+            &top.join("cache"),
+            &top.to_path_buf(),
+        ] {
+            chmod(folder, 0o555);
+        }
+    }
+
+    pub(super) fn aside(setup: &Setup, id: WorkspaceId) -> PathBuf {
+        removing(setup).join(id.to_string())
+    }
+
+    pub(super) fn put_aside(setup: &Setup, id: WorkspaceId) -> PathBuf {
+        let folder = aside(setup, id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("old.txt"), "old").unwrap();
+        folder
+    }
+
+    pub(super) fn nothing_is_being_deleted(setup: &Setup) -> bool {
+        setup.workspaces.inner.deleting.lock().unwrap().is_empty()
+    }
+
+    pub(super) async fn resume(setup: &Setup, id: WorkspaceId) -> Result<Restored, WorkspaceError> {
+        let folder = setup.workspaces.inner.id_folder(setup.body(id).project, id);
+        setup
+            .workspaces
+            .restore(id, Some(folder.to_string_lossy().into_owned()))
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_tree_of_read_only_folders_is_deleted() {
+        for by in BOTH {
+            let setup = Setup::new();
+            read_only_tree(&aside(&setup, WorkspaceId::random()));
+
+            by.settles(&setup.workspaces).await;
+
+            emptied(&removing(&setup)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_deletes_a_worktree_with_read_only_folders_in_it() {
+        let setup = Setup::new();
+        let remote = setup.project(&[(".gitignore", "build/\n")]);
+        let id = setup.create(&remote, "main", "go").await;
+        let worktree = setup.folder_of(remote.project, id);
+        read_only_tree(&worktree.join("build"));
+
+        setup.workspaces.archive(id, false).await.unwrap();
+
+        assert!(!worktree.exists());
+        emptied(&removing(&setup)).await;
+        until(|| nothing_is_being_deleted(&setup)).await;
+    }
+
+    #[tokio::test]
+    async fn a_link_out_of_the_tree_leaves_what_it_names_alone() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let outside = setup.remotes.path().join("outside");
+            std::fs::create_dir_all(outside.join("inner")).unwrap();
+            std::fs::write(outside.join("kept.txt"), "kept").unwrap();
+            chmod(&outside.join("kept.txt"), 0o444);
+            let tree = aside(&setup, WorkspaceId::random());
+            std::fs::create_dir_all(&tree).unwrap();
+            std::os::unix::fs::symlink(&outside, tree.join("link")).unwrap();
+            std::os::unix::fs::symlink(&outside, aside(&setup, WorkspaceId::random())).unwrap();
+            std::fs::hard_link(outside.join("kept.txt"), tree.join("same.txt")).unwrap();
+            chmod(&outside.join("inner"), 0o555);
+            chmod(&outside, 0o555);
+            chmod(&tree, 0o555);
+
+            by.settles(&setup.workspaces).await;
+            emptied(&removing(&setup)).await;
+
+            assert_eq!(mode(&outside), 0o555);
+            assert_eq!(mode(&outside.join("inner")), 0o555);
+            assert_eq!(mode(&outside.join("kept.txt")), 0o444);
+            assert_eq!(
+                std::fs::read_to_string(outside.join("kept.txt")).unwrap(),
+                "kept"
+            );
+            chmod(&outside, 0o755);
+            chmod(&outside.join("inner"), 0o755);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_being_deleted_is_skipped() {
+        for by in BOTH {
+            let mut setup = Setup::new();
+            let paused = Arc::new(Paused::default());
+            with_mounts(&mut setup, paused.mounts());
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "gone").await;
+            setup.workspaces.archive(id, false).await.unwrap();
+            paused.reached(1).await;
+            let unrecorded = put_aside(&setup, WorkspaceId::random());
+            by.settles(&setup.workspaces).await;
+            paused.reached(2).await;
+
+            By::Start.settles(&setup.workspaces).await;
+            By::Tidy.settles(&setup.workspaces).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            let seen = paused.seen();
+            assert_eq!(seen.len(), 2, "{by:?} deleted a folder twice: {seen:?}");
+            assert_eq!(seen[1], unrecorded);
+            assert!(seen.iter().all(|folder| folder.exists()), "{seen:?}");
+            paused.go();
+            emptied(&removing(&setup)).await;
+            until(|| nothing_is_being_deleted(&setup)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_names_no_workspace_or_whose_workspace_cannot_be_read_is_left() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let unreadable = WorkspaceId::random();
+            rusqlite::Connection::open(setup.data.path().join("foundry.db"))
+                .unwrap()
+                .execute(
+                    "INSERT INTO records (kind, id, owner, version, record)
+                     VALUES ('workspace', ?1, ?2, 1, '{\"kind\":\"from-a-newer-build\"}')",
+                    rusqlite::params![unreadable.to_string(), MachineId::random().to_string()],
+                )
+                .unwrap();
+            let unreadable = put_aside(&setup, unreadable);
+            let stranger = removing(&setup).join("not-a-workspace");
+            std::fs::create_dir_all(&stranger).unwrap();
+            let shouted = removing(&setup).join(WorkspaceId::random().to_string().to_uppercase());
+            std::fs::create_dir_all(&shouted).unwrap();
+            let logs = Logged::default();
+            let _guard = logs.capture();
+
+            by.settles(&setup.workspaces).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert!(unreadable.join("old.txt").exists(), "{by:?}");
+            assert!(stranger.exists(), "{by:?}");
+            assert!(shouted.exists(), "{by:?}");
+            let text = logs.text();
+            assert!(text.contains("names no workspace"), "{text}");
+            assert!(text.contains("could not be read"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archived_workspaces_folder_is_deleted_under_a_new_name() {
+        for by in BOTH {
+            let mut setup = Setup::new();
+            let paused = Arc::new(Paused::default());
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "gone").await;
+            setup.workspaces.archive(id, false).await.unwrap();
+            emptied(&removing(&setup)).await;
+            with_mounts(&mut setup, paused.mounts());
+            let old = put_aside(&setup, id);
+
+            by.settles(&setup.workspaces).await;
+            paused.reached(1).await;
+
+            assert!(!old.exists(), "{by:?} left the workspace's name taken");
+            let renamed = paused.seen().remove(0);
+            assert_eq!(renamed.parent(), Some(removing(&setup).as_path()));
+            assert_ne!(renamed, old);
+            let name = renamed.file_name().unwrap().to_str().unwrap();
+            assert!(uuid::Uuid::parse_str(name).is_ok(), "{name}");
+            assert!(renamed.join("old.txt").exists());
+            paused.go();
+            emptied(&removing(&setup)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archived_workspaces_folder_that_cannot_be_renamed_waits_for_the_next_tidy() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "gone").await;
+            setup.workspaces.archive(id, false).await.unwrap();
+            emptied(&removing(&setup)).await;
+            let old = put_aside(&setup, id);
+            chmod(&removing(&setup), 0o555);
+
+            by.settles(&setup.workspaces).await;
+
+            assert!(nothing_is_being_deleted(&setup), "{by:?} kept a name");
+            assert!(old.join("old.txt").exists());
+            chmod(&removing(&setup), 0o755);
+            By::Tidy.settles(&setup.workspaces).await;
+            emptied(&removing(&setup)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_no_record_is_deleted_under_its_own_name() {
+        for by in BOTH {
+            let mut setup = Setup::new();
+            let paused = Arc::new(Paused::default());
+            with_mounts(&mut setup, paused.mounts());
+            let folder = put_aside(&setup, WorkspaceId::random());
+
+            by.settles(&setup.workspaces).await;
+            paused.reached(1).await;
+
+            assert_eq!(paused.seen(), [folder]);
+            paused.go();
+            emptied(&removing(&setup)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_workspaces_folder_is_put_back_or_left_until_it_can_be() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "kept").await;
+            let worktree = setup.folder_of(remote.project, id);
+            std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+            std::fs::create_dir_all(removing(&setup)).unwrap();
+            std::fs::rename(&worktree, aside(&setup, id)).unwrap();
+            let parent = worktree.parent().unwrap().to_path_buf();
+
+            for shut in [0o555, 0o000] {
+                chmod(&parent, shut);
+                by.settles(&setup.workspaces).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                chmod(&parent, 0o755);
+                assert!(!worktree.exists());
+                assert!(aside(&setup, id).join("notes.txt").exists(), "{by:?}");
+            }
+            by.settles(&setup.workspaces).await;
+
+            assert_eq!(
+                std::fs::read_to_string(worktree.join("notes.txt")).unwrap(),
+                "mine"
+            );
+            assert!(!aside(&setup, id).exists());
+            assert!(!setup.record(id).unwrap().deleted);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_workspaces_old_copy_is_left_while_its_own_folder_is_there() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "both").await;
+            let copy = put_aside(&setup, id);
+
+            by.settles(&setup.workspaces).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert!(copy.join("old.txt").exists(), "{by:?}");
+            assert!(
+                setup
+                    .folder_of(remote.project, id)
+                    .join("README.md")
+                    .exists()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_workspaces_old_copy_does_not_take_the_place_of_its_own_empty_folder() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "emptied").await;
+            let own = setup.folder_of(remote.project, id);
+            std::fs::remove_dir_all(&own).unwrap();
+            std::fs::create_dir(&own).unwrap();
+            let copy = put_aside(&setup, id);
+
+            by.settles(&setup.workspaces).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert!(copy.join("old.txt").exists(), "{by:?}");
+            assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0, "{by:?}");
+        }
+    }
+
+    fn git_held_at_removal(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (script, armed, held, go) = holding_git(dir);
+        let text = std::fs::read_to_string(&script).unwrap();
+        let held_at_status = "[ \"$1\" = status ]";
+        assert!(text.contains(held_at_status), "{text}");
+        let text = text.replace(held_at_status, "[ \"$1 $2\" = 'worktree remove' ]");
+        std::fs::write(&script, text).unwrap();
+        std::fs::write(armed, "").unwrap();
+        (script, held, go)
+    }
+
+    #[tokio::test]
+    async fn a_tidy_while_an_archive_waits_on_git_deletes_nothing() {
+        for by in BOTH {
+            let mut setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n"), (".gitignore", "build/\n")]);
+            let id = setup.create(&remote, "main", "locked").await;
+            let worktree = setup.folder_of(remote.project, id);
+            std::fs::create_dir(worktree.join("build")).unwrap();
+            std::fs::write(worktree.join("build").join("out.bin"), "o").unwrap();
+            let path = worktree.to_string_lossy().into_owned();
+            git(
+                &setup.clone_of(remote.project),
+                &["worktree", "lock", "--", &path],
+            );
+            let (git, held, go) = git_held_at_removal(setup.remotes.path());
+            setup.workspaces = setup
+                .workspaces_as(setup.me, setup.store.clone())
+                .with_git(&git);
+
+            let archive = setup.workspaces.archive(id, false);
+            let settling = async {
+                until_there(&held).await;
+                let there = aside(&setup, id).join("build").join("out.bin");
+                assert!(there.exists());
+                let settled = by.settles(&setup.workspaces);
+                let release = async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    assert!(there.exists(), "{by:?} touched a folder git may refuse");
+                    std::fs::write(&go, "").unwrap();
+                };
+                tokio::join!(settled, release);
+            };
+            let (archived, ()) = tokio::join!(archive, settling);
+
+            assert!(archived.is_err());
+            assert!(worktree.join("README.md").exists());
+            assert!(worktree.join("build").join("out.bin").exists());
+            assert_eq!(names_in(&removing(&setup)), Vec::<String>::new());
+            assert!(!setup.record(id).unwrap().deleted);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(super) enum StoppedAfter {
+        TheMove,
+        GitForgot,
+        TheRecord,
+    }
+
+    pub(super) async fn archive_stopped(setup: &Setup, id: WorkspaceId, after: StoppedAfter) {
+        let inner = &setup.workspaces.inner;
+        let body = setup.body(id);
+        let worktree = setup.folder_of(body.project, id);
+        inner.move_aside(id, &worktree).await.unwrap();
+        if after == StoppedAfter::TheMove {
+            return;
+        }
+        inner
+            .remove_worktree(&setup.clone_of(body.project), &worktree, true)
+            .await
+            .unwrap();
+        if after == StoppedAfter::GitForgot {
+            return;
+        }
+        inner.write(body, true).await.unwrap();
+    }
+
+    fn moved_aside(setup: &Setup, id: WorkspaceId, worktree: &Path) -> PathBuf {
+        let folder = aside(setup, id);
+        std::fs::create_dir_all(removing(setup)).unwrap();
+        std::fs::rename(worktree, &folder).unwrap();
+        folder
+    }
+
+    #[tokio::test]
+    async fn an_archive_puts_the_only_copy_back_before_it_looks_for_blockers() {
+        for after in [StoppedAfter::TheMove, StoppedAfter::GitForgot] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "only-copy").await;
+            let worktree = setup.folder_of(remote.project, id);
+            std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+            archive_stopped(&setup, id, after).await;
+
+            let refused = setup.workspaces.archive(id, false).await;
+
+            let Err(WorkspaceError::Dirty(dirty)) = refused else {
+                panic!("after {after:?}: {refused:?}");
+            };
+            if after == StoppedAfter::TheMove {
+                assert_eq!(dirty.uncommitted, ["notes.txt"]);
+            } else {
+                assert!(dirty.detached);
+            }
+            assert!(!setup.record(id).unwrap().deleted);
+            assert_eq!(
+                std::fs::read_to_string(worktree.join("notes.txt")).unwrap(),
+                "mine"
+            );
+            assert!(!aside(&setup, id).exists());
+
+            setup.workspaces.archive(id, true).await.unwrap();
+            assert!(setup.record(id).unwrap().deleted);
+            assert!(!worktree.exists());
+            emptied(&removing(&setup)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_cannot_put_the_only_copy_back_changes_nothing() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "only-copy").await;
+        let worktree = setup.folder_of(remote.project, id);
+        std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+        let folder = moved_aside(&setup, id, &worktree);
+        let home = worktree.parent().unwrap();
+        chmod(home, 0o555);
+
+        let refused = setup.workspaces.archive(id, false).await;
+        chmod(home, 0o755);
+
+        let error = refused.unwrap_err();
+        assert!(
+            matches!(error, WorkspaceError::Stranded { workspace, .. } if workspace == id),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("was not archived"), "{error}");
+        assert!(!setup.record(id).unwrap().deleted);
+        assert!(folder.join("notes.txt").exists());
+
+        let refused = setup.workspaces.archive(id, false).await;
+        assert!(
+            matches!(refused, Err(WorkspaceError::Dirty(_))),
+            "{refused:?}"
+        );
+        assert!(worktree.join("notes.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn an_old_copy_left_in_removing_does_not_stop_an_archive() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "both").await;
+        let worktree = setup.folder_of(remote.project, id);
+        put_aside(&setup, id);
+
+        setup.workspaces.archive(id, false).await.unwrap();
+
+        assert!(setup.record(id).unwrap().deleted);
+        assert!(!worktree.exists());
+        emptied(&removing(&setup)).await;
+    }
+
+    #[tokio::test]
+    async fn a_forced_archive_goes_on_when_the_only_copy_cannot_be_put_back() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "only-copy").await;
+        let worktree = setup.folder_of(remote.project, id);
+        std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+        moved_aside(&setup, id, &worktree);
+        let home = worktree.parent().unwrap();
+        chmod(home, 0o555);
+
+        let archived = setup.workspaces.archive(id, true).await;
+        chmod(home, 0o755);
+
+        archived.unwrap();
+        assert!(setup.record(id).unwrap().deleted);
+        assert!(!worktree.exists());
+        emptied(&removing(&setup)).await;
+    }
+
+    #[tokio::test]
+    async fn a_workspace_whose_folder_is_named_for_its_branch_gets_it_back_there() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let (id, worktree) = setup.p1_workspace(&remote, "by-branch").await;
+            std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+            let folder = moved_aside(&setup, id, &worktree);
+
+            by.settles(&setup.workspaces).await;
+
+            assert!(!folder.exists(), "{by:?}");
+            assert_eq!(
+                git(&worktree, &["status", "--porcelain"]).trim(),
+                "?? notes.txt",
+                "{by:?}"
+            );
+            assert!(
+                !setup
+                    .workspaces
+                    .inner
+                    .id_folder(remote.project, id)
+                    .exists()
+            );
+        }
+    }
+
+    fn git_that_cannot_list_worktrees(dir: &Path) -> PathBuf {
+        let (script, ..) = holding_git(dir);
+        let text = std::fs::read_to_string(&script).unwrap();
+        let text = text.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\n[ \"$1 $2\" = 'worktree list' ] && exit 1\n",
+            1,
+        );
+        std::fs::write(&script, text).unwrap();
+        script
+    }
+
+    #[tokio::test]
+    async fn a_live_workspaces_folder_waits_while_git_cannot_list_the_worktrees() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let (id, worktree) = setup.p1_workspace(&remote, "by-branch").await;
+            std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+            let folder = moved_aside(&setup, id, &worktree);
+            let broken = setup
+                .workspaces_as(setup.me, setup.store.clone())
+                .with_git(&git_that_cannot_list_worktrees(setup.remotes.path()));
+            let logs = Logged::default();
+            let guard = logs.capture();
+
+            by.settles(&broken).await;
+
+            drop(guard);
+            assert!(folder.join("notes.txt").exists(), "{by:?} moved it");
+            assert!(!worktree.exists(), "{by:?}");
+            let text = logs.text();
+            assert!(
+                text.contains("the worktrees of a live workspace's project could not be read"),
+                "{text}"
+            );
+
+            by.settles(&setup.workspaces).await;
+
+            assert!(!folder.exists(), "{by:?}");
+            assert!(worktree.join("notes.txt").exists(), "{by:?}");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_mount_point_is_refused_where_no_mount_table_is_read() {
+        let error =
+            writable::make_deletable(Path::new("/dev"), &writable::system_mounts()).unwrap_err();
+        assert!(error.to_string().contains("is a mount point"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_archive_stopped_part_way_ends_as_its_record_says() {
+        for by in BOTH {
+            for after in [
+                StoppedAfter::TheMove,
+                StoppedAfter::GitForgot,
+                StoppedAfter::TheRecord,
+            ] {
+                let setup = Setup::new();
+                let remote = setup.project(&[("README.md", "hello\n")]);
+                let id = setup.create(&remote, "main", "stopped").await;
+                let worktree = setup.folder_of(remote.project, id);
+                std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+                archive_stopped(&setup, id, after).await;
+                assert!(!worktree.exists());
+
+                by.settles_after_a_stop(&setup).await;
+                emptied(&removing(&setup)).await;
+
+                let archived = after == StoppedAfter::TheRecord;
+                assert_eq!(setup.record(id).unwrap().deleted, archived);
+                assert_eq!(
+                    worktree.join("notes.txt").exists(),
+                    !archived,
+                    "{by:?} after {after:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_cannot_store_its_record_deletes_nothing() {
+        for detached in [false, true] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "unstored").await;
+            let worktree = setup.folder_of(remote.project, id);
+            if detached {
+                detach(&setup, remote.project, "unstored");
+            }
+            std::fs::write(worktree.join("notes.txt"), "mine").unwrap();
+            let db = rusqlite::Connection::open(setup.data.path().join("foundry.db")).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse_workspace_update BEFORE UPDATE ON records
+                 WHEN NEW.kind = 'workspace'
+                 BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+            )
+            .unwrap();
+
+            let refused = setup.workspaces.archive(id, true).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            assert!(refused.is_err());
+            assert!(!setup.record(id).unwrap().deleted);
+            assert!(
+                aside(&setup, id).join("notes.txt").exists(),
+                "deleted before the record said archived, detached: {detached}"
+            );
+            By::Tidy.settles(&setup.workspaces).await;
+            assert!(worktree.join("notes.txt").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_of_a_detached_folder_deletes_it() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "adrift").await;
+        let worktree = setup.folder_of(remote.project, id);
+        detach(&setup, remote.project, "adrift");
+        assert!(worktree.exists());
+
+        setup.workspaces.archive(id, true).await.unwrap();
+
+        assert!(!worktree.exists());
+        emptied(&removing(&setup)).await;
+    }
+
+    #[tokio::test]
+    async fn resume_and_a_second_archive_never_meet_the_first_deletion() {
+        let mut setup = Setup::new();
+        let paused = Arc::new(Paused::default());
+        with_mounts(&mut setup, paused.mounts());
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "again").await;
+        let worktree = setup.folder_of(remote.project, id);
+        let whole = || {
+            assert!(worktree.join("README.md").exists());
+            assert_eq!(git(&worktree, &["status", "--porcelain"]).trim(), "");
+        };
+
+        setup.workspaces.archive(id, false).await.unwrap();
+        paused.reached(1).await;
+        assert_eq!(resume(&setup, id).await.unwrap(), Restored::Ready);
+        whole();
+        setup.workspaces.archive(id, false).await.unwrap();
+        paused.reached(2).await;
+        assert!(!worktree.exists());
+        assert_eq!(resume(&setup, id).await.unwrap(), Restored::Ready);
+        whole();
+        By::Tidy.settles(&setup.workspaces).await;
+
+        paused.go();
+        emptied(&removing(&setup)).await;
+        until(|| nothing_is_being_deleted(&setup)).await;
+
+        whole();
+        assert_eq!(paused.seen().len(), 2);
+        assert!(!setup.record(id).unwrap().deleted);
+    }
+
+    #[tokio::test]
+    async fn resume_after_a_stop_settles_the_old_folder_first() {
+        let mut setup = Setup::new();
+        let paused = Arc::new(Paused::default());
+        with_mounts(&mut setup, paused.mounts());
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "back").await;
+        let worktree = setup.folder_of(remote.project, id);
+        std::fs::write(worktree.join("notes.txt"), "old").unwrap();
+        archive_stopped(&setup, id, StoppedAfter::TheRecord).await;
+
+        assert_eq!(resume(&setup, id).await.unwrap(), Restored::Ready);
+
+        assert!(!aside(&setup, id).exists());
+        assert!(worktree.join("README.md").exists());
+        assert!(!worktree.join("notes.txt").exists());
+        paused.go();
+        emptied(&removing(&setup)).await;
+        assert!(worktree.join("README.md").exists());
+    }
+
+    #[tokio::test]
+    async fn resume_that_cannot_settle_the_old_folder_changes_nothing_and_can_be_tried_again() {
+        for shut in [0o555, 0o000] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "shut").await;
+            let worktree = setup.folder_of(remote.project, id);
+            archive_stopped(&setup, id, StoppedAfter::TheRecord).await;
+            let record = setup.record(id).unwrap();
+            let clone = setup.clone_of(remote.project);
+            let listed = git(&clone, &["worktree", "list", "--porcelain"]);
+            chmod(&removing(&setup), shut);
+
+            let refused = resume(&setup, id).await;
+            chmod(&removing(&setup), 0o755);
+
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains(&id.to_string()), "{refused}");
+            assert!(refused.contains("nothing was changed"), "{refused}");
+            assert!(!worktree.exists());
+            assert!(aside(&setup, id).join("README.md").exists());
+            assert_eq!(setup.record(id).unwrap(), record);
+            assert_eq!(git(&clone, &["worktree", "list", "--porcelain"]), listed);
+            assert!(nothing_is_being_deleted(&setup));
+
+            assert_eq!(resume(&setup, id).await.unwrap(), Restored::Ready);
+            assert!(worktree.join("README.md").exists());
+            emptied(&removing(&setup)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_of_a_worktree_a_stopped_resume_made_settles_the_old_folder_too() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "half").await;
+        let worktree = setup.folder_of(remote.project, id);
+        setup.workspaces.archive(id, false).await.unwrap();
+        emptied(&removing(&setup)).await;
+        let branch = setup.body(id).branch;
+        git(
+            &setup.clone_of(remote.project),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                &worktree.to_string_lossy(),
+                &branch,
+            ],
+        );
+        put_aside(&setup, id);
+
+        assert_eq!(resume(&setup, id).await.unwrap(), Restored::Ready);
+
+        assert!(!aside(&setup, id).exists());
+        emptied(&removing(&setup)).await;
+        assert!(worktree.join("README.md").exists());
+    }
+
+    #[tokio::test]
+    async fn a_mount_fails_the_try_before_anything_is_deleted_and_each_tidy_tries_again() {
+        let mut setup = Setup::new();
+        let mounted = Arc::new(AtomicBool::new(true));
+        let tries = Arc::new(Mutex::new(0));
+        let (answer, count) = (Arc::clone(&mounted), Arc::clone(&tries));
+        with_mounts(
+            &mut setup,
+            Arc::new(move |folder| {
+                *count.lock().unwrap() += 1;
+                Ok(answer
+                    .load(Ordering::SeqCst)
+                    .then(|| folder.join("cache").join("data")))
+            }),
+        );
+        let folder = aside(&setup, WorkspaceId::random());
+        read_only_tree(&folder);
+        let logs = Logged::default();
+        let _guard = logs.capture();
+
+        for pass in 1..=2 {
+            By::Tidy.settles(&setup.workspaces).await;
+            until(|| *tries.lock().unwrap() == pass && nothing_is_being_deleted(&setup)).await;
+            assert_eq!(mode(&folder), 0o555);
+            assert_eq!(mode(&folder.join("cache/mod@v1/pkg")), 0o555);
+            assert!(folder.join("cache/mod@v1/pkg/file.go").exists());
+        }
+        let text = logs.text();
+        let line = text
+            .lines()
+            .find(|l| l.contains("could not be deleted"))
+            .unwrap_or_else(|| panic!("no line says the deletion failed: {text}"));
+        assert!(line.contains("WARN"), "{line}");
+        assert!(line.contains("the next tidy tries again"), "{line}");
+        assert!(line.contains("cache/data"), "{line}");
+
+        mounted.store(false, Ordering::SeqCst);
+        By::Tidy.settles(&setup.workspaces).await;
+        emptied(&removing(&setup)).await;
+    }
+
+    #[test]
+    fn the_mount_table_names_what_is_mounted_at_or_under_a_folder() {
+        let table = b"22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+            40 22 8:1 /home /data/removing/one/a\\040b\\134c rw - ext4 /dev/sda1 rw\n\
+            41 22 0:5 / /data/removing/two rw shared:2 master:1 - tmpfs tmpfs rw\n\
+            42 22 0:5 / /data/removing/three-more rw - tmpfs tmpfs rw\n";
+        let mounted = |top: &str| writable::mounted_in(table, Path::new(top));
+        assert_eq!(
+            mounted("/data/removing/one"),
+            Some(PathBuf::from("/data/removing/one/a b\\c"))
+        );
+        assert_eq!(
+            mounted("/data/removing/two"),
+            Some(PathBuf::from("/data/removing/two"))
+        );
+        assert_eq!(mounted("/data/removing/three"), None);
+        assert_eq!(mounted("/data/removing/two/under"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_machines_mounts_are_read() {
+        let mounts = writable::system_mounts();
+        assert_eq!(mounts(Path::new("/proc")).unwrap(), Some("/proc".into()));
+        let plain = TempDir::new().unwrap();
+        assert_eq!(mounts(plain.path()).unwrap(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_whose_mode_cannot_change_fails_the_pass_and_is_named() {
+        let fixed = Path::new("/proc/self/fd");
+        assert_eq!(mode(fixed), 0o500);
+        let mounts: MountsIn = Arc::new(|_| Ok(None));
+        let error = writable::make_deletable(fixed, &mounts).unwrap_err();
+        assert!(error.to_string().contains("/proc/self/fd"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_cache_being_deleted_is_not_deleted_again_by_a_tidy() {
+        let mut setup = Setup::new();
+        let paused = Arc::new(Paused::default());
+        let remote = setup.project(&[(".gitignore", "target/\n")]);
+        with_mounts(&mut setup, paused.mounts());
+        let id = setup.create(&remote, "main", "built").await;
+        let target = setup.folder_of(remote.project, id).join("target");
+        read_only_tree(&target.join("debug"));
+        std::fs::write(
+            target.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
+        let last_change = setup.workspaces.inner.last_change(id).await.unwrap();
+        setup
+            .workspaces
+            .clear_caches(id, last_change)
+            .await
+            .unwrap();
+        paused.reached(1).await;
+        assert!(!target.exists());
+
+        By::Tidy.settles(&setup.workspaces).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(paused.seen().len(), 1);
+        paused.go();
+        emptied(&removing(&setup)).await;
+        until(|| nothing_is_being_deleted(&setup)).await;
+    }
+}
+
+mod cleanups {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::settling::{
+        BOTH, By, Paused, StoppedAfter, archive_stopped, aside, chmod, put_aside, resume, until,
+        with_mounts,
+    };
+    use super::tidy_workspaces::{CACHE_TAG, Tidying, cache};
+    use super::widened_archive::Widening;
+    use super::*;
+    use crate::store::cleanups::{Cleaned, Cleanup, CleanupState};
+    use crate::usage::unix_now;
+    use crate::workspaces::tidy::{BUILD_QUIET_FOR, MERGED_QUIET_FOR, UNSHIPPED_QUIET_FOR};
+
+    const DAY: i64 = 86_400;
+
+    fn rows(setup: &Setup) -> Vec<Cleanup> {
+        let store = setup.store.lock().unwrap();
+        let mut rows = store.open_cleanups().unwrap();
+        rows.extend(store.done_cleanups(None).unwrap());
+        rows.sort_by_key(|row| row.id);
+        rows
+    }
+
+    async fn ended(setup: &Setup, count: usize) -> Vec<Cleanup> {
+        until(|| {
+            let rows = rows(setup);
+            rows.len() == count && rows.iter().all(|row| row.state == CleanupState::Done)
+        })
+        .await;
+        rows(setup)
+    }
+
+    async fn only(setup: &Setup) -> Cleanup {
+        ended(setup, 1).await.remove(0)
+    }
+
+    async fn none(setup: &Setup) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rows(setup), []);
+    }
+
+    fn is_for(row: &Cleanup, setup: &Setup, id: WorkspaceId, kind: &str, reason: &str) {
+        let body = setup.record(id).unwrap().body;
+        assert_eq!(
+            (
+                row.kind.as_str(),
+                row.reason.as_str(),
+                row.project,
+                row.workspace,
+                row.name.as_deref()
+            ),
+            (
+                kind,
+                reason,
+                Some(body.project),
+                Some(id),
+                Some(body.name.as_str())
+            )
+        );
+    }
+
+    fn written(path: &Path, bytes: usize) -> u64 {
+        std::fs::write(path, vec![7; bytes]).unwrap();
+        std::fs::File::open(path).unwrap().sync_all().unwrap();
+        std::fs::metadata(path).unwrap().blocks() * 512
+    }
+
+    fn by_hand() -> Cleaned {
+        Cleaned {
+            project: Some(ProjectId::random()),
+            workspace: Some(WorkspaceId::random()),
+            name: Some("stopped".into()),
+            kind: "worktree",
+            reason: "archived by hand",
+        }
+    }
+
+    fn started(setup: &Setup, folder: WorkspaceId) -> i64 {
+        let mut store = setup.store.lock().unwrap();
+        store.start_cleanup(folder, unix_now(), &by_hand()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_archive_by_a_person_is_logged_with_its_size() {
+        let mut setup = Setup::new();
+        let paused = Arc::new(Paused::default());
+        with_mounts(&mut setup, paused.mounts());
+        let remote = setup.project(&[(".gitignore", "out/\n")]);
+        let id = setup.create(&remote, "main", "mine").await;
+        let worktree = setup.folder_of(remote.project, id);
+        std::fs::create_dir(worktree.join("out")).unwrap();
+        let size = written(&worktree.join("out/big.bin"), 300_000);
+        let before = unix_now();
+
+        setup.workspaces.archive(id, false).await.unwrap();
+        paused.reached(1).await;
+
+        let waiting = rows(&setup).remove(0);
+        is_for(&waiting, &setup, id, "worktree", "archived by hand");
+        assert_eq!(waiting.state, CleanupState::Waiting);
+        assert_eq!((waiting.ended, waiting.bytes), (None, None));
+        let folder = waiting.folder.unwrap();
+        assert!(aside(&setup, folder).exists());
+        assert!((before..=unix_now()).contains(&waiting.at));
+
+        paused.go();
+        let done = only(&setup).await;
+        is_for(&done, &setup, id, "worktree", "archived by hand");
+        assert!(done.bytes.unwrap() >= size, "{done:?}");
+        assert!(done.ended.unwrap() >= done.at);
+        assert_eq!((done.tries, done.error), (0, None));
+        assert!(!aside(&setup, folder).exists());
+    }
+
+    #[tokio::test]
+    async fn an_archive_of_a_factory_workspace_is_logged_as_the_factorys_whoever_asked() {
+        for (restarted, force) in [(false, false), (true, true)] {
+            let mut setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup
+                .make(
+                    &remote,
+                    "built",
+                    new_branch("main", "fac/1-1"),
+                    Provision::None,
+                    tag(remote.project, "1"),
+                )
+                .await
+                .unwrap();
+            if restarted {
+                setup.workspaces = setup.workspaces_as(setup.me, setup.store.clone());
+            }
+
+            setup.workspaces.archive(id, force).await.unwrap();
+
+            let row = only(&setup).await;
+            is_for(&row, &setup, id, "worktree", "factory workspace archived");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_merged_workspace_the_tidy_archives_is_logged_as_merged() {
+        let t = Tidying::new();
+        let (id, _, head) = t.pushed("merged").await;
+        let mut tidy = t.tidy("MERGED", &head);
+
+        tidy.pass().await;
+        t.clock.advance(MERGED_QUIET_FOR);
+        tidy.pass().await;
+
+        let row = only(&t.setup).await;
+        is_for(&row, &t.setup, id, "worktree", "merged, quiet for 1 hour");
+    }
+
+    #[tokio::test]
+    async fn an_unshipped_workspace_the_tidy_archives_is_logged_as_nothing_to_ship() {
+        let t = Widening::new();
+        let (id, _) = t.unshipped("empty").await;
+        let mut tidy = t.tidy("[]");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        let row = only(&t.setup).await;
+        let reason = "nothing to ship, quiet for 24 hours";
+        is_for(&row, &t.setup, id, "worktree", reason);
+    }
+
+    #[tokio::test]
+    async fn a_build_cache_the_tidy_clears_is_logged_as_build_files() {
+        let t = Tidying::new();
+        let (id, worktree, head) = t.pushed("built").await;
+        cache(&worktree, "target", Some(CACHE_TAG));
+        let mut tidy = t.tidy("OPEN", &head);
+
+        tidy.pass().await;
+        t.clock.advance(BUILD_QUIET_FOR);
+        tidy.pass().await;
+
+        let row = only(&t.setup).await;
+        is_for(&row, &t.setup, id, "build_files", "quiet for 12 hours");
+        assert!(row.bytes.is_some());
+        assert!(worktree.exists());
+    }
+
+    #[tokio::test]
+    async fn an_archived_workspaces_folder_an_earlier_run_left_is_logged_as_that() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "left").await;
+            archive_stopped(&setup, id, StoppedAfter::TheRecord).await;
+
+            by.settles_after_a_stop(&setup).await;
+
+            let row = only(&setup).await;
+            is_for(&row, &setup, id, "worktree", "left by an earlier run");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_folder_a_resume_deletes_is_logged_as_left_by_an_earlier_run() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "left").await;
+        archive_stopped(&setup, id, StoppedAfter::TheRecord).await;
+
+        assert_eq!(resume(&setup, id).await.unwrap(), Restored::Ready);
+
+        let row = only(&setup).await;
+        is_for(&row, &setup, id, "worktree", "left by an earlier run");
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_no_record_is_logged_as_unknown() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let folder = WorkspaceId::random();
+            put_aside(&setup, folder);
+
+            by.settles(&setup.workspaces).await;
+
+            let row = only(&setup).await;
+            assert_eq!(
+                (row.kind.as_str(), row.reason.as_str()),
+                ("unknown", "left by an earlier run")
+            );
+            assert_eq!((row.project, row.workspace, row.name), (None, None, None));
+            assert_eq!(row.folder, Some(folder));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removal_in_place_is_logged_as_done_with_no_size() {
+        for detached in [false, true] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "in-place").await;
+            if detached {
+                detach(&setup, remote.project, "in-place");
+            }
+            std::fs::write(removing(&setup), "not a folder").unwrap();
+            let before = unix_now();
+
+            setup.workspaces.archive(id, detached).await.unwrap();
+
+            let row = rows(&setup).remove(0);
+            is_for(&row, &setup, id, "worktree", "archived by hand");
+            assert_eq!(row.state, CleanupState::Done);
+            assert_eq!((row.folder, row.bytes, row.tries), (None, None, 0));
+            assert!(before <= row.at && row.at <= row.ended.unwrap());
+            assert_eq!(rows(&setup).len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_git_no_longer_lists_is_logged_once_with_its_size() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "adrift").await;
+        let size = written(
+            &detach(&setup, remote.project, "adrift").join("big.bin"),
+            30_000,
+        );
+
+        setup.workspaces.archive(id, true).await.unwrap();
+
+        let row = only(&setup).await;
+        is_for(&row, &setup, id, "worktree", "archived by hand");
+        assert!(row.folder.is_some());
+        assert!(row.bytes.unwrap() >= size, "{row:?}");
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_also_deletes_an_old_copy_logs_both() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "both").await;
+        put_aside(&setup, id);
+
+        setup.workspaces.archive(id, false).await.unwrap();
+
+        let rows = ended(&setup, 2).await;
+        for row in &rows {
+            is_for(row, &setup, id, "worktree", "archived by hand");
+        }
+        assert_eq!((rows[0].folder, rows[0].bytes), (None, None));
+        assert!(rows[1].folder.is_some() && rows[1].bytes.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_is_refused_or_that_git_stops_logs_nothing() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let dirty = setup.create(&remote, "main", "dirty").await;
+        let locked = setup.create(&remote, "main", "locked").await;
+        let folder = setup.folder_of(remote.project, dirty);
+        std::fs::write(folder.join("notes.txt"), "mine").unwrap();
+        let folder = setup.folder_of(remote.project, locked);
+        git(
+            &setup.clone_of(remote.project),
+            &["worktree", "lock", "--", folder.to_str().unwrap()],
+        );
+
+        assert!(setup.workspaces.archive(dirty, false).await.is_err());
+        assert!(setup.workspaces.archive(locked, true).await.is_err());
+
+        assert!(folder.join("README.md").exists());
+        none(&setup).await;
+    }
+
+    #[tokio::test]
+    async fn a_removal_in_place_that_fails_logs_nothing() {
+        for detached in [false, true] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "in-place").await;
+            let folder = setup.folder_of(remote.project, id);
+            if detached {
+                detach(&setup, remote.project, "in-place");
+            }
+            std::fs::write(removing(&setup), "not a folder").unwrap();
+            chmod(folder.parent().unwrap(), 0o555);
+
+            let refused = setup.workspaces.archive(id, detached).await;
+            chmod(folder.parent().unwrap(), 0o755);
+
+            assert!(refused.is_err(), "detached: {detached}");
+            assert!(!setup.record(id).unwrap().deleted);
+            none(&setup).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_cannot_store_its_record_logs_nothing() {
+        for in_place in [false, true] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "unstored").await;
+            if in_place {
+                std::fs::write(removing(&setup), "not a folder").unwrap();
+            }
+            rusqlite::Connection::open(setup.data.path().join("foundry.db"))
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER refuse_workspace_update BEFORE UPDATE ON records
+                     WHEN NEW.kind = 'workspace'
+                     BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+                )
+                .unwrap();
+
+            assert!(setup.workspaces.archive(id, false).await.is_err());
+
+            none(&setup).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_finds_no_folder_logs_nothing() {
+        for listed in [true, false] {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "gone").await;
+            std::fs::remove_dir_all(setup.folder_of(remote.project, id)).unwrap();
+            if !listed {
+                git(&setup.clone_of(remote.project), &["worktree", "prune"]);
+            }
+
+            setup.workspaces.archive(id, true).await.unwrap();
+
+            assert!(setup.record(id).unwrap().deleted);
+            none(&setup).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_workspaces_folder_that_is_put_back_or_left_logs_nothing() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let back = setup.create(&remote, "main", "back").await;
+            let left = setup.create(&remote, "main", "left").await;
+            archive_stopped(&setup, back, StoppedAfter::TheMove).await;
+            let kept = put_aside(&setup, left);
+
+            by.settles(&setup.workspaces).await;
+
+            assert!(setup.folder_of(remote.project, back).exists(), "{by:?}");
+            assert!(kept.exists(), "{by:?}");
+            none(&setup).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn only_files_with_a_single_link_add_to_the_size() {
+        let setup = Setup::new();
+        let folder = put_aside(&setup, WorkspaceId::random());
+        let outside = setup.remotes.path().join("shared.bin");
+        written(&outside, 500_000);
+        std::fs::create_dir_all(folder.join("deep/er")).unwrap();
+        std::fs::hard_link(&outside, folder.join("deep/shared.bin")).unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("link")).unwrap();
+        let sizes = [
+            written(&folder.join("old.txt"), 3),
+            written(&folder.join("deep/one.bin"), 40_000),
+            written(&folder.join("deep/er/two.bin"), 90_000),
+            std::fs::symlink_metadata(folder.join("link"))
+                .unwrap()
+                .blocks()
+                * 512,
+        ];
+
+        By::Tidy.settles(&setup.workspaces).await;
+
+        let row = only(&setup).await;
+        assert_eq!(row.bytes, Some(sizes.iter().sum()));
+        assert_eq!(std::fs::metadata(&outside).unwrap().len(), 500_000);
+    }
+
+    #[tokio::test]
+    async fn the_size_is_stored_before_anything_is_deleted() {
+        let mut setup = Setup::new();
+        let paused = Arc::new(Paused::default());
+        with_mounts(&mut setup, paused.mounts());
+        let folder = put_aside(&setup, WorkspaceId::random());
+        let size = written(&folder.join("old.txt"), 30_000);
+        By::Tidy.settles(&setup.workspaces).await;
+        paused.reached(1).await;
+
+        let store = setup.store.clone();
+        let kept = tokio::task::spawn_blocking(move || {
+            let _busy = store.lock().unwrap();
+            paused.go();
+            std::thread::sleep(Duration::from_millis(300));
+            folder.join("old.txt").exists()
+        })
+        .await
+        .unwrap();
+
+        assert!(kept, "the folder went before its size was stored");
+        assert_eq!(only(&setup).await.bytes, Some(size));
+    }
+
+    #[test]
+    fn a_file_that_goes_while_the_folder_is_measured_fails_nothing() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("shrinking");
+        let mounts: writable::MountsIn = Arc::new(|_| Ok(None));
+        for _ in 0..20 {
+            std::fs::create_dir_all(&folder).unwrap();
+            let files: Vec<_> = (0..500).map(|n| folder.join(n.to_string())).collect();
+            for file in &files {
+                std::fs::write(file, "x").unwrap();
+            }
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for file in &files {
+                        std::fs::remove_file(file).unwrap();
+                    }
+                });
+                writable::make_deletable(&folder, &mounts).unwrap();
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_moved_aside_is_measured_too() {
+        let setup = Setup::new();
+        std::fs::create_dir_all(removing(&setup)).unwrap();
+        let size = written(&aside(&setup, WorkspaceId::random()), 20_000);
+
+        By::Tidy.settles(&setup.workspaces).await;
+
+        assert_eq!(only(&setup).await.bytes, Some(size));
+    }
+
+    #[tokio::test]
+    async fn a_row_a_stopped_run_left_waiting_ends_done_with_its_size() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let folder = WorkspaceId::random();
+            let size = written(&put_aside(&setup, folder).join("old.txt"), 10_000);
+            let id = started(&setup, folder);
+
+            by.settles_after_a_stop(&setup).await;
+
+            let row = only(&setup).await;
+            assert_eq!((row.id, row.bytes, row.tries), (id, Some(size), 0));
+            assert_eq!(row.reason, "archived by hand");
+            assert_eq!(row.name.as_deref(), Some("stopped"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_whose_folder_is_gone_ends_done_with_no_size_at_the_next_tidy() {
+        let setup = Setup::new();
+        let waiting = started(&setup, WorkspaceId::random());
+        let failed = started(&setup, WorkspaceId::random());
+        {
+            let mut store = setup.store.lock().unwrap();
+            store.measure_cleanup(waiting, 4_096).unwrap();
+            store.fail_cleanup(failed, "Permission denied").unwrap();
+        }
+        let before = unix_now();
+
+        By::Tidy.settles_after_a_stop(&setup).await;
+
+        let rows = rows(&setup);
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!((row.state, row.bytes), (CleanupState::Done, None));
+            assert!(row.ended.unwrap() >= before);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_whose_folder_is_being_deleted_is_not_ended_by_a_tidy() {
+        let setup = Setup::new();
+        let folder = WorkspaceId::random();
+        started(&setup, folder);
+        let deleting = &setup.workspaces.inner.deleting;
+        deleting.lock().unwrap().insert(folder);
+
+        By::Tidy.settles(&setup.workspaces).await;
+        assert_eq!(rows(&setup)[0].state, CleanupState::Waiting);
+
+        deleting.lock().unwrap().remove(&folder);
+        By::Tidy.settles(&setup.workspaces).await;
+        assert_eq!(rows(&setup)[0].state, CleanupState::Done);
+    }
+
+    fn a_waiting_and_a_failed_row(setup: &Setup) -> Vec<Cleanup> {
+        let (waiting, failed) = (WorkspaceId::random(), WorkspaceId::random());
+        for folder in [waiting, failed] {
+            put_aside(setup, folder);
+            let row = started(setup, folder);
+            let mut store = setup.store.lock().unwrap();
+            store.measure_cleanup(row, 4_096).unwrap();
+            if folder == failed {
+                store.fail_cleanup(row, "Permission denied").unwrap();
+            }
+        }
+        let rows = rows(setup);
+        assert_eq!(
+            rows.iter().map(|row| row.state).collect::<Vec<_>>(),
+            [CleanupState::Waiting, CleanupState::Failed]
+        );
+        rows
+    }
+
+    #[tokio::test]
+    async fn a_row_whose_folder_is_still_there_is_left_as_it_is() {
+        let setup = Setup::new();
+        let before = a_waiting_and_a_failed_row(&setup);
+
+        setup.workspaces.settle_cleanups().await;
+
+        assert_eq!(rows(&setup), before);
+    }
+
+    #[tokio::test]
+    async fn a_row_whose_folder_cannot_be_looked_at_is_left_as_it_is() {
+        let setup = Setup::new();
+        let before = a_waiting_and_a_failed_row(&setup);
+        let folder = aside(&setup, before[0].folder.unwrap());
+        let removing = folder.parent().unwrap();
+
+        chmod(removing, 0o000);
+        let looked = std::fs::symlink_metadata(&folder).map_err(|error| error.kind());
+        setup.workspaces.settle_cleanups().await;
+        chmod(removing, 0o755);
+
+        assert_eq!(looked.err(), Some(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(rows(&setup), before);
+    }
+
+    #[tokio::test]
+    async fn an_error_this_build_does_not_know_is_logged_by_its_kind_alone() {
+        let mut setup = Setup::new();
+        with_mounts(
+            &mut setup,
+            Arc::new(|_| {
+                let why = "/some/path: denied";
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    why,
+                ))
+            }),
+        );
+        put_aside(&setup, WorkspaceId::random());
+
+        By::Tidy.settles(&setup.workspaces).await;
+        until(|| {
+            rows(&setup)
+                .iter()
+                .any(|row| row.state == CleanupState::Failed)
+        })
+        .await;
+
+        assert_eq!(rows(&setup)[0].error.as_deref(), Some("Permission denied"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_row_stays_failed_while_it_is_tried_again() {
+        let mut setup = Setup::new();
+        let paused = Arc::new(Paused::default());
+        let (mounted, wait) = (AtomicBool::new(true), paused.mounts());
+        with_mounts(
+            &mut setup,
+            Arc::new(move |folder| {
+                if mounted.swap(false, Ordering::SeqCst) {
+                    return Ok(Some(folder.join("data")));
+                }
+                wait(folder)
+            }),
+        );
+        put_aside(&setup, WorkspaceId::random());
+
+        By::Tidy.settles(&setup.workspaces).await;
+        until(|| rows(&setup)[0].state == CleanupState::Failed).await;
+        let failed = rows(&setup).remove(0);
+        assert_eq!((failed.tries, failed.bytes, failed.ended), (1, None, None));
+        assert_eq!(failed.error.as_deref(), Some("Is a mount point"));
+
+        until(|| super::settling::nothing_is_being_deleted(&setup)).await;
+        By::Tidy.settles(&setup.workspaces).await;
+        paused.reached(1).await;
+        assert_eq!(rows(&setup), std::slice::from_ref(&failed));
+
+        By::Tidy.settles(&setup.workspaces).await;
+        assert_eq!(
+            rows(&setup),
+            std::slice::from_ref(&failed),
+            "a skipped folder counted"
+        );
+
+        paused.go();
+        let done = only(&setup).await;
+        assert_eq!((done.id, done.tries), (failed.id, 1));
+        assert!(done.bytes.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_first_size_is_kept_through_later_tries() {
+        let setup = Setup::new();
+        let size = written(
+            &put_aside(&setup, WorkspaceId::random()).join("old.txt"),
+            70_000,
+        );
+        chmod(&removing(&setup), 0o555);
+
+        for tries in 1..=2 {
+            By::Tidy.settles(&setup.workspaces).await;
+            until(|| {
+                rows(&setup)[0].tries == tries && super::settling::nothing_is_being_deleted(&setup)
+            })
+            .await;
+            let row = rows(&setup).remove(0);
+            assert_eq!(row.state, CleanupState::Failed);
+            assert_eq!(row.bytes, Some(size));
+            assert_eq!(row.error.as_deref(), Some("Permission denied"));
+        }
+
+        chmod(&removing(&setup), 0o755);
+        By::Tidy.settles(&setup.workspaces).await;
+        let row = only(&setup).await;
+        assert_eq!((row.bytes, row.tries), (Some(size), 2));
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_written_still_lets_the_folder_go() {
+        for by in BOTH {
+            let setup = Setup::new();
+            let remote = setup.project(&[("README.md", "hello\n")]);
+            let id = setup.create(&remote, "main", "unlogged").await;
+            archive_stopped(&setup, id, StoppedAfter::TheRecord).await;
+            setup.store.lock().unwrap().refuse_writes(true);
+            let logs = Logged::default();
+            let _guard = logs.capture();
+
+            by.settles(&setup.workspaces).await;
+            emptied(&removing(&setup)).await;
+
+            setup.store.lock().unwrap().refuse_writes(false);
+            assert_eq!(rows(&setup), []);
+            let text = logs.text();
+            let warned = text.lines().any(|line| {
+                line.contains("WARN") && line.contains("a cleanup could not be logged")
+            });
+            assert!(warned, "{by:?}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_that_stops_being_written_part_way_leaves_the_end_to_the_next_tidy() {
+        let mut setup = Setup::new();
+        let paused = Arc::new(Paused::default());
+        with_mounts(&mut setup, paused.mounts());
+        put_aside(&setup, WorkspaceId::random());
+        By::Tidy.settles(&setup.workspaces).await;
+        paused.reached(1).await;
+        setup.store.lock().unwrap().refuse_writes(true);
+
+        paused.go();
+        emptied(&removing(&setup)).await;
+        until(|| super::settling::nothing_is_being_deleted(&setup)).await;
+        setup.store.lock().unwrap().refuse_writes(false);
+        assert_eq!(rows(&setup)[0].state, CleanupState::Waiting);
+
+        By::Tidy.settles(&setup.workspaces).await;
+        let row = only(&setup).await;
+        assert_eq!((row.bytes, row.tries), (None, 0));
+    }
+
+    #[tokio::test]
+    async fn a_log_that_cannot_be_read_or_pruned_is_not_warned_of_as_a_missing_row() {
+        let setup = Setup::new();
+        started(&setup, WorkspaceId::random());
+        rusqlite::Connection::open(setup.data.path().join("foundry.db"))
+            .unwrap()
+            .execute("UPDATE cleanups SET folder = 'unreadable'", [])
+            .unwrap();
+        setup.store.lock().unwrap().refuse_writes(true);
+        let logs = Logged::default();
+        let _guard = logs.capture();
+
+        setup.workspaces.settle_cleanups().await;
+
+        let text = logs.text();
+        assert!(text.contains("the cleanup log could not be read"), "{text}");
+        assert!(text.contains("old cleanups could not be deleted"), "{text}");
+        assert!(!text.contains("could not be logged"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_done_row_goes_90_days_after_it_ended() {
+        let setup = Setup::new();
+        let now = unix_now();
+        {
+            let mut store = setup.store.lock().unwrap();
+            for days in [91, 90, 89] {
+                let ended = now - days * DAY;
+                store
+                    .record_cleanup_in_place(ended - DAY, ended, &by_hand())
+                    .unwrap();
+            }
+        }
+
+        By::Tidy.settles(&setup.workspaces).await;
+
+        let kept: Vec<_> = rows(&setup).into_iter().map(|row| row.ended).collect();
+        assert_eq!(kept, [Some(now - 89 * DAY)]);
     }
 }
 
@@ -11978,5 +14161,430 @@ mod stderr_tail {
             "warning: first / fatal: last"
         );
         assert_eq!(stderr_tail(" \n"), "");
+    }
+}
+
+mod why_a_workspace_is_here {
+    use super::widened_archive::{Widening, moved_on_elsewhere, pr};
+    use super::*;
+    use crate::workspaces::tidy::{Here, MERGED_QUIET_FOR, Tidy, UNSHIPPED_QUIET_FOR};
+
+    const UNREAD: &str = "Kept: its pull request could not be read";
+    const OPEN: &str = "Kept: pull request open";
+    const NOT_ALL_PUSHED: &str = "Kept: merged, but not all of it is pushed";
+    const NONE_MERGED: &str = "Kept: no merged pull request";
+
+    async fn here(t: &Widening, tidy: &Tidy, id: WorkspaceId) -> Here {
+        tidy.workspaces
+            .why_here(t.factory.clone())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|here| here.id == id)
+            .expect("a live workspace is missing")
+    }
+
+    async fn why(t: &Widening, tidy: &Tidy, id: WorkspaceId) -> String {
+        here(t, tidy, id).await.reason
+    }
+
+    #[tokio::test]
+    async fn a_workspace_no_tidy_has_judged_is_quiet() {
+        let t = Widening::new();
+        let (id, _) = t.unshipped("fresh").await;
+        let mut tidy = t.tidy("[]");
+
+        let before = here(&t, &tidy, id).await;
+        assert_eq!(before.reason, "Quiet");
+        assert_eq!(before.project, t.remote.project);
+        assert_eq!(before.name, "fresh");
+        assert!(!before.in_use);
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR - Duration::from_secs(1))
+            .await;
+        assert_eq!(why(&t, &tidy, id).await, "Quiet");
+    }
+
+    #[tokio::test]
+    async fn a_factory_workspace_says_the_factory_archives_it_even_in_use() {
+        let t = Widening::new();
+        let checkout = Checkout::NewBranch {
+            base: "main".into(),
+            branch: None,
+        };
+        let id = t
+            .setup
+            .make(
+                &t.remote,
+                "built",
+                checkout,
+                Provision::Own,
+                tag(t.remote.project, "o__r__1__1"),
+            )
+            .await
+            .unwrap();
+        let worktree = t.setup.workspaces.worktree(id).await.unwrap();
+        t.setup.sleeper(id, &worktree).await;
+        let tidy = t.tidy("[]");
+
+        let here = here(&t, &tidy, id).await;
+
+        assert_eq!(here.reason, "Factory workspace: the factory archives it");
+        assert!(here.in_use);
+    }
+
+    #[tokio::test]
+    async fn a_busy_terminal_is_in_use_whatever_the_last_tidy_said() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("typing").await;
+        let mut tidy = t.tidy("[]");
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &tidy, id).await, NONE_MERGED);
+
+        t.setup.sleeper(id, &worktree).await;
+
+        let here = here(&t, &tidy, id).await;
+        assert_eq!(here.reason, "In use");
+        assert!(here.in_use);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_whose_session_is_at_rest_is_not_in_use() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("resting").await;
+        let terminal = t.setup.sleeper(id, &worktree).await;
+        t.session(id, terminal, SessionState::Idle);
+        let tidy = t.tidy("[]");
+
+        let here = here(&t, &tidy, id).await;
+
+        assert_eq!(here.reason, "Quiet");
+        assert!(!here.in_use);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_with_no_pull_request_says_none_is_merged() {
+        let t = Widening::new();
+        let (id, _, head) = t.pushed("no request").await;
+        let mut tidy = t.tidy("[]");
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &tidy, id).await, NONE_MERGED);
+
+        let mut closed = t.tidy(&pr("CLOSED", &head));
+        t.quiet(&mut closed, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &closed, id).await, NONE_MERGED);
+        assert!(t.sampled().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_open_pull_request_keeps_a_workspace() {
+        let t = Widening::new();
+        let (id, _, head) = t.pushed("in review").await;
+        let mut tidy = t.tidy(&pr("OPEN", &head));
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+
+        assert_eq!(why(&t, &tidy, id).await, OPEN);
+        assert!(t.sampled().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_open_pull_request_found_only_by_the_branchs_name_keeps_a_workspace() {
+        let t = Widening::new();
+        let (id, _, later) = moved_on_elsewhere(&t, "behind").await;
+        let mut tidy = t.tidy(&pr("OPEN", &later));
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert_eq!(why(&t, &tidy, id).await, OPEN);
+        assert!(t.sampled().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_open_pull_request_found_only_by_name_is_said_from_the_first_quiet_hour() {
+        let t = Widening::new();
+        let (fresh, _, later) = moved_on_elsewhere(&t, "fresh").await;
+        let (worked, worktree, _) = moved_on_elsewhere(&t, "worked").await;
+        let terminal = t.exited(worked, &worktree).await;
+        t.session(worked, terminal, SessionState::Finished);
+        let mut tidy = t.tidy(&pr("OPEN", &later));
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &tidy, fresh).await, OPEN);
+        assert_eq!(why(&t, &tidy, worked).await, OPEN);
+
+        t.clock.advance(UNSHIPPED_QUIET_FOR);
+        tidy.pass().await;
+        assert_eq!(why(&t, &tidy, worked).await, OPEN);
+        assert!(t.sampled().is_empty());
+    }
+
+    #[tokio::test]
+    async fn github_not_answering_by_name_stays_out_of_the_sample_while_a_session_has_been_there() {
+        let t = Widening::new();
+        let (id, worktree, _) = moved_on_elsewhere(&t, "worked").await;
+        let terminal = t.exited(id, &worktree).await;
+        t.session(id, terminal, SessionState::Finished);
+        let mut tidy = t.tidy("not json");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert_eq!(why(&t, &tidy, id).await, UNREAD);
+        assert!(t.sampled().is_empty());
+        assert!(t.live(id));
+    }
+
+    #[tokio::test]
+    async fn a_merged_pull_request_with_work_never_pushed_says_so() {
+        let t = Widening::new();
+        let (id, worktree, head) = t.pushed("moved on").await;
+        git(&worktree, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        let mut tidy = t.tidy(&pr("MERGED", &head));
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+
+        assert_eq!(why(&t, &tidy, id).await, NOT_ALL_PUSHED);
+        assert!(t.sampled().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_open_pull_request_comes_before_a_merged_one_not_all_pushed() {
+        let t = Widening::new();
+        let (id, worktree, head) = t.pushed("twice").await;
+        git(&worktree, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+        let merged = pr("MERGED", &head);
+        let open = pr("OPEN", &"f".repeat(40));
+        let both = format!(
+            "[{},{}]",
+            merged.trim_matches(['[', ']']),
+            open.trim_matches(['[', ']'])
+        );
+        let mut tidy = t.tidy(&both);
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+
+        assert_eq!(why(&t, &tidy, id).await, OPEN);
+    }
+
+    #[tokio::test]
+    async fn github_not_answering_keeps_a_workspace_from_its_first_quiet_hour() {
+        let t = Widening::new();
+        let (id, _, _) = t.pushed("unanswered").await;
+        let mut tidy = t.tidy("not json");
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &tidy, id).await, UNREAD);
+        assert!(t.sampled().is_empty());
+
+        t.clock.advance(UNSHIPPED_QUIET_FOR);
+        tidy.pass().await;
+        assert_eq!(why(&t, &tidy, id).await, UNREAD);
+        assert_eq!(
+            t.sampled()[0].reason,
+            WorkspaceError::PullRequestUnknown("unanswered".into()).to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worktree_git_cannot_read_keeps_a_workspace_from_its_first_quiet_hour() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("unreadable").await;
+        let mut tidy = t.tidy("[]");
+        tidy.pass().await;
+        std::fs::write(worktree.join(".git"), "not a worktree").unwrap();
+
+        t.clock.advance(MERGED_QUIET_FOR);
+        tidy.pass().await;
+        assert_eq!(why(&t, &tidy, id).await, UNREAD);
+        assert!(t.sampled().is_empty());
+
+        t.clock.advance(UNSHIPPED_QUIET_FOR);
+        tidy.pass().await;
+        assert_eq!(why(&t, &tidy, id).await, UNREAD);
+        assert_eq!(t.sampled().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_archive_refused_after_a_quiet_day_says_what_the_sample_says() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("holding").await;
+        git(
+            &worktree,
+            &["commit", "-q", "--allow-empty", "-m", "a private subject"],
+        );
+        let mut tidy = t.tidy("[]");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        let sampled = t.sampled();
+        assert_eq!(sampled.len(), 1);
+        let reason = why(&t, &tidy, id).await;
+        assert_eq!(reason, format!("Kept: {}", sampled[0].reason));
+        assert!(reason.contains("unpushed commits"), "{reason}");
+        assert!(!reason.contains("private subject"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_merged_workspace_held_by_an_ignored_file_names_it_and_stays_out_of_the_sample() {
+        let t = Widening::new();
+        let (id, worktree, head) = t.pushed("secrets").await;
+        std::fs::write(worktree.join(".env"), "mine").unwrap();
+        let mut tidy = t.tidy(&pr("MERGED", &head));
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+
+        assert_eq!(
+            why(&t, &tidy, id).await,
+            "Kept: it holds files git ignores that no tool is known to make again: .env"
+        );
+        assert!(t.sampled().is_empty());
+
+        std::fs::remove_file(worktree.join(".env")).unwrap();
+        tidy.pass().await;
+        assert!(!t.live(id));
+        assert!(
+            tidy.workspaces
+                .why_here(t.factory.clone())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_merged_workspaces_refusal_is_redacted() {
+        let t = Widening::new();
+        let (id, worktree, head) = t.pushed("keyed").await;
+        let key = format!("fsk_{}", "k".repeat(43));
+        std::fs::write(worktree.join(&key), "mine").unwrap();
+        let mut tidy = t.tidy(&pr("MERGED", &head));
+
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+
+        assert_eq!(
+            why(&t, &tidy, id).await,
+            "Kept: archive refused: uncommitted files ***"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_naming_many_files_is_cut_as_the_sample_cuts_it() {
+        let t = Widening::new();
+        let (merged, ignoring, head) = t.pushed("ignoring").await;
+        let (unshipped, dirty) = t.unshipped("dirty").await;
+        for n in 0..100 {
+            let folder = ignoring.join(format!("é{n}"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join(".env"), "mine").unwrap();
+            std::fs::write(dirty.join(format!("é{n}.txt")), "mine").unwrap();
+        }
+        let mut tidy = t.tidy(&pr("MERGED", &head));
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        for (id, starts) in [
+            (merged, "Kept: it holds files git ignores"),
+            (unshipped, "Kept: archive refused: uncommitted files"),
+        ] {
+            let reason = why(&t, &tidy, id).await;
+            assert!(reason.starts_with(starts), "{reason}");
+            assert!(reason.ends_with('…'), "{reason}");
+            assert!(reason.len() <= "Kept: ".len() + 240, "{}", reason.len());
+        }
+        let sampled = t.sampled();
+        assert_eq!(sampled.len(), 1);
+        assert_eq!(
+            why(&t, &tidy, unshipped).await,
+            format!("Kept: {}", sampled[0].reason)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_that_straddles_the_cut_is_hidden_before_the_refusal_is_cut() {
+        let t = Widening::new();
+        let (merged, keyed, head) = t.pushed("keyed").await;
+        let (unshipped, dirty) = t.unshipped("dirty").await;
+        let key = format!("fsk_{}", "k".repeat(43));
+        for name in ["a".repeat(185), key.clone(), "z".repeat(60)] {
+            std::fs::write(keyed.join(&name), "mine").unwrap();
+            std::fs::write(dirty.join(&name), "mine").unwrap();
+        }
+        let mut tidy = t.tidy(&pr("MERGED", &head));
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        let whole = format!(
+            "archive refused: uncommitted files {}, {key}",
+            "a".repeat(185)
+        );
+        let starts = whole.find(&key).unwrap();
+        assert!(starts + "fsk_".len() < 237 && 237 < whole.len(), "{starts}");
+        for id in [merged, unshipped] {
+            let reason = why(&t, &tidy, id).await;
+            assert!(
+                reason.starts_with(&format!("Kept: {}***", &whole[..starts])),
+                "{reason}"
+            );
+            assert!(reason.ends_with('…'), "{reason}");
+            assert!(!reason.contains("fsk_"), "{reason}");
+            assert!(reason.len() <= "Kept: ".len() + 240, "{}", reason.len());
+        }
+        let sampled = t.sampled();
+        assert_eq!(sampled.len(), 1);
+        assert!(!sampled[0].reason.contains("fsk_"), "{}", sampled[0].reason);
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_cannot_read_the_store_leaves_the_last_reasons() {
+        let t = Widening::new();
+        let (id, _, head) = t.pushed("in review").await;
+        let mut tidy = t.tidy(&pr("OPEN", &head));
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &tidy, id).await, OPEN);
+
+        let db = rusqlite::Connection::open(t.setup.data.path().join("foundry.db")).unwrap();
+        db.execute_batch("ALTER TABLE records RENAME TO hidden")
+            .unwrap();
+        assert!(tidy.workspaces.why_here(t.factory.clone()).await.is_err());
+        tidy.pass().await;
+        db.execute_batch("ALTER TABLE hidden RENAME TO records")
+            .unwrap();
+
+        assert_eq!(why(&t, &tidy, id).await, OPEN);
+    }
+
+    #[tokio::test]
+    async fn a_reason_lasts_until_the_next_tidy_no_longer_judges_the_workspace() {
+        let t = Widening::new();
+        let (id, worktree) = t.unshipped("back at it").await;
+        let mut tidy = t.tidy("[]");
+        t.quiet(&mut tidy, MERGED_QUIET_FOR).await;
+        assert_eq!(why(&t, &tidy, id).await, NONE_MERGED);
+
+        t.exited(id, &worktree).await;
+        assert_eq!(why(&t, &tidy, id).await, NONE_MERGED);
+        tidy.pass().await;
+        assert_eq!(why(&t, &tidy, id).await, "Quiet");
+    }
+
+    #[tokio::test]
+    async fn another_machines_workspaces_are_not_answered() {
+        let t = Widening::new();
+        let (id, _) = t.unshipped("mine").await;
+        let mut theirs = t.setup.record(id).unwrap();
+        let other = MachineId::random();
+        theirs.owner = other;
+        theirs.body.id = WorkspaceId::random();
+        t.setup
+            .store
+            .lock()
+            .unwrap()
+            .apply(&AnyRecord::Workspace(theirs), other)
+            .unwrap();
+        let tidy = t.tidy("[]");
+
+        let answered = tidy.workspaces.why_here(t.factory.clone()).await.unwrap();
+
+        assert_eq!(answered.iter().map(|h| h.id).collect::<Vec<_>>(), [id]);
     }
 }

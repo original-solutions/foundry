@@ -7,6 +7,7 @@
 - Tailscale, signed in. The daemon listens on the Tailscale address and on localhost only.
 - `gh`, logged in to any GitHub account. `original-solutions/foundry` is public, and the daemon uses `gh` to find and download new releases.
 - Claude Code on the `PATH` of the user that runs the service.
+- On a Linux machine that takes factory runs: `bwrap`, `socat` and unprivileged user namespaces. See [Factory runs on Linux](#factory-runs-on-linux).
 
 ## Get the binary
 
@@ -51,11 +52,29 @@ When the gateway is CLIProxyAPI, store its management key the same way, so the d
 ./foundryd secret set gateway-management
 ```
 
-Do this before you start the service. With `FOUNDRY_GATEWAY_URL` set and no `gateway` key, the daemon refuses to start sessions.
+Do this before you start the service. With `FOUNDRY_GATEWAY_URL` set and no `gateway` key, the daemon refuses to start sessions, unless `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static`: sessions then take keys the gateway issues.
+
+A gateway with a Foundry issuer can give each session a key of its own that lasts at most an hour. To use one, enroll the machine first. This prints one line, `<machine id> <public key>`, which the gateway's operator enrolls on the gateway:
+
+```sh
+./foundryd keys show
+```
+
+Then set how sessions get their keys in the shell you install from. `install` writes it into the service, and keeps it from the existing one when your shell does not set it, as it does `FOUNDRY_GATEWAY_URL`.
+
+```sh
+export FOUNDRY_GATEWAY_KEYS=issued
+```
+
+`FOUNDRY_GATEWAY_KEYS` takes one of three values. Any other stops the daemon at start with a line that names the three.
+
+- `static`: each session gets the stored `gateway` key. This is also what an unset or empty variable means, and the value for a gateway with no Foundry issuer.
+- `issued`: each session gets keys the gateway issues, and neither `gateway` nor `gateway-management` is used. When the gateway refuses, sessions do not start, and the refusal says why.
+- `issued-or-static`: as `issued`, but when the gateway does not issue a key the session starts on the stored `gateway` key. It is an opt-in, for while a fleet moves to `issued`. Its risk: a key in a session's environment can be copied and spends the whole pool until it is replaced everywhere. A machine the gateway has revoked never falls back to that key.
 
 The gateway's address can also be stored on the machine, as an `http` or `https` URL, with `./foundryd secret set gateway-url`. `FOUNDRY_GATEWAY_URL` in the service wins over it. Each session start reads the stored URL afresh, so no restart is needed. `./foundryd secret clear gateway-url` clears it: sessions then use `FOUNDRY_GATEWAY_URL` when the service sets it, and Claude Code's own login when it does not.
 
-To clear either key, run `./foundryd secret clear gateway` or `./foundryd secret clear gateway-management`. Clearing stores an empty value, which the daemon takes as not set, and clearing a key that is not set succeeds. A running `foundryd` reads `gateway` from the store for each new session, so once it is cleared the next session it starts fails with "the secret gateway is not set", without a restart. A running `foundryd` keeps checking the gateway with a `gateway-management` key it already holds until its next restart, or until the gateway refuses that key, and `secret clear gateway-management` says so. **Clear** beside either key on the machine's page in **Settings → Machines**, under **Keys**, reaches the running daemon at once, the held management key included. Either way only the machine's secrets file changes: a Mac that once ran a keychain-era release still holds old copies in its login keychain under service `foundry`, which you delete by hand.
+To clear either key, run `./foundryd secret clear gateway` or `./foundryd secret clear gateway-management`. Clearing stores an empty value, which the daemon takes as not set, and clearing a key that is not set succeeds. Unless `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static`, a running `foundryd` reads `gateway` from the store for each new session, so once it is cleared the next session it starts fails with "the secret gateway is not set", without a restart. A running `foundryd` keeps checking the gateway with a `gateway-management` key it already holds until its next restart, or until the gateway refuses that key, and `secret clear gateway-management` says so. **Clear** beside either key on the machine's page in **Settings → Machines**, under **Keys**, reaches the running daemon at once, the held management key included. Either way only the machine's secrets file changes: a Mac that once ran a keychain-era release still holds old copies in its login keychain under service `foundry`, which you delete by hand.
 
 To use a Vims host, store its access token the same way with `foundryd secret set vims`. No restart is needed. It can also be stored from the machine's page in **Settings → Machines**, under **Integration tokens**.
 
@@ -104,6 +123,82 @@ sudo systemctl restart foundryd
 
 The unit runs as your user. Read the log with `journalctl -u foundryd`.
 
+### Factory runs on Linux
+
+A Linux machine that takes factory runs needs `bwrap`, `socat` and unprivileged user namespaces, which Claude Code's sandbox uses. On Debian and Ubuntu:
+
+```sh
+sudo apt install bubblewrap socat
+```
+
+The daemon runs without them, and the machine still takes manual sessions and tasks. It is held from factory work: it takes no factory build and no gate session. An issue waiting for a machine shows the reason as "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces", and `journalctl -u foundryd` says which check failed. The daemon checks every minute, so it needs no restart once they are there.
+
+A machine on a `foundryd` from before this check, a Mac included, takes no factory build and no gate session either. Its reason is "its foundryd does not say whether it can start the sandbox: update foundryd on it".
+
+A machine below `SANDBOX_SINCE`, the build that checks each tool call of a factory session, also takes no council, arbiter or Director session. Its reason says it is below `SANDBOX_SINCE`. Update foundryd on it.
+
+To check a machine by hand, run what the daemon runs, as the user that runs the service. Both commands must exit 0:
+
+```sh
+bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc unshare -Ur true
+socat -V
+```
+
+A Mac needs nothing more and is not checked.
+
+#### Ubuntu
+
+This section covers Ubuntu 26.04 only. On stock Ubuntu 26.04 the first command above fails even with both packages installed: AppArmor's `bwrap-userns-restrict` profile denies every capability to what `bwrap` starts, so Claude Code's sandbox cannot make its nested user namespace. Two files allow it for what `bwrap` starts and leave `kernel.apparmor_restrict_unprivileged_userns` at 1.
+
+Ubuntu 24.04 also restricts unprivileged user namespaces by default, but it is not covered: its AppArmor 4.0 has no `abi/5.0`, which the first file names, so the file does not load there. No steps for it have been checked. Until the check above passes on it, a 24.04 machine takes no factory build or gate session.
+
+`/etc/apparmor.d/foundry_bwrap`:
+
+```text
+# Claude Code's sandbox makes a user namespace inside bwrap's. Ubuntu's unpriv_bwrap
+# denies every capability to bwrap's children, which stops it. This profile is
+# unpriv_bwrap with only the capabilities below allowed.
+# /etc/apparmor.d/local/bwrap-userns-restrict sends bwrap's children here.
+# Undo: delete both files, then
+#   apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+#   apparmor_parser -R on a copy of this file
+abi <abi/5.0>,
+
+include <tunables/global>
+
+profile foundry_bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+
+  allow pix /** -> &foundry_bwrap,
+
+  allow capability sys_admin,
+}
+```
+
+`/etc/apparmor.d/local/bwrap-userns-restrict`:
+
+```text
+priority=1 allow pix /** -> &bwrap//&foundry_bwrap,
+```
+
+Load them in this order, then run the check above again:
+
+```sh
+sudo apparmor_parser -r /etc/apparmor.d/foundry_bwrap
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
 ## Add a machine
 
 1. Install `foundryd` on the new machine, as above. It must be on the same tailnet as the fleet.
@@ -128,7 +223,7 @@ A removed machine has to be given a new identity before it can join again. That 
 
 This section changes the service's own variables. The fleet's settings, such as a machine's name and limits or the factory's model, are changed in the UI: see [Settings](guide/settings.md).
 
-`install` takes `FOUNDRY_GATEWAY_URL`, `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from the current shell when they are set. One the shell does not set, or sets empty, keeps its value from the existing service file, and `install` prints a line naming the variable and the file. On macOS that file is the agent's plist. On Linux it is `/etc/systemd/system/foundryd.service` when it can be read, otherwise `<home>/foundryd.service`. If the existing file cannot be read, is a binary plist, or has no `FOUNDRY_HOME`, `install` changes nothing, exits non-zero and names the file: fix it, or remove it and export the variables the service needs, then run it again.
+`install` takes `FOUNDRY_GATEWAY_URL`, `FOUNDRY_GATEWAY_KEYS`, `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR` from the current shell when they are set. One the shell does not set, or sets empty, keeps its value from the existing service file, and `install` prints a line naming the variable and the file. On macOS that file is the agent's plist. On Linux it is `/etc/systemd/system/foundryd.service` when it can be read, otherwise `<home>/foundryd.service`. If the existing file cannot be read, is a binary plist, or has no `FOUNDRY_HOME`, `install` changes nothing, exits non-zero and names the file: fix it, or remove it and export the variables the service needs, then run it again.
 
 To change a variable, export it, and `FOUNDRY_HOME` if you use it. To remove one, delete it from the file `install` names. Then run:
 
@@ -209,7 +304,7 @@ Other branches are not held: a build session could push to any of them with the 
 
 ### Turn a project's factory on
 
-The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy`, `pr` or `merge`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30), `interruption_resumes` (2), and `stuck_rounds` (0, off) with `stuck_window_hours` (24) (`docs/specs/stuck-rounds.md`). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. `gate_in_ci: true` makes those checks the gate. A pull request into the default branch that changes nothing under `.github/` is gated on its GitHub Actions checks alone, with no gate workspace, and any other pull request runs the gate as before. It needs a non-empty `required_checks`, and `gate` stays required. [CI as the gate](specs/ci-gate.md) says why. `review` is `off`, `review-gate`, `council` or `shadow`, and wins over `review_gate`; any value but `off` runs a review-gate round after the gate, as [The factory](guide/factory.md) describes. `autonomy: merge` loads only beside `review: council`, with an optional `merge` block of `max_lines` (400 by default) and `protected`, a list of repo paths. Any other merge setting, or a `merge` block with a bad value, loads as `autonomy: pr` with a note, which `foundryd factory check` prints and the project's **In effect** block in Settings → Projects shows. A note is never a config error. The factory does not merge on its own yet: it reads these keys and nothing more. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
+The project's repo URL must be `https://github.com/<owner>/<repo>`, because the factory reaches GitHub only over HTTPS. The repo's default branch must hold a `.dw/config.yml` whose `factory` block has `instructors`, `base`, `provision`, `gate`, `limits` with at least `gate_retries`, and `autonomy`, `pr` or `merge`. This repo's own [`.dw/config.yml`](../.dw/config.yml) is one. `limits` may also set `minutes` (180 by default), `checks_minutes` (30), `interruption_resumes` (2), and `stuck_rounds` (0, off) with `stuck_window_hours` (24) (`docs/specs/stuck-rounds.md`). `required_checks` lists GitHub checks that must pass on the pull request after the gate passes, waited for up to `checks_minutes`. `gate_in_ci: true` makes those checks the gate. A pull request into the default branch that changes nothing under `.github/` is gated on its GitHub Actions checks alone, with no gate workspace, and any other pull request runs the gate as before. It needs a non-empty `required_checks`, and `gate` stays required. [CI as the gate](specs/ci-gate.md) says why. `review` is `off`, `review-gate`, `council` or `shadow`, and wins over `review_gate`; `review-gate` and `shadow` run a review-gate round after the gate and `council` runs a council review, as [The factory](guide/factory.md) describes. `autonomy: merge` loads only beside `review: council`, with an optional `merge` block of `max_lines` (400 by default) and `protected`, a list of repo paths. Any other merge setting, or a `merge` block with a bad value, loads as `autonomy: pr` with a note, which `foundryd factory check` prints and the project's **In effect** block in Settings → Projects shows. A note is never a config error. The factory does not merge on its own yet: it reads these keys and nothing more. Foundry ignores `owner`, since the lease decides which machine acts. A file that does not load leaves the project idle with a **Factory idle** attention item.
 
 In the UI, click **Projects** in the task box, then click the project's **Factory off** switch, which then reads **Factory on**. To name GitHub logins, type them in the box beside the switch and click **Save logins**. Left blank, the project takes the acting coordinator's default login. Turning the switch off again pauses the project's claims. The [Factory view](guide/factory.md) shows what the factory does after that. A refusal shows under the project, for example when the repo URL is not on `https://github.com/`, or when no login is named and the coordinator has no default.
 
@@ -349,6 +444,25 @@ To go back to an older version by hand, run `install` from that version's folder
 On a Mac, a release from before `secrets.json` reads only the keychain, which still holds the secrets as they were when foundry copied them. Before you go back to one by hand, remove `<home>/secrets.json`. The keychain is then the one store again, and the next hand install copies it afresh. Redo any change made since the copy, such as a machine joining, a revoked key or `foundryd secret set`, because the keychain never saw it. An automatic rollback never goes back past the copy, because an update installed from the UI, or by an older release's own updater, never makes one.
 
 A rollback, automatic or by hand, runs the previous version on the same data, `<home>/store.sqlite` included, so every schema change keeps that file usable by the version before it, and by its own version again once the older one has written to it (the rule on `MIGRATIONS` in `crates/foundryd/src/store/mod.rs`).
+
+The Director's thread is an exception for syncing. A release from before it cannot read the rows of its kinds, and one such row stops every factory record that machine has still to send to a peer. After going back to such a release, either install a release that has the thread again, or stop the daemon, delete the rows on that machine and start it:
+
+```sh
+sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved')"
+```
+
+Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched, and a peer that already has the rows keeps them. The machine keeps the last count it gave an entry in its own table, `own_thread_count`, which the command leaves alone, so entries it writes on a later release go on from that count and never replace one a peer holds.
+
+A factory session's mark, `<home>/sessions/<session>/factory`, names a project and, on a second line, the session's kind. A release from before the kind reads only the project, so a daemon that stops because such a release was put in its place cuts each project's mark to its first line. A release that reads the kind leaves an empty file, `reads-mark-kinds`, in its own `<home>/versions/<version>/` when it starts, and the daemon leaves the marks alone when the older version's folder has it. A version just installed again has not left it yet, so going back to one cuts the marks. If the daemon was killed instead of stopped, a session still running can keep a two-line mark, and a release from before the kind logs a warning and does not take it as a factory session. Cut the marks with the daemon stopped, then start it:
+
+```sh
+for mark in <home>/sessions/*/factory; do
+  owner=$(head -n 1 "$mark")
+  [ "$owner" = director ] || printf '%s' "$owner" > "$mark"
+done
+```
+
+A mark that was cut has lost its kind, so a newer version that takes the session back does not keep its transcript.
 
 ## Uninstall
 

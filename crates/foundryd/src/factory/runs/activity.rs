@@ -182,6 +182,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::LaunchResent { .. }
         | Step::LaunchTaken { .. }
         | Step::LaunchEndingSessions
+        | Step::SandboxWaiting
         | Step::ClaimAssigning
         | Step::ClaimMoved { .. }
         | Step::RoundArchiving { .. }
@@ -229,6 +230,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ChecksWaiting { .. }
         | Step::ChecksRereading { .. }
         | Step::ChecksSpent { .. }
+        | Step::GateReceiptNeedsPerson { .. }
         | Step::GateReceiptPassed { .. } => Some(RunActivity::Checks),
         Step::ReviewRequested { .. }
         | Step::ReviewSaved { .. }
@@ -244,6 +246,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingBase { .. }
         | Step::RulingStarted { .. }
         | Step::RulingRefused { .. }
+        | Step::RulingEnded { .. }
         | Step::RulingUnseen { .. }
         | Step::RulingSecretHeld { .. } => Some(RunActivity::Ruling),
         Step::RulingSecretWaiting { .. }
@@ -282,6 +285,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ConflictsAsked
         | Step::ClaimMovedGivenUp { .. }
         | Step::ApprovalWithdrawn
+        | Step::ResumeByComment
         | Step::StuckCommenting { .. }
         | Step::StuckStop { .. }
         | Step::StuckDetail { .. }
@@ -299,6 +303,10 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::RulingGateRequested { .. }
         | Step::CouncilFinding { .. }
         | Step::CouncilSaved { .. }
+        | Step::CouncilShadowAsked { .. }
+        | Step::CouncilShadowChosen { .. }
+        | Step::CouncilShadowStarted { .. }
+        | Step::CouncilShadow { .. }
         | Step::Unknown(_) => None,
     }
 }
@@ -343,6 +351,7 @@ mod tests {
                 Some(RunActivity::SettingUp),
             ),
             ("launch-sending", Some(RunActivity::SettingUp)),
+            ("sandbox-waiting", Some(RunActivity::SettingUp)),
             (
                 "launch-sending resumed-from fac/7-1",
                 Some(RunActivity::SettingUp),
@@ -372,6 +381,10 @@ mod tests {
             (
                 &format!("gate-session-started 1 {SESSION}"),
                 Some(RunActivity::GateSession),
+            ),
+            (
+                r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"b"}]"#,
+                Some(RunActivity::Checks),
             ),
             ("gate-receipt-passed 1", Some(RunActivity::Checks)),
             (
@@ -406,6 +419,16 @@ mod tests {
             ("build-archiving", Some(RunActivity::Archiving)),
             ("build-session-ended", Some(RunActivity::Finishing)),
             ("feedback-read 6 3827778", None),
+            (
+                "council-shadow-asked 4 workspace bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb c1",
+                None,
+            ),
+            ("council-shadow-chosen 4", None),
+            ("council-shadow-started 4", None),
+            (
+                "council-shadow 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99",
+                None,
+            ),
             ("stuck-stop gate", None),
             ("claim-repaired released", None),
             ("a-step-a-later-build-writes 1", None),
@@ -823,6 +846,7 @@ mod arbiter_ruling {
             },
             Step::RulingStarted { k: 1 },
             Step::RulingRefused { k: 1 },
+            Step::RulingEnded { k: 1 },
             Step::RulingUnseen { k: 1 },
         ] {
             assert_eq!(activity_of(&step), Some(RunActivity::Ruling), "{step:?}");

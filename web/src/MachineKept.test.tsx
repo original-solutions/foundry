@@ -222,9 +222,9 @@ describe("MachineKept", () => {
     noSecret(client, "ghp_secret");
   });
 
-  it("reads unknown for both keys and the Vims token when the record has no gateway", async () => {
+  it("reads unknown for both keys, the Vims token and the notification webhook when the record has none of them", async () => {
     await show({ held: { logins: [], skill: false, default: null, gateway: null, vims: null } });
-    expect(screen.getAllByText("unknown")).toHaveLength(3);
+    expect(screen.getAllByText("unknown")).toHaveLength(4);
   });
 
   it("reads the logins as unknown when there is no held record", async () => {
@@ -301,7 +301,7 @@ describe("MachineKept", () => {
     const { client } = await show();
     type("New gateway key", "k-1");
     fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
-    await screen.findByText(/Sessions started from now on use the new key\. Running sessions keep the old one until they end\. Revoke the old key at the gateway\./);
+    await screen.findByText(/Sessions started from now on use the new key, unless the gateway issues theirs\. Running sessions keep the old one until they end\. Revoke the old key at the gateway\./);
     expect(calls[0].body).toEqual({ name: "gateway", value: "k-1" });
     noSecret(client, "k-1");
   });
@@ -581,7 +581,7 @@ describe("MachineKept", () => {
       fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
       expect(cleared()).toHaveLength(0);
       const key = screen.getByRole("group", { name: "Gateway key" });
-      expect(within(key).getByText("Clear the gateway key on laptop? New sessions there will not start until a new key is stored.")).toBeTruthy();
+      expect(within(key).getByText("Clear the gateway key on laptop? Unless the gateway issues keys to that machine, new sessions there will not start until a new key is stored.")).toBeTruthy();
       expect(within(key).getByRole("button", { name: "Confirm clear gateway key" }).textContent).toBe("Clear");
       fireEvent.click(within(key).getByRole("button", { name: "Cancel" }));
       expect(screen.queryByText(/^Clear the gateway key on laptop\?/)).toBeNull();
@@ -674,7 +674,7 @@ describe("MachineKept", () => {
       const key = screen.getByRole("group", { name: "Gateway key" });
       const cancel = within(key).getByRole("button", { name: "Cancel" });
       expect(document.activeElement).toBe(cancel);
-      const warning = "Clear the gateway key on laptop? New sessions there will not start until a new key is stored.";
+      const warning = "Clear the gateway key on laptop? Unless the gateway issues keys to that machine, new sessions there will not start until a new key is stored.";
       expect(document.getElementById(cancel.getAttribute("aria-describedby") ?? "")?.textContent).toBe(warning);
       const confirm = within(key).getByRole("button", { name: "Confirm clear gateway key" });
       expect(document.getElementById(confirm.getAttribute("aria-describedby") ?? "")?.textContent).toBe(warning);
@@ -695,6 +695,175 @@ describe("MachineKept", () => {
       expect(document.activeElement).toBe(screen.getByLabelText("New gateway key"));
       await act(async () => answer());
       await screen.findByText("Clear could not be confirmed. Check laptop's page once it reports again.");
+    });
+  });
+
+  describe("unattended work", () => {
+    const on = { [OTHER]: speaking(8) };
+    const row = () => screen.getByRole("group", { name: "Notification webhook" });
+    const older = "Changing this from here needs a newer Foundry on laptop.";
+    const unreported = "laptop has not reported what it keeps yet.";
+    const unsaid = "laptop did not report whether it holds a webhook.";
+    const url = "https://hooks.example.test/unique-hook-mark";
+
+    it("reads Set with Replace, and Not set with Set, from held.notify_webhook", async () => {
+      const { unmount } = await show({ capabilities: on, held: held({ notify_webhook: true }) });
+      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(within(row()).getByRole("button", { name: "Replace notification webhook" }).textContent).toBe("Replace");
+      expect(within(row()).queryByText(older)).toBeNull();
+      unmount();
+      await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      expect(within(row()).getByText("Not set")).toBeTruthy();
+      expect(within(row()).getByRole("button", { name: "Set notification webhook" }).textContent).toBe("Set");
+      expect(within(row()).queryByText(older)).toBeNull();
+    });
+
+    it.each([
+      ["its names were read", on, held({ vims: false })],
+      ["it holds a Vims token", on, held({ vims: true })],
+      ["it is too old to report a Vims token", { [OTHER]: speaking(7) }, held()],
+    ])("reads unknown with no input and the older line while another machine's record has no webhook flag and %s", async (_, capabilities, record) => {
+      await show({ capabilities, held: record });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(within(row()).getByText(older)).toBeTruthy();
+      expect(screen.queryByLabelText("New notification webhook")).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
+    });
+
+    it("says another machine did not report whether it holds one, and not that it is older, while its names could not be read", async () => {
+      const { unmount } = await show({ capabilities: on, held: held() });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(within(row()).getByText(unsaid)).toBeTruthy();
+      expect(within(row()).queryByText(older)).toBeNull();
+      expect(within(row()).queryByText(unreported)).toBeNull();
+      expect(screen.queryByLabelText("New notification webhook")).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      unmount();
+      await show({ capabilities: {}, held: held() });
+      expect(within(row()).queryByText(unsaid)).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+    });
+
+    it.each([
+      ["no held record yet", undefined],
+      ["a record with no webhook flag, as when its names could not be read", held()],
+    ])("stays editable on the machine serving the page with %s, and asks for no newer Foundry", async (_, record) => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show({ here: OTHER, capabilities: {}, held: record });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(screen.queryByText(older)).toBeNull();
+      expect(screen.queryByText(unreported)).toBeNull();
+      type("New notification webhook", url);
+      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      await within(row()).findByText("Stored. Only the acting coordinator posts.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "notify-webhook", value: url } }]);
+    });
+
+    it("says another machine has not reported yet, and not that it is older, while it has no held record", async () => {
+      const { unmount } = await show({ capabilities: on, held: undefined });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(within(row()).getByText(unreported)).toBeTruthy();
+      expect(within(row()).queryByText(older)).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      unmount();
+      await show({ capabilities: {}, held: undefined });
+      expect(within(row()).queryByText(unreported)).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+    });
+
+    it("says nothing is posted to it yet, before and after a save", async () => {
+      mockFetch(new Response(null, { status: 204 }));
+      await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      expect(screen.getByText("Foundry posts nothing to it yet.")).toBeTruthy();
+      type("New notification webhook", url);
+      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      await within(row()).findByText("Stored. Only the acting coordinator posts.");
+      expect(screen.getByText("Foundry posts nothing to it yet.")).toBeTruthy();
+    });
+
+    it("comes in its own part after Integration tokens", async () => {
+      await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      const headings = screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
+      expect(headings.slice(headings.indexOf("Integration tokens"))).toEqual(["Integration tokens", "Notification webhook"]);
+    });
+
+    it("stores the address under notify-webhook, says who posts, clears the field and keeps the address out of the page", async () => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      const { client } = await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      expect(screen.getByLabelText("New notification webhook").getAttribute("type")).toBe("password");
+      type("New notification webhook", url);
+      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      await within(row()).findByText("Stored. Only the acting coordinator posts.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "notify-webhook", value: url } }]);
+      expect(value("New notification webhook")).toBe("");
+      expect(document.body.innerHTML).not.toContain("unique-hook-mark");
+      noSecret(client, url);
+    });
+
+    it("is locked offline by the section, with one line saying why", async () => {
+      await show({ capabilities: {}, held: held({ notify_webhook: true }) });
+      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      expect(screen.queryByLabelText("New notification webhook")).toBeNull();
+      expect(within(row()).queryByText(older)).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("laptop is offline");
+    });
+  });
+
+  describe("session keys", () => {
+    type Keys = NonNullable<MachineHeld["session_keys"]>;
+    const line = () => screen.getByText(/^Session keys:/).textContent;
+    const row = (name: string) => screen.getByRole("group", { name });
+    const both = { key: true, management: true };
+
+    it.each<[string, Keys]>([
+      ["issued by the gateway, epoch 7", { mode: "issued", epoch: 7 }],
+      ["issued by the gateway, epoch 0", { mode: "issued", epoch: 0 }],
+      ["issued by the gateway, epoch unknown", { mode: "issued" }],
+      ["issued or static, epoch 7", { mode: "issued_or_static", epoch: 7 }],
+      ["issued or static, epoch unknown", { mode: "issued_or_static" }],
+      ["static key", { mode: "static" }],
+      ["static key", { mode: "static", epoch: 7, refused: "unavailable" }],
+      ["refused: not-enrolled", { mode: "issued", epoch: 7, refused: "not-enrolled" }],
+      ["refused: revoked", { mode: "issued_or_static", refused: "revoked" }],
+    ])("reads %s", async (said, session_keys) => {
+      await show({ held: held({ session_keys }) });
+      expect(line()).toBe(`Session keys: ${said}`);
+    });
+
+    it("reads unknown when an older machine reports no session keys, or nothing is held", async () => {
+      const { unmount } = await show({ held: held() });
+      expect(line()).toBe("Session keys: unknown");
+      unmount();
+      await show({ held: undefined });
+      expect(line()).toBe("Session keys: unknown");
+    });
+
+    it("stays while the section is locked, as last reported", async () => {
+      await show({ capabilities: {}, held: held({ session_keys: { mode: "issued", epoch: 7 } }) });
+      expect(line()).toBe("Session keys: issued by the gateway, epoch 7");
+    });
+
+    it("says not used on both gateway key rows in issued key mode, set or not, and still offers Clear", async () => {
+      const { unmount } = await show({ capabilities: { [OTHER]: speaking(8) }, held: held({ gateway: both, vims: true, session_keys: { mode: "issued", epoch: 7 } }) });
+      expect(within(row("Gateway key")).getByText("Set, not used")).toBeTruthy();
+      expect(within(row("Gateway management key")).getByText("Set, not used")).toBeTruthy();
+      expect(screen.getAllByText(/not used/)).toHaveLength(2);
+      expect(screen.getByRole("button", { name: "Clear gateway key" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clear gateway management key" })).toBeTruthy();
+      unmount();
+      await show({ held: held({ gateway: { key: false, management: false }, session_keys: { mode: "issued", refused: "revoked" } }) });
+      expect(screen.getAllByText("Not set, not used")).toHaveLength(2);
+    });
+
+    it.each<[string, Keys | undefined]>([
+      ["issued or static", { mode: "issued_or_static", epoch: 7 }],
+      ["static", { mode: "static" }],
+      ["unknown", undefined],
+    ])("does not say not used while the key mode is %s", async (_, session_keys) => {
+      await show({ held: held({ gateway: both, session_keys }) });
+      expect(screen.queryByText(/not used/)).toBeNull();
+      expect(within(row("Gateway key")).getByText("Set")).toBeTruthy();
     });
   });
 });

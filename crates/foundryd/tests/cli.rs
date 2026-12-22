@@ -263,6 +263,7 @@ fn secret_set_help_names_github_tokens() {
     for words in ["gateway-management", "github:<login>", LOGIN_RULE] {
         assert!(help.contains(words), "{words} missing from help: {help}");
     }
+    assert_eq!(help.matches("notify-webhook").count(), 2, "help: {help}");
 }
 
 /// `bytes` as text with every run of white space made one space.
@@ -778,9 +779,9 @@ mod gateway_url_clear {
                 ),
                 (
                     "gateway-management",
-                    "foundryd secret clear gateway-management: cleared; a running foundryd \
-                     keeps checking the gateway with a management key it already holds until \
-                     its next restart\n",
+                    "foundryd secret clear gateway-management: cleared; in static \
+                     key mode a running foundryd keeps checking the gateway with a management \
+                     key it already holds until its next restart\n",
                 ),
             ] {
                 let home = tempfile::tempdir().unwrap();

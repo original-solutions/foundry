@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use foundry_proto::ids::MachineId;
 use foundryd::api::{self, Api};
-use foundryd::factory::github::app::{Http, Reply, Request};
+use foundryd::github_http::{Http, Reply, Request};
 use foundryd::github_sign_in::SignIns;
 use foundryd::secrets::{FileSecrets, Secrets as _};
 use foundryd::sessions::{self, Sessions};
@@ -117,6 +117,7 @@ impl Served {
                 claude_json: data.path().join(".claude.json"),
                 hook_port: 9,
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                sandbox: None,
             },
         ));
         let sign_ins = SignIns::new(
