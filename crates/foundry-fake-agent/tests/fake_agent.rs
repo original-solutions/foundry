@@ -893,6 +893,56 @@ steps:
     }
 
     #[test]
+    fn login_status_and_debug_models_with_a_flag_they_do_not_take_are_unknown_commands() {
+        let codex = Codex::new("sign-in-flags");
+        let refused = |args: &[&str]| {
+            let output = codex.run(Some(SIGNED_IN), args, "");
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("unknown command"), "{args:?}: {stderr}");
+        };
+
+        refused(&["login", "-m", "gpt-5.5"]);
+        refused(&["login", "--", "hi"]);
+        let output = codex.run(Some(SIGNED_IN), &["login", "status"], "");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+
+        let output = codex.run(Some(SIGNED_IN), &["login"], "");
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        refused(&["login", "status", "--device-auth"]);
+        refused(&["login", "status", "--no-daemon"]);
+        refused(&["debug", "models", "--device-auth"]);
+    }
+
+    #[test]
+    fn every_hook_registered_for_an_event_gets_the_payload() {
+        let codex = Codex::new("two-hooks");
+        let second = codex.dir.path().join("second-log");
+        let command = |log: &Path| {
+            serde_json::Value::from(format!(
+                "cat >> '{0}'; printf '\\n' >> '{0}'",
+                log.display()
+            ))
+        };
+        let text = format!(
+            "{PROFILE_HEAD}\n[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = {}\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = {}\n",
+            command(&codex.log),
+            command(&second)
+        );
+        std::fs::create_dir_all(&codex.home).unwrap();
+        std::fs::write(codex.home.join("foundry-s1.config.toml"), text).unwrap();
+
+        let output = codex.run(Some("- hook: {event: SessionStart}\n"), &start(None), "");
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        for log in [&codex.log, &second] {
+            let payloads = payloads(log);
+            assert_eq!(payloads.len(), 1, "{}: {payloads:?}", log.display());
+            assert_eq!(payloads[0]["hook_event_name"], "SessionStart");
+        }
+    }
+
+    #[test]
     fn a_profile_that_is_not_toml_is_an_error_on_stderr_and_runs_no_step() {
         let codex = Codex::new("broken-profile");
         std::fs::create_dir_all(&codex.home).unwrap();
