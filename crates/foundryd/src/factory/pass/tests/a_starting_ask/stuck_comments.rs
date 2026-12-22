@@ -245,7 +245,18 @@ mod an_instructors_comment {
             issue.updated_at = format!("2031-05-06T08:00:{turn:02}Z");
         });
         rig.clock.advance(Duration::from_secs(61));
+        let run = RunId::new(REPO, 7, 2).unwrap();
+        rig.ledger
+            .write(
+                &run,
+                &Event::StepChanged {
+                    step: format!("turn-read {turn}"),
+                },
+                &Cause::new(CauseStep::Advance, "turn-read"),
+            )
+            .unwrap();
         replacement_runs_at(rig, 7, SessionState::Idle, turn);
+        rig.worker.inner.on_send(Ok(turn + 1));
         clean(rig);
     }
 
@@ -651,16 +662,16 @@ mod an_instructors_comment {
         let run = resumable(&mut rig);
         set_rounds(&rig, 1);
         clean(&mut rig);
-        assert_eq!(posted(&rig, "held: "), Vec::<String>::new());
+        assert_eq!(posted(&rig, "ended stuck"), Vec::<String>::new());
         tom(&rig, "try again", FIRST);
         clean(&mut rig);
-        let held = posted(&rig, "held: 1 stuck endings");
+        let held = posted(&rig, "ended stuck 1 times");
         assert_eq!(held.len(), 1, "{held:?}");
         tom(&rig, "and again", SECOND);
         clean(&mut rig);
         rig.memo = Memo::default();
         clean(&mut rig);
-        assert_eq!(posted(&rig, "held: 1 stuck endings").len(), 1);
+        assert_eq!(posted(&rig, "ended stuck 1 times").len(), 1);
         assert_eq!(ask_state(&rig, &run), None);
         assert_eq!(resume_calls(&rig), []);
     }
