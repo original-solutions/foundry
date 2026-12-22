@@ -5,6 +5,7 @@ use foundry_proto::factory::{
     DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, RunId,
 };
 use foundry_proto::ids::MachineId;
+use foundry_proto::settings::Stamp;
 
 use crate::factory::director_thread::{DirectorThread, Happened};
 use crate::factory::ledger::{Hide, WallClock};
@@ -76,6 +77,7 @@ pub struct New<'a> {
     pub reason: Option<&'a str>,
 }
 
+#[derive(Clone)]
 pub struct Move {
     pub to: DirectorState,
     pub reason: Option<String>,
@@ -192,7 +194,7 @@ impl DirectorRecords {
             refused_label: None,
             run: new.run,
         };
-        self.store(&mut store, record, None)
+        self.store(&mut store, record, None::<fn(Stamp) -> FactoryBody>)
     }
 
     pub fn move_to(
@@ -209,13 +211,37 @@ impl DirectorRecords {
         run: &RunId,
         from: DirectorStateName,
         to: Move,
-        tell: impl FnOnce(&DirectorRecord) -> Option<Happened>,
+        tell: impl Fn(&DirectorRecord) -> Option<Happened>,
     ) -> Result<DirectorRecord, DirectorRecordError> {
-        let mut store = self.lock();
-        let Some(held) = store.director_record(run)? else {
-            return Err(DirectorRecordError::Missing { run: run.clone() });
-        };
-        let mut record = held.record;
+        let to = self.hidden_move(to);
+        let decides = to.decision.is_some();
+        loop {
+            let Some(held) = self.read(run)? else {
+                return Err(DirectorRecordError::Missing { run: run.clone() });
+            };
+            let mut record = self.moved(run, from, held.record.clone(), to.clone())?;
+            let entry = tell(&record).map(|happened| self.thread().entry(happened));
+            let mut store = self.lock();
+            if store.director_record(run)?.as_ref() != Some(&held) {
+                continue;
+            }
+            if decides {
+                record.decided = Some(DirectorDecided {
+                    generation: self.generation,
+                    version: store.own_next_factory_version()?,
+                });
+            }
+            return self.store(&mut store, record, entry);
+        }
+    }
+
+    fn moved(
+        &self,
+        run: &RunId,
+        from: DirectorStateName,
+        mut record: DirectorRecord,
+        to: Move,
+    ) -> Result<DirectorRecord, DirectorRecordError> {
         if record.generation > self.generation {
             return Err(DirectorRecordError::Superseded {
                 run: run.clone(),
@@ -241,7 +267,6 @@ impl DirectorRecords {
             record.decided = None;
             record.posted_by = None;
         }
-        let decides = to.decision.is_some();
         if let Some(decision) = to.decision {
             if let Some(stands) = &record.decision {
                 return Err(DirectorRecordError::Decided {
@@ -249,19 +274,19 @@ impl DirectorRecords {
                     stands: stands.name(),
                 });
             }
-            record.decision = Some(self.hidden_decision(decision));
+            record.decision = Some(decision);
         }
         if let Some(draft) = to.draft {
-            record.draft = Some(self.hidden_draft(draft));
+            record.draft = Some(draft);
         }
         if let Some(comment) = to.comment {
-            record.comment = Some(self.hidden(&comment));
+            record.comment = Some(comment);
         }
         if let Some(login) = to.posted_by {
-            record.posted_by = Some(self.hidden(&login));
+            record.posted_by = Some(login);
         }
-        for app in to.apps {
-            add_app(&mut record.apps, &self.hidden(&app));
+        for app in &to.apps {
+            add_app(&mut record.apps, app);
         }
         if let Some(login) = &record.posted_by {
             add_app(&mut record.apps, login);
@@ -273,7 +298,7 @@ impl DirectorRecords {
         if let Some(labeled_at) = to.refused_label {
             record.refused_label = Some(labeled_at);
         }
-        record.reason = to.reason.map(|reason| self.hidden(&reason));
+        record.reason = to.reason;
         record.state = to.to;
         if record.state == DirectorState::Drafted && record.draft.is_none() {
             return Err(DirectorRecordError::NoDraft { run: run.clone() });
@@ -282,27 +307,18 @@ impl DirectorRecords {
             return Err(DirectorRecordError::NoComment { run: run.clone() });
         }
         record.generation = self.generation;
-        if decides {
-            record.decided = Some(DirectorDecided {
-                generation: self.generation,
-                version: store.own_next_factory_version()?,
-            });
-        }
-        let tell = tell(&record);
-        self.store(&mut store, record, tell)
+        Ok(record)
     }
 
     fn store(
         &self,
         store: &mut Store,
         record: DirectorRecord,
-        tell: Option<Happened>,
+        entry: Option<impl FnOnce(Stamp) -> FactoryBody>,
     ) -> Result<DirectorRecord, DirectorRecordError> {
         let body = FactoryBody::Director(record.clone());
-        let (_, applied) = match tell {
-            Some(happened) => {
-                store.write_own_factory_telling(self.me, body, self.thread().entry(happened))?
-            }
+        let (_, applied) = match entry {
+            Some(entry) => store.write_own_factory_telling(self.me, body, entry)?,
             None => store.write_own_factory(self.me, body)?,
         };
         match applied {
@@ -332,6 +348,18 @@ impl DirectorRecords {
 
     fn hidden(&self, text: &str) -> String {
         (self.hide)(text)
+    }
+
+    fn hidden_move(&self, to: Move) -> Move {
+        Move {
+            reason: to.reason.map(|reason| self.hidden(&reason)),
+            draft: to.draft.map(|draft| self.hidden_draft(draft)),
+            comment: to.comment.map(|comment| self.hidden(&comment)),
+            decision: to.decision.map(|decision| self.hidden_decision(decision)),
+            posted_by: to.posted_by.map(|login| self.hidden(&login)),
+            apps: to.apps.iter().map(|app| self.hidden(app)).collect(),
+            ..to
+        }
     }
 
     fn hidden_draft(&self, draft: DirectorDraft) -> DirectorDraft {
@@ -1209,6 +1237,217 @@ mod tests {
             panic!("no answer: {json}");
         };
         assert!(text.starts_with("Set the token to "), "{text}");
+    }
+
+    mod director_thread {
+        use super::*;
+        use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind, DirectorWork};
+        use foundry_proto::factory::FactoryBody;
+
+        use crate::factory::director_thread::Happened;
+
+        fn made(text: &str) -> Happened {
+            Happened {
+                project: None,
+                issue: Some(7),
+                run: Some(run(7, 1)),
+                event: DirectorEventKind::DraftMade,
+                text: text.into(),
+                work: Some(DirectorWork {
+                    machine: MachineId::random(),
+                    transcript: "/home/f/1.jsonl".into(),
+                    turn: None,
+                }),
+            }
+        }
+
+        fn events(records: &DirectorRecords) -> Vec<DirectorEvent> {
+            records
+                .thread()
+                .read()
+                .unwrap()
+                .into_iter()
+                .filter_map(|body| match body {
+                    FactoryBody::DirectorEvent(event) => Some(event),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn decided() -> Move {
+            Move {
+                reason: Some("the reason".into()),
+                comment: Some("the comment".into()),
+                decision: Some(DirectorDecision::SentEdited {
+                    machine: MachineId::random(),
+                    text: "the edited text".into(),
+                }),
+                posted_by: Some("the poster".into()),
+                apps: vec!["an-app[bot]".into()],
+                ..Move::to(DirectorState::Posted)
+            }
+        }
+
+        #[test]
+        fn a_move_hides_its_record_and_its_event_while_the_store_is_free() {
+            let (_dir, store, me, stopped) = setup();
+            let hidden: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+            let hide = {
+                let (store, hidden) = (store.clone(), hidden.clone());
+                Arc::new(move |text: &str| {
+                    let free = store.try_lock().is_ok();
+                    hidden.lock().unwrap().push((text.to_owned(), free));
+                    text.to_owned()
+                })
+            };
+            let records = DirectorRecords::new(store.clone(), me, 1, hide);
+            records.write(new(stopped.clone())).unwrap();
+            hidden.lock().unwrap().clear();
+            records
+                .move_telling(
+                    &stopped,
+                    DirectorStateName::Waiting,
+                    Move {
+                        draft: Some(answer("the draft")),
+                        ..Move::to(DirectorState::Drafted)
+                    },
+                    |_| Some(made("the told draft")),
+                )
+                .unwrap();
+            records
+                .move_telling(&stopped, DirectorStateName::Drafted, decided(), |_| {
+                    Some(made("the told ruling"))
+                })
+                .unwrap();
+            let hidden = hidden.lock().unwrap();
+            for text in [
+                "the draft",
+                "the told draft",
+                "the told ruling",
+                "/home/f/1.jsonl",
+                "the reason",
+                "the comment",
+                "the edited text",
+                "the poster",
+                "an-app[bot]",
+            ] {
+                assert!(hidden.iter().any(|(seen, _)| seen == text), "{text}");
+            }
+            for (text, free) in hidden.iter() {
+                assert!(free, "{text:?} was hidden while the store was locked");
+            }
+        }
+
+        type Between = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
+
+        fn written_between(store: &Arc<Mutex<Store>>, me: MachineId) -> (DirectorRecords, Between) {
+            let between: Between = Arc::default();
+            let hide = {
+                let (between, once) = (between.clone(), AtomicBool::new(false));
+                Arc::new(move |text: &str| {
+                    if text == "the draft"
+                        && let Some(write) = between.get()
+                        && !once.swap(true, Ordering::SeqCst)
+                    {
+                        write();
+                    }
+                    text.to_owned()
+                })
+            };
+            (DirectorRecords::new(store.clone(), me, 1, hide), between)
+        }
+
+        fn draft_told(
+            records: &DirectorRecords,
+            stopped: &RunId,
+            told: impl Fn(&DirectorRecord) + Copy,
+        ) -> Result<DirectorRecord, DirectorRecordError> {
+            records.move_telling(
+                stopped,
+                DirectorStateName::Waiting,
+                Move {
+                    draft: Some(answer("a draft")),
+                    ..Move::to(DirectorState::Drafted)
+                },
+                |record| {
+                    told(record);
+                    Some(Happened {
+                        text: "the draft".into(),
+                        ..made(&record.title_digest)
+                    })
+                },
+            )
+        }
+
+        #[test]
+        fn a_record_written_while_the_event_is_prepared_is_moved_and_told_as_it_stands() {
+            let (_dir, store, me, stopped) = setup();
+            let (moving, between) = written_between(&store, me);
+            let other = records(&store, me, 1);
+            other.write(new(stopped.clone())).unwrap();
+            let run = stopped.clone();
+            let _ = between.set(Box::new(move || {
+                other
+                    .move_to(
+                        &run,
+                        DirectorStateName::Waiting,
+                        Move {
+                            digests: Some(("new title".into(), "new body".into())),
+                            ..Move::to(DirectorState::Waiting)
+                        },
+                    )
+                    .unwrap();
+            }));
+            let tells = AtomicUsize::new(0);
+            let last = Mutex::new(String::new());
+            let moved = draft_told(&moving, &stopped, |record: &DirectorRecord| {
+                tells.fetch_add(1, Ordering::SeqCst);
+                *last.lock().unwrap() = record.title_digest.clone();
+            })
+            .unwrap();
+            assert_eq!(moved.title_digest, "new title");
+            assert_eq!(moved.state, DirectorState::Drafted);
+            assert_eq!(moving.read(&stopped).unwrap().unwrap().record, moved);
+            assert_eq!(*last.lock().unwrap(), "new title");
+            assert_eq!(tells.load(Ordering::SeqCst), 2);
+            assert_eq!(events(&moving).len(), 1);
+        }
+
+        #[test]
+        fn a_record_moved_on_while_the_event_is_prepared_is_neither_moved_nor_told() {
+            let (_dir, store, me, stopped) = setup();
+            let (moving, between) = written_between(&store, me);
+            let other = records(&store, me, 1);
+            other.write(new(stopped.clone())).unwrap();
+            let run = stopped.clone();
+            let _ = between.set(Box::new(move || {
+                other
+                    .move_to(
+                        &run,
+                        DirectorStateName::Waiting,
+                        Move::to(DirectorState::LeftForPerson),
+                    )
+                    .unwrap();
+            }));
+            let refused = draft_told(&moving, &stopped, |_| {}).unwrap_err();
+            assert!(
+                matches!(
+                    refused,
+                    DirectorRecordError::NotIn {
+                        is: DirectorStateName::LeftForPerson,
+                        ..
+                    }
+                ),
+                "{refused:?}"
+            );
+            let held = moving.read(&stopped).unwrap().unwrap().record;
+            assert_eq!(held.state, DirectorState::LeftForPerson);
+            assert_eq!(held.draft, None);
+            assert!(events(&moving).is_empty());
+        }
     }
 
     mod holds {

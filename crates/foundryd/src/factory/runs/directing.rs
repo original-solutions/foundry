@@ -721,7 +721,7 @@ impl Director<'_> {
                 draft: Some(draft),
                 ..Move::to(state)
             },
-            |_| Some(made),
+            |_| Some(made.clone()),
         ))
     }
 
@@ -1084,7 +1084,9 @@ impl Drafter<'_> {
         if held.record.state != *from || unchanged {
             return Ok(false);
         }
-        let moved = self.director.move_telling(run, from.named(), to, |_| tell);
+        let moved = self
+            .director
+            .move_telling(run, from.named(), to, |_| tell.clone());
         match moved {
             Ok(record) => {
                 self.upsert(self.me, held.version, record);
@@ -2483,7 +2485,7 @@ impl Desk<'_> {
         run: &RunId,
         from: DirectorStateName,
         to: Move,
-        tell: impl FnOnce(&DirectorRecord) -> Option<Happened>,
+        tell: impl Fn(&DirectorRecord) -> Option<Happened>,
     ) -> Result<Result<DirectorRecord, String>, LeaseLost> {
         self.guard.check()?;
         Ok(self

@@ -395,7 +395,7 @@ fn director_approval(
                 refused_label: labeled_at.map(str::to_owned),
                 ..DirectorMove::to(DirectorState::Refused)
             },
-            |_| Some(refused),
+            |_| Some(refused.clone()),
         )
         .map_err(director_error)?;
     put_back(ctx, issue, &label.record, &why).map(Err)
