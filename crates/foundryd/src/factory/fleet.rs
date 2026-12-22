@@ -228,6 +228,18 @@ fn refused_for(answer: &Answer, why: &str) -> bool {
             .is_ok_and(|body| body["reason"].as_str() == Some(why))
 }
 
+pub(super) fn resumed_by(
+    answer: Result<Answer, CallError>,
+    comment: Option<u64>,
+) -> Result<Resumed, ResumeRefused> {
+    match answer {
+        Err(error @ (CallError::NotListed(_) | CallError::Older(_))) if comment.is_some() => {
+            Err(ResumeRefused::Unreachable(redact(&error.to_string())))
+        }
+        answer => resumed(answer),
+    }
+}
+
 fn resumed(answer: Result<Answer, CallError>) -> Result<Resumed, ResumeRefused> {
     let answer = match answer {
         Ok(answer) => answer,
@@ -852,7 +864,8 @@ impl Worker for FleetWorker {
         first: Message,
         comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused> {
-        resumed(self.call(resume_request(session, &start, &first, comment)))
+        let request = resume_request(session, &start, &first, comment);
+        resumed_by(self.call(request), comment)
     }
 
     fn turn(&self, session: SessionId, n: u64) -> Result<TurnText, WorkerError> {
@@ -1441,6 +1454,43 @@ mod tests {
                     .enable_all()
                     .build()
                     .unwrap()
+            }
+
+            struct TooOld;
+
+            impl Carrier for TooOld {
+                fn call<'a>(
+                    &'a self,
+                    _: &'a str,
+                    _: &'a [u8],
+                ) -> Answering<'a, Result<Answer, CallError>> {
+                    Box::pin(async { Err(CallError::Older("mac".into())) })
+                }
+            }
+
+            #[test]
+            fn only_a_cards_resume_is_refused_by_a_machine_too_old_to_be_sent_it() {
+                let dir = tempfile::tempdir().unwrap();
+                let runtime = runtime();
+                let mut worker = worker(dir.path(), &runtime);
+                worker.reach.carrier = Arc::new(TooOld);
+                let resume = |comment| {
+                    let start = FactoryStart {
+                        project: foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(0x16)),
+                        login: "octocat".into(),
+                        model: "opus".into(),
+                        effort: "high".into(),
+                        run: None,
+                    };
+                    let first = crate::factory::messages::resume_first(None);
+                    worker
+                        .resume_session(SessionId(uuid::Uuid::from_u128(9)), start, first, comment)
+                        .unwrap_err()
+                };
+                let why = CallError::Older("mac".into()).to_string();
+
+                assert_eq!(resume(Some(31)), ResumeRefused::Unreachable(why.clone()));
+                assert_eq!(resume(None), ResumeRefused::Refused(why));
             }
 
             #[test]
@@ -2645,6 +2695,29 @@ mod tests {
                     "refused"
                 );
             }
+        }
+
+        #[test]
+        fn a_comments_resume_that_could_not_be_sent_is_not_refused_by_the_machine() {
+            let never_sent: [fn() -> CallError; 2] = [
+                || CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
+                || CallError::Older("mac".into()),
+            ];
+            for error in never_sent {
+                let why = error().to_string();
+                assert_eq!(
+                    resumed_by(Err(error()), Some(31)).unwrap_err(),
+                    ResumeRefused::Unreachable(why.clone())
+                );
+                assert_eq!(
+                    resumed_by(Err(error()), None).unwrap_err(),
+                    ResumeRefused::Refused(why)
+                );
+            }
+            assert_eq!(
+                resumed_by(Ok(answer(409, r#"{"error":"why"}"#)), Some(31)).unwrap_err(),
+                ResumeRefused::Refused("why".into())
+            );
         }
     }
 }

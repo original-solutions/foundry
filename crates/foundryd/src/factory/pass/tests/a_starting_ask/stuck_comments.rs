@@ -1147,6 +1147,47 @@ mod an_instructors_comment {
             }
         }
 
+        #[test]
+        fn one_whose_answer_was_lost_waits_for_a_machine_that_can_no_longer_be_asked() {
+            use crate::sync::call::CallError;
+            type Lost = fn(&mut Rig) -> (RunId, u64);
+            let lost: [(&str, Lost); 2] = [
+                ("its record synced", started_but_unanswered),
+                ("its record not synced", asked_but_unanswered),
+            ];
+            let never_sent: [fn() -> CallError; 2] = [
+                || CallError::NotListed(MachineId(uuid::Uuid::from_u128(7))),
+                || CallError::Older("mac".into()),
+            ];
+            fn unsent(rig: &mut Rig, minutes: u64, error: CallError, id: u64) {
+                rig.clock.advance(Duration::from_secs(minutes * 60));
+                rig.worker
+                    .inner
+                    .on_resume_session(crate::factory::fleet::resumed_by(Err(error), Some(id)));
+                clean(rig);
+            }
+            for (synced, lose) in lost {
+                for error in never_sent {
+                    let name = format!("{synced}: {}", error());
+                    let mut rig = Rig::new();
+                    let (run, id) = lose(&mut rig);
+                    unsent(&mut rig, 14, error(), id);
+                    assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting), "{name}");
+                    assert_eq!(failures(&rig), Vec::<String>::new(), "{name}");
+                    unsent(&mut rig, 1, error(), id);
+                    assert!(gave_up_unreachable(&rig, &run), "{name}");
+
+                    let mut rig = Rig::new();
+                    let (run, id) = lose(&mut rig);
+                    unsent(&mut rig, 14, error(), id);
+                    rig.worker.inner.on_resume_session(resumed_for(Some(id)));
+                    clean(&mut rig);
+                    assert_eq!(rig.hub.labels(7), ["factory:building"], "{name}");
+                    assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1, "{name}");
+                }
+            }
+        }
+
         fn asked_whether_it_started(rig: &Rig) -> Vec<(SessionId, RunId)> {
             rig.worker
                 .inner
