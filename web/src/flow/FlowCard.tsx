@@ -13,6 +13,7 @@ import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { AlertHead, BUTTON, DirectorBlock, look, NeedActions, needOf, needTitle, TONE, useForgetRefused } from "./NeedYou";
 import { toggleProject, useFlowFilter } from "./filter";
+import { RunMessage } from "./RunMessage";
 import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
 
 const CHIPS = [
@@ -465,7 +466,8 @@ export function FlowCard({
               {card.ready.reason}
             </p>
           )}
-          {need && (
+          {need && card.run?.held && <RunMessage kind={card.run.held} text={need.reason} clamp={clamps} />}
+          {need && !card.run?.held && (
             <p data-reason className={`text-xs leading-[17px] break-words ${clamps ? "line-clamp-8 " : ""}${TONE[need.tone]}`}>
               {need.reason}
             </p>

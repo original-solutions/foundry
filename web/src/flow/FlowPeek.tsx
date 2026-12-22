@@ -42,6 +42,7 @@ import {
 } from "./icons";
 import { decidable, DraftFoot, draftHead, draftKind, look, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
 import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
+import { RunMessage } from "./RunMessage";
 import type { MachineView } from "../fleet";
 
 const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
@@ -313,11 +314,18 @@ interface Editing {
   sent: () => void;
 }
 
+function runAsked(draft: HeldDraft | undefined): boolean {
+  const kind = draftKind(draft);
+  return Boolean(draft && kind && draftHead(draft) && kind.asks && draft.questions);
+}
+
 function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
   const need = needOf(card);
+  const asked = runAsked(useShownDraft(card));
   return (
     <div data-need className="flex flex-col gap-1.5">
-      {need && (
+      {need && card.run?.held && !asked && <RunMessage kind={card.run.held} text={need.reason} />}
+      {need && !card.run?.held && (
         <p data-reason className={`text-xs leading-[17px] break-words whitespace-pre-line ${TONE[need.tone]}`}>
           <Linked text={need.reason} />
         </p>
@@ -467,7 +475,7 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
         <span className="font-flow-mono text-[11px] text-(--flow-muted)">{draft.state.replaceAll("_", " ")}</span>
       </p>
       {draft.reason && <p className={`text-xs leading-[17px] break-words whitespace-pre-line ${drafted ? TONE.err : "text-(--flow-muted)"}`}>{draft.reason}</p>}
-      {kind.asks && draft.questions && (
+      {runAsked(draft) && (
         <section className="flex flex-col gap-1">
           <h3 className={PEEK_HEAD}>THE RUN ASKED</h3>
           <p className="rounded-md border border-(--flow-border) bg-(--flow-raised) px-2.5 py-2 font-flow-mono text-[11px] leading-[16px] break-words whitespace-pre-wrap text-(--flow-text)">{draft.questions}</p>
