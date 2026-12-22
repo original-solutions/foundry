@@ -1210,7 +1210,7 @@ impl VimsWorker<'_> {
     }
 
     fn hub_not_reached(&self, run: &RunId, entry: &VimsWorkspace, why: &str) -> Skills {
-        self.skills_stuck(run, entry, format!("{}: {why}", skills::HUB_NOT_REACHED))
+        self.skills_stuck(run, entry, skills::deliver::hub_not_reached_because(why))
     }
 
     fn skills_stuck(&self, run: &RunId, entry: &VimsWorkspace, why: String) -> Skills {

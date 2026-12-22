@@ -1922,6 +1922,10 @@ mod github_web {
             "sessions/factory.rs",
             "a URL rewrite of the origin would answer github.com before the askpass",
         ),
+        (
+            "skills/hub.rs",
+            "the factory-build install command clones from the origin through git_auth::github_web",
+        ),
     ];
 
     #[test]
@@ -1930,6 +1934,7 @@ mod github_web {
             .into_keys()
             .filter(|path| {
                 names(path, "GITHUB_WEB")
+                    || names(path, "github_web")
                     || production_strings(&fs::read_to_string(src().join(path)).unwrap())
                         .iter()
                         .any(|text| text.contains("GITHUB_WEB"))

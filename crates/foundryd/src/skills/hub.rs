@@ -14,6 +14,20 @@ const HUB: &str = ".claude/skills";
 pub const STAGE: &str = "hub-stage";
 pub const FACTORY_BUILD: &str = "factory-build";
 
+macro_rules! factory_build_install {
+    () => {
+        concat!(
+            "git clone ",
+            crate::git_auth::github_web!(),
+            "rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+        )
+    };
+}
+
+pub(crate) use factory_build_install;
+
+pub const FACTORY_BUILD_INSTALL: &str = factory_build_install!();
+
 pub fn service_home(home: Option<OsString>) -> Option<PathBuf> {
     home.filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -538,6 +552,23 @@ mod tests {
             skill(dir.path(), "one", &described("one", "d"));
             assert_eq!(hub.check(dir.path()).unwrap().skills.len(), 1);
             assert_eq!(hub.parses, 2);
+        }
+    }
+
+    mod factory_build_install {
+        use super::super::*;
+
+        #[test]
+        fn the_install_command_clones_rawphp_skills_and_installs_factory_build_into_the_hub() {
+            assert_eq!(
+                FACTORY_BUILD_INSTALL,
+                "git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh"
+            );
+        }
+
+        #[test]
+        fn the_macro_the_box_scripts_read_says_the_same_command() {
+            assert_eq!(factory_build_install!(), FACTORY_BUILD_INSTALL);
         }
     }
 }
