@@ -1472,10 +1472,11 @@ impl Log {
             }
             Step::GateSessionRetried { attempt, k, .. } => {
                 self.note(attempt, k);
-                if let Some(req) = self.req(Some(k))
-                    && let Some(old) = req.session_id.take()
-                {
-                    req.retired.push(old);
+                if let Some(req) = self.req(Some(k)) {
+                    req.needs_person.clear();
+                    if let Some(old) = req.session_id.take() {
+                        req.retired.push(old);
+                    }
                 }
                 self.gates.retried.push(attempt);
             }
