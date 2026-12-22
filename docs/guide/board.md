@@ -91,6 +91,17 @@ Click a run's card or a workspace's card to select it and open its peek: a panel
 
 `Esc` or the close button closes the peek, and the card stays selected. `⌘`-click a card (`Ctrl`-click on Windows and Linux) to open its terminal without the peek. An **Up next** card opens its issue on GitHub in a new tab, and an alert card does what its first button does.
 
+## What changed since you looked
+
+The board remembers how you left it. When cards have moved since, a bar at the bottom left says how many and what became of them, such as "5 changes in 26m · 2 need you · 1 ready for merge · 2 merged". It shows nothing on your first visit, and nothing while the board is as you left it.
+
+- Each changed card has a flag on its top edge, such as **from Building**, **new**, **unblocked**, **session died** or **now conflicts**.
+- **Next**, or `N`, opens the most pressing change and marks it seen. Press it again to walk through the rest, from what needs you to what left the board.
+- Click the bar's text, or press `C`, for the whole list. It also names what left the board, and says **Merged** when the pull request was merged. Click a line to go to its card.
+- Opening a card's peek, its terminal or its issue marks it seen too. **Mark all seen** clears the bar.
+
+A card that moved and moved back is not a change. With a filter on, the bar counts only what the filter shows. Your last look is kept in this browser, so your phone and your computer each keep their own.
+
 ## Using the keyboard
 
 With a card selected and the keyboard not in a field, the palette or a dialog:
@@ -98,6 +109,11 @@ With a card selected and the keyboard not in a field, the palette or a dialog:
 - `Space` opens or closes the peek.
 - `Enter` opens the card's most urgent terminal.
 - `J` and `K` move the selection down and up through the cards, column by column.
+
+While the [changes bar](#what-changed-since-you-looked) shows, with or without a card selected:
+
+- `N` goes to the next card that changed.
+- `C` shows or hides the list of changes.
 
 The peek's foot shows the same keys: `space peek · ↵ open · J/K next card`. [Keyboard](sessions.md#keyboard) lists the keys that work anywhere.
 

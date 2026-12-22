@@ -10,6 +10,8 @@ export type Column = "need" | "next" | "building" | "gate" | "merge";
 
 export const COLUMNS: Column[] = ["need", "next", "building", "gate", "merge"];
 
+export const COLUMN_NAMES: Record<Column, string> = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
+
 export interface FlowInput {
   machines: MachineView[];
   statuses: Record<string, FactoryStatus> | undefined;

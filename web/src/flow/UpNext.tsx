@@ -5,6 +5,7 @@ import { readStored, store } from "../storage";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { type Group, groupsOf } from "./BlockedView";
 import { CardMenu, type LabelChoices, LabelMenuButton, useCardActs } from "./CardMenu";
+import { ChangeFlag } from "./ChangeFlag";
 import { Head, INNER, titleOf } from "./FlowCard";
 import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labels";
 import { BUTTON, look } from "./NeedYou";
@@ -100,7 +101,7 @@ function Entry({
   };
   return (
     <PointMenuTrigger open={menu ? setMenuAt : undefined}>
-      <article ref={box} tabIndex={-1} data-card={card.key} aria-label={titleOf(card)} aria-current={selected ? "true" : undefined} onClick={onClick} className={`cursor-pointer leading-[normal] ${className(selected)}`}>
+      <article ref={box} tabIndex={-1} data-card={card.key} aria-label={titleOf(card)} aria-current={selected ? "true" : undefined} onClick={onClick} className={`relative scroll-my-16 cursor-pointer leading-[normal] ${className(selected)}`}>
         {children}
         {menu && <CardMenu acts={acts} choices={choices} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
       </article>
@@ -168,6 +169,7 @@ function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: 
         <Check card={card} shared={shared} />
         {place !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-dim)">{place}</span>}
         <Head card={card} projects={shared.projects} machines={shared.machines} />
+        <ChangeFlag card={card} inline />
         {(count !== undefined || high) && <span className="flex-1" />}
         <Unlocks count={count} />
         {high && <span className="text-[11px] text-(--flow-dim)">high</span>}
@@ -199,6 +201,7 @@ function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
       onPick={shared.onPick}
       className={(on) => `flex flex-col gap-2 rounded-lg bg-(--flow-card) p-3 outline-solid outline-(--flow-accent) ${on ? "outline-[1.5px] outline-offset-[-0.75px]" : "outline-1 outline-offset-[-0.5px]"}`}
     >
+      <ChangeFlag card={card} />
       <div className="flex items-center gap-1.5">
         <Check card={card} shared={shared} />
         <span className="font-flow-mono text-[10px] font-semibold tracking-[1.5px] text-(--flow-accent-text)">NEXT</span>

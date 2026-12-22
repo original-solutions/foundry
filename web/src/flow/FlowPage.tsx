@@ -15,9 +15,10 @@ import { FlowCard, focusCard, leadOf } from "./FlowCard";
 import { FlowBody } from "./FlowBody";
 import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, setFlowFilter, useFlowFilter } from "./filter";
 import { LucideChevronDown } from "./icons";
+import { idOf, lookAt, useChanges } from "./changes";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
-import { type Column, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
+import { type Column, COLUMN_NAMES, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
 import { SlotsStrip } from "./SlotsStrip";
@@ -28,18 +29,19 @@ import { typing } from "../shortcut";
 declare module "@tanstack/history" {
   interface HistoryState {
     blockedPushed?: true;
+    focusCard?: true;
   }
 }
 
-const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: string; shown?: number }> = {
-  need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent-text)" },
-  next: { name: "Up next", label: "UP NEXT", dot: "bg-(--flow-muted)" },
-  building: { name: "Building", label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
-  gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
-  merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
+const LOOK: Record<Column, { label: string; dot: string; tone?: string; shown?: number }> = {
+  need: { label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent-text)" },
+  next: { label: "UP NEXT", dot: "bg-(--flow-muted)" },
+  building: { label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
+  gate: { label: "GATE", dot: "bg-(--flow-warn)" },
+  merge: { label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
 };
 
-export const COLUMN_NAMES = { need: LOOK.need.name, next: LOOK.next.name, building: LOOK.building.name, gate: LOOK.gate.name, merge: LOOK.merge.name } satisfies Record<Column, string>;
+export const factoryIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.every((p) => settings.project_factory?.[p.id]?.on !== true || factory?.[p.id] !== undefined);
 
 function poolMode(overview: FactoryOverview | undefined, settings: SharedSettings): PoolMode | undefined {
   const factory = overview?.settings ?? settings.factory;
@@ -48,7 +50,7 @@ function poolMode(overview: FactoryOverview | undefined, settings: SharedSetting
 
 const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
 
-function boardKey(event: KeyboardEvent): boolean {
+export function boardKey(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return false;
   const target = event.target instanceof Element ? event.target : null;
   if (target?.closest("[role=dialog], [role=menu]")) return false;
@@ -203,6 +205,7 @@ export function FlowPage({
       setChosen(card.key);
       setPeekOpen(hasPeek(card));
       setOpened((was) => new Set(was).add(card.column));
+      if (router.history.location.state.focusCard === true) setStepped({ key: card.key });
       const group = card.column !== "next" ? undefined : card.ready?.postponed === true ? "postponed" : card.blocked ? "waiting" : undefined;
       if (group !== undefined && !shownGroups[group]) setReveal({ group });
     } else {
@@ -220,7 +223,7 @@ export function FlowPage({
     if (asked === undefined || asked !== took) return;
     void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, edit: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? (1 as const) : undefined }) }), replace: true });
   }, [asked, took, tookBlocked, navigate]);
-  const statusesIn = settings.projects.every((p) => settings.project_factory?.[p.id]?.on !== true || factory?.[p.id] !== undefined);
+  const statusesIn = factoryIn(settings, factory);
   const keepsBlocked = phone && (anyBlocked || !statusesIn);
   useEffect(() => {
     if (blockedParam !== undefined && !keepsBlocked && !settling && !remembering) void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
@@ -241,8 +244,14 @@ export function FlowPage({
     setChosen(undefined);
     setPeekOpen(false);
   }
+  const peeked = peekOpen && selected !== undefined && hasPeek(selected) ? idOf(selected) : undefined;
+  const { changes } = useChanges();
+  useEffect(() => {
+    if (peeked !== undefined && changes.some((one) => one.id === peeked)) lookAt([peeked]);
+  }, [peeked, changes]);
   const openLead = useCallback(
     (card: Placed) => {
+      lookAt([idOf(card)]);
       const lead = leadOf(card);
       if (lead !== undefined) void navigate({ to: "/terminals/$terminalId", params: { terminalId: lead } });
     },
@@ -254,6 +263,7 @@ export function FlowPage({
       return;
     }
     if (card.kind === "ready") {
+      lookAt([idOf(card)]);
       if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
       return;
     }
@@ -317,7 +327,7 @@ export function FlowPage({
     return (
       <FlowColumn
         key={id}
-        name={look.name}
+        name={COLUMN_NAMES[id]}
         label={look.label}
         dot={look.dot}
         need={id === "need"}
@@ -388,6 +398,7 @@ export function FlowPage({
               if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
             }}
           />
+          {changes.length > 0 && <div aria-hidden className="h-14 shrink-0" />}
         </div>
       </div>
       {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}

@@ -1,0 +1,196 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useContext, useSyncExternalStore } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FactoryStatus, LiveRun } from "../api";
+import { emptyState, type FleetState } from "../fleet";
+import { FleetViewContext, type FleetViewValue } from "../FleetView";
+import { Shell, type ShellValue } from "../pages";
+import { factoryStatus, liveRun, ME, settings, waitingIssue } from "../test-fixtures";
+import { FakeSocket, fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import { lookAtAll, LOOK_KEY } from "./changes";
+import { ChangesDock } from "./ChangesDock";
+import { setFlowFilter } from "./filter";
+import { FlowRoute } from "./FlowPage";
+import { FlowBoardContext, useFlowBoard } from "./useFlowBoard";
+
+const shell: ShellValue = {
+  openJump: () => {},
+  openCreate: () => {},
+  openSchedule: () => {},
+  openChanges: () => {},
+  openSteps: () => {},
+  started: () => {},
+  notify: { notify: { cards: true, desktop: false, away: true }, desktop: "ask", onChoose: () => {} },
+};
+
+vi.mock("./FlowPeek", () => ({ FlowPeek: ({ card }: { card: { key: string } }) => <aside aria-label="Peek">{card.key}</aside> }));
+
+const run = (issue: number, extra: Partial<LiveRun> = {}): LiveRun => liveRun({ run: `o__r__${issue}__1`, title: `issue ${issue}`, machine: ME, step: "building", ...extra });
+const PR = "https://github.com/o/r/pull/7";
+const merging = (issue: number) => run(issue, { step: "pr-open", pr_url: PR });
+
+const status = (parts: Partial<FactoryStatus>): Record<string, FactoryStatus> => ({ p1: { ...factoryStatus("p1", {}).p1, ...parts } });
+
+function Page() {
+  const board = useFlowBoard();
+  return (
+    <FlowBoardContext.Provider value={board}>
+      <FlowRoute />
+      <ChangesDock board={board} settle={20} />
+    </FlowBoardContext.Provider>
+  );
+}
+
+const view = (factory: Record<string, FactoryStatus>, over: Partial<FleetViewValue> = {}): Partial<FleetViewValue> => {
+  const state: FleetState = { ...emptyState, synced: true, settings: settings(), factory };
+  return { state, sent: state, machines: [{ id: ME, name: "studio", listed: true, status: "online", sample: null, workspaces: [] }], here: ME, ...over };
+};
+
+let shownView: Partial<FleetViewValue> = {};
+let redraw = () => {};
+
+function send(factory: Record<string, FactoryStatus>, over?: Partial<FleetViewValue>) {
+  act(() => {
+    shownView = view(factory, over);
+    redraw();
+  });
+}
+
+const watch = (listener: () => void) => {
+  redraw = listener;
+  return () => {};
+};
+
+function Fleet() {
+  const base = useContext(FleetViewContext)!;
+  const value = useSyncExternalStore(watch, () => shownView);
+  return (
+    <FleetViewContext.Provider value={{ ...base, ...value }}>
+      <Page />
+    </FleetViewContext.Provider>
+  );
+}
+
+async function show(factory: Record<string, FactoryStatus>) {
+  fakeDaemon({ "GET /api/factory": () => json(200, { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 4, max_gates: 3, model: "opus", effort: "high" }, projects: [] }) });
+  shownView = view(factory);
+  const shown = await renderApp(
+    withFleet(
+      <Shell.Provider value={shell}>
+        <Fleet />
+      </Shell.Provider>,
+      {},
+    ),
+  );
+  await waitFor(() => expect(localStorage.getItem(LOOK_KEY)).not.toBeNull(), { timeout: 5000 });
+  return shown;
+}
+
+const dock = () => screen.findByRole("region", { name: "Changes since you looked" }, { timeout: 5000 });
+const noDock = () => expect(screen.queryByRole("region", { name: "Changes since you looked" })).toBeNull();
+const article = (name: string) => screen.getByRole("article", { name });
+
+beforeEach(() => {
+  localStorage.clear();
+  FakeSocket.install();
+});
+
+afterEach(() => {
+  act(() => {
+    lookAtAll();
+    setFlowFilter({});
+  });
+  vi.unstubAllGlobals();
+});
+
+describe("changes since you looked", () => {
+  it("says nothing on a first visit, then counts what moved and flags the cards with where they came from", async () => {
+    await show(status({ runs: [run(1), merging(2)], ready: [waitingIssue({ issue: 3, title: "issue 3" })] }));
+    noDock();
+    send(status({ runs: [merging(1)], ready: [waitingIssue({ issue: 3, title: "issue 3" }), waitingIssue({ issue: 4, title: "issue 4" })], finished: [{ run: "o__r__2__1", title: "issue 2", outcome: "pr-open", pr_end: "merged", pr_url: PR }] }));
+    expect(within(await dock()).getByRole("button", { name: "3 changes since you looked: 1 ready for merge, 1 merged, 1 up next" })).toBeDefined();
+    expect(within(article("issue 1")).getByText("from Building")).toBeDefined();
+    expect(within(article("issue 4")).getByText("new")).toBeDefined();
+    expect(article("issue 3").querySelector("[data-change]")).toBeNull();
+  });
+
+  it("lists each change under what became of it, and links only what is still on the board", async () => {
+    await show(status({ runs: [run(1), merging(2)] }));
+    send(status({ runs: [merging(1)] }));
+    const bar = await dock();
+    fireEvent.click(within(bar).getByRole("button", { name: /^2 changes/ }));
+    expect(within(bar).getAllByRole("heading").map((h) => h.textContent)).toEqual(["READY FOR MERGE1", "LEFT THE BOARD1"]);
+    expect(within(bar).getByRole("button", { name: /^DE.*issue 1/ })).toBeDefined();
+    expect(within(bar).getByText("issue 2").closest("button")).toBeNull();
+    fireEvent.keyDown(within(bar).getByText("issue 2"), { key: "Escape" });
+    expect(within(bar).queryByRole("heading")).toBeNull();
+    expect(document.activeElement).toBe(within(bar).getByRole("button", { name: /^2 changes/ }));
+  });
+
+  it("walks the changed cards with N, opening and clearing each", async () => {
+    await show(status({ runs: [run(1), run(2)] }));
+    send(status({ runs: [merging(1), merging(2)] }));
+    await dock();
+    fireEvent.keyDown(document.body, { key: "n" });
+    await waitFor(() => expect(screen.getByRole("complementary", { name: "Peek" }).textContent).toBe("o__r__1__1"));
+    await waitFor(() => expect(document.activeElement).toBe(article("issue 1")));
+    expect(within(await dock()).getByRole("button", { name: /^1 change since/ })).toBeDefined();
+    expect(within(article("issue 1")).getByText("from Building").className).toContain("text-(--flow-muted)");
+    fireEvent.keyDown(document.body, { key: "n" });
+    await waitFor(() => expect(screen.getByRole("complementary", { name: "Peek" }).textContent).toBe("o__r__2__1"));
+    await waitFor(noDock);
+  });
+
+  it("clears a card's change when its peek opens, and all of them with Mark all seen", async () => {
+    await show(status({ runs: [run(1), run(2), run(3)] }));
+    send(status({ runs: [merging(1), merging(2), merging(3)] }));
+    const bar = await dock();
+    fireEvent.click(article("issue 2"));
+    await waitFor(() => expect(within(bar).getByRole("button", { name: /^2 changes/ })).toBeDefined());
+    fireEvent.click(within(bar).getByRole("button", { name: "Mark all seen" }));
+    await waitFor(noDock);
+    expect(document.querySelector("[data-change]")).toBeNull();
+  });
+
+  it("opens and closes the list with C, and leaves C alone with a modifier or in a field", async () => {
+    await show(status({ runs: [run(1)] }));
+    send(status({ runs: [merging(1)] }));
+    const bar = await dock();
+    fireEvent.keyDown(document.body, { key: "c", metaKey: true });
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Filter by project" }), { key: "c" });
+    expect(within(bar).queryByRole("heading")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "c" });
+    expect(within(bar).getByRole("heading")).toBeDefined();
+    fireEvent.keyDown(document.body, { key: "c" });
+    expect(within(bar).queryByRole("heading")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "c" });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(within(bar).queryByRole("heading")).toBeNull();
+  });
+
+  it("counts only what the filter shows, and marks only that seen", async () => {
+    await show(status({ runs: [run(1)] }));
+    act(() => setFlowFilter({ machine: ME }));
+    send(status({ runs: [merging(1)], ready: [waitingIssue({ issue: 4, title: "issue 4" })] }));
+    expect(within(await dock()).getByRole("button", { name: "1 change since you looked: 1 ready for merge" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Mark all seen" }));
+    await waitFor(noDock);
+    act(() => setFlowFilter({}));
+    expect(within(await dock()).getByRole("button", { name: "1 change since you looked: 1 up next" })).toBeDefined();
+  });
+
+  it("does not take a board it cannot trust for a change", async () => {
+    await show(status({ runs: [run(1)] }));
+    vi.useFakeTimers();
+    try {
+      send(status({ runs: [] }), { stale: true });
+      act(() => vi.advanceTimersByTime(10_000));
+      noDock();
+      send(status({ runs: [merging(1)] }));
+      act(() => vi.advanceTimersByTime(10_000));
+      expect(screen.getByRole("region", { name: "Changes since you looked" })).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

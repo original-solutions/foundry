@@ -4,7 +4,9 @@ import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
 import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
-import { COLUMN_NAMES, FlowRoute } from "./flow/FlowPage";
+import { ChangesDock } from "./flow/ChangesDock";
+import { FlowRoute } from "./flow/FlowPage";
+import { COLUMN_NAMES } from "./flow/place";
 import { FlowTopBar, useFlowNeeds } from "./flow/FlowTopBar";
 import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
 import { LinkBanner, Unreachable } from "./Connection";
@@ -230,6 +232,7 @@ function Layout() {
                         </p>
                       )}
                       {onFlow && <WaitingList />}
+                      {onFlow && <ChangesDock board={board} />}
                     </div>
                   </div>
                   {!terminalId && (

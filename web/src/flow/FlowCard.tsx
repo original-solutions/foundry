@@ -8,6 +8,7 @@ import { NO_RUN_SLOT } from "../generated/limits";
 import { type MachineView, STUCK_BUILD } from "../fleet";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
+import { ChangeFlag } from "./ChangeFlag";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
@@ -220,29 +221,33 @@ export function titleOf(card: Placed): string {
   return card.title;
 }
 
+export function projectChip(id: string | undefined, projects: Project[]): { project: Project; letters: string; look: string } | undefined {
+  const at = projects.findIndex((p) => p.id === id);
+  if (at < 0) return undefined;
+  return { project: projects[at], letters: letters(projects[at].name), look: `rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}` };
+}
+
 export function Head({ card, projects, machines, peek = false }: { card: Placed; projects: Project[]; machines: MachineView[]; peek?: boolean }) {
-  const at = projects.findIndex((p) => p.id === card.project);
-  const project = at < 0 ? undefined : projects[at];
+  const face = projectChip(card.project, projects);
   const issue = issueOf(card, projects);
   const pr = card.kind === "run" || card.kind === "manual" ? prNumber(card.prUrl) : undefined;
   const size = peek ? "text-[12px]" : "text-[11px]";
   const link = `font-flow-mono ${size} hover:underline`;
   const gap = peek ? "gap-2" : "gap-1.5";
   const chosen = useFlowFilter().project;
-  const chipLook = `rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`;
   const chip =
-    project &&
+    face &&
     (peek ? (
-      <span className={chipLook}>{letters(project.name)}</span>
+      <span className={face.look}>{face.letters}</span>
     ) : (
       <button
         type="button"
-        aria-label={`Filter by ${project.name}`}
-        aria-pressed={chosen === project.id}
-        onClick={() => toggleProject(project.id)}
-        className={`${chipLook} cursor-pointer`}
+        aria-label={`Filter by ${face.project.name}`}
+        aria-pressed={chosen === face.project.id}
+        onClick={() => toggleProject(face.project.id)}
+        className={`${face.look} cursor-pointer`}
       >
-        {letters(project.name)}
+        {face.letters}
       </button>
     ));
   const alert = card.kind === "alert" ? card.items[0] : undefined;
@@ -450,8 +455,9 @@ export function FlowCard({
           aria-label={title}
           aria-current={selected ? "true" : undefined}
           onClick={onClick}
-          className={`group/card flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
+          className={`group/card relative flex cursor-pointer scroll-my-16 flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
         >
+          <ChangeFlag card={card} />
           <div className="flex items-center gap-1.5">
             <div className="min-w-0 flex-1">
               <Head card={card} projects={projects} machines={machines} />
