@@ -1,3 +1,1066 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::settings::CouncilLens;
+use futures::future::BoxFuture;
+use tokio::time::Instant;
+
+use super::session_job::{self, Look, Running, Unprepared, plain_factory, remove_stale, write_new};
+use crate::factory::council::{
+    self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, FindingId, Ids, Next, NoVerdict, Risk,
+    Site, Verdict, Win,
+};
+use crate::factory::ledger::steps::CouncilSite;
+use crate::factory::messages::Message;
+use crate::factory::worker::{
+    CouncilDone, CouncilFindingGiven, CouncilFindingHeld, CouncilFindingState, CouncilNoRun,
+    CouncilReviewRead, CouncilReviewStart, CouncilSeatDone, CouncilSeatStart, CouncilVerdict,
+    FactoryFile,
+};
+use crate::lock::lock;
+use crate::secrets::redact;
+use crate::sessions::factory::{CouncilStart, SendRefused};
+use crate::sessions::{SessionError, Sessions};
+use crate::workspaces::{REVIEW_LIMIT, WorkspaceError, Workspaces};
+
+pub(super) const RESULT_PATH: &str = FactoryFile::CouncilResult.path();
+const RESULT_WRITING: &str = ".factory/council-result.json.part";
+const COUNCILS: &str = "councils";
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+const GIT_LIMIT: Duration = Duration::from_secs(120);
+const TURN_LIMIT: Duration = Duration::from_secs(20 * 60);
+const FACTS_LIMIT: usize = 512 * 1024;
+const NO_GRAFTS: &str = "/dev/null/foundry-council-grafts";
+const NOTES: &str = ".dw/council.md";
+const STOPPED: &str = "the council review was stopped";
+const CAP: &str = "the council review ran past its 50-minute cap";
+
+#[derive(Clone, Debug)]
+pub(crate) struct Files {
+    pub(crate) run: String,
+    pub(crate) base: String,
+    pub(crate) head: String,
+    pub(crate) issue_body: String,
+    pub(crate) title: String,
+    pub(crate) pull_request_body: String,
+    pub(crate) findings: Vec<CouncilFindingHeld>,
+}
+
+impl Files {
+    pub(crate) fn of(start: &CouncilReviewStart) -> Files {
+        Files {
+            run: start.run.clone(),
+            base: start.base.clone(),
+            head: start.head.clone(),
+            issue_body: redact(&start.issue_body),
+            title: redact(&start.title),
+            pull_request_body: redact(&start.pull_request_body),
+            findings: start
+                .findings
+                .iter()
+                .map(|finding| CouncilFindingHeld {
+                    id: finding.id.clone(),
+                    site: finding.site.clone(),
+                    text: redact(&finding.text),
+                    state: finding.state,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Prepared {
+    Held,
+    Ready { facts: Result<String, String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    Account(String),
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unsent {
+    Busy,
+    Gone,
+    Failed(String),
+}
+
+pub(crate) trait CouncilHost: Send + Sync + 'static {
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        files: Files,
+    ) -> BoxFuture<'static, Result<(PathBuf, Prepared), Unprepared>>;
+
+    fn start(
+        &self,
+        workspace: WorkspaceId,
+        start: CouncilStart,
+        first: Message,
+    ) -> BoxFuture<'static, Result<SessionId, Refused>>;
+
+    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look>;
+
+    fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
+
+    fn reads_refused(&self, session: SessionId) -> u32;
+
+    fn end(&self, session: SessionId) -> BoxFuture<'static, ()>;
+}
+
+pub(crate) struct LiveCouncil {
+    workspaces: Arc<Workspaces>,
+    sessions: Arc<Sessions>,
+    copies: PathBuf,
+}
+
+enum Failed {
+    Workspace(WorkspaceError),
+    Session(SessionError),
+    Unwritten(PathBuf, String),
+}
+
+impl From<WorkspaceError> for Failed {
+    fn from(error: WorkspaceError) -> Self {
+        Failed::Workspace(error)
+    }
+}
+
+impl LiveCouncil {
+    pub(crate) fn new(workspaces: Arc<Workspaces>, sessions: Arc<Sessions>) -> Self {
+        let copies = workspaces.data_dir().join(COUNCILS);
+        sweep(&copies);
+        Self {
+            workspaces,
+            sessions,
+            copies,
+        }
+    }
+}
+
+pub(crate) fn sweep(copies: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(copies)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %redact(&error.to_string()), "the council's leftover copies were not removed");
+    }
+}
+
+impl CouncilHost for LiveCouncil {
+    fn prepare(
+        &self,
+        workspace: WorkspaceId,
+        files: Files,
+    ) -> BoxFuture<'static, Result<(PathBuf, Prepared), Unprepared>> {
+        let workspaces = self.workspaces.clone();
+        let copies = self.copies.join(workspace.to_string());
+        Box::pin(async move {
+            workspaces
+                .start_in(workspace, move |worktree| async move {
+                    match prepare_in(&copies, &worktree, &files, FACTS_LIMIT).await {
+                        Ok(prepared) => Ok((worktree, prepared)),
+                        Err(why) => Err(Failed::Unwritten(worktree, why)),
+                    }
+                })
+                .await
+                .map_err(|failed: Failed| match failed {
+                    Failed::Unwritten(worktree, why) => Unprepared {
+                        worktree: Some(worktree),
+                        why,
+                    },
+                    Failed::Workspace(error) => Unprepared {
+                        worktree: None,
+                        why: redact(&error.to_string()),
+                    },
+                    Failed::Session(error) => Unprepared {
+                        worktree: None,
+                        why: redact(&error.to_string()),
+                    },
+                })
+        })
+    }
+
+    fn start(
+        &self,
+        workspace: WorkspaceId,
+        start: CouncilStart,
+        first: Message,
+    ) -> BoxFuture<'static, Result<SessionId, Refused>> {
+        let workspaces = self.workspaces.clone();
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            workspaces
+                .start_in(workspace, move |worktree| async move {
+                    sessions
+                        .start_council_session(workspace, &worktree, start, first)
+                        .await
+                        .map_err(Failed::Session)
+                })
+                .await
+                .map_err(|failed: Failed| match failed {
+                    Failed::Session(SessionError::Account { reason, .. }) => {
+                        Refused::Account(reason.to_owned())
+                    }
+                    Failed::Session(error) => Refused::Other(redact(&error.to_string())),
+                    Failed::Workspace(error) => Refused::Other(redact(&error.to_string())),
+                    Failed::Unwritten(_, why) => Refused::Other(why),
+                })
+        })
+    }
+
+    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Look> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            look_at(
+                || async {
+                    sessions
+                        .turn_text(session, turn)
+                        .await
+                        .map(|text| text.message)
+                },
+                || sessions.all_factory_sessions().contains(&session),
+            )
+            .await
+        })
+    }
+
+    fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            match sessions.send_factory(session, message, None).await {
+                Ok(_) => Ok(()),
+                Err(SendRefused::NotIdle) => Err(Unsent::Busy),
+                Err(SendRefused::NoSuchSession) => Err(Unsent::Gone),
+                Err(other) => Err(Unsent::Failed(redact(&other.to_string()))),
+            }
+        })
+    }
+
+    fn reads_refused(&self, session: SessionId) -> u32 {
+        self.sessions.seat_reads_refused(session)
+    }
+
+    fn end(&self, session: SessionId) -> BoxFuture<'static, ()> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            if let Err(error) = sessions.end_factory_session(session).await {
+                tracing::warn!(%session, error = %redact(&error.to_string()), "a council seat was not ended");
+            }
+        })
+    }
+}
+
+async fn look_at<T>(turn_text: impl Fn() -> T, running: impl FnOnce() -> bool) -> Look
+where
+    T: Future<Output = Option<String>>,
+{
+    if let Some(message) = turn_text().await {
+        return Look::Ended(message);
+    }
+    if running() {
+        return Look::Running;
+    }
+    match turn_text().await {
+        Some(message) => Look::Ended(message),
+        None => Look::Gone,
+    }
+}
+
+fn git(dir: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    crate::git_auth::harden(&mut command);
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_GRAFT_FILE", NO_GRAFTS)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .current_dir(dir)
+        .stdin(Stdio::null());
+    command
+}
+
+pub(crate) fn fetch_command(
+    copy: &Path,
+    worktree: &Path,
+    base: &str,
+    head: &str,
+) -> std::process::Command {
+    let mut command = git(copy);
+    crate::git_auth::only_local_remotes(&mut command);
+    command
+        .args(["fetch", "--no-tags", "--quiet"])
+        .arg(worktree)
+        .args([base, head]);
+    command
+}
+
+async fn run(command: std::process::Command, what: &str) -> Result<Vec<u8>, String> {
+    let mut command = tokio::process::Command::from(command);
+    match crate::process::output_within(&mut command, GIT_LIMIT).await {
+        None => Err(format!("{what} did not finish in time")),
+        Some(Err(_)) => Err(format!("{what} could not run")),
+        Some(Ok(out)) if out.status.success() => Ok(out.stdout),
+        Some(Ok(_)) => Err(format!("{what} failed")),
+    }
+}
+
+struct Scratch {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+pub(crate) async fn prepare_in(
+    copies: &Path,
+    worktree: &Path,
+    files: &Files,
+    facts_limit: usize,
+) -> Result<Prepared, String> {
+    plain_factory(worktree).await?;
+    for path in [COUNCIL_PATCH_PATH, COUNCIL_BODY_PATH] {
+        if tokio::fs::symlink_metadata(worktree.join(path))
+            .await
+            .is_ok_and(|found| found.file_type().is_symlink())
+        {
+            return Err(format!("{path} is a symlink"));
+        }
+    }
+    if held(worktree, &files.head, &files.run).await {
+        return Ok(Prepared::Held);
+    }
+    remove_stale(worktree, RESULT_PATH).await?;
+    remove_stale(worktree, RESULT_WRITING).await?;
+    if let Err(error) = tokio::fs::remove_dir_all(copies).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("the council's old copy cannot be removed: {error}"));
+    }
+    let mut copy = Scratch {
+        path: copies.join(uuid::Uuid::new_v4().to_string()),
+        armed: true,
+    };
+    tokio::fs::create_dir_all(&copy.path)
+        .await
+        .map_err(|error| format!("the council's copy cannot be made: {error}"))?;
+    let made = in_copy(&copy.path, worktree, files, facts_limit).await;
+    let removed = tokio::fs::remove_dir_all(&copy.path).await;
+    copy.armed = removed.is_err();
+    made
+}
+
+async fn in_copy(
+    copy: &Path,
+    worktree: &Path,
+    files: &Files,
+    facts_limit: usize,
+) -> Result<Prepared, String> {
+    let range = format!("{}...{}", files.base, files.head);
+    let mut init = git(copy);
+    init.args(["init", "--quiet", "--template="]);
+    run(init, "the copy's git init").await?;
+    run(
+        fetch_command(copy, worktree, &files.base, &files.head),
+        "the copy's git fetch",
+    )
+    .await?;
+    let mut shallow = git(copy);
+    shallow.args(["rev-parse", "--is-shallow-repository"]);
+    let shallow = run(shallow, "the copy's shallow check").await?;
+    if String::from_utf8_lossy(&shallow).trim() != "false" {
+        return Err("the copy is shallow".to_owned());
+    }
+    let mut merge_base = git(copy);
+    merge_base.args(["merge-base", &files.base, &files.head]);
+    run(merge_base, "the merge base")
+        .await
+        .map_err(|_| "the base and the head have no merge base".to_owned())?;
+    let mut diff = git(copy);
+    diff.args([
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        &range,
+    ]);
+    let patch = run(diff, "the patch's git diff").await?;
+    let notes = notes(copy, &files.base).await?;
+    let facts = facts(copy, &range, facts_limit).await;
+    let body = council::council_body(&BodyParts {
+        issue_body: &files.issue_body,
+        title: &files.title,
+        pull_request_body: &files.pull_request_body,
+        notes: notes.as_deref(),
+        findings: &files.findings,
+    });
+    write_new(worktree, COUNCIL_PATCH_PATH, &patch).await?;
+    write_new(worktree, COUNCIL_BODY_PATH, body.as_bytes()).await?;
+    Ok(Prepared::Ready { facts })
+}
+
+async fn notes(copy: &Path, base: &str) -> Result<Option<String>, String> {
+    let mut tree = git(copy);
+    tree.args(["ls-tree", "-z", base, "--", NOTES]);
+    let listed = run(tree, "the notes' git ls-tree").await?;
+    let listed = String::from_utf8_lossy(&listed);
+    let Some((meta, _)) = listed
+        .split('\0')
+        .next()
+        .and_then(|row| row.split_once('\t'))
+    else {
+        return Ok(None);
+    };
+    let mut parts = meta.split(' ');
+    let (Some(mode), Some("blob"), Some(blob)) = (parts.next(), parts.next(), parts.next()) else {
+        return Ok(None);
+    };
+    if !mode.starts_with("100") {
+        return Ok(None);
+    }
+    let mut read = git(copy);
+    read.args(["cat-file", "blob", blob]);
+    let bytes = run(read, "the notes' git cat-file").await?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(Some(redact(council::cut_notes(&text))))
+}
+
+async fn facts(copy: &Path, range: &str, limit: usize) -> Result<String, String> {
+    let mut command = git(copy);
+    command.args([
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--raw",
+        "--numstat",
+        "-M",
+        "-z",
+        range,
+    ]);
+    let out = run(command, "the diff facts' git diff").await?;
+    if out.len() > limit {
+        return Err(format!("the diff facts are over {} KiB", limit / 1024));
+    }
+    Ok(out.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+async fn held(worktree: &Path, head: &str, run: &str) -> bool {
+    let path = worktree.join(RESULT_PATH);
+    let plain = tokio::fs::symlink_metadata(&path)
+        .await
+        .is_ok_and(|found| found.file_type().is_file());
+    plain
+        && tokio::fs::read_to_string(&path).await.is_ok_and(|text| {
+            text.lines().nth(1) == Some(format!("run {run}").as_str())
+                && matches!(read_result(&text, head), Some(CouncilReviewRead::Done(_)))
+        })
+}
+
+pub(crate) fn read_result(text: &str, head: &str) -> Option<CouncilReviewRead> {
+    if !super::arbiter::names_head(text, head) {
+        return None;
+    }
+    let mut lines = text.splitn(3, '\n');
+    lines.next()?;
+    lines.next()?.strip_prefix("run ")?;
+    serde_json::from_str(lines.next()?).ok()
+}
+
+async fn write_result(worktree: &Path, text: &str) -> Result<(), String> {
+    plain_factory(worktree).await?;
+    write_new(worktree, RESULT_WRITING, text.as_bytes()).await?;
+    tokio::fs::rename(worktree.join(RESULT_WRITING), worktree.join(RESULT_PATH))
+        .await
+        .map_err(|error| format!("{RESULT_PATH} cannot be written: {error}"))
+}
+
+async fn snapshot(worktree: &Path) -> Result<Vec<u8>, String> {
+    let mut head = git(worktree);
+    head.args(["rev-parse", "HEAD"]);
+    let mut seen = run(head, "the worktree's git rev-parse").await?;
+    seen.push(0);
+    let mut status = git(worktree);
+    status.args([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--",
+        ".",
+        ":(exclude).factory",
+    ]);
+    seen.extend(run(status, "the worktree's git status").await?);
+    Ok(seen)
+}
+
+type Remembered = Arc<Mutex<HashMap<WorkspaceId, (String, CouncilReviewRead)>>>;
+
+#[derive(Clone)]
+pub(crate) struct Councils {
+    host: Arc<dyn CouncilHost>,
+    jobs: Running,
+    remembered: Remembered,
+    look_every: Duration,
+    turn_limit: Duration,
+    cap: Duration,
+}
+
+impl Councils {
+    pub(crate) fn new(host: Arc<dyn CouncilHost>) -> Self {
+        Self {
+            host,
+            jobs: Running::default(),
+            remembered: Arc::default(),
+            look_every: LOOK_EVERY,
+            turn_limit: TURN_LIMIT,
+            cap: REVIEW_LIMIT,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_limits(
+        mut self,
+        look_every: Duration,
+        turn: Duration,
+        cap: Duration,
+    ) -> Self {
+        self.look_every = look_every;
+        self.turn_limit = turn;
+        self.cap = cap;
+        self
+    }
+
+    pub(crate) fn has(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
+        self.jobs.has(workspace, &(run.to_owned(), head.to_owned()))
+    }
+
+    pub(crate) fn running(&self, workspace: WorkspaceId, head: &str) -> bool {
+        self.jobs
+            .with(workspace, |(_, held), done| {
+                held.eq_ignore_ascii_case(head) && !done.load(Ordering::SeqCst)
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn remembered(
+        &self,
+        workspace: WorkspaceId,
+        head: &str,
+    ) -> Option<CouncilReviewRead> {
+        lock(&self.remembered)
+            .get(&workspace)
+            .filter(|(held, _)| held.eq_ignore_ascii_case(head))
+            .map(|(_, read)| read.clone())
+    }
+
+    pub(crate) fn stop(&self, workspace: WorkspaceId) -> bool {
+        lock(&self.remembered).remove(&workspace);
+        self.jobs.stop(workspace)
+    }
+
+    pub(crate) fn begin(&self, workspace: WorkspaceId, start: CouncilReviewStart) {
+        let key = (start.run.clone(), start.head.clone());
+        let remembered = self.remembered.clone();
+        session_job::begin(&self.jobs, workspace, key, |stopped| {
+            lock(&remembered).remove(&workspace);
+            let job = Job {
+                workspace,
+                start,
+                host: self.host.clone(),
+                remembered: remembered.clone(),
+                look_every: self.look_every,
+                turn_limit: self.turn_limit,
+                cap: self.cap,
+            };
+            job.run(stopped)
+        });
+    }
+}
+
+#[derive(Default)]
+struct Seated {
+    closed: bool,
+    sessions: Vec<SessionId>,
+}
+
+struct Seats {
+    host: Arc<dyn CouncilHost>,
+    seated: Arc<Mutex<Seated>>,
+}
+
+impl Seats {
+    fn new(host: Arc<dyn CouncilHost>) -> Seats {
+        Seats {
+            host,
+            seated: Arc::default(),
+        }
+    }
+
+    async fn open(
+        &self,
+        workspace: WorkspaceId,
+        start: CouncilStart,
+        first: Message,
+        stopped: &Arc<AtomicBool>,
+    ) -> Result<SessionId, Refused> {
+        let host = self.host.clone();
+        let seated = self.seated.clone();
+        let stopped = stopped.clone();
+        let opening = tokio::spawn(async move {
+            if stopped.load(Ordering::SeqCst) {
+                return Err(Refused::Other(STOPPED.to_owned()));
+            }
+            let session = host.start(workspace, start, first).await?;
+            let kept = {
+                let mut seated = lock(&seated);
+                let keep = !seated.closed && !stopped.load(Ordering::SeqCst);
+                if keep {
+                    seated.sessions.push(session);
+                }
+                keep
+            };
+            if !kept {
+                host.end(session).await;
+                return Err(Refused::Other(STOPPED.to_owned()));
+            }
+            Ok(session)
+        });
+        opening
+            .await
+            .unwrap_or_else(|_| Err(Refused::Other(STOPPED.to_owned())))
+    }
+
+    fn take(&self) -> Vec<SessionId> {
+        let mut seated = lock(&self.seated);
+        seated.closed = true;
+        std::mem::take(&mut seated.sessions)
+    }
+
+    async fn close(&self) {
+        for session in self.take() {
+            self.host.end(session).await;
+        }
+    }
+}
+
+impl Drop for Seats {
+    fn drop(&mut self) {
+        let sessions = self.take();
+        if sessions.is_empty() {
+            return;
+        }
+        let host = self.host.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                for session in sessions {
+                    host.end(session).await;
+                }
+            });
+        }
+    }
+}
+
+struct Job {
+    workspace: WorkspaceId,
+    start: CouncilReviewStart,
+    host: Arc<dyn CouncilHost>,
+    remembered: Remembered,
+    look_every: Duration,
+    turn_limit: Duration,
+    cap: Duration,
+}
+
+fn could(kind: CouncilNoRun, reason: impl Into<String>, turn: Option<u64>) -> CouncilReviewRead {
+    CouncilReviewRead::CouldNotRun {
+        kind,
+        reason: reason.into(),
+        turn,
+    }
+}
+
+fn no_verdict(parsed: &[Result<Verdict, NoVerdict>], turn: u64) -> Option<CouncilReviewRead> {
+    parsed.iter().enumerate().find_map(|(at, answer)| {
+        answer.as_ref().err().map(|no| {
+            let reason = match no {
+                NoVerdict::Missing => format!("seat {}: no verdict block", at + 1),
+                NoVerdict::Malformed(why) => format!("seat {}: {why}", at + 1),
+            };
+            could(CouncilNoRun::NoVerdict, reason, Some(turn))
+        })
+    })
+}
+
+fn given(verdict: &Verdict) -> CouncilVerdict {
+    CouncilVerdict {
+        ready: verdict.ready,
+        win: match verdict.win {
+            Win::High => "high",
+            Win::Medium => "medium",
+            Win::Low => "low",
+        }
+        .to_owned(),
+        risk: match verdict.risk {
+            Risk::Low => "low",
+            Risk::Medium => "medium",
+            Risk::High => "high",
+        }
+        .to_owned(),
+        findings: verdict
+            .findings
+            .iter()
+            .map(|finding| CouncilFindingGiven {
+                id: match &finding.id {
+                    FindingId::New => "new".to_owned(),
+                    FindingId::Known(id) => id.clone(),
+                },
+                site: match &finding.site {
+                    Site::None => None,
+                    Site::At { path, line } => Some(CouncilSite {
+                        path: path.clone(),
+                        line: *line,
+                    }),
+                },
+                text: finding.text.clone(),
+            })
+            .collect(),
+        still_open: verdict.still_open.clone(),
+    }
+}
+
+impl Job {
+    async fn run(self, stopped: Arc<AtomicBool>) -> bool {
+        let files = Files::of(&self.start);
+        let (worktree, facts) = match self.host.prepare(self.workspace, files).await {
+            Ok((_, Prepared::Held)) => return true,
+            Ok((worktree, Prepared::Ready { facts })) => (worktree, facts),
+            Err(unprepared) => {
+                if stopped.load(Ordering::SeqCst) {
+                    return false;
+                }
+                let read = could(CouncilNoRun::Unprepared, unprepared.why, None);
+                return match unprepared.worktree {
+                    Some(worktree) => self.record(&worktree, read).await,
+                    None => {
+                        self.remember(read.redacted());
+                        true
+                    }
+                };
+            }
+        };
+        let seats = Seats::new(self.host.clone());
+        let read = self.review(&worktree, facts, &seats, &stopped).await;
+        seats.close().await;
+        if stopped.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.record(&worktree, read).await
+    }
+
+    fn remember(&self, read: CouncilReviewRead) {
+        lock(&self.remembered).insert(self.workspace, (self.start.head.clone(), read));
+    }
+
+    async fn record(&self, worktree: &Path, read: CouncilReviewRead) -> bool {
+        let read = read.redacted();
+        let waits = matches!(read, CouncilReviewRead::Waits { .. });
+        let Ok(json) = serde_json::to_string(&read) else {
+            self.remember(read);
+            return !waits;
+        };
+        let text = format!("head {}\nrun {}\n{json}\n", self.start.head, self.start.run);
+        match write_result(worktree, &text).await {
+            Ok(()) => {
+                lock(&self.remembered).remove(&self.workspace);
+            }
+            Err(why) => {
+                tracing::warn!(workspace = %self.workspace, error = %redact(&why), "the council's result was not written");
+                self.remember(read);
+            }
+        }
+        !waits
+    }
+
+    async fn review(
+        &self,
+        worktree: &Path,
+        facts: Result<String, String>,
+        seats: &Seats,
+        stopped: &Arc<AtomicBool>,
+    ) -> CouncilReviewRead {
+        let before = match snapshot(worktree).await {
+            Ok(seen) => seen,
+            Err(why) => return could(CouncilNoRun::Unprepared, why, None),
+        };
+        let mut opened: Vec<(CouncilSeatStart, SessionId)> = Vec::new();
+        for lens in CouncilLens::ALL {
+            let Some(seat) = self.start.seats.iter().find(|seat| seat.lens == lens) else {
+                return could(
+                    CouncilNoRun::StartFailed,
+                    format!("no seat has the {} lens", lens.as_str()),
+                    None,
+                );
+            };
+            let start = CouncilStart {
+                project: self.start.project,
+                lens,
+                model: seat.model.clone(),
+                effort: seat.effort.clone(),
+            };
+            let first = Message::new(council::SEAT_LINE.to_owned(), council::brief(lens));
+            match seats.open(self.workspace, start, first, stopped).await {
+                Ok(session) => opened.push((seat.clone(), session)),
+                Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
+                Err(Refused::Other(why)) => {
+                    return could(
+                        CouncilNoRun::StartFailed,
+                        format!("the {} seat did not start: {why}", lens.as_str()),
+                        None,
+                    );
+                }
+            }
+        }
+        let sessions: Vec<SessionId> = opened.iter().map(|(_, session)| *session).collect();
+        let begun = Instant::now();
+        let cap = begun + self.cap;
+        let one = match self.turn(&sessions, 1, begun, cap).await {
+            Ok(answers) => answers,
+            Err(read) => return read,
+        };
+        if let Err(read) = self.unchanged(worktree, &before, 1).await {
+            return read;
+        }
+        let open: Vec<String> = self
+            .start
+            .findings
+            .iter()
+            .filter(|finding| finding.state == CouncilFindingState::Open)
+            .map(|finding| finding.id.clone())
+            .collect();
+        let parsed: Vec<Result<Verdict, NoVerdict>> = one
+            .iter()
+            .map(|message| council::parse(&redact(message), &Ids::of(&open, &[])))
+            .collect();
+        if let Some(read) = no_verdict(&parsed, 1) {
+            return read;
+        }
+        let next = council::turn_two(&parsed);
+        let verdicts: Vec<Verdict> = parsed.into_iter().flatten().collect();
+        let (first, after_one) = council::number(&verdicts, self.start.next_free);
+        if next == Next::CleanPass {
+            return done(&opened, &one, None, &first, None, true, after_one, facts);
+        }
+        let blocks: Vec<String> = first
+            .iter()
+            .map(|verdict| redact(&council::block(verdict)))
+            .collect();
+        let follow_up = council::follow_up(&blocks);
+        for (at, session) in sessions.iter().enumerate() {
+            let message = Message::new(council::FOLLOW_UP_LINE.to_owned(), follow_up.clone());
+            if let Err(read) = self.send(*session, message, cap, at + 1).await {
+                return read;
+            }
+        }
+        let two = match self.turn(&sessions, 2, Instant::now(), cap).await {
+            Ok(answers) => answers,
+            Err(read) => return read,
+        };
+        if let Err(read) = self.unchanged(worktree, &before, 2).await {
+            return read;
+        }
+        let new_ids: Vec<String> = (self.start.next_free..after_one)
+            .map(|n| format!("c{n}"))
+            .collect();
+        let ids = Ids::of(&open, &new_ids);
+        let parsed: Vec<Result<Verdict, NoVerdict>> = two
+            .iter()
+            .map(|message| council::parse(&redact(message), &ids))
+            .collect();
+        if let Some(read) = no_verdict(&parsed, 2) {
+            return read;
+        }
+        let verdicts: Vec<Verdict> = parsed.into_iter().flatten().collect();
+        let (second, after_two) = council::number(&verdicts, after_one);
+        done(
+            &opened,
+            &one,
+            Some(&two),
+            &first,
+            Some(&second),
+            false,
+            after_two,
+            facts,
+        )
+    }
+
+    async fn turn(
+        &self,
+        sessions: &[SessionId],
+        turn: u64,
+        from: Instant,
+        cap: Instant,
+    ) -> Result<Vec<String>, CouncilReviewRead> {
+        let until = (from + self.turn_limit).min(cap);
+        let mut answers: Vec<Option<String>> = vec![None; sessions.len()];
+        loop {
+            for (at, session) in sessions.iter().enumerate() {
+                if answers[at].is_some() {
+                    continue;
+                }
+                match self.host.look(*session, turn).await {
+                    Look::Ended(message) => answers[at] = Some(message),
+                    Look::Running => {}
+                    Look::Gone => {
+                        return Err(could(
+                            CouncilNoRun::Ended,
+                            format!("seat {} ended before its turn {turn} answer", at + 1),
+                            Some(turn),
+                        ));
+                    }
+                }
+            }
+            for (at, session) in sessions.iter().enumerate() {
+                if self.host.reads_refused(*session) > 0 {
+                    return Err(could(
+                        CouncilNoRun::ReadRefused,
+                        format!("seat {} tried to read outside its workspace", at + 1),
+                        Some(turn),
+                    ));
+                }
+            }
+            if answers.iter().all(Option::is_some) {
+                return Ok(answers.into_iter().flatten().collect());
+            }
+            let now = Instant::now();
+            if now >= cap {
+                return Err(could(CouncilNoRun::TimedOut, CAP, None));
+            }
+            if now >= until {
+                return Err(could(
+                    CouncilNoRun::TimedOut,
+                    format!("turn {turn} did not end in its time"),
+                    Some(turn),
+                ));
+            }
+            tokio::time::sleep(self.look_every.min(until - now)).await;
+        }
+    }
+
+    async fn send(
+        &self,
+        session: SessionId,
+        message: Message,
+        cap: Instant,
+        seat: usize,
+    ) -> Result<(), CouncilReviewRead> {
+        loop {
+            match self.host.send(session, message.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(Unsent::Busy) => {
+                    let now = Instant::now();
+                    if now >= cap {
+                        return Err(could(CouncilNoRun::TimedOut, CAP, None));
+                    }
+                    tokio::time::sleep(self.look_every.min(cap - now)).await;
+                }
+                Err(Unsent::Gone) => {
+                    return Err(could(
+                        CouncilNoRun::Ended,
+                        format!("seat {seat} ended before its turn 2"),
+                        Some(2),
+                    ));
+                }
+                Err(Unsent::Failed(why)) => {
+                    return Err(could(
+                        CouncilNoRun::Ended,
+                        format!("seat {seat} was not sent its turn 2: {why}"),
+                        Some(2),
+                    ));
+                }
+            }
+        }
+    }
+
+    async fn unchanged(
+        &self,
+        worktree: &Path,
+        before: &[u8],
+        turn: u64,
+    ) -> Result<(), CouncilReviewRead> {
+        match snapshot(worktree).await {
+            Ok(now) if now == before => Ok(()),
+            Ok(_) => Err(could(
+                CouncilNoRun::Wrote,
+                format!("the worktree changed during turn {turn}"),
+                Some(turn),
+            )),
+            Err(why) => Err(could(
+                CouncilNoRun::Wrote,
+                format!("the worktree could not be read after turn {turn}: {why}"),
+                Some(turn),
+            )),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn done(
+    opened: &[(CouncilSeatStart, SessionId)],
+    one: &[String],
+    two: Option<&[String]>,
+    first: &[Verdict],
+    second: Option<&[Verdict]>,
+    clean_pass: bool,
+    next_free: u64,
+    facts: Result<String, String>,
+) -> CouncilReviewRead {
+    let seats = opened
+        .iter()
+        .enumerate()
+        .map(|(at, (seat, _))| {
+            let mut verdicts = vec![given(&first[at])];
+            if let Some(second) = second {
+                verdicts.push(given(&second[at]));
+            }
+            CouncilSeatDone {
+                lens: seat.lens,
+                model: seat.model.clone(),
+                effort: seat.effort.clone(),
+                turn_one: redact(&one[at]),
+                turn_two: two.map(|two| redact(&two[at])),
+                verdicts,
+            }
+        })
+        .collect();
+    let (diff_facts, diff_facts_failed) = match facts {
+        Ok(hex) => (Some(hex), String::new()),
+        Err(why) => (None, why),
+    };
+    CouncilReviewRead::Done(CouncilDone {
+        seats,
+        clean_pass,
+        next_free,
+        diff_facts,
+        diff_facts_failed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

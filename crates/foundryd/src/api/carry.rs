@@ -159,6 +159,9 @@ pub(super) enum Worker {
     Arbiter(WorkspaceId),
     ArbiterState(WorkspaceId),
     ArbiterStop(WorkspaceId),
+    Council(WorkspaceId),
+    CouncilState(WorkspaceId),
+    CouncilStop(WorkspaceId),
     Director(WorkspaceId),
     DirectorState(WorkspaceId),
     /// A message to a factory session.
@@ -171,7 +174,7 @@ pub(super) enum Worker {
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 14] = [
+pub(super) const WORKER_ROUTES: [&str; 17] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -181,6 +184,9 @@ pub(super) const WORKER_ROUTES: [&str; 14] = [
     "/api/workspaces/{id}/factory/arbiter",
     "/api/workspaces/{id}/factory/arbiter/state",
     "/api/workspaces/{id}/factory/arbiter/stop",
+    "/api/workspaces/{id}/factory/council",
+    "/api/workspaces/{id}/factory/council/state",
+    "/api/workspaces/{id}/factory/council/stop",
     "/api/workspaces/{id}/factory/director",
     "/api/workspaces/{id}/factory/director/state",
     "/api/sessions/{id}/factory/message",
@@ -262,6 +268,15 @@ fn target(path: &str) -> Option<Target> {
         )),
         ["workspaces", id, "factory", "arbiter", "stop"] => Some(Target::Worker(
             Worker::ArbiterStop(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "council"] => Some(Target::Worker(Worker::Council(
+            WorkspaceId(id.parse().ok()?),
+        ))),
+        ["workspaces", id, "factory", "council", "state"] => Some(Target::Worker(
+            Worker::CouncilState(WorkspaceId(id.parse().ok()?)),
+        )),
+        ["workspaces", id, "factory", "council", "stop"] => Some(Target::Worker(
+            Worker::CouncilStop(WorkspaceId(id.parse().ok()?)),
         )),
         ["workspaces", id, "factory", "director"] => Some(Target::Worker(Worker::Director(
             WorkspaceId(id.parse().ok()?),
@@ -514,6 +529,9 @@ pub(super) async fn worker_owner(
         | Worker::Arbiter(id)
         | Worker::ArbiterState(id)
         | Worker::ArbiterStop(id)
+        | Worker::Council(id)
+        | Worker::CouncilState(id)
+        | Worker::CouncilStop(id)
         | Worker::Director(id)
         | Worker::DirectorState(id) => on_store(&api.store, move |store| store.workspace(id))
             .await?

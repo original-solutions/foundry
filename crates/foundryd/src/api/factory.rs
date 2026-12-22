@@ -146,7 +146,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::{
-    EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
+    CouncilLens, EFFORTS, Edit, SettingKey, SharedSettings, Stamp, StampKey, is_effort,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -175,8 +175,9 @@ use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
 use crate::factory::worker::{
-    DirectorRead, DirectorStart, DirectorState, FactoryFile, FileRead, Guard, ReviewRead,
-    ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead,
+    CouncilReviewRead, CouncilReviewStart, DirectorRead, DirectorStart, DirectorState, FactoryFile,
+    FileRead, Guard, ReviewRead, ReviewStart, RulingRead, RulingStart, RulingState, RulingStop,
+    RulingStopRead,
 };
 use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
@@ -230,6 +231,9 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ArbiterStop(id) => arbiter_stop(api, id).await,
         Worker::Director(id) => director(api, id, &body).await,
         Worker::DirectorState(id) => director_state(api, id, &body).await,
+        Worker::Council(id) => council(api, id, &body).await,
+        Worker::CouncilState(id) => council_state(api, id, &body).await,
+        Worker::CouncilStop(id) => council_stop(api, id).await,
         Worker::Message(id) => message(api, id, &body).await,
         Worker::Turn(id) => turn(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
@@ -627,6 +631,7 @@ async fn end(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
     }
     api.rounds.stop(id);
     api.arbiters.stop(id);
+    api.councils.stop(id);
     api.sessions.end_factory(id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -862,6 +867,82 @@ async fn director_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Resp
         }
     }
     hidden_state(api, read, "the director").await
+}
+
+const COUNCIL_FIELDS: &str = "project, repo, pull_request, run, review, base, head, \
+     issue_body, title, pull_request_body, findings, next_free and seats";
+
+async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
+    let me = api.peers.me();
+    let owned = on_store(&api.store, move |store| store.workspace(id))
+        .await?
+        .is_some_and(|record| record.owner == me);
+    if !owned {
+        return Err(ApiError::NotFound(format!("no workspace {id} here")));
+    }
+    Ok(())
+}
+
+async fn council(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: CouncilReviewStart = read_fields(body, COUNCIL_FIELDS)?;
+    if !is_commit_id(&ask.head) {
+        return Err(unprocessable("head is not a commit sha".to_owned()));
+    }
+    if !is_commit_id(&ask.base) {
+        return Err(unprocessable("base is not a commit sha".to_owned()));
+    }
+    if super::arbiter::run_name(&ask.repo, &ask.run).is_none() {
+        return Err(unprocessable(
+            "run is not a review run of the repo, such as 9-1-a1".to_owned(),
+        ));
+    }
+    let each_lens = ask.seats.len() == CouncilLens::ALL.len()
+        && CouncilLens::ALL
+            .iter()
+            .all(|lens| ask.seats.iter().filter(|seat| seat.lens == *lens).count() == 1);
+    if !each_lens {
+        return Err(unprocessable(
+            "seats is not one seat for each lens".to_owned(),
+        ));
+    }
+    for seat in &ask.seats {
+        one_word("a model", &seat.model)?;
+        one_word("an effort", &seat.effort)?;
+    }
+    if ask.next_free == 0 {
+        return Err(unprocessable("next_free is not above 0".to_owned()));
+    }
+    owned_here(api, id).await?;
+    if !api.councils.has(id, &ask.run, &ask.head) {
+        api.councils.begin(id, ask);
+    }
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+async fn council_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
+    let ask: ReviewStateAsk = read_fields(body, "commit")?;
+    if !is_commit_id(&ask.commit) {
+        return Err(unprocessable("commit is not a commit sha".to_owned()));
+    }
+    owned_here(api, id).await?;
+    let read = if api.councils.running(id, &ask.commit) {
+        CouncilReviewRead::Running
+    } else if let Some(read) = api.councils.remembered(id, &ask.commit) {
+        read
+    } else {
+        result_in_worktree(api, id, FactoryFile::CouncilResult, &ask.commit)
+            .await?
+            .and_then(|found| found.text)
+            .and_then(|text| super::council_review::read_result(&text, &ask.commit))
+            .unwrap_or(CouncilReviewRead::Lost)
+    };
+    hidden_state(api, read.redacted(), "the council review").await
+}
+
+async fn council_stop(api: &Api, id: WorkspaceId) -> Result<Response, ApiError> {
+    owned_here(api, id).await?;
+    api.councils.stop(id);
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn result_in_worktree(

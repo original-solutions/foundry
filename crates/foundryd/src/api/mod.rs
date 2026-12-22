@@ -245,6 +245,7 @@ pub struct Api {
     rounds: review_round::Rounds,
     arbiters: arbiter::Rulings,
     directors: director::Directors,
+    councils: council_review::Councils,
     state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
     events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
 }
@@ -271,6 +272,10 @@ impl Api {
         let director_host: session_job::LiveHost<director::Director> =
             session_job::LiveHost::new(workspaces.clone(), sessions.clone());
         let directors = director::Directors::new(Arc::new(director_host));
+        let councils = council_review::Councils::new(Arc::new(council_review::LiveCouncil::new(
+            workspaces.clone(),
+            sessions.clone(),
+        )));
         Self {
             store,
             peers,
@@ -287,6 +292,7 @@ impl Api {
             rounds,
             arbiters,
             directors,
+            councils,
             state_cache: Arc::default(),
             events_cache: Arc::default(),
         }
