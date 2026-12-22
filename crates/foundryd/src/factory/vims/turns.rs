@@ -120,9 +120,10 @@ if [ "$n" -gt 1 ]; then
   fi
 fi
 if [ "$n" -eq 1 ] && [ -d "$dir/skills/.claude" ] && [ ! -f "$dir/skills/.claude/skills/factory-build/SKILL.md" ]; then
-  echo '"#,
+  echo ""#,
     crate::skills::hub_not_reached!(),
-    r#"'
+    crate::skills::deliver::install_there!(),
+    r#""
   exit 1
 fi
 part="$dir/.line-$n.part"

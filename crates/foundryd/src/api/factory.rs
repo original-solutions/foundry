@@ -162,6 +162,7 @@ use super::{
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::file_read::{Git, ReadError, file_read};
+use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
 use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -176,7 +177,7 @@ use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::read_progress;
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::runs::{TEXT_STOP_CODES, recorded_code};
-use crate::factory::vims::admission::{ROOM_PATH, RoomAsk};
+use crate::factory::vims::admission::{self, Asker, ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::vims::rules;
@@ -184,7 +185,7 @@ use crate::factory::worker::{
     DirectorRead, DirectorStart, DirectorState, FactoryFile, FileRead, Guard, ReviewRead,
     ReviewStart, RulingRead, RulingStart, RulingState, RulingStop, RulingStopRead, Target,
 };
-use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
+use crate::factory::{ActingCoordinator, Answering, Leased, Leases, github_repo, status};
 use crate::git_auth::{GITHUB_WEB, NoToken, github_page};
 use crate::secrets::{self, Secrets, redact};
 use crate::sessions::FactoryResumed;
@@ -198,9 +199,6 @@ use crate::sync::call::{Answer, CARRIED, CallError};
 use crate::workspaces::{
     Checkout, FactoryTag, Restored, ReviewSetup, Setup, WorkspaceError, is_commit_id,
 };
-
-/// The most bytes of a terminal's tail answered.
-pub const TAIL_LIMIT: usize = 64 * 1024;
 
 /// The factory's routes, merged into [`super::router`].
 pub fn router() -> Router<Api> {
@@ -307,7 +305,51 @@ fn from_peer(headers: &HeaderMap) -> bool {
     headers.contains_key(CARRIED) && !from_browser
 }
 
-pub async fn ask_room(
+struct CarriedRoom {
+    peers: Peers,
+    coordinator: Arc<dyn ActingCoordinator>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl admission::Carry for CarriedRoom {
+    fn carry(&self, body: &[u8]) -> Result<Answer, CallError> {
+        self.runtime
+            .block_on(ask_room(&self.peers, &*self.coordinator, body))
+    }
+}
+
+pub fn room_asker(
+    peers: Peers,
+    coordinator: Arc<dyn ActingCoordinator>,
+    runtime: tokio::runtime::Handle,
+) -> Asker {
+    Asker::new(Arc::new(CarriedRoom {
+        peers,
+        coordinator,
+        runtime,
+    }))
+}
+
+pub fn reach(api: &Api) -> Reach {
+    Reach {
+        store: api.store.clone(),
+        peers: api.peers.clone(),
+        workspaces: api.workspaces.clone(),
+        carrier: Arc::new(api.clone()),
+    }
+}
+
+impl Carrier for Api {
+    fn call<'a>(
+        &'a self,
+        path: &'a str,
+        body: &'a [u8],
+    ) -> Answering<'a, Result<Answer, CallError>> {
+        Box::pin(call(self, path, body))
+    }
+}
+
+async fn ask_room(
     peers: &Peers,
     coordinator: &dyn ActingCoordinator,
     body: &[u8],
@@ -359,8 +401,6 @@ async fn room(
     }
     room_reply(&*view.coordinator, view.peers.me(), &body).await
 }
-
-pub(crate) const NOT_ROUTED: &str = "has not reached this machine yet";
 
 /// A run's call to the worker route `path`, with `body` as JSON when it has one, answered by the
 /// machine that owns what the path names: the machine a create names, or the owner of the
@@ -625,7 +665,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             }
             // Only the project's factory sessions that run here are read, each by its id, and
             // the one with the lowest version answers.
-            let running = sessions.factory_sessions(project);
+            let running = sessions.factory_sessions_but_seats(project);
             let found = on_store(&store, move |store| {
                 let mut found: Option<(u64, SessionId)> = None;
                 for session in running {
@@ -1159,41 +1199,6 @@ fn not_sent(refused: &SendRefused) -> Response {
         );
     }
     (StatusCode::CONFLICT, Json(answer)).into_response()
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct NotSent {
-    pub(crate) error: String,
-    #[serde(flatten)]
-    pub(crate) reason: NotSentReason,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "reason", rename_all = "snake_case")]
-pub(crate) enum NotSentReason {
-    NotIdle,
-    CountRose { now: u64 },
-    NoSuchSession,
-    BodyWithoutPath,
-    SecretsUnreadable,
-    Failed { prompts: Option<u64> },
-}
-
-impl From<&SendRefused> for NotSent {
-    fn from(refused: &SendRefused) -> Self {
-        let reason = match refused {
-            SendRefused::NotIdle => NotSentReason::NotIdle,
-            SendRefused::CountRose { now } => NotSentReason::CountRose { now: *now },
-            SendRefused::NoSuchSession => NotSentReason::NoSuchSession,
-            SendRefused::BodyWithoutPath => NotSentReason::BodyWithoutPath,
-            SendRefused::SecretsUnreadable => NotSentReason::SecretsUnreadable,
-            SendRefused::Failed { prompts, .. } => NotSentReason::Failed { prompts: *prompts },
-        };
-        Self {
-            error: redact(&refused.to_string()),
-            reason,
-        }
-    }
 }
 
 #[derive(Deserialize)]

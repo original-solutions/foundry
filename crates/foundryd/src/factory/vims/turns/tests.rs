@@ -824,9 +824,9 @@ exec /bin/sleep "$1"
             fs::create_dir_all(rig.dir().join("skills/foundry")).unwrap();
             let out = rig.launch(1, &[], "line", "ok");
             assert!(!out.status.success(), "{out:?}");
-            assert!(
-                String::from_utf8_lossy(&out.stdout)
-                    .contains("the skills hub did not reach the Vims workspace"),
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim_end(),
+                "the skills hub did not reach the Vims workspace; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: git clone https://github.com/rawphp/skills ~/rawphp-skills && cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install.sh",
                 "{out:?}"
             );
             assert_ne!(out.status.code(), Some(3));

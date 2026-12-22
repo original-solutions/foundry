@@ -98,7 +98,6 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
 
-use crate::api::Api;
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
 use crate::git_auth::{GITHUB_WEB, first_login_with_token};
@@ -112,7 +111,7 @@ use lease::{Lease, LeaseState};
 use ledger::Hide;
 use status::Freshness;
 use vims::Vims;
-use vims::admission::{Asker, Carry, Grant, Reply, RoomAsk};
+use vims::admission::{Asker, Grant, Reply, RoomAsk};
 use vims::room::Ask;
 use vims::worker::{Room, Scope, VimsState, VimsView, VimsWorker};
 use worker::{Guard, HostSource, HostWorker, HostedView, Routed, Worker};
@@ -1663,7 +1662,8 @@ fn vims_client(secrets: &dyn Secrets, clock: Arc<dyn Clock>) -> Option<Arc<dyn V
 
 /// The daemon's [`Host`].
 pub struct Daemon {
-    api: Api,
+    reach: fleet::Reach,
+    asker: Asker,
     coordinator: Arc<dyn ActingCoordinator>,
     secrets: Arc<dyn Secrets>,
     clock: Arc<dyn Clock>,
@@ -1676,7 +1676,7 @@ impl Host for Daemon {
     fn acting(&self) -> Answering<'_, Option<bool>> {
         Box::pin(async move {
             match self.coordinator.acting().await {
-                Ok(acting) => Some(acting == self.api.peers.me()),
+                Ok(acting) => Some(acting == self.reach.peers.me()),
                 Err(error) => {
                     tracing::warn!("factory: the acting coordinator could not be read: {error}");
                     None
@@ -1733,14 +1733,14 @@ impl Host for Daemon {
             watched.remote_url(),
             source,
             self.clock.clone(),
-            self.api.peers.me(),
+            self.reach.peers.me(),
             dir,
         ))
     }
 
     fn worker(&self) -> Arc<dyn Worker> {
         Arc::new(fleet::FleetWorker::new(
-            self.api.clone(),
+            self.reach.clone(),
             self.runtime.clone(),
         ))
     }
@@ -1750,16 +1750,12 @@ impl Host for Daemon {
     }
 
     fn asker(&self) -> Option<Asker> {
-        Some(room_asker(
-            self.api.peers.clone(),
-            self.coordinator.clone(),
-            self.runtime.clone(),
-        ))
+        Some(self.asker.clone())
     }
 
     fn grant_room(&self, now: Duration) {
         grant_room(
-            &self.api.store,
+            &self.reach.store,
             &*self.coordinator,
             self.vims().as_deref(),
             now,
@@ -1771,7 +1767,7 @@ impl Host for Daemon {
     }
 
     fn online(&self) -> BTreeSet<MachineId> {
-        self.api.peers.online()
+        self.reach.peers.online()
     }
 
     fn hide(&self) -> Hide {
@@ -1790,37 +1786,6 @@ impl Drop for Granting {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
-}
-
-struct CarriedRoom {
-    peers: crate::sync::Peers,
-    coordinator: Arc<dyn ActingCoordinator>,
-    runtime: tokio::runtime::Handle,
-}
-
-impl Carry for CarriedRoom {
-    fn carry(
-        &self,
-        body: &[u8],
-    ) -> Result<crate::sync::call::Answer, crate::sync::call::CallError> {
-        self.runtime.block_on(crate::api::factory::ask_room(
-            &self.peers,
-            &*self.coordinator,
-            body,
-        ))
-    }
-}
-
-pub fn room_asker(
-    peers: crate::sync::Peers,
-    coordinator: Arc<dyn ActingCoordinator>,
-    runtime: tokio::runtime::Handle,
-) -> Asker {
-    Asker::new(Arc::new(CarriedRoom {
-        peers,
-        coordinator,
-        runtime,
-    }))
 }
 
 pub fn grant_room(
@@ -1850,7 +1815,8 @@ impl Factory<Daemon> {
     /// reading tokens from the secret store `trackers` holds: see the module's words.
     #[allow(clippy::too_many_arguments)]
     pub async fn run(
-        api: Api,
+        reach: fleet::Reach,
+        asker: Asker,
         coordinator: Arc<dyn ActingCoordinator>,
         trackers: Trackers,
         freshness: Arc<Freshness>,
@@ -1861,9 +1827,10 @@ impl Factory<Daemon> {
         lessons: crate::lessons::Sender,
         relay: Arc<vims::relay::Relay>,
     ) {
-        let (store, me) = (api.store.clone(), api.peers.me());
+        let (store, me) = (reach.store.clone(), reach.peers.me());
         let host = Arc::new(Daemon {
-            api,
+            reach,
+            asker,
             coordinator,
             secrets: trackers.secrets.clone(),
             clock: clock.clone(),
@@ -7788,11 +7755,19 @@ mod tests {
                     gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 },
             ));
-            let api = Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
+            let coordinator: Arc<dyn ActingCoordinator> = coordinator;
+            let asker = crate::api::factory::room_asker(
+                peers.clone(),
+                coordinator.clone(),
+                tokio::runtime::Handle::current(),
+            );
+            let api =
+                crate::api::Api::new(store, peers, terminals, workspaces, sessions, Vec::new());
             let secrets: Arc<dyn Secrets> = Arc::new(crate::secrets::MemorySecrets::default());
             let clock: Arc<dyn Clock> = Arc::new(FakeClock::new());
             Daemon {
-                api,
+                reach: crate::api::factory::reach(&api),
+                asker,
                 coordinator,
                 secrets: secrets.clone(),
                 clock: clock.clone(),

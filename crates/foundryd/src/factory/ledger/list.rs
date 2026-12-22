@@ -1439,6 +1439,37 @@ mod tests {
         );
     }
 
+    mod factory_build_install {
+        use super::*;
+
+        #[test]
+        fn a_vims_stuck_reason_with_a_long_detail_keeps_the_whole_install_command_in_its_summary() {
+            let (_dir, store) = open_store();
+            let reason = crate::skills::deliver::hub_not_reached_because(&format!(
+                "the settings could not be read: {}",
+                "x".repeat(400)
+            ));
+            finished_run(
+                &store,
+                &softfac(1),
+                &[stuck(&reason), moved(State::Building, State::Stuck)],
+                Outcome::Stuck,
+            );
+            let summary = summaries_of(&store, "rawphp/softfac")
+                .into_iter()
+                .next()
+                .and_then(|run| run.reason)
+                .expect("a stuck reason");
+            assert!(
+                summary.starts_with(&format!(
+                    "the skills hub did not reach the Vims workspace; if the placing machine's hub has no factory-build, run this there as the user foundryd runs as: {}",
+                    crate::skills::hub::FACTORY_BUILD_INSTALL
+                )),
+                "{summary}"
+            );
+        }
+    }
+
     // The runner's `runId.test.ts`: the run id itself is `foundry_proto::factory::RunId`, whose
     // tests are its own. The next attempt is read from the store.
 

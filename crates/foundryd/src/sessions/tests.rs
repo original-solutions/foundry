@@ -862,13 +862,14 @@ async fn a_hook_from_a_non_loopback_address_is_refused_and_changes_nothing() {
 
     let from = |peer: &str| ConnectInfo(peer.parse::<SocketAddr>().unwrap());
     let call = |peer: &str| {
-        hooks::hook(
+        let answered = hooks::hook(
             State(f.sessions.inner.clone()),
             from(peer),
             UrlPath(id.to_string()),
             headers.clone(),
             body.clone(),
-        )
+        );
+        async move { answered.await.status() }
     };
 
     assert_eq!(call("100.64.0.7:40000").await, StatusCode::FORBIDDEN);
@@ -906,6 +907,7 @@ async fn loopback_hook(f: &Fixture, id: SessionId, body: &'static str) -> Status
         Bytes::from_static(body.as_bytes()),
     )
     .await
+    .status()
 }
 
 #[tokio::test]

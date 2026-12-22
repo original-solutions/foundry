@@ -611,7 +611,10 @@ impl Rig {
             turn_mode: Default::default(),
             login: None,
         };
-        let worker = FleetWorker::new(self.parts[i].api.clone(), tokio::runtime::Handle::current());
+        let worker = FleetWorker::new(
+            foundryd::api::factory::reach(&self.parts[i].api),
+            tokio::runtime::Handle::current(),
+        );
         let on = self.id(on);
         tokio::task::spawn_blocking(move || worker.create(Target::Machine(on), request))
             .await
@@ -2021,8 +2024,10 @@ fn the_fleet_worker_refuses_a_host_and_does_nothing_for_the_four_host_calls() {
         "the_fleet_worker_refuses_a_host_and_does_nothing_for_the_four_host_calls",
         || async {
             let rig = Rig::start(RigOptions::default()).await;
-            let worker =
-                FleetWorker::new(rig.parts[0].api.clone(), tokio::runtime::Handle::current());
+            let worker = FleetWorker::new(
+                foundryd::api::factory::reach(&rig.parts[0].api),
+                tokio::runtime::Handle::current(),
+            );
             let request = CreateWorkspace {
                 project: rig.project,
                 name: "fac/12-1".into(),
