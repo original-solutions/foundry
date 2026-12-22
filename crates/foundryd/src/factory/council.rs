@@ -746,6 +746,11 @@ impl Record {
             .collect()
     }
 
+    pub fn open_when_saved(&self) -> Vec<String> {
+        let settled_since = self.settled.iter().map(|settle| settle.id.clone());
+        self.open().into_iter().chain(settled_since).collect()
+    }
+
     pub fn standing(&self) -> Vec<CouncilFindingHeld> {
         self.held
             .values()

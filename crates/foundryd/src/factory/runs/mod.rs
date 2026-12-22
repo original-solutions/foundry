@@ -1477,19 +1477,18 @@ pub fn recorded_decision(run: &RunId, seen: &Seen) -> Result<Option<StuckStop>, 
         .transpose()
 }
 
-pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
+fn readable_decision(seen: &Seen) -> Option<StuckStop> {
     seen.stuck_stop
         .as_deref()
         .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-        .map(|decision| decision.code)
+}
+
+pub fn recorded_code(seen: &Seen) -> Option<StuckCode> {
+    readable_decision(seen).map(|decision| decision.code)
 }
 
 pub fn council_stopped(seen: &Seen, findings: &[String]) -> bool {
-    let Some(decision) = seen
-        .stuck_stop
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<StuckStop>(raw).ok())
-    else {
+    let Some(decision) = readable_decision(seen) else {
         return false;
     };
     let said = match decision.code {

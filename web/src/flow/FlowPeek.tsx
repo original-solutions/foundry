@@ -354,7 +354,8 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const open = read.data.findings.filter((f) => f.state === "open");
   if (open.length > 0 && !listed) setListed(true);
   const settled = read.data.findings.every((f) => f.state === "settled");
-  if (open.length === 0 && !(settled && (listed || (retry && read.data.council_stop)))) return null;
+  const reviews = retry && read.data.council_stop === true;
+  if (open.length === 0 && !(settled && (listed || reviews))) return null;
   const ids = open.filter((f) => picked.includes(f.id)).map((f) => f.id);
   const acting = actingCoordinator(machines, here);
   const older = acting && !acting.here && state.capabilities[acting.machine]?.council_settle !== true ? machines.find((m) => m.id === acting.machine) : undefined;
@@ -365,9 +366,10 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
         Council findings
       </h3>
       {open.length === 0 ? (
-        <p role="status" className="text-xs text-(--flow-muted)">
-          All findings are settled. Retry reviews this commit again.
-        </p>
+        <div role="status" className="flex flex-col gap-1 text-xs text-(--flow-muted)">
+          <p>All findings are settled. Retry reviews this commit again.</p>
+          {!reviews && <p>{retry ? "The new attempt must first get past what stopped this run." : "This run has no Retry. Mark the issue ready again instead."}</p>}
+        </div>
       ) : (
         <>
           <ul className="flex flex-col gap-1.5">
