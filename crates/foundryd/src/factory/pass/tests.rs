@@ -26754,6 +26754,68 @@ mod a_starting_ask {
         assert!(rig.ledger.resume_asks().read(&run).unwrap().is_none());
     }
 
+    fn left_alone_when(change: impl FnOnce(&mut crate::factory::pass::testing::HubIssue)) {
+        let mut rig = Rig::new();
+        let run = started(&mut rig, None);
+        rig.hub.edit(7, change);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(ask_state(&rig, &run), Some(ResumeState::Deleted));
+        assert_eq!(resume_calls(&rig), vec![]);
+        assert_eq!(rig.ledger.read(&next_run(&run)).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_starting_ask_of_a_closed_issue_is_deleted_and_resumes_nothing() {
+        left_alone_when(|issue| issue.closed = true);
+    }
+
+    #[test]
+    fn a_starting_ask_of_an_issue_moved_off_stuck_is_deleted_and_resumes_nothing() {
+        left_alone_when(|issue| issue.labels = vec!["factory:building".into()]);
+    }
+
+    #[test]
+    fn the_comment_floor_of_run_n_plus_one_is_one_second_before_run_n_went_stuck() {
+        let mut rig = Rig::new();
+        let run = stuck_after_a_pull_request_with(
+            &rig,
+            7,
+            vec![Event::Stuck {
+                reason: "it broke".into(),
+                branch: None,
+                commits_ahead: None,
+            }],
+        );
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(resumed());
+        let stuck_ms = rig
+            .ledger
+            .read(&run)
+            .unwrap()
+            .into_iter()
+            .rfind(|event| event.event == "stuck")
+            .expect("run N went stuck")
+            .ms;
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let floor = rig
+            .ledger
+            .read(&next_run(&run))
+            .unwrap()
+            .into_iter()
+            .find(|event| event.event == "comment_floor")
+            .and_then(|event| Event::from_parts(&event.event, &event.data));
+        let expected = jiff::Timestamp::from_millisecond(i64::try_from(stuck_ms).unwrap())
+            .unwrap()
+            .checked_sub(jiff::SignedDuration::from_secs(1))
+            .unwrap()
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        assert_eq!(floor, Some(Event::CommentFloor { at: expected }));
+    }
+
     #[test]
     fn the_first_prompt_carries_the_message() {
         let mut rig = Rig::new();
