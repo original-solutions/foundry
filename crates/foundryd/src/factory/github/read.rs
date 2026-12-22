@@ -1589,6 +1589,8 @@ pub struct RunPull {
 pub struct WorkflowRun {
     pub event: String,
     pub head_sha: String,
+    pub head_branch: Option<String>,
+    pub head_repo: Option<String>,
     pub pulls: Vec<RunPull>,
 }
 
@@ -1602,6 +1604,8 @@ struct RawRunPull {
 struct RawWorkflowRun {
     event: String,
     head_sha: String,
+    head_branch: Option<String>,
+    head_repository: Option<RestRepo>,
     pull_requests: Vec<RawRunPull>,
 }
 
@@ -1624,6 +1628,8 @@ pub fn workflow_run<G: Gh + ?Sized>(
     Ok(WorkflowRun {
         event: raw.event,
         head_sha: raw.head_sha,
+        head_branch: raw.head_branch,
+        head_repo: raw.head_repository.map(|repo| repo.full_name),
         pulls: raw
             .pull_requests
             .into_iter()
@@ -1632,6 +1638,76 @@ pub fn workflow_run<G: Gh + ?Sized>(
                 base_ref: pull.base.name,
             })
             .collect(),
+    })
+}
+
+const PULL_HEAD_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefName timelineItems(first: 1, itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]) { nodes { __typename } } headRef { associatedPullRequests(first: 2, states: [OPEN, CLOSED, MERGED]) { nodes { number } } } } } }";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullHead {
+    pub branch: String,
+    pub retargeted: bool,
+    pub shared: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct Nodes<N> {
+    nodes: Vec<N>,
+}
+
+#[derive(serde::Deserialize)]
+struct NumberNode {
+    number: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawHeadRef {
+    associated_pull_requests: Nodes<NumberNode>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPullHead {
+    head_ref_name: String,
+    timeline_items: Nodes<serde_json::Value>,
+    head_ref: Option<RawHeadRef>,
+}
+
+#[derive(serde::Deserialize)]
+struct PullHeadAnswer {
+    data: PullHeadData,
+}
+
+#[derive(serde::Deserialize)]
+struct PullHeadData {
+    repository: PullHeadRepository,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PullHeadRepository {
+    pull_request: Option<RawPullHead>,
+}
+
+pub fn pull_head<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<PullHead, TrackerError> {
+    let expected = "a GraphQL response with a pull request's head branch";
+    let args = issue_query_args(repo, PULL_HEAD_QUERY, pr)?;
+    let answer: PullHeadAnswer = gh_json(gh, &args, expected)?;
+    let Some(pull) = answer.data.repository.pull_request else {
+        return Err(parse_error(&args, expected));
+    };
+    let Some(head) = pull.head_ref else {
+        return Err(parse_error(&args, "a head branch that is still there"));
+    };
+    Ok(PullHead {
+        branch: pull.head_ref_name,
+        retargeted: !pull.timeline_items.nodes.is_empty(),
+        shared: head
+            .associated_pull_requests
+            .nodes
+            .iter()
+            .any(|other| other.number != pr),
     })
 }
 
@@ -11614,6 +11690,8 @@ mod tests {
                         "event": "pull_request",
                         "status": "completed",
                         "head_sha": HEAD,
+                        "head_branch": "fac/7-1",
+                        "head_repository": {"id": 1, "full_name": REPO},
                         "pull_requests": [{
                             "id": 5,
                             "number": 7,
@@ -11629,6 +11707,8 @@ mod tests {
                 WorkflowRun {
                     event: "pull_request".into(),
                     head_sha: HEAD.into(),
+                    head_branch: Some("fac/7-1".into()),
+                    head_repo: Some(REPO.into()),
                     pulls: vec![RunPull {
                         number: 7,
                         base_ref: "main".into(),
@@ -11644,6 +11724,55 @@ mod tests {
                 let none = FakeTracker::answering([]);
                 workflow_run(&none, REPO, elsewhere).unwrap_err();
                 assert_eq!(none.calls(), Vec::<Vec<String>>::new());
+            }
+        }
+
+        fn head_answer(pull: Value) -> FakeTracker {
+            let fake = FakeTracker::new();
+            fake.on(
+                issue_query_args(REPO, PULL_HEAD_QUERY, 7).unwrap(),
+                Answer::ok(json!({"data": {"repository": {"pullRequest": pull}}}).to_string()),
+            );
+            fake
+        }
+
+        #[test]
+        fn a_pull_requests_head_says_whether_it_was_retargeted_or_shares_its_branch() {
+            let head = |moved: Value, pulls: Value| {
+                let fake = head_answer(json!({
+                    "headRefName": "fac/7-1",
+                    "timelineItems": {"nodes": moved},
+                    "headRef": {"associatedPullRequests": {"nodes": pulls}},
+                }));
+                pull_head(&fake, REPO, 7).unwrap()
+            };
+            let moved = json!([{"__typename": "BaseRefChangedEvent"}]);
+            for (moved, pulls, retargeted, shared) in [
+                (json!([]), json!([{"number": 7}]), false, false),
+                (moved, json!([{"number": 7}]), true, false),
+                (
+                    json!([]),
+                    json!([{"number": 7}, {"number": 9}]),
+                    false,
+                    true,
+                ),
+            ] {
+                let expected = PullHead {
+                    branch: "fac/7-1".into(),
+                    retargeted,
+                    shared,
+                };
+                assert_eq!(head(moved, pulls), expected);
+            }
+        }
+
+        #[test]
+        fn a_pull_request_with_no_head_branch_is_an_error_never_a_head_of_its_own() {
+            for pull in [
+                Value::Null,
+                json!({"headRefName": "fac/7-1", "timelineItems": {"nodes": []}, "headRef": null}),
+            ] {
+                pull_head(&head_answer(pull), REPO, 7).unwrap_err();
             }
         }
 

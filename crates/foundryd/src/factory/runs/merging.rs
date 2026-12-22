@@ -1,19 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use foundry_proto::factory::{HostKind, RunEvent, RunId};
-use foundry_proto::ids::MachineId;
+use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
 
+use super::feedback::BeforeMerge;
 use super::gating::{self, CouncilPass, UNSEEN_PASSES};
 use super::progress::{read_progress, step_text};
-use super::{RunContext, RunError, feedback, ruling, shadow};
+use super::stop::PR_EVERY;
+use super::{MergeLook, RunContext, RunError, feedback, ruling, shadow};
 use crate::factory::config::{self, Autonomy, ProjectConfig};
 use crate::factory::council::{
     self, Decision, MergeFacts, Mergeable, RequiredCheck, Ruleset, decide,
 };
-use crate::factory::github::Tracker;
-use crate::factory::github::read::{self, CheckState, CheckStatus, PullToMerge};
+use crate::factory::github::read::{self, CheckState, CheckStatus, PullHead, PullToMerge};
 use crate::factory::github::write::SquashMerge;
+use crate::factory::github::{Tracker, TrackerError};
 use crate::factory::ledger::LedgerError;
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::ledger::steps::{CouncilKind, MergeHeld, Step};
@@ -22,6 +26,8 @@ use crate::factory::worker::Target;
 
 const COMMENT: &str = "the merge comment";
 const MINUTE_MS: u64 = 60_000;
+
+pub type Settings<'a> = &'a dyn Fn() -> Result<Arc<SharedSettings>, RunError>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
@@ -33,7 +39,7 @@ pub fn advance(
     ctx: &RunContext<'_>,
     run: &RunId,
     events: &[RunEvent],
-    shared: &SharedSettings,
+    settings: Settings<'_>,
     me: MachineId,
 ) -> Result<Next, RunError> {
     if ctx.config.autonomy != Autonomy::Merge {
@@ -49,7 +55,7 @@ pub fn advance(
         ctx,
         run,
         events,
-        shared,
+        settings,
         me,
         pass,
         pr,
@@ -93,7 +99,7 @@ struct Merging<'a> {
     ctx: &'a RunContext<'a>,
     run: &'a RunId,
     events: &'a [RunEvent],
-    shared: &'a SharedSettings,
+    settings: Settings<'a>,
     me: MachineId,
     pass: CouncilPass,
     pr: u64,
@@ -111,31 +117,114 @@ impl Merging<'_> {
         if past.sent {
             return self.recover();
         }
-        if feedback::round_pending(self.events) {
+        if feedback::waiting(self.events) {
+            self.look(true, None);
+            return Ok(Next::Later(None));
+        }
+        if self.rests(&past)? {
             return Ok(Next::Later(None));
         }
         self.decide(&past)
     }
 
+    fn look(&self, left: bool, at: Option<Duration>) {
+        let head = self.pass.head.clone();
+        let look = Some(MergeLook { head, left, at });
+        self.ctx.reads().keep_merge_look(self.run, look);
+    }
+
+    fn leaves(&self, note: Option<String>) -> Next {
+        self.look(true, Some(self.ctx.clock.now()));
+        Next::Later(note)
+    }
+
+    fn rests(&self, past: &Past) -> Result<bool, RunError> {
+        let Some(look) = self.ctx.reads().merge_look(self.run) else {
+            return Ok(false);
+        };
+        let now = self.ctx.clock.now();
+        let recent = look.at.is_some_and(|at| now.saturating_sub(at) < PR_EVERY);
+        if !recent || !look.head.eq_ignore_ascii_case(&self.pass.head) {
+            return Ok(false);
+        }
+        if look.left {
+            return Ok(true);
+        }
+        let Some(wait) = past.waiting.as_deref() else {
+            return Ok(false);
+        };
+        if self.pauses()?.wait() == Some(wait) {
+            return Ok(true);
+        }
+        let Some(name) = council::check_waited(wait).filter(|_| self.within()) else {
+            return Ok(false);
+        };
+        let names = [name.to_owned()];
+        let read = self
+            .ctx
+            .tracker()?
+            .actions_checks(self.ctx.repo(), &self.pass.head, &names);
+        Ok(read.map_or(true, |found| {
+            found
+                .iter()
+                .any(|check| check.name == name && check.state == CheckState::Pending)
+        }))
+    }
+
+    fn within(&self) -> bool {
+        let waited = self.ctx.ledger.now_ms().saturating_sub(self.pass.posted_ms);
+        let minutes = self.ctx.config.limits.checks_minutes;
+        waited < minutes.saturating_mul(MINUTE_MS)
+    }
+
+    fn pauses(&self) -> Result<Pauses, RunError> {
+        let shared = (self.settings)()?;
+        let stored = shared.factory.as_ref().is_some_and(|fleet| fleet.paused);
+        Ok(Pauses {
+            factory: self.ctx.settings.fleet.paused || stored,
+            switch_on: switch_on(&shared, self.ctx.project.id),
+            machine: placing::paused(&shared).contains(&self.me),
+        })
+    }
+
+    fn feedback(&self) -> Result<Option<Next>, RunError> {
+        match feedback::before_a_merge(self.ctx, self.run, self.events, self.pr) {
+            Ok(BeforeMerge::Clear) => Ok(None),
+            Ok(BeforeMerge::Found | BeforeMerge::Closed | BeforeMerge::NotOpen) => {
+                Ok(Some(self.leaves(None)))
+            }
+            Err(RunError::Tracker(error)) => Ok(Some(self.leaves(Some(format!(
+                "error: the instructors' feedback could not be read, so nothing was merged: {error}"
+            ))))),
+            Err(error) => Err(error),
+        }
+    }
+
     fn decide(&self, past: &Past) -> Result<Next, RunError> {
-        for _ in 0..2 {
+        for again in [false, true] {
+            if again && let Some(next) = self.feedback()? {
+                return Ok(next);
+            }
             let Some(facts) = self.facts(past.unknown)? else {
-                return Ok(Next::Later(None));
+                return Ok(self.leaves(None));
             };
             match decide(&facts) {
-                Decision::GateGone => return Ok(Next::Later(None)),
+                Decision::GateGone => return Ok(self.leaves(None)),
                 Decision::Waits { wait } => {
                     self.wait(past, &wait, &facts)?;
+                    self.look(false, Some(self.ctx.clock.now()));
                     return Ok(Next::Later(None));
                 }
                 Decision::Fails { condition, words } => {
                     let words = self.one_line(&words);
                     self.held(MergeHeld::Condition { condition, words })?;
+                    self.ctx.reads().keep_merge_look(self.run, None);
                     return Ok(Next::Later(None));
                 }
                 Decision::Merge => {}
             }
         }
+        self.ctx.reads().keep_merge_look(self.run, None);
         self.send()
     }
 
@@ -299,8 +388,6 @@ impl Merging<'_> {
         {
             return Ok(None);
         }
-        let waited = ctx.ledger.now_ms().saturating_sub(pass.posted_ms);
-        let within = waited < ctx.config.limits.checks_minutes.saturating_mul(MINUTE_MS);
         let proof = evidence(
             tracker,
             repo,
@@ -308,13 +395,14 @@ impl Merging<'_> {
             &pass.head,
             default.as_deref(),
             &ctx.config.required_checks,
-            within,
+            self.within(),
         );
         let review = tracker.review_state(repo, self.pr).ok();
         let settled = self.settled()?;
         let machine = read_progress(self.events).machine;
         let pull = ctx.tracker()?.pull_to_merge(repo, self.pr).ok();
         let pull = pull.as_ref();
+        let pauses = self.pauses()?;
         Ok(Some(MergeFacts {
             clean_pass: Some(pass.end.clean),
             seats: shadow::verdicts_given(&pass.end.seats),
@@ -348,14 +436,9 @@ impl Merging<'_> {
             mergeable: pull.map(|pull| mergeable(pull.mergeable, passes)),
             unresolved_threads: review.as_ref().map(|review| review.unresolved_threads()),
             changes_requested: review.as_ref().map(|review| review.changes_requested()),
-            factory_paused: Some(ctx.settings.fleet.paused),
-            factory_switch_on: Some(
-                self.shared
-                    .project_factory
-                    .get(&ctx.project.id)
-                    .is_some_and(|factory| factory.on),
-            ),
-            coordinator_paused: Some(placing::paused(self.shared).contains(&self.me)),
+            factory_paused: Some(pauses.factory),
+            factory_switch_on: Some(pauses.switch_on),
+            coordinator_paused: Some(pauses.machine),
             head_moved: pull.is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&pass.head)),
         }))
     }
@@ -376,6 +459,25 @@ impl Merging<'_> {
             Err(error) => Err(error),
         }
     }
+}
+
+struct Pauses {
+    factory: bool,
+    switch_on: bool,
+    machine: bool,
+}
+
+impl Pauses {
+    fn wait(&self) -> Option<&'static str> {
+        council::pause_wait(self.factory, self.switch_on, self.machine)
+    }
+}
+
+pub(super) fn switch_on(shared: &SharedSettings, project: ProjectId) -> bool {
+    shared
+        .project_factory
+        .get(&project)
+        .is_some_and(|factory| factory.on && !factory.paused)
 }
 
 fn protected(config: Option<&ProjectConfig>) -> Vec<String> {
@@ -405,11 +507,12 @@ fn ruled(events: &[RunEvent], pr: u64) -> bool {
     })
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(super) struct Evidence {
     pub(super) checks: Option<Vec<RequiredCheck>>,
     pub(super) rules_require: Option<bool>,
     pub(super) rulesets: Option<Vec<Ruleset>>,
+    pub(super) fault: Option<TrackerError>,
 }
 
 pub(super) fn evidence<G: Tracker + ?Sized>(
@@ -421,10 +524,15 @@ pub(super) fn evidence<G: Tracker + ?Sized>(
     required: &[String],
     within: bool,
 ) -> Evidence {
-    let Some((branch, rules)) =
-        default.and_then(|branch| Some((branch, tracker.branch_rules(repo, branch).ok()?)))
-    else {
+    let Some(branch) = default else {
         return Evidence::default();
+    };
+    let mut fault = None;
+    let Some(rules) = read_or_fault(tracker.branch_rules(repo, branch), &mut fault) else {
+        return Evidence {
+            fault,
+            ..Evidence::default()
+        };
     };
     let mut told = BTreeSet::new();
     let names: Vec<String> = rules
@@ -435,19 +543,29 @@ pub(super) fn evidence<G: Tracker + ?Sized>(
         .filter(|name| told.insert(name.as_str()))
         .cloned()
         .collect();
+    let of = Of {
+        repo,
+        pr,
+        head,
+        branch,
+        within,
+    };
     let checks = if names.is_empty() {
         Some(Vec::new())
     } else {
-        tracker
-            .actions_checks(repo, head, &names)
-            .ok()
-            .map(|found| {
-                found
-                    .into_iter()
-                    .map(|check| bound(tracker, repo, pr, head, branch, within, check))
-                    .collect()
-            })
+        checks(tracker, &of, &names, &mut fault)
     };
+    let rulesets = rules
+        .rulesets
+        .iter()
+        .map(|id| {
+            let view = read_or_fault(tracker.ruleset(repo, *id), &mut fault)?;
+            Some(Ruleset {
+                name: view.name,
+                current_user_can_bypass: view.current_user_can_bypass,
+            })
+        })
+        .collect();
     Evidence {
         checks,
         rules_require: Some(
@@ -456,60 +574,95 @@ pub(super) fn evidence<G: Tracker + ?Sized>(
                 .iter()
                 .any(|rule| rule.strict && !rule.contexts.is_empty()),
         ),
-        rulesets: rules
-            .rulesets
-            .iter()
-            .map(|id| {
-                let view = tracker.ruleset(repo, *id).ok()?;
-                Some(Ruleset {
-                    name: view.name,
-                    current_user_can_bypass: view.current_user_can_bypass,
-                })
-            })
-            .collect(),
+        rulesets,
+        fault,
     }
+}
+
+fn read_or_fault<T>(read: Result<T, TrackerError>, fault: &mut Option<TrackerError>) -> Option<T> {
+    read.map_err(|error| {
+        fault.get_or_insert(error);
+    })
+    .ok()
+}
+
+struct Of<'a> {
+    repo: &'a str,
+    pr: u64,
+    head: &'a str,
+    branch: &'a str,
+    within: bool,
+}
+
+fn checks<G: Tracker + ?Sized>(
+    tracker: &G,
+    of: &Of<'_>,
+    names: &[String],
+    fault: &mut Option<TrackerError>,
+) -> Option<Vec<RequiredCheck>> {
+    let found = read_or_fault(tracker.actions_checks(of.repo, of.head, names), fault)?;
+    let from = read_or_fault(tracker.pull_head(of.repo, of.pr), fault);
+    let red = found.iter().any(|check| check.state == CheckState::Failed);
+    if from.is_none() && !red {
+        return None;
+    }
+    let mut checks = Vec::new();
+    for check in found {
+        checks.push(bound(tracker, of, from.as_ref(), check, fault));
+    }
+    Some(checks)
 }
 
 fn bound<G: Tracker + ?Sized>(
     tracker: &G,
-    repo: &str,
-    pr: u64,
-    head: &str,
-    branch: &str,
-    within: bool,
+    of: &Of<'_>,
+    from: Option<&PullHead>,
     check: CheckStatus,
+    fault: &mut Option<TrackerError>,
 ) -> RequiredCheck {
     let state = match check.state {
         CheckState::Passed => Some(council::CheckState::Green),
         CheckState::Failed => Some(council::CheckState::Red),
         CheckState::Pending => Some(council::CheckState::Pending {
-            within_checks_minutes: within,
+            within_checks_minutes: of.within,
         }),
         CheckState::Missing => None,
     };
-    let red = state == Some(council::CheckState::Red);
     let run = check
         .url
         .as_deref()
-        .map(|url| tracker.workflow_run(repo, url));
+        .map(|url| tracker.workflow_run(of.repo, url));
     let (state, bound) = match run {
         None => (state, false),
-        Some(Err(_)) if red => (state, false),
-        Some(Err(_)) => (None, false),
-        Some(Ok(run)) => (
-            state,
-            run.event == "pull_request"
-                && run.head_sha.eq_ignore_ascii_case(head)
-                && run
-                    .pulls
-                    .iter()
-                    .any(|pull| pull.number == pr && pull.base_ref == branch),
-        ),
+        Some(Err(_)) if state == Some(council::CheckState::Red) => (state, false),
+        Some(Err(error)) => {
+            fault.get_or_insert(error);
+            (None, false)
+        }
+        Some(Ok(run)) => (state, from.is_some_and(|from| of.ran(&run, from))),
     };
     RequiredCheck {
         name: check.name,
         state,
         bound,
+    }
+}
+
+impl Of<'_> {
+    fn ran(&self, run: &read::WorkflowRun, from: &PullHead) -> bool {
+        run.event == "pull_request"
+            && run.head_sha.eq_ignore_ascii_case(self.head)
+            && !from.retargeted
+            && !from.shared
+            && run.head_branch.as_deref() == Some(from.branch.as_str())
+            && run
+                .head_repo
+                .as_deref()
+                .is_some_and(|repo| repo.eq_ignore_ascii_case(self.repo))
+            && run
+                .pulls
+                .iter()
+                .any(|pull| pull.number == self.pr && pull.base_ref == self.branch)
     }
 }
 
@@ -520,13 +673,14 @@ mod merging {
     use foundry_proto::factory::{CouncilSettleRecord, ProjectFactory};
 
     use super::*;
-    use crate::factory::council::MERGE_LOST;
+    use crate::factory::council::{MERGE_LOST, Risk};
     use crate::factory::github::fake::{Op, SQUASHED_AS};
     use crate::factory::github::read::{
-        Actor, BranchRules, ChecksRule, LatestReview, ReviewState, RulesetView, RunPull,
-        WorkflowRun,
+        Activity, Actor, BranchRules, ChecksRule, Comment, Feedback, FeedbackKind, LatestReview,
+        ReviewState, RulesetView, RunPull, WorkflowRun,
     };
     use crate::factory::github::{NoPoster, TrackerError};
+    use crate::factory::ledger::events::{Event, names};
     use crate::factory::ledger::steps::{Ruled, Ruling};
     use crate::factory::runs::activity::merge_note;
     use crate::factory::runs::gating::GateStep;
@@ -535,6 +689,7 @@ mod merging {
     };
     use crate::factory::runs::gating::tests::{BASE_TIP, BRANCH, HEAD, machine};
     use crate::factory::runs::testing::{LOGIN, REPO, project_id};
+    use foundry_proto::settings::SharedSettings;
 
     const PR: u64 = 12;
     const RULESET: u64 = 7;
@@ -564,7 +719,7 @@ mod merging {
                 &self.rig.ctx(),
                 &self.run,
                 &self.rig.events(&self.run),
-                &self.settings,
+                &|| Ok(Arc::new(self.settings.clone())),
                 machine(),
             )
             .unwrap()
@@ -659,6 +814,8 @@ mod merging {
                 number: PR,
                 base_ref: "main".into(),
             }],
+            head_branch: Some(BRANCH.into()),
+            head_repo: Some(REPO.into()),
         }
     }
 
@@ -1138,6 +1295,16 @@ mod merging {
             Box::new(move |flow| flow.rig.fake.put_review_state(REPO, PR, state.clone()))
         };
         let fails = |op: Op| -> Change { Box::new(move |flow| flow.rig.fake.fail(op, 1)) };
+        let from = |retargeted: bool, shared: bool| -> Change {
+            Box::new(move |flow| {
+                let head = PullHead {
+                    branch: BRANCH.into(),
+                    retargeted,
+                    shared,
+                };
+                flow.rig.fake.put_pull_head(REPO, PR, head);
+            })
+        };
         let pull = |change: fn(&mut read::PullRequest)| -> Change {
             Box::new(move |flow| {
                 let mut pull = flow.rig.fake.pull_request(REPO, PR).unwrap().unwrap();
@@ -1147,6 +1314,8 @@ mod merging {
         };
         const UNBOUND: &str =
             "the required check lint is not from a workflow run of this pull request.";
+        const ALL_UNBOUND: &str =
+            "the required check test is not from a workflow run of this pull request.";
         const NO_RULES: &str =
             "the default branch has no ruleset requiring checks and up-to-date branches.";
         let cases: Vec<(usize, &str, Change)> = vec![
@@ -1155,6 +1324,25 @@ mod merging {
             (3, UNBOUND, run(|run| run.pulls[0].number = 13)),
             (3, UNBOUND, run(|run| run.pulls[0].base_ref = "next".into())),
             (3, UNBOUND, run(|run| run.pulls.clear())),
+            (
+                3,
+                UNBOUND,
+                run(|run| run.head_branch = Some("other".into())),
+            ),
+            (3, UNBOUND, run(|run| run.head_branch = None)),
+            (
+                3,
+                UNBOUND,
+                run(|run| run.head_repo = Some("other/repo".into())),
+            ),
+            (3, UNBOUND, run(|run| run.head_repo = None)),
+            (3, ALL_UNBOUND, from(true, false)),
+            (3, ALL_UNBOUND, from(false, true)),
+            (
+                3,
+                "the required checks could not be read.",
+                fails(Op::PullHead),
+            ),
             (
                 3,
                 UNBOUND,
@@ -1408,11 +1596,12 @@ mod merging {
         let flow = allowed(flow);
         let events = flow.rig.events(&flow.run);
         let ctx = flow.rig.ctx();
+        let settings = || Ok(Arc::new(flow.settings.clone()));
         let merging = Merging {
             ctx: &ctx,
             run: &flow.run,
             events: &events,
-            shared: &flow.settings,
+            settings: &settings,
             me: machine(),
             pass: gating::council_pass(&events).unwrap(),
             pr: PR,
@@ -1524,5 +1713,346 @@ mod merging {
         assert_eq!(pass.head, HEAD);
         assert_eq!(pass.base, BASE_TIP);
         assert!(pass.end.clean);
+    }
+    mod what_the_review_found {
+        use super::*;
+
+        const SOON: &str = "2999-01-01T00:00:00Z";
+
+        fn on_the_pull_request(flow: &Flow) {
+            let feedback = Feedback {
+                id: "900".into(),
+                author: "tom".into(),
+                kind: FeedbackKind::PrComment,
+                created_at: SOON.into(),
+                body: "do not merge this".into(),
+                inline: Vec::new(),
+                inline_unread: 0,
+            };
+            flow.rig.fake.set_feedback(REPO, PR, vec![feedback]);
+        }
+
+        fn on_the_issue(flow: &Flow) {
+            let comment = Comment {
+                id: "901".into(),
+                author: "tom".into(),
+                created_at: SOON.into(),
+                body: "do not merge this".into(),
+            };
+            let activity = Activity {
+                comments: vec![comment],
+                body_edit: None,
+                dropped: Vec::new(),
+            };
+            flow.rig.fake.set_activity(REPO, 8, activity);
+        }
+
+        fn calls(flow: &Flow) -> usize {
+            flow.rig.fake.calls().len()
+        }
+
+        fn waits(flow: &Flow) {
+            flow.rig.clock.advance(PR_EVERY);
+        }
+
+        fn found(flow: &Flow) -> bool {
+            flow.steps()
+                .iter()
+                .any(|step| step.starts_with("feedback-read ") && step.ends_with(" found"))
+        }
+
+        fn left(flow: &Flow) -> bool {
+            flow.rig.ctx().reads().merge_left(&flow.run)
+        }
+
+        #[test]
+        fn feedback_nobody_has_acted_on_stops_the_merge() {
+            for says in [on_the_pull_request, on_the_issue] {
+                let flow = ready();
+                says(&flow);
+                assert_eq!(flow.step(), LATER);
+                assert!(found(&flow), "{:?}", flow.steps());
+                assert!(flow.merges().is_empty());
+                assert!(flow.merge_steps().is_empty());
+
+                waits(&flow);
+                let before = calls(&flow);
+                assert_eq!(flow.step(), LATER);
+                assert_eq!(calls(&flow), before);
+                assert!(flow.merges().is_empty());
+            }
+        }
+
+        #[test]
+        fn a_closed_issue_stops_the_merge() {
+            let flow = ready();
+            flow.rig.fake.set_closed(REPO, 8, true);
+            assert_eq!(flow.step(), LATER);
+            assert!(flow.merges().is_empty());
+            assert!(flow.merge_steps().is_empty());
+            assert!(!found(&flow));
+        }
+
+        #[test]
+        fn feedback_that_cannot_be_read_stops_the_merge_and_is_said() {
+            for op in [Op::PrFeedback, Op::ActivitySince, Op::Issue] {
+                let flow = ready();
+                flow.rig.fake.fail(op, 1);
+                let Next::Later(Some(note)) = flow.step() else {
+                    panic!("{op:?} was not said");
+                };
+                assert!(
+                    note.starts_with(
+                        "error: the instructors' feedback could not be read, so nothing was merged: "
+                    ),
+                    "{note}"
+                );
+                assert!(flow.merges().is_empty());
+                assert!(flow.merge_steps().is_empty());
+
+                waits(&flow);
+                assert_eq!(flow.step(), LATER);
+                assert_eq!(flow.merges().len(), 1);
+            }
+        }
+
+        #[test]
+        fn work_still_owed_to_the_builder_stops_the_merge() {
+            let relaunching = Event::FeedbackRelaunching {
+                n: 1,
+                branch: BRANCH.into(),
+                items: vec!["900".into()],
+                message: "do not merge this".into(),
+            };
+            let owed = [
+                Event::StepChanged {
+                    step: Step::ConflictsAsked.to_string(),
+                },
+                relaunching,
+            ];
+            for event in owed {
+                let flow = ready();
+                flow.rig.write(&flow.run, event);
+                let before = calls(&flow);
+                assert_eq!(flow.step(), LATER);
+                assert_eq!(calls(&flow), before);
+                assert!(flow.merges().is_empty());
+                assert!(flow.merge_steps().is_empty());
+                assert!(left(&flow));
+            }
+        }
+
+        #[test]
+        fn a_project_switched_off_with_its_record_kept_waits() {
+            let mut flow = ready();
+            let off = ProjectFactory {
+                on: true,
+                paused: true,
+                ..ProjectFactory::default()
+            };
+            flow.settings.project_factory.insert(project_id(), off);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(
+                flow.merge_steps(),
+                [format!("merge-waiting {HEAD} the project's Factory switch")]
+            );
+            assert!(flow.merges().is_empty());
+        }
+
+        #[test]
+        fn a_pause_set_while_the_step_reads_stops_the_send() {
+            type Pause = fn(&mut SharedSettings);
+            let pauses: [(Pause, &str); 3] = [
+                (
+                    |shared| shared.factory.get_or_insert_default().paused = true,
+                    "the factory pause",
+                ),
+                (
+                    |shared| {
+                        for project in shared.project_factory.values_mut() {
+                            project.paused = true;
+                        }
+                    },
+                    "the project's Factory switch",
+                ),
+                (
+                    |shared| {
+                        shared.paused.insert(machine());
+                    },
+                    "the pause on this machine",
+                ),
+            ];
+            for (pause, wait) in pauses {
+                let flow = ready();
+                let reads = std::cell::Cell::new(0);
+                let settings = || {
+                    reads.set(reads.get() + 1);
+                    let mut shared = flow.settings.clone();
+                    if reads.get() > 1 {
+                        pause(&mut shared);
+                    }
+                    Ok(Arc::new(shared))
+                };
+                let events = flow.rig.events(&flow.run);
+                let next = advance(&flow.rig.ctx(), &flow.run, &events, &settings, machine());
+                assert_eq!(next.unwrap(), LATER);
+                assert_eq!(flow.merge_steps(), [format!("merge-waiting {HEAD} {wait}")]);
+                assert!(flow.merges().is_empty());
+            }
+        }
+
+        #[test]
+        fn a_pause_that_lasts_asks_github_nothing_until_the_next_look() {
+            let mut flow = ready();
+            flow.rig.settings.fleet.paused = true;
+            assert_eq!(flow.step(), LATER);
+            let before = calls(&flow);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(calls(&flow), before);
+            waits(&flow);
+            assert_eq!(flow.step(), LATER);
+            assert!(calls(&flow) > before);
+            assert_eq!(flow.merge_steps().len(), 1);
+        }
+
+        #[test]
+        fn a_pending_check_is_the_only_thing_read_until_it_ends() {
+            let flow = ready();
+            flow.checks([
+                ("lint", CheckState::Passed, Some(LINT)),
+                ("test", CheckState::Pending, Some(TEST)),
+            ]);
+            assert_eq!(flow.step(), LATER);
+            let before = calls(&flow);
+            assert_eq!(flow.step(), LATER);
+            let since: Vec<Op> = flow.rig.fake.calls()[before..]
+                .iter()
+                .map(|(op, _)| *op)
+                .collect();
+            assert_eq!(since, [Op::ActionsChecks]);
+            flow.checks([
+                ("lint", CheckState::Passed, Some(LINT)),
+                ("test", CheckState::Passed, Some(TEST)),
+            ]);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.merges().len(), 1);
+        }
+
+        #[test]
+        fn a_head_that_moved_is_looked_at_again_only_after_a_while() {
+            let flow = ready();
+            let pull = flow.rig.fake.pull_request(REPO, PR).unwrap().unwrap();
+            let mut moved = pull.clone();
+            moved.head_sha = NEXT.into();
+            flow.rig.fake.set_pull(REPO, moved);
+            assert_eq!(flow.step(), LATER);
+            flow.rig.fake.set_pull(REPO, pull);
+            let before = calls(&flow);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(calls(&flow), before);
+            assert!(flow.merges().is_empty());
+            waits(&flow);
+            assert_eq!(flow.step(), LATER);
+            assert_eq!(flow.merges().len(), 1);
+        }
+
+        #[test]
+        fn a_wait_that_ended_without_a_merge_is_left() {
+            type Change = fn(&Flow);
+            let changes: [Change; 2] = [
+                |flow| {
+                    flow.checks([
+                        ("lint", CheckState::Failed, Some(LINT)),
+                        ("test", CheckState::Passed, Some(TEST)),
+                    ]);
+                },
+                |flow| {
+                    flow.on_file(&CONFIG.replace("autonomy: merge", "autonomy: pr"));
+                },
+            ];
+            for change in changes {
+                let mut flow = ready();
+                flow.rig.settings.fleet.paused = true;
+                assert_eq!(flow.step(), LATER);
+                assert!(!left(&flow));
+                change(&flow);
+                waits(&flow);
+                assert_eq!(flow.step(), LATER);
+                assert!(left(&flow));
+                assert_eq!(flow.merge_steps().len(), 1);
+            }
+        }
+
+        #[test]
+        fn a_medium_risk_from_a_seat_holds_the_head() {
+            let mut flow = begin(Review::Council);
+            let mut seats = std::array::from_fn(|_| verdict(true, Vec::new(), &[]));
+            seats[1].risk = Some(Risk::Medium);
+            let passed = flow.reviewed(done_with(seats, true));
+            assert_eq!(passed, GateStep::Passed { pr: PR });
+            held_for(2, &allowed(flow), "a seat rated the risk medium.");
+        }
+
+        #[test]
+        fn a_run_built_on_vims_holds_the_head() {
+            let flow = ready();
+            let mut events = flow.rig.events(&flow.run);
+            for event in &mut events {
+                if event.event == names::CLAIMED {
+                    event.data["machine"] = Target::Host(HostKind::Vims).to_string().into();
+                }
+            }
+            held_with(3, &flow, &events, "the run was built on Vims.");
+        }
+
+        #[test]
+        fn a_head_not_gated_in_ci_is_held() {
+            let flow = ready();
+            let mut events = flow.rig.events(&flow.run);
+            events.retain(|event| {
+                !step_text(event).is_some_and(|text| text.starts_with("ci-waiting "))
+            });
+            held_with(3, &flow, &events, "the run was not gated in CI.");
+        }
+
+        fn held_with(condition: usize, flow: &Flow, events: &[RunEvent], words: &str) {
+            let settings = || Ok(Arc::new(flow.settings.clone()));
+            let next = advance(&flow.rig.ctx(), &flow.run, events, &settings, machine());
+            assert_eq!(next.unwrap(), LATER);
+            let held = format!("merge-held {HEAD} {condition} Not merged by the factory: {words}");
+            assert_eq!(flow.merge_steps(), [held]);
+            assert!(flow.merges().is_empty());
+        }
+
+        #[test]
+        fn a_ruling_in_an_earlier_run_on_the_pull_request_holds_the_head() {
+            let flow = begin(Review::Council);
+            flow.wrote(&Step::RulingSaved {
+                k: 1,
+                comment: Some("1".into()),
+                rulings: vec![Ruling {
+                    id: "c1".into(),
+                    ruling: Ruled::Wrong,
+                    reason: "not a bug".into(),
+                }],
+            });
+            let mut flow = flow.second_run(HEAD);
+            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+            let flow = allowed(flow);
+            assert!(!flow.has("ruling-saved "));
+            let issue = flow
+                .rig
+                .ledger
+                .issue_events(REPO, flow.run.issue())
+                .unwrap();
+            assert!(ruled(&issue, PR));
+            assert!(!ruled(&issue, PR + 1));
+            held_for(
+                4,
+                &flow,
+                "a finding on this pull request was settled by a person or a ruling.",
+            );
+        }
     }
 }

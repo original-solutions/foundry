@@ -37,8 +37,8 @@ pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, ChecksRule, Comment, DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind,
     InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing,
-    Mergeable, OpenPullRequest, PullRequest, PullToMerge, ReviewState, RulesetView, RunPull,
-    SnapshotIssue, WorkflowRun,
+    Mergeable, OpenPullRequest, PullHead, PullRequest, PullToMerge, ReviewState, RulesetView,
+    RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
@@ -296,7 +296,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -419,6 +419,11 @@ macro_rules! forward_tracker {
     (@ $to:ident workflow_run) => {
         fn workflow_run(&self, repo: &str, check_url: &str) -> ::std::result::Result<$crate::factory::github::WorkflowRun, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::workflow_run(self.$to(), repo, check_url)
+        }
+    };
+    (@ $to:ident pull_head) => {
+        fn pull_head(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::PullHead, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::pull_head(self.$to(), repo, pr)
         }
     };
     (@ $to:ident review_state) => {
@@ -745,6 +750,8 @@ pub trait Tracker: Send + Sync {
 
     fn workflow_run(&self, repo: &str, check_url: &str) -> Result<WorkflowRun, TrackerError>;
 
+    fn pull_head(&self, repo: &str, pr: u64) -> Result<PullHead, TrackerError>;
+
     fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError>;
 
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError>;
@@ -1028,6 +1035,10 @@ impl<T: Gh> Tracker for T {
 
     fn workflow_run(&self, repo: &str, check_url: &str) -> Result<WorkflowRun, TrackerError> {
         read::workflow_run(self, repo, check_url)
+    }
+
+    fn pull_head(&self, repo: &str, pr: u64) -> Result<PullHead, TrackerError> {
+        read::pull_head(self, repo, pr)
     }
 
     fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError> {

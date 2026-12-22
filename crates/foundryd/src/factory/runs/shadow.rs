@@ -40,6 +40,7 @@ pub struct Shadows {
     kept: BTreeMap<String, Kept>,
     faults: BTreeMap<String, String>,
     unseen: BTreeMap<String, u32>,
+    unread: BTreeMap<String, u32>,
     missing: BTreeMap<String, u32>,
     ended: BTreeMap<String, Archived>,
 }
@@ -336,6 +337,9 @@ impl Driver<'_, '_> {
         shadows
             .unseen
             .retain(|name, _| shown.contains(name.as_str()));
+        shadows
+            .unread
+            .retain(|name, _| shown.contains(name.as_str()));
     }
 
     fn hidden(&self, live: &[Shadow], unfinished: &[RunId]) -> Vec<Shadow> {
@@ -481,6 +485,13 @@ impl Driver<'_, '_> {
         let unseen = reads.shadows.unseen.entry(shadow.name.clone()).or_default();
         *unseen += 1;
         *unseen < UNSEEN_PASSES
+    }
+
+    fn evidence_left(&self, shadow: &Shadow) -> bool {
+        let mut reads = self.ctx.reads();
+        let unread = reads.shadows.unread.entry(shadow.name.clone()).or_default();
+        *unread += 1;
+        *unread < UNSEEN_PASSES
     }
 
     fn fresh(&self, shadow: &Shadow, events: &[RunEvent]) -> Result<Kept, RunError> {
@@ -877,17 +888,26 @@ impl Driver<'_, '_> {
             .iter()
             .any(|asked| asked.k == shadow.k && asked.in_ci);
         let tracker = ctx.tracker()?;
-        let default = tracker.default_branch(ctx.repo()).ok();
+        let default = tracker.default_branch(ctx.repo());
         let proof = merging::evidence(
             tracker,
             ctx.repo(),
             pr,
             &shadow.head,
-            default.as_deref(),
+            default.as_deref().ok(),
             &ctx.config.required_checks,
             true,
         );
-        let review = tracker.review_state(ctx.repo(), pr).ok();
+        let review = tracker.review_state(ctx.repo(), pr);
+        let (review, unread) = match review {
+            Ok(review) => (Some(review), None),
+            Err(error) => (None, Some(error)),
+        };
+        if let Some(error) = default.err().or(proof.fault).or(unread)
+            && self.evidence_left(shadow)
+        {
+            return Err(RunError::Tracker(error));
+        }
         let base = self.base(seen);
         Ok(MergeFacts {
             clean_pass: None,
@@ -913,12 +933,7 @@ impl Driver<'_, '_> {
             unresolved_threads: review.as_ref().map(|review| review.unresolved_threads()),
             changes_requested: review.as_ref().map(|review| review.changes_requested()),
             factory_paused: Some(ctx.settings.fleet.paused),
-            factory_switch_on: Some(
-                self.shared
-                    .project_factory
-                    .get(&ctx.project.id)
-                    .is_some_and(|factory| factory.on),
-            ),
+            factory_switch_on: Some(merging::switch_on(self.shared, ctx.project.id)),
             coordinator_paused: Some(placing::paused(self.shared).contains(&self.me)),
             head_moved: false,
         })
@@ -987,6 +1002,7 @@ impl Driver<'_, '_> {
         let shadows = &mut self.ctx.reads().shadows;
         shadows.kept.remove(&shadow.name);
         shadows.unseen.remove(&shadow.name);
+        shadows.unread.remove(&shadow.name);
         shadows.missing.remove(&shadow.name);
         if let Some(archived) = shadows.ended.get_mut(&shadow.name) {
             *archived = shadow.workspace.is_some();

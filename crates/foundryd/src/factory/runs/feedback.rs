@@ -1251,24 +1251,10 @@ fn read_and_decide(
             Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
     }
-    let since = second_before(since_ms);
-    let pr_since = second_before(reached_ms);
-    let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
-    let floor = second_before(reached_ms.max(clean_floor));
+    let window = ReadWindow::of(&log, since_ms, reached_ms);
     let read = due || log.found;
     let items = if read {
-        match new_feedback(
-            ctx,
-            run,
-            events,
-            seen,
-            last.pr,
-            ReadWindow {
-                since: &since,
-                pr_since: &pr_since,
-                floor: &floor,
-            },
-        ) {
+        match new_feedback(ctx, run, events, seen, last.pr, &window) {
             Ok(items) => items,
             // A read that fails waits for the next one too.
             Err(error) => {
@@ -1462,10 +1448,56 @@ fn record_read(
 
 const REVIEW_GATE_FINDING_MARKER: &str = "<!-- review-gate-v2:finding ";
 
-struct ReadWindow<'a> {
-    since: &'a str,
-    pr_since: &'a str,
-    floor: &'a str,
+struct ReadWindow {
+    since: String,
+    pr_since: String,
+    floor: String,
+}
+
+impl ReadWindow {
+    fn of(log: &ReadLog, since_ms: u64, reached_ms: u64) -> ReadWindow {
+        let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
+        ReadWindow {
+            since: second_before(since_ms),
+            pr_since: second_before(reached_ms),
+            floor: second_before(reached_ms.max(clean_floor)),
+        }
+    }
+}
+
+pub(super) fn waiting(events: &[RunEvent]) -> bool {
+    round_pending(events) || conflicts_pending(events) || ReadLog::read(events).found
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BeforeMerge {
+    Clear,
+    Found,
+    Closed,
+    NotOpen,
+}
+
+pub(super) fn before_a_merge(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    pr: u64,
+) -> Result<BeforeMerge, RunError> {
+    let seen = read_progress(events);
+    let Some((since_ms, reached_ms)) = feedback_window(&seen) else {
+        return Ok(BeforeMerge::NotOpen);
+    };
+    let generation = ctx.held()?;
+    let now = clock_ms(ctx);
+    if ctx.tracker()?.issue(ctx.repo(), run.issue())?.closed {
+        return Ok(BeforeMerge::Closed);
+    }
+    let window = ReadWindow::of(&ReadLog::read(events), since_ms, reached_ms);
+    if new_feedback(ctx, run, events, &seen, pr, &window)?.is_empty() {
+        return Ok(BeforeMerge::Clear);
+    }
+    record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
+    Ok(BeforeMerge::Found)
 }
 
 fn review_gate_comment_ids(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
@@ -1507,15 +1539,15 @@ fn new_feedback(
     events: &[RunEvent],
     seen: &Seen,
     pr: u64,
-    window: ReadWindow<'_>,
+    window: &ReadWindow,
 ) -> Result<Vec<Item>, RunError> {
     let instructors = &ctx.config.instructors;
     let reviewed =
         ctx.tracker()?
-            .pr_feedback(ctx.repo(), pr, window.pr_since, window.floor, instructors)?;
+            .pr_feedback(ctx.repo(), pr, &window.pr_since, &window.floor, instructors)?;
     let activity =
         ctx.tracker()?
-            .activity_since(ctx.repo(), run.issue(), window.since, instructors)?;
+            .activity_since(ctx.repo(), run.issue(), &window.since, instructors)?;
     let review_gate_ids = review_gate_comment_ids(events);
     let from_pr = reviewed
         .into_iter()

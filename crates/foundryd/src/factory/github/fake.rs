@@ -18,8 +18,8 @@ use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels,
     IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing, Mergeable, OpenPullRequest,
-    PullRequest, PullToMerge, ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode,
-    WorkflowRun, edited_since, factory_state, is_instructor, judge_approval,
+    PullHead, PullRequest, PullToMerge, ReviewState, RulesetView, SnapshotIssue, Timeline,
+    TimelineNode, WorkflowRun, edited_since, factory_state, is_instructor, judge_approval,
     judge_claimed_approval, text_changes_since, timeline_reaches,
 };
 use super::write::{IssueComment, OwnComment, Retried, SquashMerge};
@@ -183,7 +183,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, workflow_run, review_state, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -248,6 +248,7 @@ pub enum Op {
     Ruleset,
     PullToMerge,
     WorkflowRun,
+    PullHead,
     ReviewState,
     SquashMessage,
     DefaultBranch,
@@ -333,6 +334,7 @@ impl Op {
             | Op::Ruleset
             | Op::PullToMerge
             | Op::WorkflowRun
+            | Op::PullHead
             | Op::ReviewState
             | Op::SquashMessage
             | Op::DefaultBranch
@@ -480,6 +482,7 @@ struct Repo {
     branch_rules: BTreeMap<String, BranchRules>,
     rulesets: BTreeMap<u64, RulesetView>,
     workflow_runs: BTreeMap<String, WorkflowRun>,
+    pull_heads: BTreeMap<u64, PullHead>,
     review_states: BTreeMap<u64, ReviewState>,
     authors: BTreeMap<u64, Actor>,
     merges: BTreeMap<u64, (Actor, String)>,
@@ -961,6 +964,12 @@ impl FakeGitHub {
     pub fn put_workflow_run(&self, repo: &str, check_url: &str, run: WorkflowRun) {
         self.edit(repo, |at| {
             at.workflow_runs.insert(check_url.to_owned(), run);
+        });
+    }
+
+    pub fn put_pull_head(&self, repo: &str, pr: u64, head: PullHead) {
+        self.edit(repo, |at| {
+            at.pull_heads.insert(pr, head);
         });
     }
 
@@ -1659,6 +1668,20 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn pull_head(&self, repo: &str, pr: u64) -> Result<PullHead, TrackerError> {
+        self.read(Op::PullHead, pr.to_string(), repo, |at| {
+            if let Some(head) = at.pull_heads.get(&pr) {
+                return Ok(head.clone());
+            }
+            let pull = &at.pulls.get(&pr).ok_or_else(not_found)?.pull;
+            Ok(PullHead {
+                branch: pull.head_ref.clone(),
+                retargeted: false,
+                shared: false,
+            })
+        })
+    }
+
     fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError> {
         self.read(Op::ReviewState, pr.to_string(), repo, |at| {
             Ok(at.review_states.get(&pr).cloned().unwrap_or_default())
@@ -2232,7 +2255,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -3068,7 +3091,8 @@ mod fake_github_typed_calls {
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, OpenPullRequestsOnHead, OpenPullRequestsClosing, Checks,
-                PullRequestFiles, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, ReviewState,
+                PullRequestFiles, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
+                ReviewState,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
                 LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
         )

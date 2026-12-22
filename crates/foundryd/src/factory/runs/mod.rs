@@ -258,6 +258,14 @@ struct Kept {
     council_start: Option<Duration>,
     council_fault: Option<String>,
     merge_comment_tries: u32,
+    merge_look: Option<MergeLook>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MergeLook {
+    pub(super) head: String,
+    pub(super) left: bool,
+    pub(super) at: Option<Duration>,
 }
 
 /// What one read about an issue found, kept with the issue's `updatedAt` in the snapshot it was
@@ -417,6 +425,18 @@ impl RunReads {
         let kept = self.runs.entry(run.clone()).or_default();
         kept.merge_comment_tries += 1;
         kept.merge_comment_tries
+    }
+
+    pub(super) fn merge_look(&self, run: &RunId) -> Option<MergeLook> {
+        self.runs.get(run)?.merge_look.clone()
+    }
+
+    pub(super) fn keep_merge_look(&mut self, run: &RunId, look: Option<MergeLook>) {
+        self.runs.entry(run.clone()).or_default().merge_look = look;
+    }
+
+    pub fn merge_left(&self, run: &RunId) -> bool {
+        self.merge_look(run).is_some_and(|look| look.left)
     }
 
     pub(super) fn keep_council_start(&mut self, run: &RunId, now: Duration) {

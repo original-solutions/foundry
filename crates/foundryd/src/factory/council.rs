@@ -1734,15 +1734,24 @@ fn condition_11(facts: &MergeFacts) -> Condition {
             unread(WAIT_MACHINE_PAUSE)
         };
     };
+    pause_wait(paused, switch_on, machine_paused)
+        .map_or(Condition::Holds, |wait| Condition::Waits(wait.to_owned()))
+}
+
+pub fn pause_wait(paused: bool, switch_on: bool, machine_paused: bool) -> Option<&'static str> {
     if paused {
-        Condition::Waits(WAIT_FACTORY_PAUSE.to_owned())
+        Some(WAIT_FACTORY_PAUSE)
     } else if !switch_on {
-        Condition::Waits(WAIT_SWITCH.to_owned())
+        Some(WAIT_SWITCH)
     } else if machine_paused {
-        Condition::Waits(WAIT_MACHINE_PAUSE.to_owned())
+        Some(WAIT_MACHINE_PAUSE)
     } else {
-        Condition::Holds
+        None
     }
+}
+
+pub fn check_waited(wait: &str) -> Option<&str> {
+    wait.strip_prefix(WAIT_CHECK.strip_suffix("<name>")?)
 }
 
 pub fn conditions(facts: &MergeFacts) -> [Condition; 11] {

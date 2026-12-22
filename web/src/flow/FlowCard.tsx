@@ -286,7 +286,7 @@ const settled = (m: Mutation<unknown, Error, unknown>) => m.state.status === "er
 function MergeNote({ note }: { note: string | undefined }) {
   if (!note) return null;
   return (
-    <p data-merge-note className="text-xs text-(--flow-muted)">
+    <p data-merge-note className="text-xs leading-[17px] break-words text-(--flow-muted)">
       {note}
     </p>
   );
