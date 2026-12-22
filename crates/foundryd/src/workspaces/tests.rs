@@ -14500,6 +14500,41 @@ mod why_a_workspace_is_here {
     }
 
     #[tokio::test]
+    async fn a_key_that_straddles_the_cut_is_hidden_before_the_refusal_is_cut() {
+        let t = Widening::new();
+        let (merged, keyed, head) = t.pushed("keyed").await;
+        let (unshipped, dirty) = t.unshipped("dirty").await;
+        let key = format!("fsk_{}", "k".repeat(43));
+        for name in ["a".repeat(185), key.clone(), "z".repeat(60)] {
+            std::fs::write(keyed.join(&name), "mine").unwrap();
+            std::fs::write(dirty.join(&name), "mine").unwrap();
+        }
+        let mut tidy = t.tidy(&pr("MERGED", &head));
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        let whole = format!(
+            "archive refused: uncommitted files {}, {key}",
+            "a".repeat(185)
+        );
+        let starts = whole.find(&key).unwrap();
+        assert!(starts + "fsk_".len() < 237 && 237 < whole.len(), "{starts}");
+        for id in [merged, unshipped] {
+            let reason = why(&t, &tidy, id).await;
+            assert!(
+                reason.starts_with(&format!("Kept: {}***", &whole[..starts])),
+                "{reason}"
+            );
+            assert!(reason.ends_with('…'), "{reason}");
+            assert!(!reason.contains("fsk_"), "{reason}");
+            assert!(reason.len() <= "Kept: ".len() + 240, "{}", reason.len());
+        }
+        let sampled = t.sampled();
+        assert_eq!(sampled.len(), 1);
+        assert!(!sampled[0].reason.contains("fsk_"), "{}", sampled[0].reason);
+    }
+
+    #[tokio::test]
     async fn a_tidy_that_cannot_read_the_store_leaves_the_last_reasons() {
         let t = Widening::new();
         let (id, _, head) = t.pushed("in review").await;
