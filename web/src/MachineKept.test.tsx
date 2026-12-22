@@ -702,6 +702,7 @@ describe("MachineKept", () => {
     const on = { [OTHER]: speaking(8) };
     const row = () => screen.getByRole("group", { name: "Notification webhook" });
     const older = "Changing this from here needs a newer Foundry on laptop.";
+    const unreported = "laptop has not reported what it keeps yet.";
     const url = "https://hooks.example.test/unique-hook-mark";
 
     it("reads Set with Replace, and Not set with Set, from held.notify_webhook", async () => {
@@ -716,17 +717,39 @@ describe("MachineKept", () => {
       expect(within(row()).queryByText(older)).toBeNull();
     });
 
-    it("reads unknown with no input and the older line while the machine reports no webhook flag, on the machine serving the page too", async () => {
-      const { unmount } = await show({ capabilities: on, held: held() });
+    it("reads unknown with no input and the older line while another machine's record has no webhook flag", async () => {
+      await show({ capabilities: on, held: held() });
       expect(within(row()).getByText("unknown")).toBeTruthy();
       expect(within(row()).getByText(older)).toBeTruthy();
       expect(screen.queryByLabelText("New notification webhook")).toBeNull();
       expect(within(row()).queryByRole("button")).toBeNull();
-      unmount();
-      await show({ here: OTHER, held: held() });
+    });
+
+    it.each([
+      ["no held record yet", undefined],
+      ["a record with no webhook flag, as when its names could not be read", held()],
+    ])("stays editable on the machine serving the page with %s, and asks for no newer Foundry", async (_, record) => {
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show({ here: OTHER, capabilities: {}, held: record });
       expect(within(row()).getByText("unknown")).toBeTruthy();
-      expect(within(row()).getByText(older)).toBeTruthy();
+      expect(screen.queryByText(older)).toBeNull();
+      expect(screen.queryByText(unreported)).toBeNull();
+      type("New notification webhook", url);
+      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      await within(row()).findByText("Stored. Only the acting coordinator posts.");
+      expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "notify-webhook", value: url } }]);
+    });
+
+    it("says another machine has not reported yet, and not that it is older, while it has no held record", async () => {
+      const { unmount } = await show({ capabilities: on, held: undefined });
+      expect(within(row()).getByText("unknown")).toBeTruthy();
+      expect(within(row()).getByText(unreported)).toBeTruthy();
+      expect(within(row()).queryByText(older)).toBeNull();
       expect(within(row()).queryByRole("button")).toBeNull();
+      unmount();
+      await show({ capabilities: {}, held: undefined });
+      expect(within(row()).queryByText(unreported)).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("laptop is offline");
     });
 
     it("says nothing is posted to it yet, before and after a save", async () => {
