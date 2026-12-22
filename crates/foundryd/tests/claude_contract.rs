@@ -6798,7 +6798,9 @@ mod vims_hub {
             let tar = foundryd::lessons::vims_tar(&listing, &SharedSettings::default(), &shown_as)
                 .unwrap_or_else(|refusal| panic!("the tar was refused: {}", refusal.says()));
             assert_eq!(tar.skills, [SKILL], "left out: {:?}", tar.left_out);
-            let out = self.run(&foundryd::skills::vims_exec(&shown_as, "contract", tar.tar));
+            let out = self.run(&foundryd::factory::vims::skills::vims_exec(
+                &shown_as, "contract", tar.tar,
+            ));
             assert!(out.status.success(), "the unpack failed: {out:?}");
             assert!(
                 self.skills()

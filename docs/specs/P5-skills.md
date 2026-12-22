@@ -68,7 +68,7 @@ Out:
 - Honouring a skill's `.gitignore`. The ignore list is fixed (see Upload).
 - `<input webkitdirectory>`. It reads every file, `node_modules` included, before Foundry can skip any, and gives no folder handle for P6.
 - A per-box digest cache on Vims. Each Vims session sends the whole folder once (see Risks).
-- Manual Vims sessions. P2e has not built them. Its launch uses `skills::vims_exec` when it is built (see Delivery).
+- Manual Vims sessions. P2e has not built them. Its launch uses `factory::vims::skills::vims_exec` when it is built (see Delivery).
 - Retiring `MachineHeld.skill` and the `factory-build` install check.
 - Writing to `~/.claude` or to the worktree. On Tom's Mac `~/.claude/skills` is a symlink into his skills hub.
 
@@ -293,7 +293,7 @@ A removal that fails is logged.
 - **Before turn 1's launch,** while `Step::Skills` is in the attempts, `carry_launch` first looks the step's key up (`op_by_key`).
   - Only when Vims holds no operation for it, and the workspace runs (`Ready::Run`), does the worker build anything. A workspace asleep or not ready is handled as the body step handles it, and nothing is built.
   - It reads the settings, releases the store lock, and runs `skills::deliver` with `Wait::No` into `<data_dir>/skills/tmp/<session>.<uuid>/`. No store lock is held across a Vims call.
-  - It sends one `vims exec` built by `skills::vims_exec(dir, key, tar) -> Exec`, with `dir` `<session_dir>/skills`, the step's key, and the tar bytes as stdin. The script reads `$dir` from `$1`, the key from `$2` and the tar's length in bytes from `$3`, and the exec's timeout is `cli::LIMIT`'s 30 seconds. It reads exactly that many bytes of standard input with `head -c` into `$p.tar`, never up to end of file. Such an exec is sent without `--no-wait`, because on vims 0.1.0 an `exec --no-wait` that carries standard input never starts its command. It still carries its key, and with its `--timeout` it runs to the end even if the call is let go. Its operation is read from the `operation` event the exec streams, and a call that gets no answer finds it by its key, as any other does. A length that is not a number exits 2, and fewer bytes than the length exit 1 after removing the staging folder and the partial tar. Stdin is a tar, written by the `tar` crate, of the temp folder's children, so its paths start at `foundry/` with no extra top folder. The script is shown below. `$dir` is `<session_dir>/skills`, and `$tag` is the exec's key with each `/` replaced by `-`, so each exec stages into its own flat folder. It uses plain POSIX `mv`, since the script tests also run on the macOS CI job, where `mv -T` does not exist.
+  - It sends one `vims exec` built by `factory::vims::skills::vims_exec(dir, key, tar) -> Exec`, with `dir` `<session_dir>/skills`, the step's key, and the tar bytes as stdin. The script reads `$dir` from `$1`, the key from `$2` and the tar's length in bytes from `$3`, and the exec's timeout is `cli::LIMIT`'s 30 seconds. It reads exactly that many bytes of standard input with `head -c` into `$p.tar`, never up to end of file. Such an exec is sent without `--no-wait`, because on vims 0.1.0 an `exec --no-wait` that carries standard input never starts its command. It still carries its key, and with its `--timeout` it runs to the end even if the call is let go. Its operation is read from the `operation` event the exec streams, and a call that gets no answer finds it by its key, as any other does. A length that is not a number exits 2, and fewer bytes than the length exit 1 after removing the staging folder and the partial tar. Stdin is a tar, written by the `tar` crate, of the temp folder's children, so its paths start at `foundry/` with no extra top folder. The script is shown below. `$dir` is `<session_dir>/skills`, and `$tag` is the exec's key with each `/` replaced by `-`, so each exec stages into its own flat folder. It uses plain POSIX `mv`, since the script tests also run on the macOS CI job, where `mv -T` does not exist.
 
 - When `$dir` is absent, `mv` is one atomic rename, so the folder appears complete or not at all.
 - When an overlapping exec published first, `mv` puts the staging folder inside `$dir` under its own unique name, and the next line removes it. Claude loads only `$dir/foundry`, so that brief extra folder is never read.
@@ -325,7 +325,7 @@ A removal that fails is logged.
 - **Wiring.** `VimsWorker` gets the data dir and the fetcher through a `with_skills` builder, like `paced`, so `VimsWorker::new` and `read` keep their signatures. `Factory::run` passes them through.
 - **Removal.** No exec removes the folder on the box. It goes when the workspace is removed, as the session's other files do. P6 harvests before stop or remove (seam 1).
 
-Manual Vims sessions (P2e) are not built. When they are, their launch calls `skills::vims_exec` with their own session directory, and their launch script passes the flag by the same rules.
+Manual Vims sessions (P2e) are not built. When they are, their launch calls `factory::vims::skills::vims_exec` with their own session directory, and their launch script passes the flag by the same rules.
 
 A running session never changes. It keeps the copy it started with, whatever is uploaded or removed after.
 

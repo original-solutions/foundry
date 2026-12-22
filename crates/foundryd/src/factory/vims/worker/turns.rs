@@ -1116,7 +1116,7 @@ impl VimsWorker<'_> {
         for line in &tar.left_out {
             tracing::warn!("factory: for session {session} of {run}: {line}");
         }
-        let exec = skills::vims_exec(&shown, &key, tar.tar);
+        let exec = crate::factory::vims::skills::vims_exec(&shown, &key, tar.tar);
         match vims.exec(vims_id, &exec, &key) {
             Ok(operation) => {
                 self.state.keep_op(workspace, &key, &operation.id);

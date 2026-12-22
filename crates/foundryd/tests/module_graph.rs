@@ -6,17 +6,6 @@ mod lex;
 
 use lex::{Kind, lex};
 
-const KNOWN_CYCLES: &[(&str, &str, &str)] = &[(
-    "factory",
-    "skills",
-    "the factory's Vims worker delivers skills, and skills builds the vims exec that carries them, as P5's Delivery places skills::vims_exec",
-)];
-
-const KNOWN_COMPONENTS: &[(&[&str], &str)] = &[(
-    &["factory", "lessons", "sessions", "skills"],
-    "skills builds the vims exec from the factory's, and the factory reaches skills through sessions and lessons",
-)];
-
 const API_IMPORTERS: &[(&str, &str)] = &[
     ("daemon.rs", "the daemon serves the api"),
     (
@@ -42,31 +31,13 @@ const GITHUB_TOKEN_READERS: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn the_known_two_module_cycles_are_the_only_ones() {
+fn no_module_imports_in_a_cycle() {
     let graph = production_graph();
-    let found = two_cycles(&graph);
-    let planned: BTreeSet<(String, String)> =
-        KNOWN_CYCLES.iter().map(|(a, b, _)| ordered(a, b)).collect();
-    let new: Vec<_> = found.difference(&planned).collect();
-    let gone: Vec<_> = planned.difference(&found).collect();
+    assert!(graph.len() > 1, "no modules were scanned");
+    let found = components(&graph);
     assert!(
-        new.is_empty() && gone.is_empty(),
-        "new cycles: {new:?}; cycles gone, drop them from KNOWN_CYCLES: {gone:?}"
-    );
-}
-
-#[test]
-fn the_known_import_components_are_the_only_ones() {
-    let found = components(&production_graph());
-    let listed: BTreeSet<BTreeSet<String>> = KNOWN_COMPONENTS
-        .iter()
-        .map(|(members, _)| set(members))
-        .collect();
-    let new: Vec<_> = found.difference(&listed).collect();
-    let gone: Vec<_> = listed.difference(&found).collect();
-    assert!(
-        new.is_empty() && gone.is_empty(),
-        "import components found and not listed: {new:?}; listed components not found: {gone:?}; update KNOWN_COMPONENTS in the same change"
+        found.is_empty(),
+        "these modules import each other in a cycle: {found:?}; move what the lower one needs into it or a leaf module, or hand it over through a port"
     );
 }
 
@@ -175,6 +146,11 @@ const CUT_EDGES: &[(&str, &str, &str)] = &[
         "factory",
         "sessions",
         "the factory starts sessions, and sessions owns what a session is sent and the result line its last message ends on, so sessions never name the factory",
+    ),
+    (
+        "factory",
+        "skills",
+        "the factory's Vims host unpacks the skills tar with an exec of its own, so skills builds the tar without naming the factory",
     ),
     (
         "join",
@@ -884,18 +860,6 @@ fn production_graph() -> BTreeMap<String, BTreeSet<String>> {
     graph
 }
 
-fn two_cycles(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<(String, String)> {
-    let mut cycles = BTreeSet::new();
-    for (a, reaches) in graph {
-        for b in reaches {
-            if graph.get(b).is_some_and(|back| back.contains(a)) {
-                cycles.insert(ordered(a, b));
-            }
-        }
-    }
-    cycles
-}
-
 fn components(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<BTreeSet<String>> {
     let reach: BTreeMap<&str, BTreeSet<&str>> = graph
         .keys()
@@ -928,14 +892,6 @@ fn reachable<'a>(graph: &'a BTreeMap<String, BTreeSet<String>>, from: &str) -> B
         }
     }
     seen
-}
-
-fn ordered(a: &str, b: &str) -> (String, String) {
-    if a <= b {
-        (a.to_owned(), b.to_owned())
-    } else {
-        (b.to_owned(), a.to_owned())
-    }
 }
 
 fn set(names: &[&str]) -> BTreeSet<String> {
