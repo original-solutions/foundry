@@ -2345,8 +2345,8 @@ mod factory_resume {
         let run = FactoryRun::start(&body, &[]).await;
         let posted = &run.posted;
         let submitted = posted.arrived(0, "UserPromptSubmit", TURN).await;
-        let (conversation, transcript) = assert_conversation_named(&posted.all()[submitted]);
         posted.arrived(submitted, "Stop", REPLY).await;
+        let (conversation, transcript) = assert_conversation_named(&posted.all()[submitted]);
         run.sessions.end_factory(run.workspace).await.unwrap();
 
         let mark = posted.len();
