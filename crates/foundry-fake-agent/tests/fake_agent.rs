@@ -893,6 +893,94 @@ steps:
     }
 
     #[test]
+    fn a_flag_with_no_value_is_refused_and_never_takes_the_next_flag_as_its_value() {
+        let codex = Codex::new("no-value");
+        codex.profile("foundry-s1", &["SessionStart"]);
+        let script = "- print: a step ran\n- hook: {event: SessionStart}\n";
+        for (args, flag) in [
+            (
+                vec![
+                    "-p",
+                    "foundry-s1",
+                    "-m",
+                    "--no-daemon",
+                    "--dangerously-bypass-hook-trust",
+                    "--",
+                    "hi",
+                ],
+                "-m",
+            ),
+            (
+                vec!["-p", "--no-daemon", "--dangerously-bypass-hook-trust"],
+                "-p",
+            ),
+            (vec!["-p", "foundry-s1", "-m"], "-m"),
+            (vec!["--script", "-p", "foundry-s1"], "--script"),
+        ] {
+            let output = codex.run(Some(script), &args, "");
+
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(&format!("{flag} needs a value")),
+                "{args:?}: {stderr}"
+            );
+            assert!(
+                !stdout(&output).contains("a step ran"),
+                "{args:?}: {output:?}"
+            );
+            assert!(!codex.log.exists(), "{args:?}: {:?}", codex.payloads());
+        }
+    }
+
+    #[test]
+    fn a_flag_given_twice_is_refused_and_runs_no_step() {
+        let codex = Codex::new("twice");
+        codex.profile("foundry-s1", &["SessionStart"]);
+        codex.profile("foundry-s2", &["SessionStart"]);
+        let script = "- print: a step ran\n- hook: {event: SessionStart}\n";
+        for (args, flag) in [
+            ([vec!["-p", "foundry-s2"], start(Some("hi"))].concat(), "-p"),
+            ([vec!["-m", "gpt-5.4"], start(Some("hi"))].concat(), "-m"),
+            (
+                [vec!["--script", "other.yaml"], start(Some("hi"))].concat(),
+                "--script",
+            ),
+            (
+                [vec!["--no-daemon"], start(Some("hi"))].concat(),
+                "--no-daemon",
+            ),
+            (
+                [vec!["--dangerously-bypass-hook-trust"], start(Some("hi"))].concat(),
+                "--dangerously-bypass-hook-trust",
+            ),
+            (
+                [resume_flags(), vec!["--no-daemon", "conv-1"]].concat(),
+                "--no-daemon",
+            ),
+            (
+                vec!["login", "--device-auth", "--device-auth"],
+                "--device-auth",
+            ),
+            (vec!["--version", "--version"], "--version"),
+        ] {
+            let output = codex.run(Some(script), &args, "");
+
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(&format!("{flag} is given twice")),
+                "{args:?}: {stderr}"
+            );
+            assert!(
+                !stdout(&output).contains("a step ran"),
+                "{args:?}: {output:?}"
+            );
+            assert!(!codex.log.exists(), "{args:?}: {:?}", codex.payloads());
+        }
+    }
+
+    #[test]
     fn login_status_and_debug_models_with_a_flag_they_do_not_take_are_unknown_commands() {
         let codex = Codex::new("sign-in-flags");
         let refused = |args: &[&str]| {
