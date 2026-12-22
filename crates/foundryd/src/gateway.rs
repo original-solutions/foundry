@@ -550,11 +550,12 @@ const STATIC_KEY_RISK: &str = "a key in a session's environment can be copied an
 
 pub struct SessionKeyItems {
     keys: Arc<crate::session_keys::SessionKeys>,
+    gateway: Arc<Reader>,
 }
 
 impl SessionKeyItems {
-    pub fn new(keys: Arc<crate::session_keys::SessionKeys>) -> Self {
-        Self { keys }
+    pub fn new(keys: Arc<crate::session_keys::SessionKeys>, gateway: Arc<Reader>) -> Self {
+        Self { keys, gateway }
     }
 }
 
@@ -585,7 +586,11 @@ fn refusal_told(why: crate::session_keys::Refusal) -> (String, String) {
 
 impl Source for SessionKeyItems {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
-        let refused = self.keys.last_refusal().map(|why| {
+        let last = self
+            .gateway
+            .url()
+            .and_then(|url| self.keys.last_refusal(&url));
+        let refused = last.map(|why| {
             let (detail, todo) = refusal_told(why);
             fleet.item_detailed(
                 Kind::GatewayRefusesKeys,
@@ -1987,6 +1992,13 @@ mod tests {
         }
 
         fn rig() -> Rig {
+            rig_at(Arc::new(Reader::new(
+                Some(URL.to_owned()),
+                Arc::new(MemorySecrets::default()),
+            )))
+        }
+
+        fn rig_at(gateway: Arc<Reader>) -> Rig {
             let answers = Arc::new(Answers(Mutex::new(None)));
             let clock = Arc::new(FakeClock::new());
             let keys = Arc::new(SessionKeys::new(
@@ -1997,7 +2009,7 @@ mod tests {
             Rig {
                 answers,
                 clock,
-                source: SessionKeyItems::new(keys.clone()),
+                source: SessionKeyItems::new(keys.clone(), gateway),
                 keys,
                 machine: Machine::new(None),
             }
@@ -2091,6 +2103,19 @@ mod tests {
                 for hidden in ["pass-word-9c1", "gw.example", "body-text-4e", "unheard-of"] {
                     assert!(!shown.contains(hidden), "{shown}");
                 }
+            }
+        }
+
+        #[test]
+        fn a_refusal_is_raised_only_while_its_own_gateway_is_in_use() {
+            let secrets = Arc::new(MemorySecrets::default());
+            let gateway = Arc::new(Reader::new(None, secrets.clone()));
+            let rig = rig_at(gateway.clone());
+            rig.refused(Ok((403, "revoked")));
+            for (stored, raised) in [(URL, 1), ("", 0), ("https://other.example/gw", 0), (URL, 1)] {
+                secrets.set(GATEWAY_URL, stored).unwrap();
+                gateway.read_url().unwrap();
+                assert_eq!(rig.items().len(), raised, "{stored}");
             }
         }
 

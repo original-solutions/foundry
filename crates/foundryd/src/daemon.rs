@@ -519,11 +519,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             Arc::new(crate::session_keys::Http),
             keys.clone(),
         )
-        .with_mode(
-            gateway_keys,
-            &home,
-            url.as_ref().ok().and_then(Option::as_deref),
-        ),
+        .with_mode(gateway_keys, &home),
     );
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
@@ -934,10 +930,13 @@ fn attention(
             .with_factory(clock, freshness, marks)
             .with_retrier(Arc::new(FactoryRetrier { trackers, secrets }))
             .with_desk(Arc::new(desk))
-            .with_source(gateway)
+            .with_source(gateway.clone())
             .with_source(login)
             .with_source(placements.clone())
-            .with_source(Arc::new(gateway::SessionKeyItems::new(session_keys))),
+            .with_source(Arc::new(gateway::SessionKeyItems::new(
+                session_keys,
+                gateway,
+            ))),
     )
 }
 
@@ -1980,7 +1979,7 @@ mod tests {
                 Arc::new(Revokes),
                 Keys::open(Arc::new(secrets::MemorySecrets::default())).unwrap(),
             )
-            .with_mode(KeysMode::IssuedOrStatic, data, Some(URL));
+            .with_mode(KeysMode::IssuedOrStatic, data);
             let refused = keys.start(URL, "s-1", None).unwrap_err();
             assert_eq!(refused.why, crate::session_keys::Refusal::Revoked);
         }

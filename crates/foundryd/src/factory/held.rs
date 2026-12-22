@@ -254,7 +254,7 @@ pub(crate) async fn run_with(
                 review_ok(&review),
                 install.as_deref(),
                 keys.mode(),
-                keys.refused(),
+                |gateway| keys.refused(gateway),
                 last,
                 Some(claude_code),
             );
@@ -353,18 +353,18 @@ fn check(
     review: bool,
     install: Option<&str>,
     keys: KeysMode,
-    refused: Option<String>,
+    refused: impl Fn(&str) -> Option<String>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
-    let url = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?
-        .map_or(GatewayUrlSource::None, |(_, source)| source);
-    let session_keys = (url != GatewayUrlSource::None).then_some(SessionKeys {
+    let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
+    let session_keys = gateway.as_ref().map(|(url, _)| SessionKeys {
         mode: keys,
         epoch: None,
-        refused,
+        refused: refused(url),
     });
+    let url = gateway.map_or(GatewayUrlSource::None, |(_, source)| source);
     // The list read again for the keys: when only this read fails, they are unknown.
     let names = secrets.names().ok();
     let (listing, skill, writes_lessons) = {
@@ -744,7 +744,7 @@ mod tests {
                 Arc::new(Unasked),
                 keys.unwrap(),
             )
-            .with_mode(mode, Path::new("unused"), None),
+            .with_mode(mode, Path::new("unused")),
         )
     }
 
@@ -1137,7 +1137,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
-            None,
+            |_| None,
             None,
             None,
         )
@@ -1152,7 +1152,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
-            None,
+            |_| None,
             Some(first.clone()),
             None,
         )
@@ -1205,7 +1205,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
-            None,
+            |_| None,
             None,
             None,
         )
@@ -1256,7 +1256,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
-            None,
+            |_| None,
             None,
             None,
         )
@@ -1279,7 +1279,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
-            None,
+            |_| None,
             None,
             None,
         )
@@ -1299,7 +1299,7 @@ mod tests {
                 false,
                 None,
                 KeysMode::Static,
-                None,
+                |_| None,
                 Some(first.clone()),
                 None
             )
@@ -1326,7 +1326,7 @@ mod tests {
                 false,
                 None,
                 KeysMode::Static,
-                None,
+                |_| None,
                 None,
                 None
             )
@@ -1347,7 +1347,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
-            None,
+            |_| None,
             None,
             None,
         )
@@ -1365,7 +1365,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
-            None,
+            |_| None,
             Some(first),
             None,
         )
@@ -1546,7 +1546,7 @@ mod tests {
             false,
             None,
             KeysMode::Static,
-            None,
+            |_| None,
             None,
             None,
         );
@@ -1595,7 +1595,7 @@ mod tests {
                 false,
                 install,
                 KeysMode::Static,
-                None,
+                |_| None,
                 None,
                 None,
             )
@@ -1644,7 +1644,7 @@ mod tests {
                     false,
                     install,
                     KeysMode::Static,
-                    None,
+                    |_| None,
                     None,
                     None,
                 )
@@ -1679,6 +1679,15 @@ mod tests {
             keys: KeysMode,
             refused: Option<&str>,
         ) -> Option<SessionKeys> {
+            refused_by(secrets, install, keys, |_| refused.map(str::to_owned))
+        }
+
+        fn refused_by(
+            secrets: &MemorySecrets,
+            install: Option<&str>,
+            keys: KeysMode,
+            refused: impl Fn(&str) -> Option<String>,
+        ) -> Option<SessionKeys> {
             let dir = tempfile::tempdir().unwrap();
             let store = Mutex::new(Store::open(dir.path().join("foundry.db")).unwrap());
             check(
@@ -1689,7 +1698,7 @@ mod tests {
                 false,
                 install,
                 keys,
-                refused.map(str::to_owned),
+                refused,
                 None,
                 None,
             )
@@ -1751,6 +1760,24 @@ mod tests {
             }
         }
 
+        #[test]
+        fn the_refusal_reported_is_the_one_of_the_url_in_use() {
+            let secrets = MemorySecrets::default();
+            secrets.set(GATEWAY_URL, STORED).unwrap();
+            let refused = |install| {
+                refused_by(&secrets, install, KeysMode::Issued, |url| {
+                    Some(format!("refused by {url}"))
+                })
+                .unwrap()
+                .refused
+            };
+            assert_eq!(refused(None), Some(format!("refused by {STORED}")));
+            assert_eq!(
+                refused(Some(INSTALL)),
+                Some(format!("refused by {INSTALL}"))
+            );
+        }
+
         struct Answers(Mutex<bool>);
 
         impl crate::session_keys::Transport for Answers {
@@ -1796,7 +1823,7 @@ mod tests {
                     answers.clone(),
                     crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
                 )
-                .with_mode(KeysMode::Issued, dir.path(), Some(INSTALL)),
+                .with_mode(KeysMode::Issued, dir.path()),
             );
             let task = tokio::spawn(run_with(
                 store.clone(),
@@ -2444,7 +2471,7 @@ mod tests {
                 false,
                 None,
                 KeysMode::Static,
-                None,
+                |_| None,
                 None,
                 None,
             )
@@ -2518,7 +2545,7 @@ mod tests {
                     false,
                     None,
                     KeysMode::Static,
-                    None,
+                    |_| None,
                     None,
                     None,
                 )
