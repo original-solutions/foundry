@@ -13232,10 +13232,14 @@ mod cleanups {
         until(|| super::settling::nothing_is_being_deleted(&setup)).await;
         By::Tidy.settles(&setup.workspaces).await;
         paused.reached(1).await;
-        assert_eq!(rows(&setup), [failed.clone()]);
+        assert_eq!(rows(&setup), std::slice::from_ref(&failed));
 
         By::Tidy.settles(&setup.workspaces).await;
-        assert_eq!(rows(&setup), [failed.clone()], "a skipped folder counted");
+        assert_eq!(
+            rows(&setup),
+            std::slice::from_ref(&failed),
+            "a skipped folder counted"
+        );
 
         paused.go();
         let done = only(&setup).await;
