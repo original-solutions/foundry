@@ -1334,6 +1334,8 @@ mod tests {
                 r#"{"try_again":true}"#,
                 r#"{"effort":"high"}"#,
                 r#"{"prompt":"go","effort":"low","account":null}"#,
+                r#"{"prompt":"go","provider":"codex"}"#,
+                r#"{"prompt":"go","provider":"claude"}"#,
             ] {
                 assert!(chooses(&start, body.as_bytes()), "{body}");
             }
@@ -1343,6 +1345,7 @@ mod tests {
                 "not json",
                 r#"{"prompt":"go","model":"m"}"#,
                 r#"{"account":null,"try_again":false,"effort":null}"#,
+                r#"{"provider":null}"#,
             ] {
                 assert!(!chooses(&start, body.as_bytes()), "{body}");
             }
@@ -2067,6 +2070,78 @@ mod tests {
                 }
                 assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
+
+            mod agent_providers {
+                use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
+
+                use super::*;
+
+                const START: &str = r#"{"model":"m","prompt":"go","provider":"codex"}"#;
+                const SIGN_IN: &str = r#"{"provider":"codex","label":"work"}"#;
+
+                async fn sent(
+                    protocol: u16,
+                    calls: &[(bool, &str)],
+                ) -> (Vec<(u16, serde_json::Value)>, Vec<serde_json::Value>) {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    let workspace = manual(owner);
+                    let start = format!("/api/workspaces/{}/sessions", workspace.workspace);
+                    let sign_in = format!("/api/machines/{owner}/accounts/sign-in");
+                    hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                    let mut answers = Vec::new();
+                    for (starts, body) in calls {
+                        let path = if *starts { &start } else { &sign_in };
+                        answers.push(start_on(&calling, path, body).await);
+                    }
+                    assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+                    let heard = heard.lock().unwrap().clone();
+                    (answers, heard)
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_codex_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ACCOUNTS_SINCE - 1, AGENT_PROVIDERS_SINCE - 1] {
+                        let (answers, heard) =
+                            sent(protocol, &[(true, START), (false, SIGN_IN)]).await;
+                        for answer in answers {
+                            assert_eq!(
+                                answer,
+                                (
+                                    503,
+                                    serde_json::json!({
+                                        "error": "vps runs an older Foundry, which cannot run Codex. Update it first."
+                                    })
+                                ),
+                                "protocol {protocol}"
+                            );
+                        }
+                        assert_eq!(heard, Vec::<serde_json::Value>::new(), "{protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_codex_is_sent_to_an_owner_at_the_constant() {
+                    let (answers, heard) =
+                        sent(AGENT_PROVIDERS_SINCE, &[(true, START), (false, SIGN_IN)]).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(
+                        heard,
+                        [START, SIGN_IN]
+                            .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_no_codex_is_sent_to_an_older_owner() {
+                    let calls = [
+                        (true, r#"{"prompt":"codex","effort":"high"}"#),
+                        (false, r#"{"provider":"claude"}"#),
+                    ];
+                    let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(heard.len(), 2);
+                }
             }
 
             mod schedule_effort {
