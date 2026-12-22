@@ -2356,10 +2356,7 @@ exec "$agent" "$@""#;
         }
 
         let mark = f.mark_file(id);
-        assert_eq!(
-            std::fs::read_to_string(&mark).unwrap(),
-            format!("{project}\nbuild\n")
-        );
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), project.to_string());
         assert_eq!(
             std::fs::metadata(&mark).unwrap().permissions().mode() & 0o777,
             0o600
