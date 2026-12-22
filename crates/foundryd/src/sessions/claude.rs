@@ -1594,7 +1594,7 @@ mod tests {
     fn a_factory_session_registers_a_permission_request_hook_and_a_plain_one_does_not() {
         let plain = settings_json(Path::new(CURL));
         assert!(plain["hooks"].get("PermissionRequest").is_none(), "{plain}");
-        let factory = factory_settings_json(Path::new(CURL));
+        let factory = factory_settings_json(Path::new(CURL), None);
         let entries = factory["hooks"]["PermissionRequest"].as_array().unwrap();
         assert_eq!(entries.len(), 1, "{factory}");
         assert_eq!(entries[0]["matcher"], "*");
@@ -1613,8 +1613,11 @@ mod tests {
     #[test]
     fn the_permission_hook_posts_the_request_then_refuses_it_whatever_the_daemon_answers() {
         for status in ["204 No Content", "500 Internal Server Error"] {
-            let (posts, printed) =
-                hook_run_answered_with(&factory_settings_json, "PermissionRequest", status);
+            let (posts, printed) = hook_run_answered_with(
+                &|curl| factory_settings_json(curl, None),
+                "PermissionRequest",
+                status,
+            );
             assert_eq!(posts, 1, "{status}");
             let printed: Value = serde_json::from_str(&printed)
                 .unwrap_or_else(|e| panic!("{status}: not JSON ({e}): {printed:?}"));
@@ -1667,7 +1670,10 @@ mod tests {
         let started = std::time::Instant::now();
         let mut child = std::process::Command::new("sh")
             .arg("-c")
-            .arg(command(&factory_settings_json(&curl), "PermissionRequest"))
+            .arg(command(
+                &factory_settings_json(&curl, None),
+                "PermissionRequest",
+            ))
             .env("PATH", path)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1720,7 +1726,7 @@ mod tests {
             "{plain}"
         );
 
-        let factory = factory_settings_json(Path::new(CURL));
+        let factory = factory_settings_json(Path::new(CURL), None);
         assert_eq!(factory["enableAllProjectMcpServers"], false, "{factory}");
         assert_eq!(
             factory["attribution"],
@@ -1830,7 +1836,7 @@ mod tests {
         fn the_seat_check_replaces_the_plain_pre_tool_use_post_and_nothing_else_changes() {
             let curl = Path::new(CURL);
             let seat = council_settings_json(curl, Path::new(REFUSALS));
-            let factory = factory_settings_json(curl);
+            let factory = factory_settings_json(curl, None);
             let entries = seat["hooks"]["PreToolUse"].as_array().unwrap();
             assert_eq!(entries.len(), 1, "{seat}");
             assert_eq!(entries[0]["matcher"], "*", "{seat}");
@@ -1846,7 +1852,7 @@ mod tests {
             let mut rest = seat.clone();
             rest["hooks"]["PreToolUse"] = factory["hooks"]["PreToolUse"].clone();
             assert_eq!(rest, factory);
-            assert_eq!(factory_settings_json(curl), factory);
+            assert_eq!(factory_settings_json(curl, None), factory);
             assert_ne!(
                 command(&settings_json(curl), "PreToolUse"),
                 command(&seat, "PreToolUse")
@@ -2301,6 +2307,540 @@ mod tests {
             assert!(allow.contains(&folder_rule("Read", &kept)), "{allow:?}");
             assert!(deny.contains(&folder_rule("Edit", &kept)), "{deny:?}");
             assert!(deny.contains(&folder_rule("Edit", &seen.stage)), "{deny:?}");
+        }
+    }
+
+    mod sandbox {
+        use std::os::unix::fs::symlink;
+
+        use foundry_proto::settings::Machine;
+
+        use super::*;
+
+        struct Machinery {
+            _dir: tempfile::TempDir,
+            root: PathBuf,
+            data: PathBuf,
+            worktree: PathBuf,
+            clone: PathBuf,
+            own: PathBuf,
+            folder: PathBuf,
+        }
+
+        fn machinery() -> Machinery {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            let data = root.join("data");
+            let clone = data.join("clones/p.git");
+            let own = clone.join("worktrees/tree");
+            let worktree = data.join("worktrees/p/w");
+            for made in [&own, &worktree, &clone.join("objects"), &clone.join("refs")] {
+                std::fs::create_dir_all(made).unwrap();
+            }
+            std::fs::write(
+                worktree.join(".git"),
+                format!("gitdir: {}\n", own.display()),
+            )
+            .unwrap();
+            std::fs::write(own.join("commondir"), "../..\n").unwrap();
+            std::fs::write(own.join("gitdir"), "x\n").unwrap();
+            Machinery {
+                _dir: dir,
+                folder: data.join("sessions/s"),
+                root,
+                data,
+                worktree,
+                clone,
+                own,
+            }
+        }
+
+        impl Machinery {
+            fn bounds(&self) -> Bounds<'_> {
+                Bounds {
+                    worktree: &self.worktree,
+                    folder: &self.folder,
+                    data: &self.data,
+                    clone: &self.clone,
+                    credentials: &[],
+                    seen: None,
+                    machines: &[],
+                }
+            }
+
+            fn settings(&self) -> Value {
+                block(&sandbox(&self.bounds()).unwrap())
+            }
+
+            fn refused(&self) -> String {
+                match sandbox(&self.bounds()) {
+                    Err(SessionError::Refused(why)) => why,
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+
+        fn block(sandbox: &Sandbox) -> Value {
+            factory_settings_json(Path::new("/d/s.curl"), Some(sandbox))["sandbox"].clone()
+        }
+
+        fn list(settings: &Value, group: &str, key: &str) -> Vec<String> {
+            settings[group][key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry.as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        fn sorted(mut paths: Vec<String>) -> Vec<String> {
+            paths.sort();
+            paths
+        }
+
+        fn texts(paths: &[PathBuf]) -> Vec<String> {
+            sorted(paths.iter().map(|p| p.display().to_string()).collect())
+        }
+
+        fn may_write(settings: &Value, path: &Path) -> bool {
+            let under = |key: &str| {
+                list(settings, "filesystem", key)
+                    .iter()
+                    .any(|root| path.starts_with(root))
+            };
+            under("allowWrite") && !under("denyWrite")
+        }
+
+        fn may_read(settings: &Value, path: &Path) -> bool {
+            let depth = |key: &str| {
+                list(settings, "filesystem", key)
+                    .iter()
+                    .filter(|root| path.starts_with(root))
+                    .map(String::len)
+                    .max()
+                    .unwrap_or(0)
+            };
+            depth("denyRead") <= depth("allowRead")
+        }
+
+        fn machine(name: &str, address: &str) -> Machine {
+            Machine {
+                id: MachineId::random(),
+                name: name.into(),
+                address: address.into(),
+                key: foundry_proto::hex::Hex::default(),
+            }
+        }
+
+        #[test]
+        fn a_sandboxed_kind_must_run_bash_in_the_sandbox_and_keeps_the_permission_hook() {
+            let m = machinery();
+            let given = sandbox(&m.bounds()).unwrap();
+            let curl = Path::new("/d/s.curl");
+            let settings = factory_settings_json(curl, Some(&given));
+            let block = &settings["sandbox"];
+            assert_eq!(block["enabled"], true);
+            assert_eq!(block["failIfUnavailable"], true);
+            assert_eq!(block["allowUnsandboxedCommands"], false);
+            assert_eq!(block["excludedCommands"], json!([]));
+
+            let mut rest = settings.clone();
+            rest.as_object_mut().unwrap().remove("sandbox");
+            assert_eq!(rest, factory_settings_json(curl, None));
+            assert!(settings["hooks"]["PermissionRequest"].is_array());
+        }
+
+        #[test]
+        fn every_other_kind_has_no_sandbox_block() {
+            let curl = Path::new("/d/s.curl");
+            for settings in [
+                settings_json(curl),
+                factory_settings_json(curl, None),
+                council_settings_json(curl, Path::new("/d/refusals")),
+                factory_settings_around("true", None),
+            ] {
+                assert!(settings.get("sandbox").is_none(), "{settings}");
+            }
+        }
+
+        #[test]
+        fn the_write_lists_are_exactly_sp2s() {
+            let m = machinery();
+            let settings = m.settings();
+            assert_eq!(
+                sorted(list(&settings, "filesystem", "allowWrite")),
+                texts(&[
+                    m.worktree.clone(),
+                    m.clone.join("objects"),
+                    m.clone.join("refs"),
+                    m.clone.join("logs"),
+                    m.own.clone(),
+                    m.folder.join("gh"),
+                    m.folder.join("tmp"),
+                    m.data.join("cache"),
+                ])
+            );
+            assert_eq!(
+                sorted(list(&settings, "filesystem", "denyWrite")),
+                texts(&[
+                    m.worktree.join(".claude"),
+                    m.worktree.join(".git"),
+                    m.clone.join("objects/info"),
+                    m.clone.join("refs/replace"),
+                    m.own.join("commondir"),
+                    m.own.join("gitdir"),
+                    m.own.join("config.worktree"),
+                    m.folder.join("skills/lessons"),
+                    m.folder.join("skills/lessons-delivered"),
+                ])
+            );
+        }
+
+        #[test]
+        fn a_session_cannot_write_the_clones_config_another_worktree_or_a_tools_home_cache() {
+            let m = machinery();
+            let settings = m.settings();
+            let home = m.root.join("home");
+            for closed in [
+                m.clone.join("config"),
+                m.clone.join("hooks/pre-push"),
+                m.clone.join("info/attributes"),
+                m.clone.join("packed-refs"),
+                m.clone.join("shallow"),
+                m.clone.join("commondir"),
+                m.clone.join("worktrees/other/HEAD"),
+                m.data.join("worktrees/p/other/a"),
+                m.data.join("foundry.db"),
+                home.join(".cargo/bin/cargo"),
+                home.join(".npm/_cacache/x"),
+                home.join("go/bin/x"),
+                home.join(".cache/pip/x"),
+                home.join("Library/Caches/x"),
+                home.join(".zshrc"),
+            ] {
+                assert!(!may_write(&settings, &closed), "{}", closed.display());
+            }
+            for open in [
+                m.worktree.join("src/main.rs"),
+                m.clone.join("refs/heads/b"),
+                m.clone.join("objects/ab/c"),
+                m.own.join("HEAD"),
+                m.data.join("cache/cargo/registry/x"),
+            ] {
+                assert!(may_write(&settings, &open), "{}", open.display());
+            }
+        }
+
+        #[test]
+        fn a_session_writes_its_gh_and_tmp_folders_and_none_of_its_other_entries() {
+            let m = machinery();
+            let settings = m.settings();
+            for entry in [
+                "factory",
+                "workspace",
+                "gate",
+                "messages/a.md",
+                "skills/lessons/a.md",
+                "skills/lessons-delivered/a.md",
+            ] {
+                assert!(!may_write(&settings, &m.folder.join(entry)), "{entry}");
+            }
+            for entry in ["gh/config.yml", "tmp/a"] {
+                assert!(may_write(&settings, &m.folder.join(entry)), "{entry}");
+            }
+            for made in ["gh", "tmp"] {
+                assert_eq!(mode(&m.folder.join(made)), 0o700, "{made}");
+            }
+            assert_eq!(mode(&m.data.join("cache")), 0o700);
+        }
+
+        #[test]
+        fn bash_cannot_write_the_worktrees_claude_settings_or_skills() {
+            let m = machinery();
+            let settings = m.settings();
+            for entry in [
+                ".claude/settings.json",
+                ".claude/settings.local.json",
+                ".claude/skills/x/SKILL.md",
+                ".git",
+            ] {
+                assert!(!may_write(&settings, &m.worktree.join(entry)), "{entry}");
+            }
+        }
+
+        #[test]
+        fn a_claude_folder_that_is_a_link_is_closed_where_it_stands_and_where_it_leads() {
+            let m = machinery();
+            let real = m.worktree.join("shared");
+            std::fs::create_dir(&real).unwrap();
+            symlink("shared", m.worktree.join(".claude")).unwrap();
+            let closed = list(&m.settings(), "filesystem", "denyWrite");
+            for path in [real, m.worktree.join(".claude")] {
+                assert!(closed.contains(&path.display().to_string()), "{closed:?}");
+            }
+        }
+
+        #[test]
+        fn each_missing_closed_path_is_made_before_the_start() {
+            let m = machinery();
+            m.settings();
+            for folder in [
+                m.worktree.join(".claude"),
+                m.clone.join("objects/info"),
+                m.clone.join("refs/replace"),
+                m.folder.join("skills/lessons"),
+                m.folder.join("skills/lessons-delivered"),
+            ] {
+                assert_eq!(
+                    std::fs::read_dir(&folder).unwrap().count(),
+                    0,
+                    "{}",
+                    folder.display()
+                );
+            }
+            let config = m.own.join("config.worktree");
+            assert_eq!(std::fs::read(config).unwrap(), b"");
+        }
+
+        #[test]
+        fn a_closed_path_that_exists_is_left_as_it_is() {
+            let m = machinery();
+            let kept = [
+                m.worktree.join(".claude/settings.json"),
+                m.clone.join("objects/info/alternates"),
+                m.clone.join("refs/replace/a"),
+                m.own.join("config.worktree"),
+            ];
+            for path in &kept {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "mine").unwrap();
+            }
+            m.settings();
+            for path in &kept {
+                assert_eq!(std::fs::read(path).unwrap(), b"mine", "{}", path.display());
+            }
+            assert_eq!(std::fs::read(m.own.join("gitdir")).unwrap(), b"x\n");
+            assert_eq!(std::fs::read(m.own.join("commondir")).unwrap(), b"../..\n");
+        }
+
+        #[test]
+        fn a_shared_write_root_an_earlier_session_turned_into_a_link_refuses_the_start() {
+            for root in ["clones/p.git/refs", "clones/p.git/logs", "cache"] {
+                let m = machinery();
+                let path = m.data.join(root);
+                let _ = std::fs::remove_dir_all(&path);
+                let outside = m.root.join("outside");
+                std::fs::create_dir(&outside).unwrap();
+                symlink(&outside, &path).unwrap();
+                let why = m.refused();
+                assert!(why.contains(&path.display().to_string()), "{why}");
+                assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+            }
+        }
+
+        #[test]
+        fn a_worktree_whose_git_file_leads_out_of_the_projects_clone_refuses_the_start() {
+            let m = machinery();
+            let other = m.data.join("clones/other.git/worktrees/tree");
+            std::fs::create_dir_all(&other).unwrap();
+            for target in [&other, &m.clone, &m.root.join("gone")] {
+                std::fs::write(
+                    m.worktree.join(".git"),
+                    format!("gitdir: {}\n", target.display()),
+                )
+                .unwrap();
+                let why = m.refused();
+                assert!(why.contains("clone"), "{why}");
+            }
+            std::fs::write(m.worktree.join(".git"), "nonsense").unwrap();
+            assert!(m.refused().contains("clone"));
+        }
+
+        #[test]
+        fn a_worktree_with_no_git_file_gets_no_write_root_in_the_clone() {
+            let m = machinery();
+            std::fs::remove_file(m.worktree.join(".git")).unwrap();
+            let settings = m.settings();
+            assert!(!may_write(&settings, &m.clone.join("refs/heads/a")));
+            assert!(may_write(&settings, &m.worktree.join("a")));
+        }
+
+        #[test]
+        fn foundrys_home_is_closed_to_reads_but_for_what_the_session_works_with() {
+            let m = machinery();
+            let settings = m.settings();
+            for closed in [
+                "foundry.db",
+                "secrets.json",
+                "sessions/s.given",
+                "sessions/other/tmp/a",
+                "worktrees/p/other/a",
+                "clones/other.git/config",
+                "accounts/a/.credentials.json",
+            ] {
+                assert!(!may_read(&settings, &m.data.join(closed)), "{closed}");
+            }
+            for open in [
+                "sessions/s/messages/a.md",
+                "worktrees/p/w/a",
+                "clones/p.git/config",
+                "cache/cargo/a",
+                "git-askpass",
+            ] {
+                assert!(may_read(&settings, &m.data.join(open)), "{open}");
+            }
+        }
+
+        #[test]
+        fn a_credential_path_is_closed_where_it_leads() {
+            let m = machinery();
+            let real = m.root.join("dotfiles/ssh");
+            std::fs::create_dir_all(&real).unwrap();
+            let home = m.root.join("home");
+            std::fs::create_dir(&home).unwrap();
+            symlink(&real, home.join(".ssh")).unwrap();
+            let credentials = [home.join(".ssh"), home.join(".netrc")];
+            let given = sandbox(&Bounds {
+                credentials: &credentials,
+                ..m.bounds()
+            })
+            .unwrap();
+            let closed = list(&block(&given), "filesystem", "denyRead");
+            for path in [real, home.join(".netrc")] {
+                assert!(closed.contains(&path.display().to_string()), "{closed:?}");
+            }
+        }
+
+        #[test]
+        fn the_hub_is_read_and_not_written_but_for_the_repos_own_skill_sources() {
+            let m = machinery();
+            let own = m.worktree.join("skills/mine");
+            let elsewhere = m.root.join("elsewhere/skill");
+            let stage = m.data.join("hub-stage");
+            for dir in [&own, &elsewhere, &stage] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let seen = crate::skills::hub::Seen {
+                stage: stage.clone(),
+                folders: vec![stage.clone()],
+                sources: vec![own.clone(), elsewhere.clone()],
+                skills: Vec::new(),
+            };
+            let given = sandbox(&Bounds {
+                seen: Some(&seen),
+                ..m.bounds()
+            })
+            .unwrap();
+            let settings = block(&given);
+            let closed = list(&settings, "filesystem", "denyWrite");
+            for path in [&stage, &elsewhere] {
+                assert!(closed.contains(&path.display().to_string()), "{closed:?}");
+                assert!(may_read(&settings, path), "{}", path.display());
+            }
+            assert!(may_write(&settings, &own.join("SKILL.md")));
+        }
+
+        #[test]
+        fn the_network_list_holds_each_machines_address_and_name_and_never_localhost() {
+            let m = machinery();
+            let machines = [
+                machine("mac", "100.64.0.1"),
+                machine("w1", "100.64.0.2"),
+                machine("localhost", ""),
+            ];
+            let given = sandbox(&Bounds {
+                machines: &machines,
+                ..m.bounds()
+            })
+            .unwrap();
+            let settings = block(&given);
+            assert_eq!(
+                sorted(list(&settings, "network", "deniedDomains")),
+                ["100.64.0.1", "100.64.0.2", "mac", "w1"]
+            );
+            assert_eq!(settings["network"]["allowLocalBinding"], true);
+
+            let none = m.settings();
+            assert_eq!(none["network"]["deniedDomains"], json!([]));
+            assert_eq!(none["network"]["allowLocalBinding"], true);
+        }
+
+        #[test]
+        fn the_credential_paths_are_sp4s_home_and_claude_code_lists() {
+            let home = Path::new("/home/t");
+            let account = PathBuf::from("/data/accounts/a");
+            let paths = credential_paths(home, std::slice::from_ref(&account));
+            let mut wanted: Vec<PathBuf> = [
+                ".ssh",
+                ".gnupg",
+                ".aws",
+                ".azure",
+                ".config/gcloud",
+                ".config/gh",
+                ".netrc",
+                ".docker/config.json",
+                ".kube",
+                ".git-credentials",
+                ".npmrc",
+                ".cargo/credentials",
+                ".cargo/credentials.toml",
+                ".pypirc",
+                ".gem/credentials",
+                ".bash_history",
+                ".zsh_history",
+                ".zsh_sessions",
+                ".sh_history",
+                ".local/share/fish/fish_history",
+                ".claude.json",
+                ".claude/.credentials.json",
+                ".claude/projects",
+            ]
+            .map(|path| home.join(path))
+            .to_vec();
+            if cfg!(target_os = "macos") {
+                wanted.extend(
+                    [
+                        "Library/Keychains",
+                        "Library/Cookies",
+                        "Library/Application Support/Google/Chrome",
+                        "Library/Application Support/Chromium",
+                        "Library/Application Support/BraveSoftware",
+                        "Library/Application Support/Microsoft Edge",
+                        "Library/Application Support/Firefox",
+                        "Library/Application Support/Arc",
+                        "Library/Application Support/Vivaldi",
+                        "Library/Application Support/com.operasoftware.Opera",
+                    ]
+                    .map(|path| home.join(path)),
+                );
+            }
+            wanted.extend(
+                [".credentials.json", "projects", ".claude.json"].map(|path| account.join(path)),
+            );
+            assert_eq!(texts(&paths), texts(&wanted));
+        }
+
+        #[test]
+        fn a_denied_read_is_a_rule_for_the_path_and_for_all_under_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            std::fs::create_dir(root.join("real")).unwrap();
+            symlink(root.join("real"), root.join(".ssh")).unwrap();
+            let mut settings = json!({});
+            deny_read(&mut settings, &root.join(".ssh"));
+            deny_read(&mut settings, Path::new("/none/a[1]"));
+            let root = root.display();
+            assert_eq!(
+                settings["permissions"]["deny"],
+                json!([
+                    format!("Read(/{root}/.ssh)"),
+                    format!("Read(/{root}/.ssh/**)"),
+                    format!("Read(/{root}/real)"),
+                    format!("Read(/{root}/real/**)"),
+                    r"Read(//none/a\[1\])",
+                    r"Read(//none/a\[1\]/**)",
+                ])
+            );
         }
     }
 
@@ -3126,11 +3666,13 @@ mod field_lessons {
 
     use serde_json::json;
 
-    use super::{allow_lessons, allow_read, factory_settings_json, settings_json};
+    use super::{Value, allow_lessons, allow_read, factory_settings_json, settings_json};
 
     #[test]
     fn the_edit_rule_and_the_directory_are_the_lessons_folder_added_once() {
-        for make in [settings_json, factory_settings_json] {
+        let makes: [fn(&Path) -> Value; 2] =
+            [settings_json, |curl| factory_settings_json(curl, None)];
+        for make in makes {
             let mut settings = make(Path::new("/d/s.curl"));
             let before = settings.clone();
             allow_lessons(&mut settings, Path::new("/d/sessions/x/skills"));

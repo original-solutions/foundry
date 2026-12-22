@@ -2459,7 +2459,7 @@ exec "$agent" "$@""#;
         let data = tempfile::tempdir().unwrap();
         let secrets = MemorySecrets::default();
         secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
-        let env = factory_env(&secrets, LOGIN, data.path()).unwrap();
+        let env = factory_env(&secrets, LOGIN, data.path(), &data.path().join("own")).unwrap();
         let mut git = Command::new("git");
         git.args(args)
             .current_dir(home)
@@ -4845,14 +4845,16 @@ exec "$agent" "$@""#;
         let data = tempfile::tempdir().unwrap();
         let secrets = MemorySecrets::default();
         secrets.set(&format!("github:{LOGIN}"), TOKEN).unwrap();
-        let env = factory_env(&secrets, LOGIN, data.path()).unwrap();
+        let env = factory_env(&secrets, LOGIN, data.path(), &data.path().join("own")).unwrap();
         assert!(
             env.iter().any(|(name, _)| name == "GH_TOKEN"),
             "{:?}",
             names(&env)
         );
+        let cached = local_env(data.path(), &data.path().join("own"));
         let kept: Vec<&str> = names(&env)
             .into_iter()
+            .filter(|name| *name != "GH_CONFIG_DIR" && !cached.iter().any(|(own, _)| own == name))
             .filter(|name| !crate::test_env::carried(std::ffi::OsStr::new(name)))
             .collect();
         assert!(kept.is_empty(), "the test binaries keep {kept:?}");
@@ -6188,6 +6190,40 @@ exec "$agent" "$@""#;
                 "{seen}"
             );
         }
+
+        #[tokio::test]
+        async fn a_factory_session_is_refused_the_logins_of_every_account_folder() {
+            let mut f = Fx::new(SCRIPT).await;
+            let _ = held(&mut f).await;
+            let first = account(&f, "a@x.com", AccountStatus::Ready);
+            let second = account(&f, "b@x.com", AccountStatus::Ready);
+            ordered(&f, &[&first, &second]);
+
+            let id = f
+                .sessions
+                .start_factory(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    f.start_for(ProjectId::random()),
+                    f.line(),
+                )
+                .await
+                .unwrap();
+
+            let text = std::fs::read_to_string(f.settings_file(id)).unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let denied = settings["permissions"]["deny"].as_array().unwrap();
+            let default = f.data.path().join("default-login").display().to_string();
+            for directory in [&first.directory, &second.directory, &default] {
+                for entry in [".credentials.json", ".claude.json", "projects/**"] {
+                    let rule = format!("Read(/{directory}/{entry})");
+                    assert!(
+                        denied.contains(&serde_json::Value::from(rule.as_str())),
+                        "{rule} {denied:?}"
+                    );
+                }
+            }
+        }
     }
 
     mod long_prompts {
@@ -6197,6 +6233,7 @@ exec "$agent" "$@""#;
             let mut settings: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
             settings.as_object_mut().unwrap().remove("permissions");
+            settings.as_object_mut().unwrap().remove("sandbox");
             settings
         }
 
@@ -6228,7 +6265,7 @@ exec "$agent" "$@""#;
             assert_eq!(typed, line);
             assert_eq!(
                 settings_of(&f, id),
-                claude::factory_settings_json(&curl_of(&f, id))
+                claude::factory_settings_json(&curl_of(&f, id), None)
             );
             assert!(!crate::sessions::prompt_file(&f.sessions_dir(), id).exists());
         }
@@ -6263,7 +6300,7 @@ exec "$agent" "$@""#;
             assert_eq!(std::fs::read_to_string(path).unwrap(), body);
             assert_eq!(
                 settings_of(&f, id),
-                claude::factory_settings_json(&curl_of(&f, id))
+                claude::factory_settings_json(&curl_of(&f, id), None)
             );
             assert!(!crate::sessions::prompt_file(&f.sessions_dir(), id).exists());
         }
@@ -7361,6 +7398,11 @@ exec "$agent" "$@""#;
                 .unwrap_or_default()
         }
 
+        fn only_credentials_denied(settings: &serde_json::Value) -> bool {
+            let denied = rules(settings, "deny");
+            !denied.is_empty() && denied.iter().all(|rule| rule.starts_with("Read("))
+        }
+
         async fn seen(f: &Fx, id: SessionId) -> Vec<String> {
             args(&f.shown(id, |t| value(t, "GH_TOKEN=").is_some()).await)
         }
@@ -7428,7 +7470,7 @@ exec "$agent" "$@""#;
                 let args = seen(&g, id).await;
                 assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
                 let settings = settings_of(&g, id);
-                assert!(rules(&settings, "deny").is_empty(), "{settings}");
+                assert!(only_credentials_denied(&settings), "{settings}");
                 assert!(
                     !rules(&settings, "allow")
                         .iter()
@@ -7505,7 +7547,7 @@ exec "$agent" "$@""#;
             let args = seen(&f, gated).await;
             assert!(!args.iter().any(|a| a == "--add-dir"), "{args:?}");
             assert!(!stage_of(&f).exists());
-            assert!(rules(&settings_of(&f, gated), "deny").is_empty());
+            assert!(only_credentials_denied(&settings_of(&f, gated)));
         }
 
         #[tokio::test]
@@ -7637,6 +7679,349 @@ exec "$agent" "$@""#;
                     );
                 }
             }
+        }
+    }
+
+    mod sandboxed {
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        const SEEN: [&str; 14] = [
+            "GH_TOKEN",
+            "GH_CONFIG_DIR",
+            "TMPDIR",
+            "CARGO_HOME",
+            "npm_config_cache",
+            "GOMODCACHE",
+            "GOCACHE",
+            "PIP_CACHE_DIR",
+            "POETRY_CACHE_DIR",
+            "XDG_CACHE_HOME",
+            "SSH_AUTH_SOCK",
+            "GPG_AGENT_INFO",
+            "FOUNDRY_GIT_TOKEN",
+            "SSH_ASKPASS",
+        ];
+
+        const HELD: &str = "- hook: {event: SessionStart}\n- wait_input\n";
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Start {
+            Build,
+            Gate,
+            Review,
+            Arbiter,
+            Director,
+            Council,
+            Plain,
+        }
+
+        fn script() -> String {
+            let mut script: String = SEEN
+                .iter()
+                .map(|name| format!("- print_env: {name}\n"))
+                .collect();
+            script.push_str("- print: env-done\n- wait_input\n");
+            script
+        }
+
+        async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
+            let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
+            let gate = || GateStart {
+                project,
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            };
+            let arbiter = || ArbiterStart {
+                project,
+                effort: EFFORT.into(),
+            };
+            let (tree, line) = (f.worktree.path(), f.line());
+            let sessions = &f.sessions;
+            match kind {
+                Start::Build => {
+                    sessions
+                        .start_factory(workspace, tree, f.start_for(project), line)
+                        .await
+                }
+                Start::Gate => {
+                    sessions
+                        .start_gate_session(workspace, tree, gate(), line)
+                        .await
+                }
+                Start::Review => {
+                    sessions
+                        .start_review_session(workspace, tree, gate(), line)
+                        .await
+                }
+                Start::Arbiter => {
+                    sessions
+                        .start_arbiter_session(workspace, tree, arbiter(), line)
+                        .await
+                }
+                Start::Director => {
+                    sessions
+                        .start_director_session(workspace, tree, arbiter(), line)
+                        .await
+                }
+                Start::Council => {
+                    let seat = CouncilStart {
+                        project,
+                        lens: CouncilLens::Correctness,
+                        model: MODEL.into(),
+                        effort: EFFORT.into(),
+                    };
+                    sessions
+                        .start_council_session(workspace, tree, seat, line)
+                        .await
+                }
+                Start::Plain => sessions.start(workspace, tree, MODEL).await,
+            }
+        }
+
+        fn settings(f: &Fx, id: SessionId) -> Value {
+            serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap()
+        }
+
+        fn denies(settings: &Value) -> Vec<&str> {
+            settings["permissions"]["deny"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|rule| rule.as_str().unwrap())
+                .collect()
+        }
+
+        fn paths<'a>(settings: &'a Value, list: &str) -> Vec<&'a str> {
+            settings["sandbox"]["filesystem"][list]
+                .as_array()
+                .unwrap_or_else(|| panic!("no {list}: {settings}"))
+                .iter()
+                .map(|path| path.as_str().unwrap())
+                .collect()
+        }
+
+        fn real(path: &Path) -> String {
+            std::fs::canonicalize(path)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        }
+
+        #[tokio::test]
+        async fn only_the_build_and_the_gate_session_run_bash_in_the_sandbox() {
+            let f = Fx::new(HELD).await;
+            for kind in [
+                Start::Build,
+                Start::Gate,
+                Start::Review,
+                Start::Arbiter,
+                Start::Director,
+                Start::Council,
+                Start::Plain,
+            ] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let held = matches!(kind, Start::Build | Start::Gate);
+                assert_eq!(settings["sandbox"].is_object(), held, "{kind:?} {settings}");
+                if held {
+                    assert_eq!(settings["sandbox"]["enabled"], json!(true), "{kind:?}");
+                    assert_eq!(
+                        settings["sandbox"]["failIfUnavailable"],
+                        json!(true),
+                        "{kind:?}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn every_factory_kind_is_refused_the_credentials_and_a_plain_session_is_not() {
+            let f = Fx::new(HELD).await;
+            let ssh = format!("Read(/{}/**)", f.git_home.path().join(".ssh").display());
+            let claude = format!(
+                "Read(/{})",
+                f.git_home
+                    .path()
+                    .join(".claude/.credentials.json")
+                    .display()
+            );
+            for kind in [
+                Start::Build,
+                Start::Gate,
+                Start::Review,
+                Start::Arbiter,
+                Start::Director,
+                Start::Council,
+                Start::Plain,
+            ] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let denied = denies(&settings);
+                for rule in [ssh.as_str(), claude.as_str()] {
+                    assert_eq!(
+                        denied.contains(&rule),
+                        kind != Start::Plain,
+                        "{kind:?} {rule} {denied:?}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sandboxed_session_may_write_its_own_folders_and_read_what_pushing_needs() {
+            let f = Fx::new(HELD).await;
+            for kind in [Start::Build, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let own = folder(&f.sessions_dir(), id);
+                let data = real(f.data.path());
+
+                let mut expected = vec![
+                    real(f.worktree.path()),
+                    real(&own.join("gh")),
+                    real(&own.join("tmp")),
+                    format!("{data}/cache"),
+                ];
+                expected.sort();
+                let mut writes = paths(&settings, "allowWrite");
+                writes.sort_unstable();
+                assert_eq!(writes, expected, "{kind:?}");
+
+                assert!(paths(&settings, "denyRead").contains(&data.as_str()));
+                let reads = paths(&settings, "allowRead");
+                for path in [
+                    real(f.worktree.path()),
+                    real(&own),
+                    format!("{data}/cache"),
+                    format!("{data}/git-askpass"),
+                ] {
+                    assert!(reads.contains(&path.as_str()), "{kind:?} {path} {reads:?}");
+                }
+                assert!(f.worktree.path().join(".claude").is_dir());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sandboxed_session_s_environment_is_its_own_folders_and_the_shared_cache() {
+            let f = Fx::new(&script()).await;
+            for kind in [Start::Build, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let seen = f.shown(id, |t| t.contains("env-done")).await;
+                let own = folder(&f.sessions_dir(), id);
+                let text = |path: PathBuf| path.to_str().unwrap().to_owned();
+                let gh = match kind {
+                    Start::Build => text(own.join("gh")),
+                    _ => "/dev/null".to_owned(),
+                };
+                assert_eq!(value(&seen, "GH_CONFIG_DIR="), Some(gh), "{kind:?} {seen}");
+                assert_eq!(
+                    value(&seen, "TMPDIR="),
+                    Some(text(own.join("tmp"))),
+                    "{seen}"
+                );
+                let cache = text(f.data.path().join("cache"));
+                let mut folders = Vec::new();
+                for name in &SEEN[3..10] {
+                    let held = value(&seen, &format!("{name}=")).unwrap();
+                    assert_eq!(
+                        Path::new(&held).parent(),
+                        Some(Path::new(&cache)),
+                        "{name} {held}"
+                    );
+                    folders.push(held);
+                }
+                folders.sort();
+                folders.dedup();
+                assert_eq!(folders.len(), 7, "{folders:?}");
+                for name in ["SSH_AUTH_SOCK", "GPG_AGENT_INFO"] {
+                    assert!(seen.contains(&format!("{name} unset")), "{name} {seen}");
+                }
+                assert_eq!(seen.contains(TOKEN), kind == Start::Build, "{kind:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_session_that_runs_no_bash_keeps_its_own_temporary_folder_and_caches() {
+            let f = Fx::new(&script()).await;
+            for kind in [Start::Review, Start::Arbiter, Start::Director, Start::Plain] {
+                let id = start(&f, kind).await.unwrap();
+                let seen = f.shown(id, |t| t.contains("env-done")).await;
+                let data = f.data.path().to_str().unwrap();
+                for name in &SEEN[2..10] {
+                    let held = value(&seen, &format!("{name}=")).unwrap_or_default();
+                    assert!(!held.starts_with(data), "{kind:?} {name} {held}");
+                }
+                assert!(!folder(&f.sessions_dir(), id).join("tmp").exists());
+            }
+        }
+
+        #[test]
+        fn an_agent_socket_the_daemon_holds_does_not_reach_the_command() {
+            let show = "echo \"[${SSH_AUTH_SOCK-unset}][${GPG_AGENT_INFO-unset}][$KEPT]\"";
+            let argv = claude::without_agents(["sh", "-c", show].map(str::to_owned).to_vec());
+            let out = Command::new(&argv[0])
+                .args(&argv[1..])
+                .env("SSH_AUTH_SOCK", "/run/ssh")
+                .env("GPG_AGENT_INFO", "/run/gpg")
+                .env("KEPT", "kept")
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(out.stdout).unwrap().trim(),
+                "[unset][unset][kept]"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_worktree_of_another_clone_is_refused_and_leaves_no_session_folder() {
+            let f = Fx::new(HELD).await;
+            let other = tempfile::tempdir().unwrap();
+            let own = other.path().join("worktrees/wt");
+            std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+            let made = Command::new("git")
+                .args(["init", "-q", "--separate-git-dir"])
+                .args([&own, f.worktree.path()])
+                .status()
+                .unwrap();
+            assert!(made.success());
+
+            let error = start(&f, Start::Build).await.unwrap_err();
+
+            assert!(matches!(error, SessionError::Refused(_)), "{error}");
+            let left: Vec<_> = std::fs::read_dir(f.sessions_dir())
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+
+        #[tokio::test]
+        async fn a_machine_on_the_list_is_a_domain_the_sandbox_denies() {
+            let f = Fx::new(HELD).await;
+            let machine = foundry_proto::settings::Machine {
+                id: MachineId::random(),
+                name: "worker-one".into(),
+                address: "100.64.0.9".into(),
+                key: foundry_proto::hex::Hex::default(),
+            };
+            {
+                let mut store = f.store.lock().unwrap();
+                let mut shared = store.settings().unwrap();
+                shared.seq += 1;
+                shared.machines = vec![machine];
+                store.apply_settings(shared).unwrap();
+            }
+
+            let id = start(&f, Start::Build).await.unwrap();
+
+            assert_eq!(
+                settings(&f, id)["sandbox"]["network"],
+                json!({"deniedDomains": ["100.64.0.9", "worker-one"], "allowLocalBinding": true})
+            );
         }
     }
 

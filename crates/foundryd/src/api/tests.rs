@@ -2386,7 +2386,20 @@ async fn a_factory_session_marked_with_another_project_still_holds_an_unforced_a
     let project = daemon.project();
     let workspace = daemon.create_workspace(project, "build").await;
     let worktree = daemon.workspaces.worktree(workspace).await.unwrap();
-    let session = daemon.start_factory(ProjectId::random(), workspace).await;
+    let start = crate::sessions::factory::GateStart {
+        project: ProjectId::random(),
+        model: MODEL.into(),
+        effort: "high".into(),
+    };
+    let first = crate::factory::messages::Message {
+        line: "Review the pull request.".into(),
+        body: None,
+    };
+    let session = daemon
+        .sessions
+        .start_review_session(workspace, &worktree, start, first)
+        .await
+        .unwrap();
     let terminal = daemon
         .until_session(session, SessionState::Idle)
         .await

@@ -6373,7 +6373,7 @@ mod vims_hub {
         let settings = workspace.dir().join("hooks.json");
         std::fs::write(
             &settings,
-            claude::factory_settings_around("true").to_string(),
+            claude::factory_settings_around("true", None).to_string(),
         )
         .unwrap();
         let skills = workspace.skills().display().to_string();
