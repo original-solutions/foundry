@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use foundry_proto::units::EpochMs;
 use serde::Serialize;
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tokio::time::MissedTickBehavior;
@@ -124,6 +125,10 @@ impl<R: Reader, C: Fn() -> i64> Recorder<R, C> {
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
         if forget && let Err(error) = store.forget_usage_before(now.saturating_sub(KEEP)) {
             tracing::warn!(%error, "old usage not deleted");
+        }
+        let before = EpochMs(u64::try_from(now.saturating_sub(KEEP)).unwrap_or(0) * 1000);
+        if forget && let Err(error) = store.forget_away_records_before(before) {
+            tracing::warn!(%error, "old trail and webhook records not deleted");
         }
         if let Some((cpu, memory)) = row
             && let Err(error) = store.record_usage(minute(now), cpu, memory)
