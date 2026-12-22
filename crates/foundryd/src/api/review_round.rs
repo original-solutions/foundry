@@ -964,7 +964,15 @@ mod tests {
             if self.env_broken.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(Unprepared::Failed("a task panicked".to_owned())) });
             }
-            Box::pin(async move { Ok(vec![("GITHUB_TOKEN".to_owned(), token)]) })
+            let issued = match &*self.keying.lock().unwrap() {
+                issued_keys::Keying::Live(live) => live.review_env(),
+                _ => Vec::new(),
+            };
+            Box::pin(async move {
+                let mut env = vec![("GITHUB_TOKEN".to_owned(), token)];
+                env.extend(issued);
+                Ok(env)
+            })
         }
 
         fn program(&self) -> PathBuf {
@@ -1050,6 +1058,7 @@ mod tests {
                     key: issued_keys::GATEWAY_SECRET.to_owned(),
                 })),
                 issued_keys::Keying::Refused(said) => Err(said.clone()),
+                issued_keys::Keying::Live(live) => return issue_from(live.found(), round),
             };
             Box::pin(async move { answer })
         }
@@ -1061,6 +1070,9 @@ mod tests {
                 key.round().to_owned(),
                 key.value().to_owned(),
             ));
+            if let issued_keys::Keying::Live(live) = &*self.keying.lock().unwrap() {
+                let_go(live.found(), key);
+            }
         }
     }
 
@@ -2287,6 +2299,7 @@ mod tests {
             Issued,
             StaticAllowed,
             Refused(String),
+            Live(super::issued_keys_with_a_stub_issuer::Live),
         }
 
         fn keyed(keying: Keying) -> Rig {
@@ -2465,6 +2478,390 @@ mod tests {
             let env = vec![("ANTHROPIC_AUTH_TOKEN".to_owned(), GATEWAY_SECRET.to_owned())];
             let said = hidden_tail(format!("said {GATEWAY_SECRET}").as_bytes(), &env);
             assert!(!said.contains(GATEWAY_SECRET), "{said}");
+        }
+    }
+
+    mod issued_keys_with_a_stub_issuer {
+        use std::collections::VecDeque;
+
+        use super::issued_keys::{GATEWAY_SECRET, Keying};
+        use super::*;
+        use crate::secrets::{GATEWAY, MemorySecrets, Secrets};
+        use crate::session_keys::{Answer, SessionKeys, Transport, Unreached};
+
+        const URL: &str = "http://127.0.0.1:9/gateway";
+        const REVOKED_SENTENCE: &str =
+            "sessions cannot start: the gateway has revoked this machine";
+        const REVOKED: &str = r#"{"error":"revoked","message":"this machine is revoked"}"#;
+        const UNAVAILABLE: &str = r#"{"error":"unavailable","message":"try again later"}"#;
+
+        #[derive(Default)]
+        struct Issuer {
+            calls: Mutex<Vec<(String, serde_json::Value)>>,
+            minted: Mutex<Vec<String>>,
+            queued: Mutex<VecDeque<(u16, String)>>,
+        }
+
+        impl Issuer {
+            fn queue(&self, status: u16, body: &str) {
+                self.queued
+                    .lock()
+                    .unwrap()
+                    .push_back((status, body.to_owned()));
+            }
+
+            fn calls(&self) -> Vec<(String, serde_json::Value)> {
+                self.calls.lock().unwrap().clone()
+            }
+
+            fn issues(&self) -> Vec<serde_json::Value> {
+                self.calls()
+                    .into_iter()
+                    .filter(|(url, _)| url.ends_with("/v0/foundry/session-keys"))
+                    .map(|(_, body)| body)
+                    .collect()
+            }
+
+            fn revokes(&self) -> Vec<serde_json::Value> {
+                self.calls()
+                    .into_iter()
+                    .filter(|(url, _)| url.ends_with("/v0/foundry/session-keys/revoke"))
+                    .map(|(_, body)| body)
+                    .collect()
+            }
+
+            fn minted(&self) -> Vec<String> {
+                self.minted.lock().unwrap().clone()
+            }
+        }
+
+        impl Transport for Issuer {
+            fn post(
+                &self,
+                url: &str,
+                _: &[(&'static str, String)],
+                body: &[u8],
+            ) -> Result<Answer, Unreached> {
+                let body = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+                self.calls.lock().unwrap().push((url.to_owned(), body));
+                let answer = |status: u16, body: String| {
+                    Ok(Answer {
+                        status,
+                        retry_after: None,
+                        body: body.into_bytes(),
+                    })
+                };
+                if url.ends_with("/revoke") {
+                    return answer(204, String::new());
+                }
+                if let Some((status, body)) = self.queued.lock().unwrap().pop_front() {
+                    return answer(status, body);
+                }
+                let key = format!(
+                    "fsk_{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                );
+                self.minted.lock().unwrap().push(key.clone());
+                answer(
+                    200,
+                    format!(
+                        r#"{{"key":"{key}","expires_at":"2026-12-20T12:00:00Z","ttl_seconds":3600,"epoch":1}}"#
+                    ),
+                )
+            }
+        }
+
+        pub(in super::super) struct Live {
+            mode: KeysMode,
+            url: Option<String>,
+            keys: Arc<SessionKeys>,
+            secrets: Arc<MemorySecrets>,
+        }
+
+        impl Live {
+            pub(in super::super) fn found(&self) -> Option<RoundKeys> {
+                (self.mode != KeysMode::Static).then(|| RoundKeys {
+                    mode: self.mode,
+                    keys: self.keys.clone(),
+                    install: self.url.clone(),
+                    secrets: Some(self.secrets.clone() as Arc<dyn Secrets>),
+                })
+            }
+
+            pub(in super::super) fn review_env(&self) -> Vec<(String, String)> {
+                if self.mode == KeysMode::Static || self.url.is_none() {
+                    return Vec::new();
+                }
+                vec![
+                    (MODEL_KEY_VAR.to_owned(), String::new()),
+                    ("ANTHROPIC_API_KEY".to_owned(), String::new()),
+                ]
+            }
+        }
+
+        fn live(mode: KeysMode, url: Option<&str>) -> (Live, Arc<Issuer>) {
+            let issuer = Arc::new(Issuer::default());
+            let keys = Arc::new(SessionKeys::new(
+                Arc::new(crate::clock::FakeClock::new()),
+                issuer.clone(),
+                crate::join::Keys::open(Arc::new(MemorySecrets::default())).unwrap(),
+            ));
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(GATEWAY, GATEWAY_SECRET).unwrap();
+            let live = Live {
+                mode,
+                url: url.map(str::to_owned),
+                keys,
+                secrets,
+            };
+            (live, issuer)
+        }
+
+        fn rigged(mode: KeysMode) -> (Rig, Arc<Issuer>, Arc<SessionKeys>) {
+            let rig = Rig::new(0);
+            let (live, issuer) = live(mode, Some(URL));
+            let keys = live.keys.clone();
+            *rig.host.keying.lock().unwrap() = Keying::Live(live);
+            (rig, issuer, keys)
+        }
+
+        fn keys_seen(rig: &Rig) -> Vec<String> {
+            std::fs::read_to_string(rig.dir.path().join("keys.txt"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+
+        fn round_of(rig: &Rig) -> String {
+            let asked = rig.host.asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            asked[0].clone()
+        }
+
+        async fn until_revoked(issuer: &Issuer, count: usize) {
+            for _ in 0..1_000 {
+                if issuer.revokes().len() >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the round's key was never revoked: {:?}", issuer.calls());
+        }
+
+        #[tokio::test]
+        async fn a_round_asks_the_issuer_for_a_key_with_min_ttl_3600_under_no_sessions_id_for_the_review_child_alone()
+         {
+            let (rig, issuer, _) = rigged(KeysMode::Issued);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+
+            let round = round_of(&rig);
+            assert!(uuid::Uuid::parse_str(&round).is_ok(), "{round}");
+            assert_ne!(
+                Some(round.clone()),
+                rig.host.session.lock().unwrap().map(|id| id.to_string())
+            );
+            let issues = issuer.issues();
+            assert_eq!(issues.len(), 1, "{:?}", issuer.calls());
+            assert_eq!(issues[0]["session"], round.as_str());
+            assert_eq!(issues[0]["min_ttl_seconds"], 3600);
+            assert!(
+                issuer.calls().iter().all(|(url, _)| url.starts_with(URL)),
+                "{:?}",
+                issuer.calls()
+            );
+            assert!(issuer.revokes().is_empty());
+
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            let minted = issuer.minted();
+            assert_eq!(minted.len(), 1);
+            assert_eq!(
+                keys_seen(&rig),
+                [
+                    "prepare=".to_owned(),
+                    format!("review={}", minted[0]),
+                    "post=".to_owned(),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rounds_issued_key_is_revoked_at_the_issuer_once_when_the_review_child_exits() {
+            let (rig, issuer, _) = rigged(KeysMode::Issued);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            until_revoked(&issuer, 1).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            let revokes = issuer.revokes();
+            assert_eq!(revokes.len(), 1, "{:?}", issuer.calls());
+            assert_eq!(revokes[0]["session"], round_of(&rig).as_str());
+            assert_eq!(issuer.issues().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_stopped_rounds_issued_key_is_revoked_at_the_issuer_once() {
+            let (rig, issuer, _) = rigged(KeysMode::Issued);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            assert!(rig.rounds.stop(rig.workspace));
+            until_revoked(&issuer, 1).await;
+            rig.release();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            let revokes = issuer.revokes();
+            assert_eq!(revokes.len(), 1, "{:?}", issuer.calls());
+            assert_eq!(revokes[0]["session"], round_of(&rig).as_str());
+        }
+
+        #[tokio::test]
+        async fn a_timed_out_rounds_issued_key_is_revoked_at_the_issuer_once() {
+            let (mut rig, issuer, _) = rigged(KeysMode::Issued);
+            rig.rounds.limit = Duration::from_millis(300);
+            rig.begin(HEAD, 1);
+            rig.until(HEAD, ReviewState::TimedOut).await;
+            until_revoked(&issuer, 1).await;
+            rig.release();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            let revokes = issuer.revokes();
+            assert_eq!(revokes.len(), 1, "{:?}", issuer.calls());
+            assert_eq!(revokes[0]["session"], round_of(&rig).as_str());
+        }
+
+        #[tokio::test]
+        async fn a_refused_issue_ends_the_review_session_and_the_round_cannot_run_with_no_review_child()
+         {
+            let (rig, issuer, _) = rigged(KeysMode::Issued);
+            issuer.queue(403, REVOKED);
+            rig.begin(HEAD, 1);
+            rig.until(HEAD, ReviewState::Lost).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert_eq!(keys_seen(&rig), ["prepare=".to_owned()]);
+            assert_eq!(rig.host.started.lock().unwrap().len(), 1);
+            assert_eq!(rig.host.ended.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                rig.rounds.read(rig.workspace, HEAD).why.as_deref(),
+                Some(REVOKED_SENTENCE)
+            );
+            assert_eq!(issuer.issues().len(), 1);
+            assert!(issuer.revokes().is_empty());
+            assert!(issuer.minted().is_empty());
+        }
+
+        #[tokio::test]
+        async fn under_the_opt_in_a_503_refuses_the_round_while_the_static_key_is_not_allowed() {
+            let (rig, issuer, keys) = rigged(KeysMode::IssuedOrStatic);
+            issuer.queue(503, UNAVAILABLE);
+            rig.begin(HEAD, 1);
+            rig.until(HEAD, ReviewState::Lost).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert_eq!(keys_seen(&rig), ["prepare=".to_owned()]);
+            assert_eq!(
+                rig.rounds.read(rig.workspace, HEAD).why.as_deref(),
+                Some(refusal_sentence(&Refusal::Unavailable))
+            );
+            assert!(!keys.static_key_in_use());
+            assert!(issuer.revokes().is_empty());
+        }
+
+        #[tokio::test]
+        async fn in_static_key_mode_a_round_asks_the_issuer_nothing_and_runs_as_today() {
+            let (rig, issuer, _) = rigged(KeysMode::Static);
+            rig.begin(HEAD, 1);
+            rig.until_reviewing().await;
+            rig.release();
+            rig.until(HEAD, ReviewState::Done).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            assert_eq!(
+                keys_seen(&rig),
+                [
+                    "prepare=unset".to_owned(),
+                    "review=unset".to_owned(),
+                    "post=unset".to_owned(),
+                ]
+            );
+            assert!(issuer.calls().is_empty(), "{:?}", issuer.calls());
+        }
+
+        #[tokio::test]
+        async fn with_no_gateway_url_a_round_asks_the_issuer_nothing() {
+            let (live, issuer) = live(KeysMode::Issued, None);
+            let key = issue_from(live.found(), SessionId::random().to_string()).await;
+            assert!(matches!(key, Ok(None)));
+            assert!(issuer.calls().is_empty(), "{:?}", issuer.calls());
+        }
+
+        #[tokio::test]
+        async fn an_issued_rounds_key_let_go_twice_is_revoked_at_the_issuer_once() {
+            let (live, issuer) = live(KeysMode::Issued, Some(URL));
+            let round = SessionId::random().to_string();
+            let key = issue_from(live.found(), round.clone())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(key, RoundKey::Issued { .. }));
+            assert_eq!(key.value(), issuer.minted()[0]);
+            let again = RoundKey::Issued {
+                round: round.clone(),
+                key: key.value().to_owned(),
+            };
+            let_go(live.found(), key);
+            let_go(live.found(), again);
+            assert_eq!(issuer.revokes().len(), 1, "{:?}", issuer.calls());
+            assert_eq!(issuer.revokes()[0]["session"], round.as_str());
+        }
+
+        #[tokio::test]
+        async fn a_review_childs_stderr_holding_its_issued_key_is_hidden_in_the_logged_tail() {
+            let (live, issuer) = live(KeysMode::Issued, Some(URL));
+            let key = issue_from(live.found(), SessionId::random().to_string())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(issuer.minted(), [key.value().to_owned()]);
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("foundryd.sh");
+            std::fs::write(
+                &program,
+                "#!/bin/sh\necho \"review said $ANTHROPIC_AUTH_TOKEN\" >&2\nexit 3\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let env = vec![(MODEL_KEY_VAR.to_owned(), key.value().to_owned())];
+            let (code, said) = run_program(&program, "review", dir.path(), None, &env).await;
+            assert_eq!(code, Some(3));
+            assert_eq!(said, "review said ***");
+            assert!(!said.contains(key.value()), "{said}");
+        }
+
+        #[test]
+        fn prepare_and_post_set_both_credentials_empty_over_the_daemons_own() {
+            let (live, _) = live(KeysMode::Issued, Some(URL));
+            let mut env = vec![("GITHUB_TOKEN".to_owned(), TOKEN.to_owned())];
+            env.extend(live.review_env());
+            for mode in ["prepare", "post"] {
+                let command =
+                    program_command(Path::new("foundryd"), mode, Path::new("/"), None, &env);
+                let envs: Vec<_> = command.as_std().get_envs().collect();
+                for name in [MODEL_KEY_VAR, "ANTHROPIC_API_KEY"] {
+                    assert!(
+                        envs.contains(&(
+                            std::ffi::OsStr::new(name),
+                            Some(std::ffi::OsStr::new(""))
+                        )),
+                        "{mode} {name}: {envs:?}"
+                    );
+                }
+            }
         }
     }
 }
