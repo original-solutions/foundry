@@ -535,15 +535,23 @@ impl Gate<'_, '_> {
 
     fn council_paused(&self, machine: &str) -> Option<GateStep> {
         let machine = parse_machine(machine)?;
-        placing::paused(self.shared)
-            .contains(&machine)
-            .then(|| GateStep::Waiting {
-                reason: format!(
-                    "{}{}: paused",
-                    placing::MACHINES_PAUSED,
-                    self.ctx.target_name(Target::Machine(machine))
-                ),
-            })
+        let paused = placing::paused(self.shared);
+        let can_take = placing::could_take(
+            self.ctx.view,
+            &paused,
+            &self.ctx.project.fleet_login,
+            placing::Need::Council,
+        );
+        if can_take.contains(&machine) {
+            return None;
+        }
+        paused.contains(&machine).then(|| GateStep::Waiting {
+            reason: format!(
+                "{}{}: paused",
+                placing::MACHINES_PAUSED,
+                self.ctx.target_name(Target::Machine(machine))
+            ),
+        })
     }
 
     fn council_on_record(&self) -> Result<council::Record, RunError> {

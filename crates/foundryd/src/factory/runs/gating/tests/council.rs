@@ -565,6 +565,16 @@ mod paused {
     }
 
     #[test]
+    fn a_machine_that_cannot_take_the_council_for_another_reason_does_not_wait_for_a_pause() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        flow.gate_is(SessionState::Finished);
+        flow.rig.project.fleet_login = "a-login-it-does-not-hold".into();
+        assert_eq!(flow.go(), GateStep::Running);
+        assert_eq!(flow.starts().len(), 1);
+    }
+
+    #[test]
     fn a_machine_that_is_gone_could_not_run_the_council() {
         let mut flow = begin(Review::Council);
         flow.requested();
