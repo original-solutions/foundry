@@ -1406,6 +1406,370 @@ fn actions_job(repo: &str, url: &str) -> Option<(u64, u64)> {
     Some((run.parse().ok()?, job.parse().ok()?))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChecksRule {
+    pub ruleset: u64,
+    pub contexts: Vec<String>,
+    pub strict: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchRules {
+    pub rulesets: Vec<u64>,
+    pub checks: Vec<ChecksRule>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawRule {
+    #[serde(rename = "type")]
+    kind: String,
+    ruleset_id: u64,
+    #[serde(default)]
+    parameters: Option<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawChecksRule {
+    required_status_checks: Vec<RawContext>,
+    strict_required_status_checks_policy: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawContext {
+    context: String,
+}
+
+pub fn branch_rules<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    branch: &str,
+) -> Result<BranchRules, TrackerError> {
+    let Some(path) = encode_branch(branch) else {
+        return Err(invalid_argument(branch, "a branch name"));
+    };
+    let path = path.replace('/', "%2F");
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/rules/branches/{path}?per_page=100"),
+        "--paginate".into(),
+    ];
+    let expected = "JSON arrays of a branch's rules";
+    let raw: Vec<RawRule> = gh_pages(gh, &args, expected)?;
+    let mut rules = BranchRules::default();
+    for rule in raw {
+        if !rules.rulesets.contains(&rule.ruleset_id) {
+            rules.rulesets.push(rule.ruleset_id);
+        }
+        if rule.kind != "required_status_checks" {
+            continue;
+        }
+        let checks: RawChecksRule = rule
+            .parameters
+            .and_then(|parameters| serde_json::from_value(parameters).ok())
+            .ok_or_else(|| {
+                parse_error(&args, "the checks a `required_status_checks` rule requires")
+            })?;
+        rules.checks.push(ChecksRule {
+            ruleset: rule.ruleset_id,
+            contexts: checks
+                .required_status_checks
+                .into_iter()
+                .map(|check| check.context)
+                .collect(),
+            strict: checks.strict_required_status_checks_policy,
+        });
+    }
+    Ok(rules)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct RulesetView {
+    pub name: String,
+    #[serde(default)]
+    pub current_user_can_bypass: Option<String>,
+}
+
+pub fn ruleset<G: Gh + ?Sized>(gh: &G, repo: &str, id: u64) -> Result<RulesetView, TrackerError> {
+    let args = vec!["api".to_string(), format!("repos/{repo}/rulesets/{id}")];
+    gh_json(gh, &args, "a ruleset with a name")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullToMerge {
+    pub author: Option<Actor>,
+    pub open: bool,
+    pub draft: bool,
+    pub merged: bool,
+    pub merged_by: Option<Actor>,
+    pub merge_commit_sha: Option<String>,
+    pub head_sha: String,
+    pub head_repo: Option<String>,
+    pub base_ref: String,
+    pub mergeable: Mergeable,
+}
+
+#[derive(serde::Deserialize)]
+struct RestActor {
+    login: String,
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+}
+
+impl From<RestActor> for Actor {
+    fn from(actor: RestActor) -> Self {
+        Self {
+            typename: actor.kind,
+            login: actor.login,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RestRepo {
+    full_name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RestHead {
+    sha: String,
+    repo: Option<RestRepo>,
+}
+
+#[derive(serde::Deserialize)]
+struct RestBase {
+    #[serde(rename = "ref")]
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct RestPull {
+    user: Option<RestActor>,
+    state: String,
+    draft: bool,
+    merged: bool,
+    merged_by: Option<RestActor>,
+    merge_commit_sha: Option<String>,
+    mergeable: Option<bool>,
+    head: RestHead,
+    base: RestBase,
+}
+
+pub fn pull_to_merge<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+) -> Result<PullToMerge, TrackerError> {
+    let args = vec!["api".to_string(), format!("repos/{repo}/pulls/{pr}")];
+    let raw: RestPull = gh_json(gh, &args, "a pull request")?;
+    Ok(PullToMerge {
+        author: raw.user.map(Actor::from),
+        open: raw.state == "open",
+        draft: raw.draft,
+        merged: raw.merged,
+        merged_by: raw.merged_by.map(Actor::from),
+        merge_commit_sha: raw.merge_commit_sha,
+        head_sha: raw.head.sha,
+        head_repo: raw.head.repo.map(|repo| repo.full_name),
+        base_ref: raw.base.name,
+        mergeable: match raw.mergeable {
+            Some(true) => Mergeable::Mergeable,
+            Some(false) => Mergeable::Conflicting,
+            None => Mergeable::Unknown,
+        },
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunPull {
+    pub number: u64,
+    pub base_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowRun {
+    pub event: String,
+    pub head_sha: String,
+    pub pulls: Vec<RunPull>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawRunPull {
+    number: u64,
+    base: RestBase,
+}
+
+#[derive(serde::Deserialize)]
+struct RawWorkflowRun {
+    event: String,
+    head_sha: String,
+    pull_requests: Vec<RawRunPull>,
+}
+
+pub fn workflow_run<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    check_url: &str,
+) -> Result<WorkflowRun, TrackerError> {
+    let Some((run, _)) = actions_job(repo, check_url) else {
+        return Err(invalid_argument(
+            check_url,
+            "the page of a job of this repo's workflow run",
+        ));
+    };
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/actions/runs/{run}"),
+    ];
+    let raw: RawWorkflowRun = gh_json(gh, &args, "a workflow run")?;
+    Ok(WorkflowRun {
+        event: raw.event,
+        head_sha: raw.head_sha,
+        pulls: raw
+            .pull_requests
+            .into_iter()
+            .map(|pull| RunPull {
+                number: pull.number,
+                base_ref: pull.base.name,
+            })
+            .collect(),
+    })
+}
+
+const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } } }";
+
+const LATEST_REVIEWS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { state author { login } } } } } }";
+
+const CHANGES_REQUESTED: &str = "CHANGES_REQUESTED";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LatestReview {
+    pub reviewer: Option<String>,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewState {
+    pub threads: Vec<bool>,
+    pub reviews: Vec<LatestReview>,
+}
+
+impl ReviewState {
+    pub fn unresolved_threads(&self) -> u32 {
+        let unresolved = self.threads.iter().filter(|resolved| !**resolved).count();
+        u32::try_from(unresolved).unwrap_or(u32::MAX)
+    }
+
+    pub fn changes_requested(&self) -> u32 {
+        let asking = self
+            .reviews
+            .iter()
+            .filter(|review| review.state == CHANGES_REQUESTED)
+            .count();
+        u32::try_from(asking).unwrap_or(u32::MAX)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ForwardAnswer<N> {
+    data: ForwardData<N>,
+}
+
+#[derive(serde::Deserialize)]
+struct ForwardData<N> {
+    repository: ForwardRepository<N>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForwardRepository<N> {
+    pull_request: Option<ForwardPull<N>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ForwardPull<N> {
+    #[serde(alias = "reviewThreads", alias = "latestOpinionatedReviews")]
+    page: ForwardPage<N>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForwardPage<N> {
+    page_info: ForwardPageInfo,
+    nodes: Vec<N>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForwardPageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+fn every_page<N, G>(gh: &G, repo: &str, pr: u64, query: &str) -> Result<Vec<N>, TrackerError>
+where
+    N: DeserializeOwned,
+    G: Gh + ?Sized,
+{
+    let first = issue_query_args(repo, query, pr)?;
+    let expected = "a GraphQL response with a pull request's review state";
+    let mut all = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut args = first.clone();
+        if let Some(after) = &after {
+            args.push("-f".into());
+            args.push(format!("after={after}"));
+        }
+        let answer: ForwardAnswer<N> = gh_json(gh, &args, expected)?;
+        let Some(pull) = answer.data.repository.pull_request else {
+            return Err(parse_error(&args, expected));
+        };
+        all.extend(pull.page.nodes);
+        let info = pull.page.page_info;
+        if !info.has_next_page {
+            return Ok(all);
+        }
+        if info.end_cursor.is_none() || info.end_cursor == after {
+            return Err(parse_error(&args, "a cursor to the next page"));
+        }
+        after = info.end_cursor;
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawThread {
+    is_resolved: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawReview {
+    state: String,
+    author: Option<RawLogin>,
+}
+
+pub fn review_state<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+) -> Result<ReviewState, TrackerError> {
+    let threads: Vec<RawThread> = every_page(gh, repo, pr, THREADS_QUERY)?;
+    let reviews: Vec<RawReview> = every_page(gh, repo, pr, LATEST_REVIEWS_QUERY)?;
+    Ok(ReviewState {
+        threads: threads
+            .into_iter()
+            .map(|thread| thread.is_resolved)
+            .collect(),
+        reviews: reviews
+            .into_iter()
+            .map(|review| LatestReview {
+                reviewer: review.author.map(|author| author.login),
+                state: review.state,
+            })
+            .collect(),
+    })
+}
+
 fn attempt_of<G: Gh + ?Sized>(gh: &G, path: String) -> Option<(String, u64)> {
     let args = vec![
         "api".to_string(),
@@ -11277,9 +11641,7 @@ mod tests {
         fn reviews(states: &[(&str, &str)], next: Option<&str>) -> Answer {
             let nodes: Vec<Value> = states
                 .iter()
-                .map(|(login, state)| {
-                    json!({"state": state, "author": {"__typename": "User", "login": login}})
-                })
+                .map(|(login, state)| json!({"state": state, "author": {"login": login}}))
                 .collect();
             state_page("latestOpinionatedReviews", json!(nodes), next)
         }

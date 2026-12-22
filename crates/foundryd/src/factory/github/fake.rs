@@ -15,13 +15,14 @@ use foundry_proto::factory::{RunId, TurnMode};
 
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
-    Activity, Actor, ApprovalIssue, Blocker, ChangedFile, ChangedFiles, CheckState, CheckStatus,
-    EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels, IssueSnapshot,
-    IssueSummary, LabelChange, LabelName, Listing, Mergeable, OpenPullRequest, PullRequest,
-    SnapshotIssue, Timeline, TimelineNode, edited_since, factory_state, is_instructor,
-    judge_approval, judge_claimed_approval, text_changes_since, timeline_reaches,
+    Activity, Actor, ApprovalIssue, Blocker, BranchRules, ChangedFile, ChangedFiles, CheckState,
+    CheckStatus, EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels,
+    IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing, Mergeable, OpenPullRequest,
+    PullRequest, PullToMerge, ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode,
+    WorkflowRun, edited_since, factory_state, is_instructor, judge_approval,
+    judge_claimed_approval, text_changes_since, timeline_reaches,
 };
-use super::write::{IssueComment, OwnComment, Retried};
+use super::write::{IssueComment, OwnComment, Retried, SquashMerge};
 use super::{
     CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider, NoPoster,
     OtherKind, Poster, TextCheck, Tracker, TrackerError, forward_tracker,
@@ -182,7 +183,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, workflow_run, review_state, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -243,6 +244,12 @@ pub enum Op {
     Checks,
     PullRequestFiles,
     ActionsChecks,
+    BranchRules,
+    Ruleset,
+    PullToMerge,
+    WorkflowRun,
+    ReviewState,
+    SquashMessage,
     DefaultBranch,
     BranchTip,
     FileAt,
@@ -262,6 +269,7 @@ pub enum Op {
     MarkPrReady,
     MarkPrDraft,
     MergePullRequest,
+    SquashMerge,
     PutFile,
     OpenPullRequest,
     PostComment,
@@ -292,6 +300,7 @@ impl Op {
             | Op::MarkPrReady
             | Op::MarkPrDraft
             | Op::MergePullRequest
+            | Op::SquashMerge
             | Op::PutFile
             | Op::OpenPullRequest
             | Op::PostComment
@@ -320,6 +329,12 @@ impl Op {
             | Op::Checks
             | Op::PullRequestFiles
             | Op::ActionsChecks
+            | Op::BranchRules
+            | Op::Ruleset
+            | Op::PullToMerge
+            | Op::WorkflowRun
+            | Op::ReviewState
+            | Op::SquashMessage
             | Op::DefaultBranch
             | Op::BranchTip
             | Op::FileAt
@@ -462,8 +477,24 @@ struct Repo {
     pr_comments: BTreeMap<u64, Vec<String>>,
     checks: BTreeMap<String, Vec<CheckStatus>>,
     actions_checks: BTreeMap<String, Vec<CheckStatus>>,
+    branch_rules: BTreeMap<String, BranchRules>,
+    rulesets: BTreeMap<u64, RulesetView>,
+    workflow_runs: BTreeMap<String, WorkflowRun>,
+    review_states: BTreeMap<u64, ReviewState>,
+    authors: BTreeMap<u64, Actor>,
+    merges: BTreeMap<u64, (Actor, String)>,
+    refusals: BTreeMap<u64, String>,
     labels: Vec<String>,
     label_writes: u64,
+}
+
+pub const SQUASHED_AS: &str = "5151515151515151515151515151515151515151";
+
+fn person(login: &str) -> Actor {
+    Actor {
+        typename: Some("User".into()),
+        login: login.to_owned(),
+    }
 }
 
 impl Repo {
@@ -912,6 +943,52 @@ impl FakeGitHub {
     pub fn put_actions_checks(&self, repo: &str, sha: &str, checks: Vec<CheckStatus>) {
         self.edit(repo, |at| {
             at.actions_checks.insert(sha.to_owned(), checks);
+        });
+    }
+
+    pub fn put_branch_rules(&self, repo: &str, branch: &str, rules: BranchRules) {
+        self.edit(repo, |at| {
+            at.branch_rules.insert(branch.to_owned(), rules);
+        });
+    }
+
+    pub fn put_ruleset(&self, repo: &str, id: u64, view: RulesetView) {
+        self.edit(repo, |at| {
+            at.rulesets.insert(id, view);
+        });
+    }
+
+    pub fn put_workflow_run(&self, repo: &str, check_url: &str, run: WorkflowRun) {
+        self.edit(repo, |at| {
+            at.workflow_runs.insert(check_url.to_owned(), run);
+        });
+    }
+
+    pub fn put_review_state(&self, repo: &str, pr: u64, state: ReviewState) {
+        self.edit(repo, |at| {
+            at.review_states.insert(pr, state);
+        });
+    }
+
+    pub fn set_pull_author(&self, repo: &str, pr: u64, author: Actor) {
+        self.edit(repo, |at| {
+            at.authors.insert(pr, author);
+        });
+    }
+
+    pub fn refuse_merge(&self, repo: &str, pr: u64, message: &str) {
+        self.edit(repo, |at| {
+            at.refusals.insert(pr, message.to_owned());
+        });
+    }
+
+    pub fn merged_by(&self, repo: &str, pr: u64, by: Actor, sha: &str) {
+        self.edit(repo, |at| {
+            if let Some(fake) = at.pulls.get_mut(&pr) {
+                fake.pull.merged = true;
+                fake.pull.open = false;
+            }
+            at.merges.insert(pr, (by, sha.to_owned()));
         });
     }
 
@@ -1536,6 +1613,99 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn branch_rules(&self, repo: &str, branch: &str) -> Result<BranchRules, TrackerError> {
+        self.read(Op::BranchRules, branch.to_owned(), repo, |at| {
+            Ok(at.branch_rules.get(branch).cloned().unwrap_or_default())
+        })
+    }
+
+    fn ruleset(&self, repo: &str, id: u64) -> Result<RulesetView, TrackerError> {
+        self.read(Op::Ruleset, id.to_string(), repo, |at| {
+            at.rulesets.get(&id).cloned().ok_or_else(not_found)
+        })
+    }
+
+    fn pull_to_merge(&self, repo: &str, pr: u64) -> Result<PullToMerge, TrackerError> {
+        let login = self.login.clone();
+        self.read(Op::PullToMerge, pr.to_string(), repo, |at| {
+            let pull = &at.pulls.get(&pr).ok_or_else(not_found)?.pull;
+            let merge = at.merges.get(&pr);
+            let author = at.authors.get(&pr).cloned();
+            Ok(PullToMerge {
+                author: Some(author.unwrap_or_else(|| person(&login))),
+                open: pull.open,
+                draft: pull.is_draft,
+                merged: pull.merged,
+                merged_by: merge.map(|(by, _)| by.clone()),
+                merge_commit_sha: merge.map(|(_, sha)| sha.clone()),
+                head_sha: pull.head_sha.clone(),
+                head_repo: Some(if pull.cross_repository {
+                    "stranger/fork".to_owned()
+                } else {
+                    repo.to_owned()
+                }),
+                base_ref: pull.base_ref.clone(),
+                mergeable: pull.mergeable,
+            })
+        })
+    }
+
+    fn workflow_run(&self, repo: &str, check_url: &str) -> Result<WorkflowRun, TrackerError> {
+        self.read(Op::WorkflowRun, check_url.to_owned(), repo, |at| {
+            at.workflow_runs
+                .get(check_url)
+                .cloned()
+                .ok_or_else(not_found)
+        })
+    }
+
+    fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError> {
+        self.read(Op::ReviewState, pr.to_string(), repo, |at| {
+            Ok(at.review_states.get(&pr).cloned().unwrap_or_default())
+        })
+    }
+
+    fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError> {
+        self.read(Op::SquashMessage, pr.to_string(), repo, |at| {
+            let title = &at.pulls.get(&pr).ok_or_else(not_found)?.title;
+            Ok(format!("* {title}"))
+        })
+    }
+
+    fn squash_merge(
+        &self,
+        repo: &str,
+        pr: u64,
+        sha: &str,
+        message: &str,
+    ) -> Result<SquashMerge, TrackerError> {
+        let login = self.login.clone();
+        let line = format!("{pr} {sha} {message}");
+        self.write(Op::SquashMerge, line, repo, |at| {
+            let refusal = at.refusals.get(&pr).cloned();
+            let pull = &mut at.pull_mut(pr)?.pull;
+            let refusal = refusal.or_else(|| {
+                if !pull.open || pull.is_draft {
+                    Some("Pull Request is not mergeable".to_owned())
+                } else if !pull.head_sha.eq_ignore_ascii_case(sha) {
+                    Some("Head branch was modified. Review and try the merge again.".to_owned())
+                } else {
+                    None
+                }
+            });
+            if let Some(message) = refusal {
+                return Ok(SquashMerge::Refused { message });
+            }
+            pull.merged = true;
+            pull.open = false;
+            at.merges
+                .insert(pr, (person(&login), SQUASHED_AS.to_owned()));
+            Ok(SquashMerge::Merged {
+                sha: SQUASHED_AS.to_owned(),
+            })
+        })
+    }
+
     fn default_branch(&self, repo: &str) -> Result<String, TrackerError> {
         self.read(Op::DefaultBranch, String::new(), repo, |at| {
             Ok(at.default_branch.clone())
@@ -2062,7 +2232,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -2894,14 +3064,15 @@ mod fake_github_typed_calls {
         let misfiled: Vec<Op> = sorted!(
             writes:
                 SetState, SetIssueLabel, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
-                EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, PutFile,
+                EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, SquashMerge, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel, CouncilPost;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, OpenPullRequestsOnHead, OpenPullRequestsClosing, Checks,
-                PullRequestFiles, ActionsChecks, DefaultBranch, BranchTip, FileAt, IssueComments,
+                PullRequestFiles, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, ReviewState,
+                SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
                 LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
         )
         .filter(|(op, writes)| op.writes() != *writes)

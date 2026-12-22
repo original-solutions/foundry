@@ -12,7 +12,7 @@ use std::str::FromStr;
 use foundry_proto::factory::{RunId, TurnMode};
 use serde::Deserialize;
 
-use super::gh::invalid_argument;
+use super::gh::{invalid_argument, parse_error};
 use super::read::{
     FactoryIdentity, gh_json, gh_pages, is_branch_path, is_plain_file_path, is_plain_ref_name,
     is_safe_branch_name, pull_request,
@@ -911,13 +911,7 @@ pub fn merge_pull_request<G: Gh + ?Sized>(
     if !text::is_commit_id(sha) {
         return Err(invalid_argument(sha, "a full commit id"));
     }
-    let read = vec![
-        "api".to_string(),
-        format!("repos/{repo}/pulls/{pr}/commits?per_page=100"),
-        "--paginate".into(),
-    ];
-    let commits: Vec<PullCommit> = gh_pages(gh, &read, "JSON arrays of commits")?;
-    let body = squash_body(commits.iter().map(|row| row.commit.message.as_str()));
+    let body = squash_message(gh, repo, pr)?;
     let mut args = repo_args(&["pr", "merge", &pr.to_string()], repo);
     args.extend([
         "--squash".to_owned(),
@@ -932,6 +926,90 @@ pub fn merge_pull_request<G: Gh + ?Sized>(
     match pull_request(gh, repo, pr) {
         Ok(Some(pull)) if pull.merged => Ok(()),
         _ => Err(original),
+    }
+}
+
+pub fn squash_message<G: Gh + ?Sized>(gh: &G, repo: &str, pr: u64) -> Result<String, TrackerError> {
+    let read = vec![
+        "api".to_string(),
+        format!("repos/{repo}/pulls/{pr}/commits?per_page=100"),
+        "--paginate".into(),
+    ];
+    let commits: Vec<PullCommit> = gh_pages(gh, &read, "JSON arrays of commits")?;
+    Ok(squash_body(
+        commits.iter().map(|row| row.commit.message.as_str()),
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SquashMerge {
+    Merged { sha: String },
+    Refused { message: String },
+}
+
+#[derive(Deserialize)]
+struct MergeAnswer {
+    merged: bool,
+    sha: String,
+}
+
+const MERGE_REFUSALS: [&str; 3] = ["HTTP 405", "HTTP 409", "HTTP 422"];
+
+fn merge_refusal(error: &TrackerError) -> Option<String> {
+    let TrackerError::Other {
+        kind: OtherKind::Failed,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    let (_, ended) = message.rsplit_once("` exited with status ")?;
+    let (_, stderr) = ended.split_once(": ")?;
+    let said = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("gh: "))?
+        .trim();
+    MERGE_REFUSALS.iter().find_map(|status| {
+        if said == *status {
+            return Some(said.to_owned());
+        }
+        said.strip_suffix(&format!(" ({status})"))
+            .map(str::to_owned)
+    })
+}
+
+pub fn squash_merge<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+    sha: &str,
+    message: &str,
+) -> Result<SquashMerge, TrackerError> {
+    if !text::is_commit_id(sha) {
+        return Err(invalid_argument(sha, "a full commit id"));
+    }
+    let args = vec![
+        "api".to_string(),
+        "--method".into(),
+        "PUT".into(),
+        format!("repos/{repo}/pulls/{pr}/merge"),
+        "-f".into(),
+        "merge_method=squash".into(),
+        "-f".into(),
+        format!("sha={sha}"),
+        "-f".into(),
+        format!("commit_message={message}"),
+    ];
+    let expected = "a merge with its commit";
+    match gh_json::<MergeAnswer, G>(gh, &args, expected) {
+        Ok(answer) if answer.merged && text::is_commit_id(&answer.sha) => {
+            Ok(SquashMerge::Merged { sha: answer.sha })
+        }
+        Ok(_) => Err(parse_error(&args, expected)),
+        Err(error) => match merge_refusal(&error) {
+            Some(message) => Ok(SquashMerge::Refused { message }),
+            None => Err(error),
+        },
     }
 }
 
@@ -3348,6 +3426,7 @@ mod merge_from_the_board {
 
     mod squash {
         use super::*;
+        use crate::factory::github::SquashMerge;
 
         fn squash_call(message: &str) -> Vec<String> {
             args(&[
@@ -3380,8 +3459,9 @@ mod merge_from_the_board {
                     .to_string(),
                 ),
             ]);
+            let message = fake.squash_message(REPO, 9).unwrap();
             assert_eq!(
-                fake.squash_merge(REPO, 9, SHA).unwrap(),
+                fake.squash_merge(REPO, 9, SHA, &message).unwrap(),
                 SquashMerge::Merged {
                     sha: "6dcb09b5b57875f334f61aebed695e2e4193db5e".into()
                 }
@@ -3396,9 +3476,9 @@ mod merge_from_the_board {
         }
 
         fn answered(answer: Answer) -> Result<SquashMerge, TrackerError> {
-            let fake = FakeTracker::answering([Answer::ok(one_commit()), answer]);
-            let got = fake.squash_merge(REPO, 9, SHA);
-            assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
+            let fake = FakeTracker::answering([answer]);
+            let got = fake.squash_merge(REPO, 9, SHA, "* first");
+            assert_eq!(fake.calls(), vec![squash_call("* first")]);
             got
         }
 
@@ -3449,17 +3529,16 @@ mod merge_from_the_board {
 
         #[test]
         fn a_commit_message_that_quotes_a_refusal_is_not_read_as_one() {
-            let fake = FakeTracker::answering([
-                Answer::ok(commits_reply(&["fix: gh: nope (HTTP 405)"])),
-                Answer::fail(1, "gh: Server Error (HTTP 500)"),
-            ]);
-            fake.squash_merge(REPO, 9, SHA).unwrap_err();
+            let quoted = "* fix: ` exited with status 1: gh: nope (HTTP 405)\ngh: nope (HTTP 405)";
+            let fake = FakeTracker::answering([Answer::fail(1, "gh: Server Error (HTTP 500)")]);
+            fake.squash_merge(REPO, 9, SHA, quoted).unwrap_err();
         }
 
         #[test]
         fn what_is_no_full_commit_id_is_refused_before_any_call() {
             let fake = FakeTracker::answering([]);
-            fake.squash_merge(REPO, 9, "0123456").unwrap_err();
+            fake.squash_merge(REPO, 9, "0123456", "* first")
+                .unwrap_err();
             assert_eq!(fake.calls(), Vec::<Vec<String>>::new());
         }
     }
@@ -3525,7 +3604,7 @@ mod merge_from_the_board {
 
     #[test]
     fn merge_pull_request_refuses_what_is_no_full_commit_id_before_any_call() {
-        for sha in ["", "0123456", "not-a-commit", "--admin"] {
+        for sha in ["", "0123456", "not-a-commit", "--help"] {
             let fake = FakeTracker::answering([]);
             let error = fake.merge_pull_request(REPO, 9, sha).unwrap_err();
             assert!(
