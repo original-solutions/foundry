@@ -7554,6 +7554,145 @@ mod scheduled {
         }));
     }
 
+    fn prompts(f: &Fixture) -> Vec<TrailEvent> {
+        trail(f)
+            .into_iter()
+            .filter(|e| matches!(e, TrailEvent::FirstPrompt { .. } | TrailEvent::Prompted))
+            .collect()
+    }
+
+    fn first_prompt() -> TrailEvent {
+        TrailEvent::FirstPrompt {
+            transcript: Some("/t/conv-1.jsonl".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retried_first_hook_writes_only_first_prompt() {
+        let f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        until_trail(&f, "started", |t| !t.is_empty()).await;
+
+        fail_next_writes(&f, 2);
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "first")).await,
+            StatusCode::NO_CONTENT
+        );
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::Apply("session")), 0);
+        assert_eq!(prompts(&f), [first_prompt()]);
+    }
+
+    async fn restart(f: &mut Fixture) {
+        f.server.abort();
+        let _ = (&mut f.server).await;
+        let new = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            f.sessions.inner.config.clone(),
+        )
+        .with_secrets(f.secrets.clone())
+        .with_folders(crate::workspaces::folder_in);
+        drop(std::mem::replace(&mut f.sessions, new));
+        f.sessions.adopt().await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
+            .await
+            .unwrap();
+        let router = f.sessions.router();
+        f.server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+    }
+
+    #[tokio::test]
+    async fn a_daemon_restart_between_the_first_prompt_and_the_next_still_writes_prompted() {
+        let mut f = Fixture::new("- wait_input\n").await;
+        let id = start_scheduled(&f).await;
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "first")).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(prompts(&f), [first_prompt()]);
+
+        restart(&mut f).await;
+        assert_eq!(
+            loopback_hook(&f, id, prompt("conv-1", "second")).await,
+            StatusCode::NO_CONTENT
+        );
+
+        assert_eq!(prompts(&f), [first_prompt(), TrailEvent::Prompted]);
+    }
+
+    async fn no_restore(
+        _: WorkspaceId,
+        _: Option<String>,
+    ) -> Result<Result<(), String>, SessionError> {
+        panic!("nothing is restored");
+    }
+
+    #[tokio::test]
+    async fn a_resumed_scheduled_session_has_no_origin_and_writes_no_trail() {
+        let f = Fixture::new("- wait_input\n").await;
+        let transcript = f.data.path().join("conv-a.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let old = SessionId::random();
+        {
+            let mut store = f.store.lock().unwrap();
+            let record = Record {
+                owner: f.me,
+                version: store.own_next_version().unwrap(),
+                deleted: false,
+                body: Session {
+                    id: old,
+                    workspace: WorkspaceId::random(),
+                    terminal: foundry_proto::ids::TerminalId::random(),
+                    model: "old-model".into(),
+                    state: SessionState::Finished,
+                    name: Some("kept".into()),
+                    since: Some(crate::wall::system_ms()),
+                    folder: Some(f.worktree.path().to_string_lossy().into_owned()),
+                    conversation: Some("conv-a".into()),
+                    transcript: Some(transcript.to_string_lossy().into_owned()),
+                    resumed_from: None,
+                    account: None,
+                    run: None,
+                    origin: Some(origin()),
+                },
+            };
+            store.apply(&AnyRecord::Session(record), f.me).unwrap();
+        }
+
+        let worktree = f.worktree.path().to_path_buf();
+        let sessions = &f.sessions;
+        let outcome = sessions
+            .unsettle(old, no_restore, |resume| async move {
+                sessions.start_resumed(&worktree, &resume).await
+            })
+            .await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new: Vec<Record<Session>> = f
+            .store
+            .lock()
+            .unwrap()
+            .sessions_of(f.me)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.body.resumed_from == Some(old))
+            .collect();
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].body.origin, None);
+        settle().await;
+        assert_eq!(trail(&f), []);
+    }
+
     #[tokio::test]
     async fn an_unscheduled_session_writes_no_trail() {
         let f = Fixture::new("- wait_input\n- exit: 0\n").await;
