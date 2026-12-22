@@ -9,7 +9,7 @@ import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
 import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
-import type { FactoryConfig, MachineList, Placement, PlacementPreview, RunFindings, Shipping, UsageAnswer } from "./generated/rest";
+import type { CleanupsAnswer, FactoryConfig, MachineList, Placement, PlacementPreview, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
 import { makeQueryClient } from "./queryClient";
 import { paths, rootSearch } from "./routing";
@@ -71,6 +71,8 @@ const daemonDefaults: Routes = {
   "/api/placements/preview": () => json(200, { pick: null, room: {}, reasons: [] } satisfies PlacementPreview),
   "/api/machines": () => json(200, { me: "me", machines: [] } satisfies MachineList),
   "/api/machines/:id/usage": () => json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] } satisfies UsageAnswer),
+  "/api/machines/:id/storage": () => json(200, { measured: null, workspaces: [], unclaimed: [], outside: [] } satisfies StorageAnswer),
+  "/api/machines/:id/cleanups": () => json(200, { rows: [], freed: 0 } satisfies CleanupsAnswer),
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
   "/api/factory/runs/:id/findings": () => json(200, { findings: [] } satisfies RunFindings),
   "/api/workspaces/:id/pr": () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping),
