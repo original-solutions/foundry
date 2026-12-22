@@ -1,8 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { emptyState } from "./fleet";
+import type { MachineHeld } from "./api";
+import { emptyState, type MachineView } from "./fleet";
+import type { AwaySettings } from "./generated/wire";
 import { SettingsPage } from "./SettingsPage";
-import { settings } from "./test-fixtures";
+import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => {
@@ -224,6 +226,17 @@ describe("SettingsPage notifications", () => {
     first.unmount();
     await at("/settings/keyboard#away");
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe("unattended work", () => {
+  it("sums up the digest and the webhook in the nav from the saved settings and what each machine holds", async () => {
+    const away: AwaySettings = { digest_at: "07:30", zone: "Europe/Warsaw", notify: [] };
+    const state = { ...emptyState, synced: true, settings: settings({ away }), held: { [ME]: { notify_webhook: false } as MachineHeld, [OTHER]: { notify_webhook: true } as MachineHeld } };
+    const machines = [ME, OTHER].map((id, rank): MachineView => ({ id, name: id, listed: true, status: "online", sample: sample(), workspaces: [], rank, acting: id === ME }));
+    mockFetch(json(200, overview), json(200, overview), json(200, overview));
+    await renderApp(<SettingsPage {...pageProps({ state, machines, here: ME })} />, "/settings/notifications");
+    expect(within(nav()).getByText("cards · catch-up · digest 07:30 · webhook on 1 of 2 · not on the coordinator")).toBeDefined();
   });
 });
 
