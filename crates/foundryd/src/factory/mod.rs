@@ -164,6 +164,10 @@ pub fn issue_url(repo: &str, issue: u64) -> String {
     format!("{GITHUB_WEB}{repo}/issues/{issue}")
 }
 
+pub(crate) fn commit_url(repo: &str, sha: &str) -> String {
+    format!("{GITHUB_WEB}{repo}/commit/{sha}")
+}
+
 /// The `owner/name` of a GitHub repo's clone URL: `https://github.com/o/r(.git)`,
 /// `git@github.com:o/r(.git)` or `ssh://git@github.com/o/r(.git)`. `None` for any other.
 pub fn github_repo(url: &str) -> Option<String> {

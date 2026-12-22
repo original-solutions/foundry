@@ -987,9 +987,9 @@ pub struct Posted<'a> {
 pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String {
     let commit = |sha: &str| {
         format!(
-            "[{}](https://github.com/{}/commit/{sha})",
+            "[{}]({})",
             short_sha(sha),
-            posted.repo
+            crate::factory::commit_url(posted.repo, sha)
         )
     };
     let shown = |text: &str| for_github(&cut(&hide(text))).replace(['\r', '\n'], " ");
