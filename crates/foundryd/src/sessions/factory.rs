@@ -10078,5 +10078,118 @@ exec "$agent" "$@""#;
             assert!(!refused.contains(ALLOW), "{seen}");
             assert!(refused.contains("inline shell command"), "{seen}");
         }
+
+        const FETCHES: &str = r#"
+- hook: {event: SessionStart}
+- wait_prompt
+- hook: {event: PreToolUse, tool_name: WebFetch, tool_input: {url: "http://127.0.0.1/", prompt: p}}
+- print: by-loopback
+- hook: {event: PreToolUse, tool_name: WebFetch, tool_input: {url: "http://localhost/", prompt: p}}
+- print: by-localhost
+- hook: {event: PreToolUse, tool_name: WebFetch, tool_input: {url: "http://worker-one/", prompt: p}}
+- print: by-fleet-name
+- hook: {event: PreToolUse, tool_name: WebFetch, tool_input: {url: "http://192.0.2.7/", prompt: p}}
+- print: by-fleet-address
+- hook: {event: PreToolUse, tool_name: WebFetch, tool_input: {url: "http://198.51.100.4/", prompt: p}}
+- print: by-outside
+- wait_input
+"#;
+
+        #[tokio::test]
+        async fn a_builds_fetch_of_the_fleet_or_this_machine_is_refused_and_an_outside_one_allowed()
+        {
+            let f = Fx::new(FETCHES).await;
+            {
+                let mut store = f.store.lock().unwrap();
+                let mut shared = store.settings().unwrap();
+                shared.seq += 1;
+                shared.machines = vec![foundry_proto::settings::Machine {
+                    id: MachineId::random(),
+                    name: "worker-one".into(),
+                    address: "192.0.2.7".into(),
+                    key: foundry_proto::hex::Hex::default(),
+                }];
+                store.apply_settings(shared).unwrap();
+            }
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+
+            let seen = f.shown(id, |t| t.contains("by-outside")).await;
+            for (from, to, host) in [
+                ("PROMPT=", "by-loopback", "127.0.0.1 is this machine"),
+                ("by-loopback", "by-localhost", "localhost is this machine"),
+                (
+                    "by-localhost",
+                    "by-fleet-name",
+                    "worker-one is this machine",
+                ),
+                (
+                    "by-fleet-name",
+                    "by-fleet-address",
+                    "192.0.2.7 is this machine",
+                ),
+            ] {
+                let printed = after(&seen, from, to);
+                assert!(printed.contains(DENY), "{to}: {seen}");
+                assert!(printed.contains(host), "{to}: {seen}");
+                assert!(!printed.contains(ALLOW), "{to}: {seen}");
+            }
+            let outside = after(&seen, "by-fleet-address", "by-outside");
+            assert!(outside.contains(ALLOW), "{seen}");
+            assert!(!outside.contains(DENY), "{seen}");
+        }
+
+        const UNCHECKED: &str = r#"
+- hook: {event: SessionStart}
+- wait_prompt
+- print: started
+- wait_input
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: src/lib.rs}}
+- print: read-damaged
+- hook: {event: PreToolUse, tool_name: Bash, tool_input: {command: ls}}
+- print: ran-damaged
+- wait_input
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: src/lib.rs}}
+- print: read-missing
+- hook: {event: PreToolUse, tool_name: Bash, tool_input: {command: ls}}
+- print: ran-missing
+- wait_input
+"#;
+
+        #[tokio::test]
+        async fn a_build_whose_roots_are_damaged_or_gone_is_allowed_nothing() {
+            let f = Fx::new(UNCHECKED).await;
+            let id = f
+                .start_factory(WorkspaceId::random(), ProjectId::random())
+                .await;
+            f.shown(id, |t| t.contains("started")).await;
+            let roots = folder(&f.sessions_dir(), id).join(claude::REACH);
+
+            std::fs::write(&roots, r#"{"worktree":"#).unwrap();
+            f.type_keys(id, b"\n".to_vec()).await;
+            let seen = f.shown(id, |t| t.contains("ran-damaged")).await;
+            for (from, to) in [("started", "read-damaged"), ("read-damaged", "ran-damaged")] {
+                let printed = after(&seen, from, to);
+                assert!(printed.contains(DENY), "{to}: {seen}");
+                assert!(
+                    printed.contains("could not read this session's roots"),
+                    "{to}: {seen}"
+                );
+                assert!(!printed.contains(ALLOW), "{to}: {seen}");
+            }
+
+            std::fs::remove_file(&roots).unwrap();
+            f.type_keys(id, b"\n".to_vec()).await;
+            let seen = f.shown(id, |t| t.contains("ran-missing")).await;
+            for (from, to) in [
+                ("ran-damaged", "read-missing"),
+                ("read-missing", "ran-missing"),
+            ] {
+                let printed = after(&seen, from, to);
+                assert!(printed.contains(DENY), "{to}: {seen}");
+                assert!(!printed.contains(ALLOW), "{to}: {seen}");
+            }
+        }
     }
 }

@@ -2915,9 +2915,73 @@ mod tool_check {
     }
 
     #[test]
-    fn a_read_of_a_process_file_is_denied() {
+    fn a_denied_path_by_its_data_volume_name_is_denied() {
+        let t = tree();
+        for reach in [&t.built, &t.reading] {
+            for volume in ["/System/Volumes/Data", "/system/volumes/DATA"] {
+                for path in [
+                    t.data.join("secrets.json"),
+                    t.data.join("worktrees/p/sibling/src/lib.rs"),
+                    t.home.join(".ssh/id_ed25519"),
+                ] {
+                    let path = format!("{volume}{}", text(&path));
+                    assert!(reads(reach, &path).is_err(), "{path}");
+                }
+            }
+            let open = "/System/Volumes/Data/usr/include/stdio.h";
+            assert_eq!(reads(reach, open), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_denied_file_by_a_second_name_of_the_same_file_is_denied() {
+        let t = tree();
+        let key = t.home.join(".ssh/id_ed25519");
+        std::fs::hard_link(&key, t.home.join("same")).unwrap();
+        std::fs::copy(&key, t.home.join("copy")).unwrap();
+        let mut reach = t.built.clone();
+        reach.denied = vec![t.home.join("gone"), key];
+        assert!(reads(&reach, &text(&t.home.join("same"))).is_err());
+        assert_eq!(reads(&reach, &text(&t.home.join("copy"))), Ok(None));
+    }
+
+    #[test]
+    fn a_search_with_no_path_is_checked_where_the_session_stands() {
+        let t = tree();
+        let src = t.worktree.join("src");
+        symlink(&t.home, src.join("lhome")).unwrap();
+        for tool in ["Grep", "Glob"] {
+            for input in [
+                json!({"pattern": "x"}),
+                json!({"pattern": "x", "path": null}),
+            ] {
+                let from = |cwd: &Path| {
+                    let mut call = call(tool, input.clone());
+                    call["cwd"] = json!(cwd);
+                    tool_decision(Hook::PreToolUse, &call, &t.built)
+                };
+                for cwd in [&t.worktree, &src, &t.folder] {
+                    assert_eq!(from(cwd), Ok(None), "{tool} {cwd:?}");
+                }
+                for cwd in [&t.home, &t.data, &t.root, &src.join("lhome")] {
+                    let reason = from(cwd).expect_err(tool);
+                    assert!(reason.contains(&text(cwd)), "{reason}");
+                    assert!(reason.contains("FACTORY-STOP: stuck"), "{reason}");
+                }
+            }
+        }
+        let mut call = call("Glob", json!({"pattern": "lhome/*"}));
+        call["cwd"] = json!(src);
+        assert!(tool_decision(Hook::PreToolUse, &call, &t.built).is_err());
+    }
+
+    #[test]
+    fn a_read_of_a_process_file_or_by_a_file_number_is_denied() {
         let t = tree();
         for path in [
+            "/.vol/16777220/2",
+            "/.nofollow/etc/hosts",
+            "/.resolve/0/etc/hosts",
             "/proc/self/environ",
             "/proc/thread-self/environ",
             "/proc/1/environ",
@@ -3017,6 +3081,7 @@ mod tool_check {
             "TaskUpdate",
             "TaskOutput",
             "TaskStop",
+            "BashOutput",
         ] {
             assert_eq!(asked(&t.built, tool, json!({})), Ok(None), "{tool}");
         }
@@ -3164,20 +3229,29 @@ mod tool_check {
     }
 
     #[tokio::test]
-    async fn a_host_that_cannot_be_looked_up_is_denied() {
+    async fn a_host_that_cannot_be_looked_up_is_denied_as_a_failed_lookup() {
         let t = tree();
-        assert!(fetched(&t, "docs.rs", &[]).await.is_err());
         let failed = async { Err(std::io::Error::other("no answer")) };
-        assert!(
-            host_outside("docs.rs", &t.built.hosts, failed)
-                .await
-                .is_err()
-        );
-        let never = std::future::pending();
-        let asked = tokio::time::timeout(
+        let never = tokio::time::timeout(
             SEAT_ANSWER_WITHIN,
-            host_outside("docs.rs", &t.built.hosts, never),
+            host_outside("docs.rs", &t.built.hosts, std::future::pending()),
         );
-        assert!(asked.await.expect("the lookup is not bounded").is_err());
+        for answer in [
+            fetched(&t, "docs.rs", &[]).await,
+            host_outside("docs.rs", &t.built.hosts, failed).await,
+            never.await.expect("the lookup is not bounded"),
+        ] {
+            let reason = answer.unwrap_err();
+            for said in [
+                "docs.rs could not be looked up",
+                "not a refusal of the host",
+                "make the same call again",
+                "FACTORY-STOP: stuck",
+            ] {
+                assert!(reason.contains(said), "{said}: {reason}");
+            }
+        }
+        let own = fetched(&t, "beta", &[]).await.unwrap_err();
+        assert!(!own.contains("again"), "{own}");
     }
 }
