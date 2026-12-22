@@ -8007,7 +8007,7 @@ pub(super) mod issued_keys {
         assert!(!keyed.keys.static_key_in_use());
         let (status, first) = get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await;
         assert_eq!(status, 200);
-        assert_eq!(keyed.issuer.minted(), [first.clone()]);
+        assert_eq!(keyed.issuer.minted(), std::slice::from_ref(&first));
         keyed.clock.advance(Duration::from_secs(3000));
 
         f.enter(id).await;
