@@ -1209,6 +1209,7 @@ mod firing {
                 claude_json: data.join(".claude.json"),
                 hook_port: 9,
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                sandbox: None,
             },
         ));
         let peers = crate::sync::Peers::new(me, store.clone(), Arc::new(NoDial));
