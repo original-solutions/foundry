@@ -7960,10 +7960,12 @@ pub(super) mod issued_keys {
         std::fs::remove_file(f.given_file(id)).unwrap();
         assert_eq!(f.secrets.get(GATEWAY).unwrap(), Some(f.key.clone()));
 
-        let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+        for mode in [KeysMode::Issued, KeysMode::Static] {
+            let after = adopted_on_a_new_port(&mut f, mode).await;
 
-        assert_eq!(holding(&f, &f.key), Vec::<PathBuf>::new());
-        assert!(!after.keys.static_key_in_use());
+            assert_eq!(holding(&f, &f.key), Vec::<PathBuf>::new(), "{mode:?}");
+            assert!(!after.keys.static_key_in_use(), "{mode:?}");
+        }
     }
 
     #[tokio::test]
@@ -7981,6 +7983,12 @@ pub(super) mod issued_keys {
             let after = adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
 
             assert!(after.keys.static_key_in_use(), "{left:?}");
+            if left.is_none() {
+                assert_eq!(
+                    lock(&f.sessions.inner.live)[&id].given,
+                    std::slice::from_ref(&f.key)
+                );
+            }
         }
     }
 

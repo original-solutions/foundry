@@ -1306,7 +1306,7 @@ impl Inner {
             self.count_static(id, given.clone()).await;
         }
         // What the session was given, so it stays hidden though the store has since changed.
-        let secrets = self.secrets.get().cloned().filter(|_| !self.issued_mode());
+        let secrets = self.secrets.get().cloned().filter(|_| !helped);
         let given = blocking(move || given_or_write(&id, &given, secrets.as_deref()))
             .await
             .unwrap_or_default();
