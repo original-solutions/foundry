@@ -160,6 +160,7 @@ impl Fixture {
             claude_json: home.path().join(".claude.json"),
             hook_port: port,
             gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+            sandbox: None,
         };
         let inner = Arc::new(MemorySecrets::default());
         let secrets = Arc::new(Kept::new(inner.clone()));
@@ -1248,6 +1249,7 @@ async fn a_command_that_cannot_start_fails_the_start_and_leaves_no_session_or_se
         claude_json: f.claude_json(),
         hook_port: f.port,
         gateway_url: Some("http://127.0.0.1:9".into()),
+        sandbox: None,
     };
     f.sessions = Sessions::new(
         f.me,
@@ -3329,6 +3331,7 @@ async fn a_session_is_at_rest_from_a_stop_that_lists_nothing_until_its_next_turn
             claude_json: f.claude_json(),
             hook_port: f.port,
             gateway_url: None,
+            sandbox: None,
         },
     );
     assert!(restarted.at_rest(id));
