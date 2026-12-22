@@ -15,7 +15,7 @@ use super::directing::known_apps;
 use super::gating;
 use super::progress::{
     Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
-    step_text, workspace_machine,
+    step_text, text_stop, workspace_machine,
 };
 use super::round::model_of;
 use super::start::{approval, claims_paused};
@@ -284,9 +284,7 @@ fn issue_allows<T: Tracker + ?Sized>(
     let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
     match tracker.text_check(repo, issue, approved_at, &instructors, bots)? {
         TextCheck::Unchanged => Ok(()),
-        _ => refused(format!(
-            "the text of issue {issue} changed since it was approved"
-        )),
+        _ => refused(text_changed(issue)),
     }
 }
 
@@ -495,12 +493,31 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
             finish(ctx, ask, ResumeState::Deleted)?;
             return Ok(ResumedStep::Withdrawn(why));
         }
-        if asking_comment(ask).is_some() && claims_paused(ctx.settings).is_some() {
-            ctx.reads
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .forget_unanswered(run);
-            return Ok(ResumedStep::Waiting);
+        if let ResumeAsker::Comment { login, .. } = &ask.asked_by
+            && !already_started(ctx, ask, &next)?
+        {
+            if claims_paused(ctx.settings).is_some() {
+                ctx.reads
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .forget_unanswered(run);
+                return Ok(ResumedStep::Waiting);
+            }
+            if let Some(why) = no_longer_allowed(ctx, run, login, &before)? {
+                let refused = ResumeAsk {
+                    public_reason: true,
+                    ..ask.clone()
+                };
+                finish(
+                    ctx,
+                    &refused,
+                    ResumeState::Failed {
+                        cause: ResumeFailure::Refused,
+                        reason: Some(why),
+                    },
+                )?;
+                return Ok(ResumedStep::Failed(ResumeFailure::Refused));
+            }
         }
         let start = FactoryStart {
             project: ctx.project.id,
@@ -529,7 +546,8 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
                 return Ok(ResumedStep::Failed(cause));
             }
             Err(refused) => {
-                if lost_for_long(ctx, &before) || unanswered_for_long(ctx, held) {
+                let lost = asking_comment(ask).is_none() && lost_for_long(ctx, &before);
+                if lost || unanswered_for_long(ctx, held) {
                     finish(
                         ctx,
                         ask,
@@ -555,6 +573,38 @@ fn asking_comment(ask: &ResumeAsk) -> Option<u64> {
         ResumeAsker::Comment { id, .. } => Some(id),
         ResumeAsker::Card { .. } => None,
     }
+}
+
+fn already_started(ctx: &RunContext<'_>, ask: &ResumeAsk, next: &RunId) -> Result<bool, RunError> {
+    let Some((workspace, _)) = launched(&ctx.ledger.read(&ask.run)?).1 else {
+        return Ok(false);
+    };
+    let started = ctx
+        .ledger
+        .lock()
+        .replacement_in(workspace, ask.session, next)?;
+    Ok(started.is_some())
+}
+
+fn no_longer_allowed(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    login: &str,
+    before: &Seen,
+) -> Result<Option<String>, RunError> {
+    let instructs = |name: &String| name.eq_ignore_ascii_case(login);
+    if !ctx.config.instructors.iter().any(instructs) {
+        return Ok(Some(format!(
+            "{login} is no longer an instructor of {}",
+            run.repo()
+        )));
+    }
+    let changed = text_stop(ctx, run.issue(), before)?.is_some();
+    Ok(changed.then(|| text_changed(run.issue())))
+}
+
+fn text_changed(issue: u64) -> String {
+    format!("the text of issue {issue} changed since it was approved")
 }
 
 fn lost_for_long(ctx: &RunContext<'_>, seen: &Seen) -> bool {
