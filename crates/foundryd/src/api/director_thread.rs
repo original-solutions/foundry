@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, ErrorKind};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path as Named, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -12,34 +13,41 @@ use axum::{Json, Router};
 use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessageId, DirectorWork,
 };
-use foundry_proto::factory::{FactoryBody, RunId};
+use foundry_proto::factory::{FactoryBody, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::Stamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{ApiError, on_store, parse_id};
-use crate::secrets::{Secrets, hide_known};
+use crate::secrets::{Hider, Secrets};
 use crate::store::Store;
 
 const REMOVED_PROJECT: &str = "a removed project";
+const PROJECTS: &str = "projects";
 
 struct Held {
     store: Arc<Mutex<Store>>,
     me: MachineId,
     secrets: Arc<dyn Secrets>,
+    claude: Option<PathBuf>,
 }
 
 pub fn router(
     store: Arc<Mutex<Store>>,
     me: MachineId,
     secrets: Arc<dyn Secrets>,
-    _claude: Option<std::path::PathBuf>,
+    claude: Option<PathBuf>,
 ) -> Router {
     Router::new()
         .route("/api/director/thread", get(thread))
         .route("/api/machines/{id}/director/work", post(work))
-        .with_state(Arc::new(Held { store, me, secrets }))
+        .with_state(Arc::new(Held {
+            store,
+            me,
+            secrets,
+            claude,
+        }))
 }
 
 #[derive(Serialize)]
@@ -247,7 +255,7 @@ pub(crate) enum DirectorStep {
 
 async fn work(
     State(held): State<Arc<Held>>,
-    Path(id): Path<String>,
+    Named(id): Named<String>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let machine = parse_id(&id, "machine", MachineId)?;
@@ -266,39 +274,73 @@ async fn work(
         )
             .into_response());
     };
-    let thread = on_store(&held.store, |store| store.director_thread()).await?;
+    let (thread, accounts) = on_store(&held.store, |store| {
+        Ok((store.director_thread()?, store.accounts()?))
+    })
+    .await?;
     let Some(kept) = thread
         .into_iter()
         .find(|entry| entry.place() == Some(stamp))
         .and_then(work_of)
         .filter(|work| work.machine == held.me)
     else {
-        return Err(ApiError::NotFound(
-            "this machine holds no work for that entry of the Director thread".to_owned(),
-        ));
+        return Err(not_held());
     };
+    let folders = accounts
+        .into_iter()
+        .filter(|account| account.owner == held.me && account.provider == Provider::Claude)
+        .map(|account| PathBuf::from(account.directory))
+        .chain(held.claude.clone())
+        .map(|claude| claude.join(PROJECTS))
+        .collect::<Vec<_>>();
     let secrets = held.secrets.clone();
-    let shown = tokio::task::spawn_blocking(move || {
-        read_steps(&kept).map(|steps| match steps {
-            Some(steps) => DirectorWorkShown::Kept {
-                steps: hidden(steps, &*secrets),
-            },
-            None => DirectorWorkShown::Gone,
-        })
-    })
-    .await
-    .map_err(io::Error::other)
-    .and_then(|read| read)
-    .map_err(|error| {
+    let shown = tokio::task::spawn_blocking(move || shown(&kept, &folders, &*secrets))
+        .await
+        .map_err(|error| unread(&io::Error::other(error)))??;
+    Ok(Json(shown).into_response())
+}
+
+fn not_held() -> ApiError {
+    ApiError::NotFound(
+        "this machine holds no work for that entry of the Director thread".to_owned(),
+    )
+}
+
+fn unread(error: &io::Error) -> ApiError {
+    ApiError::Rejected(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!(
+            "the session's transcript could not be read: {}",
+            error.kind()
+        ),
+    )
+}
+
+fn shown(
+    work: &DirectorWork,
+    folders: &[PathBuf],
+    secrets: &dyn Secrets,
+) -> Result<DirectorWorkShown, ApiError> {
+    let steps = match find(work, folders).map_err(|error| unread(&error))? {
+        Found::Outside => return Err(not_held()),
+        Found::Gone => None,
+        Found::At(file) => read_steps(&file, work).map_err(|error| unread(&error))?,
+    };
+    let Some(steps) = steps else {
+        return Ok(DirectorWorkShown::Gone);
+    };
+    let hider = Hider::from_secrets(secrets).map_err(|error| {
+        tracing::warn!(%error, "work not shown: the secret store could not be read");
         ApiError::Rejected(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!(
-                "the session's transcript could not be read: {}",
-                error.kind()
-            ),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the secret store could not be read, so the work, which must have the known secrets \
+             hidden, is not shown"
+                .to_owned(),
         )
     })?;
-    Ok(Json(shown).into_response())
+    Ok(DirectorWorkShown::Kept {
+        steps: hidden(steps, &hider),
+    })
 }
 
 fn work_of(entry: FactoryBody) -> Option<DirectorWork> {
@@ -312,28 +354,53 @@ fn work_of(entry: FactoryBody) -> Option<DirectorWork> {
     }
 }
 
-fn hidden(steps: Vec<DirectorStep>, secrets: &dyn Secrets) -> Vec<DirectorStep> {
+fn hidden(steps: Vec<DirectorStep>, hider: &Hider) -> Vec<DirectorStep> {
     steps
         .into_iter()
         .map(|step| match step {
             DirectorStep::Said { text } => DirectorStep::Said {
-                text: hide_known(&text, secrets),
+                text: hider.hide(&text),
             },
             DirectorStep::Call { line } => DirectorStep::Call {
-                line: hide_known(&line, secrets),
+                line: hider.hide(&line),
             },
         })
         .collect()
 }
 
-fn read_steps(work: &DirectorWork) -> io::Result<Option<Vec<DirectorStep>>> {
-    match std::fs::metadata(&work.transcript) {
-        Ok(found) if found.is_file() => {}
-        Ok(_) => return Ok(None),
-        Err(error) if no_file(&error) => return Ok(None),
-        Err(error) => return Err(error),
+enum Found {
+    At(PathBuf),
+    Gone,
+    Outside,
+}
+
+fn find(work: &DirectorWork, folders: &[PathBuf]) -> io::Result<Found> {
+    let named = Path::new(&work.transcript);
+    if !named.is_absolute()
+        || named.extension().is_none_or(|kind| kind != "jsonl")
+        || named.components().any(|part| part == Component::ParentDir)
+        || !folders.iter().any(|folder| named.starts_with(folder))
+    {
+        return Ok(Found::Outside);
     }
-    let file = match File::open(&work.transcript) {
+    let real = match named.canonicalize() {
+        Ok(real) => real,
+        Err(error) if no_file(&error) => return Ok(Found::Gone),
+        Err(error) => return Err(error),
+    };
+    let inside = folders
+        .iter()
+        .filter_map(|folder| folder.canonicalize().ok())
+        .any(|folder| real.starts_with(folder));
+    Ok(match inside {
+        false => Found::Outside,
+        true if real.is_file() => Found::At(real),
+        true => Found::Gone,
+    })
+}
+
+fn read_steps(file: &Path, work: &DirectorWork) -> io::Result<Option<Vec<DirectorStep>>> {
+    let file = match File::open(file) {
         Ok(file) => file,
         Err(error) if no_file(&error) => return Ok(None),
         Err(error) => return Err(error),

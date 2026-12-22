@@ -587,17 +587,16 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         tokio::task::spawn_blocking(move || crate::skills::sweep_library(&home)).await?;
     }
     sessions.adopt().await;
-    sessions.login().hold(
-        me,
-        store.clone(),
-        match &seams.user_home {
-            Some(home) => claude_auth::default_location(None, Some(home.clone().into())),
-            None => claude_auth::default_location(
-                std::env::var_os(claude_auth::CONFIG_DIR_VAR),
-                std::env::var_os("HOME"),
-            ),
-        },
-    );
+    let default_claude = match &seams.user_home {
+        Some(home) => claude_auth::default_location(None, Some(home.clone().into())),
+        None => claude_auth::default_location(
+            std::env::var_os(claude_auth::CONFIG_DIR_VAR),
+            std::env::var_os("HOME"),
+        ),
+    };
+    sessions
+        .login()
+        .hold(me, store.clone(), default_claude.clone());
 
     let dialer = seams
         .dialer
@@ -754,7 +753,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
     let director_thread_routes =
-        api::director_thread::router(store.clone(), me, secrets.clone(), None);
+        api::director_thread::router(store.clone(), me, secrets.clone(), default_claude);
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
     let away_routes = api::away_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());

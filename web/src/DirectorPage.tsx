@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { directorThread, directorWork, isOffline, type DirectorThreadEntry } from "./api";
+import { directorThread, directorWork, isNotCarried, isOffline, type DirectorThreadEntry } from "./api";
 import { parseRun } from "./factory";
 import type { DirectorEventEntry, DirectorReplyEntry } from "./generated/rest";
 import type { RulingEnd } from "./generated/wire";
@@ -114,6 +114,9 @@ function WorkShown({ entry: { stamp }, machine, name }: { entry: Entry; machine:
   const plain = "text-xs text-neutral-400";
   if (work.isPending) return <p className={plain}>Reading the work…</p>;
   if (work.isLoadingError && isOffline(work.error)) return <p className={plain}>{name ? `This work is on ${name}, which is offline.` : "This work is on a machine that is offline."}</p>;
+  if (work.isLoadingError && isNotCarried(work.error)) {
+    return <p className={plain}>{name ? `This work is on ${name}, which runs an older Foundry. Update it to see this work.` : "This work is on a machine that runs an older Foundry. Update it to see this work."}</p>;
+  }
   if (work.isLoadingError) {
     return (
       <p role="alert" className={alertLook}>
