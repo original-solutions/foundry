@@ -182,7 +182,7 @@ pub(super) fn folder(dir: &Path, id: SessionId) -> PathBuf {
 
 pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
     if let Some(short) = claude::short_tmp(folder) {
-        claude::remove_short_tmp(&short)?;
+        claude::remove_short_tmp(&short, &folder.join(claude::TMP))?;
     }
     match std::fs::remove_dir_all(folder) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -8037,12 +8037,24 @@ exec "$agent" "$@""#;
         }
 
         #[cfg(target_os = "linux")]
-        #[test]
-        fn a_long_temporary_folder_is_given_by_its_short_name() {
-            let id = SessionId::random();
-            let folder = folder(Path::new("/home/ubuntu/.local/share/foundry/sessions"), id);
-            let env = local_env(Path::new("/d"), &folder);
-            assert_eq!(env[0], ("TMPDIR".to_owned(), format!("/tmp/foundry-{id}")));
+        #[tokio::test]
+        async fn a_long_temporary_folder_is_the_sessions_own_under_a_short_name() {
+            let f = Fx::with_prefix(&script(), &"f".repeat(24)).await;
+            for kind in [Start::Build, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let seen = f.shown(id, |t| t.contains("env-done")).await;
+                let short = format!("/tmp/foundry-{id}");
+                assert_eq!(value(&seen, "TMPDIR="), Some(short.clone()), "{seen}");
+                let own = folder(&f.sessions_dir(), id);
+                assert_eq!(
+                    std::fs::canonicalize(&short).unwrap(),
+                    std::fs::canonicalize(own.join("tmp")).unwrap()
+                );
+                let settings = settings(&f, id);
+                assert!(!paths(&settings, "allowWrite").contains(&short.as_str()));
+                remove_folder(&own).unwrap();
+                assert!(std::fs::symlink_metadata(&short).is_err());
+            }
         }
 
         #[test]

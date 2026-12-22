@@ -579,7 +579,7 @@ pub(super) fn sandbox(bounds: &Bounds<'_>) -> Result<Sandbox, SessionError> {
         writes.push(private_dir(&made)?);
     }
     if let Some(short) = short_tmp(folder) {
-        make_short_tmp(&short)?;
+        make_short_tmp(&short, &folder.join(TMP))?;
         writes.push(resolved(&short));
     }
     let mut shared = vec![cache.clone()];
@@ -788,7 +788,7 @@ fn short_tmp_in(folder: &Path, root: &Path) -> Option<PathBuf> {
     Some(root.join(format!("foundry-{}", id.to_string_lossy())))
 }
 
-fn make_short_tmp(short: &Path) -> Result<(), SessionError> {
+fn make_short_tmp(short: &Path, _tmp: &Path) -> Result<(), SessionError> {
     match std::fs::DirBuilder::new().mode(0o700).create(short) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && is_own_private(short) => {
             Ok(())
@@ -807,7 +807,7 @@ fn make_short_tmp(short: &Path) -> Result<(), SessionError> {
     }
 }
 
-pub(super) fn remove_short_tmp(short: &Path) -> io::Result<()> {
+pub(super) fn remove_short_tmp(short: &Path, _tmp: &Path) -> io::Result<()> {
     if is_own_private(short) {
         std::fs::remove_dir_all(short)
     } else {
@@ -3289,46 +3289,56 @@ mod tests {
         }
 
         #[test]
-        fn a_short_temporary_folder_is_a_private_folder_kept_across_starts_until_removed() {
+        fn a_short_name_leads_to_the_sessions_own_temporary_folder_until_removed() {
             let m = machinery();
+            let tmp = private_dir(&m.folder.join(TMP)).unwrap();
             let short = m.root.join("short");
-            make_short_tmp(&short).unwrap();
-            let held = std::fs::symlink_metadata(&short).unwrap();
-            assert!(held.is_dir());
-            assert_eq!(held.permissions().mode() & 0o777, 0o700);
+            for _ in 0..2 {
+                make_short_tmp(&short, &tmp).unwrap();
+                assert_eq!(std::fs::canonicalize(&short).unwrap(), tmp);
+            }
             std::fs::write(short.join("kept"), "x").unwrap();
-            make_short_tmp(&short).unwrap();
-            assert!(short.join("kept").exists());
-            remove_short_tmp(&short).unwrap();
+            assert!(tmp.join("kept").exists());
+            remove_short_tmp(&short, &tmp).unwrap();
             assert!(std::fs::symlink_metadata(&short).is_err());
-            remove_short_tmp(&short).unwrap();
+            assert!(tmp.join("kept").exists());
+            remove_short_tmp(&short, &tmp).unwrap();
         }
 
         #[test]
-        fn a_short_name_held_by_anything_but_a_private_folder_is_refused_and_left() {
+        fn a_short_name_leads_to_the_same_folder_when_the_root_is_mounted_elsewhere() {
             let m = machinery();
-            let (link, open, file) = (m.root.join("l"), m.root.join("o"), m.root.join("f"));
-            let private = private_dir(&m.root.join("private")).unwrap();
-            symlink(&private, &link).unwrap();
-            std::fs::create_dir(&open).unwrap();
-            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o770)).unwrap();
+            let tmp = private_dir(&m.folder.join(TMP)).unwrap();
+            let short = m.root.join("short");
+            make_short_tmp(&short, &tmp).unwrap();
+            let under = |path: &Path| m.root.join("newroot").join(path.strip_prefix("/").unwrap());
+            std::fs::create_dir_all(under(&tmp)).unwrap();
+            symlink(std::fs::read_link(&short).unwrap(), under(&short)).unwrap();
+            assert_eq!(std::fs::canonicalize(under(&short)).unwrap(), under(&tmp));
+        }
+
+        #[test]
+        fn a_short_name_held_by_anything_but_the_sessions_link_is_refused_and_left() {
+            let m = machinery();
+            let tmp = private_dir(&m.folder.join(TMP)).unwrap();
+            let (link, dir, file) = (m.root.join("l"), m.root.join("d"), m.root.join("f"));
+            symlink(&m.worktree, &link).unwrap();
+            private_dir(&dir).unwrap();
             std::fs::write(&file, "x").unwrap();
-            for held in [&link, &open, &file] {
-                let refused = make_short_tmp(held);
+            for held in [&link, &dir, &file] {
+                let refused = make_short_tmp(held, &tmp);
                 assert!(
                     matches!(refused, Err(SessionError::Refused(_))),
                     "{held:?} {refused:?}"
                 );
-                remove_short_tmp(held).unwrap();
+                remove_short_tmp(held, &tmp).unwrap();
                 assert!(std::fs::symlink_metadata(held).is_ok(), "{held:?}");
             }
-            assert!(private.is_dir());
         }
 
         #[cfg(target_os = "linux")]
         #[test]
-        fn a_long_temporary_folder_starts_with_a_real_short_one_that_may_be_written_and_goes_with_it()
-         {
+        fn a_long_temporary_folder_gets_a_short_name_and_no_write_root_beyond_sp2s() {
             let m = machinery();
             let folder = m
                 .data
@@ -3340,11 +3350,23 @@ mod tests {
                 ..m.bounds()
             })
             .unwrap();
-            assert!(std::fs::symlink_metadata(&short).unwrap().is_dir());
-            let writes = list(&block(&given), "filesystem", "allowWrite");
-            for path in [&short, &folder.join(TMP)] {
-                assert!(writes.contains(&path.display().to_string()), "{writes:?}");
-            }
+            assert_eq!(
+                std::fs::canonicalize(&short).unwrap(),
+                std::fs::canonicalize(folder.join(TMP)).unwrap()
+            );
+            assert_eq!(
+                sorted(list(&block(&given), "filesystem", "allowWrite")),
+                texts(&[
+                    m.worktree.clone(),
+                    m.clone.join("objects"),
+                    m.clone.join("refs"),
+                    m.clone.join("logs"),
+                    m.own.clone(),
+                    folder.join("gh"),
+                    folder.join("tmp"),
+                    m.data.join("cache"),
+                ])
+            );
             crate::sessions::factory::remove_folder(&folder).unwrap();
             assert!(std::fs::symlink_metadata(&short).is_err());
             assert!(!folder.exists());
