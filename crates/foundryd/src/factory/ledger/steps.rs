@@ -200,8 +200,12 @@ fn council_pr(text: &str) -> Option<u64> {
 
 fn needs_person(text: &str) -> Option<Vec<NeedsPerson>> {
     let items: Vec<NeedsPerson> = serde_json::from_str(text).ok()?;
-    let printed = serde_json::to_string(&items).ok()?;
+    let printed = needs_person_json(&items)?;
     (!items.is_empty() && printed == text).then_some(items)
+}
+
+fn needs_person_json(items: &[NeedsPerson]) -> Option<String> {
+    Some(serde_json::to_string(items).ok()?.replace('@', "\\u0040"))
 }
 
 fn council_found(text: &str) -> Option<CouncilFound> {
@@ -1696,7 +1700,7 @@ impl fmt::Display for Step {
                 write!(f, "gate-session-started {k} {session}")
             }
             Step::GateReceiptNeedsPerson { k, items } => {
-                let json = serde_json::to_string(items).map_err(|_| fmt::Error)?;
+                let json = needs_person_json(items).ok_or(fmt::Error)?;
                 write!(f, "gate-receipt-needs-person {k} {json}")
             }
             Step::GateReceiptPassed { k } => write!(f, "gate-receipt-passed {k}"),
@@ -2783,8 +2787,8 @@ mod tests {
                     k: 2,
                     items: vec![
                         NeedsPerson {
-                            criterion: "It \"works\" fine.".into(),
-                            what: "a person opens the page".into(),
+                            criterion: "It \"works\" on https://preview.example.com".into(),
+                            what: "@alice opens the page".into(),
                         },
                         NeedsPerson {
                             criterion: "Second  one".into(),
@@ -4266,6 +4270,45 @@ pub(crate) mod gate_forms {
 }
 
 #[cfg(test)]
+mod needs_person_through_the_ledger_hide {
+    use super::Step;
+    use crate::factory::ledger::testing::hiding;
+    use crate::factory::receipt::NeedsPerson;
+
+    fn step() -> Step {
+        Step::GateReceiptNeedsPerson {
+            k: 1,
+            items: vec![
+                NeedsPerson {
+                    criterion: "Opens https://preview.example.com".into(),
+                    what: "@alice".into(),
+                },
+                NeedsPerson {
+                    criterion: "Mails https://mail.example.com".into(),
+                    what: "a@b".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_link_in_one_field_and_an_at_in_the_next_come_back_whole_through_the_ledger_hide() {
+        let text = step().to_string();
+        assert!(!text.contains('@'), "{text}");
+        let hidden = hiding("ghp_0123456789abcdefghijklmnopqrstuvwxyzAB")(&text);
+        assert_eq!(hidden, text);
+        assert_eq!(Step::parse(&hidden), step());
+    }
+
+    #[test]
+    fn the_url_redaction_alone_leaves_the_step_whole() {
+        let text = step().to_string();
+        assert_eq!(crate::secrets::redact(&text), text);
+        assert_eq!(Step::parse(&crate::secrets::redact(&text)), step());
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod end_forms {
     pub(crate) const NAMES: &[&str] = &[
         "GateSessionRequested",
@@ -4315,7 +4358,7 @@ pub(crate) mod end_forms {
         ),
         (
             "GateReceiptNeedsPerson",
-            r#"gate-receipt-needs-person 2 [{"criterion":"A \"b\"\nc","what":"@d [e](f) <!--"},{"criterion":"g","what":""}]"#,
+            r#"gate-receipt-needs-person 2 [{"criterion":"A \"b\"\nc","what":"\u0040d [e](f) <!--"},{"criterion":"g","what":""}]"#,
         ),
         ("GateReceiptPassed", "gate-receipt-passed 1"),
         ("GateReceiptFailed", "gate-receipt-failed 2"),
@@ -4537,6 +4580,10 @@ pub(crate) mod end_forms {
         (
             "GateReceiptNeedsPerson",
             r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"b"}] x"#,
+        ),
+        (
+            "GateReceiptNeedsPerson",
+            r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"@b"}]"#,
         ),
         ("GateReceiptPassed", "gate-receipt-passed"),
         ("GateReceiptPassed", "gate-receipt-passed x"),

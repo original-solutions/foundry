@@ -772,6 +772,32 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         #[test]
+        fn each_text_in_the_list_is_hidden_before_it_is_recorded() {
+            let mut flow = Flow::ci();
+            flow.rig.tracker = Hiding::new(
+                flow.hub.clone(),
+                Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+            )
+            .with_poster(Arc::new(|| {
+                Ok(Poster {
+                    login: BOT.into(),
+                    token: TOKEN.into(),
+                })
+            }));
+            flow.started_with(&NEEDS.replace("a person opens the page", "a person types hunter2"));
+            assert!(has_step(
+                &flow.rig,
+                &flow.run,
+                r#"gate-receipt-needs-person 1 [{"criterion":"It works.","what":"a person types [hidden]"}]"#
+            ));
+            let steps = flow.rig.steps(&flow.run);
+            assert!(
+                !steps.iter().any(|step| step.contains("hunter2")),
+                "{steps:?}"
+            );
+        }
+
+        #[test]
         fn a_receipt_with_none_writes_no_list_and_the_comment_has_no_section() {
             let mut flow = Flow::ci();
             flow.started();

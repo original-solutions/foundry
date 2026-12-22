@@ -979,7 +979,15 @@ impl Gate<'_, '_> {
                 self.reject(req, pull, turn, &text).map(Some)
             }
             Verdict::Accepted => {
-                let items = messages::needs_person_kept(receipt::needs_a_person(&attempt));
+                let items = messages::needs_person_kept(
+                    receipt::needs_a_person(&attempt)
+                        .into_iter()
+                        .map(|item| receipt::NeedsPerson {
+                            criterion: self.ctx.hide(&item.criterion),
+                            what: self.ctx.hide(&item.what),
+                        })
+                        .collect(),
+                );
                 if !items.is_empty() {
                     self.write(
                         &Step::GateReceiptNeedsPerson { k: req.k, items },
