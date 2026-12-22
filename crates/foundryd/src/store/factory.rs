@@ -423,6 +423,18 @@ const NEWEST_AWAY_POST: &str = "SELECT id, owner, version, record FROM factory_r
      INDEXED BY factory_records_away_by_owner \
      WHERE kind = 'away_post' AND owner = ?1 AND version < ?2)";
 
+pub(super) const OVER_LIMIT_SLOTS: &str = "SELECT id, version, \
+     CASE WHEN NOT json_valid(record) THEN NULL \
+     WHEN json_type(record, '$.body.schedule') = 'text' \
+     THEN json_extract(record, '$.body.schedule') END, \
+     CASE WHEN NOT json_valid(record) THEN NULL \
+     WHEN typeof(json_extract(record, '$.body.slot')) = 'integer' \
+     THEN json_extract(record, '$.body.slot') END \
+     FROM factory_records INDEXED BY factory_records_schedule_event_name \
+     WHERE kind = 'schedule_event' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END = 'over_limit' \
+     AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.at') END > ?1";
+
 const FIRST_TEXT: &str = "SELECT id, CASE WHEN json_type(record, '$.body.data.' || ?4) = 'text' \
      THEN json_extract(record, '$.body.data.' || ?4) END FROM factory_records \
      INDEXED BY factory_records_run_event_name WHERE kind = 'run_event' \
@@ -1427,7 +1439,7 @@ impl Store {
         schedule: ScheduleId,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
         let (from, to) = range(&schedule.to_string());
-        let mut held = self.schedule_events_in(&from, &to)?;
+        let mut held = self.schedule_events_in(&from, &to, Unreadable::Fail)?;
         held.sort_by_key(|e| (std::cmp::Reverse(e.body.slot), e.owner, e.version));
         Ok(held)
     }
@@ -1440,8 +1452,62 @@ impl Store {
         #[cfg(test)]
         self.fault(super::Op::SlotEvents)?;
         let (from, to) = range(&format!("{schedule}/{}", slot.0));
-        let mut held = self.schedule_events_in(&from, &to)?;
+        let mut held = self.schedule_events_in(&from, &to, Unreadable::Fail)?;
         held.sort_by_key(|e| (e.owner, e.version));
+        Ok(held)
+    }
+
+    pub fn readable_slot_events(
+        &self,
+        schedule: ScheduleId,
+        slot: EpochMs,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let (from, to) = range(&format!("{schedule}/{}", slot.0));
+        let mut held = self.schedule_events_in(&from, &to, Unreadable::Skip)?;
+        held.sort_by_key(|e| (e.owner, e.version));
+        Ok(held)
+    }
+
+    pub fn over_limit_trails_since(
+        &self,
+        from: EpochMs,
+    ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        let mut query = self.db.read(OVER_LIMIT_SLOTS)?;
+        let rows = query.query_map(params![to_sql("from", from.0)?], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        })?;
+        let mut slots = BTreeSet::new();
+        for row in rows {
+            let (id, version, schedule, slot) = row?;
+            let read = match (schedule, slot) {
+                (Some(schedule), Some(slot)) => uuid::Uuid::parse_str(&schedule)
+                    .ok()
+                    .zip(u64::try_from(slot).ok()),
+                _ => None,
+            };
+            match read {
+                Some((schedule, slot)) => {
+                    slots.insert((ScheduleId(schedule), EpochMs(slot)));
+                }
+                None => {
+                    if first_warning(&self.db, "over_limit_slot", &id, version) {
+                        tracing::warn!(
+                            %id,
+                            "an over_limit schedule event this build cannot place is left out"
+                        );
+                    }
+                }
+            }
+        }
+        let mut held = Vec::new();
+        for (schedule, slot) in slots {
+            held.extend(self.readable_slot_events(schedule, slot)?);
+        }
         Ok(held)
     }
 
@@ -1449,7 +1515,7 @@ impl Store {
         &self,
         from: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
-        let mut held = self.schedule_events_in("", &char::MAX.to_string())?;
+        let mut held = self.schedule_events_in("", &char::MAX.to_string(), Unreadable::Fail)?;
         held.retain(|e| e.body.at > from);
         held.sort_by_key(|e| (e.body.schedule, e.body.slot, e.owner, e.version));
         Ok(held)
@@ -1459,6 +1525,7 @@ impl Store {
         &self,
         from: &str,
         to: &str,
+        unreadable: Unreadable,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
         let mut query = self.db.read(
             "SELECT id, owner, version, record FROM factory_records
@@ -1467,17 +1534,30 @@ impl Store {
         let rows = query.query_map(params![from, to], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                parse_machine(1, &row.get::<_, String>(1)?)?,
-                from_sql(row.get::<_, i64>(2)?),
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
                 row.get::<_, String>(3)?,
             ))
         })?;
         let mut held = Vec::new();
         for row in rows {
-            let (id, owner, version, json) = row?;
-            let body = match decode_row("schedule_event", &id, &json)? {
-                FactoryBody::ScheduleEvent(body) => body,
-                other => return Err(wrong_kind_of("schedule_event", &id, &other)),
+            let (id, owner, raw_version, json) = row?;
+            let version = from_sql(raw_version);
+            let read = parse_machine(1, &owner)
+                .map_err(StoreError::from)
+                .and_then(|owner| match decode_row("schedule_event", &id, &json)? {
+                    FactoryBody::ScheduleEvent(body) => Ok((owner, body)),
+                    other => Err(wrong_kind_of("schedule_event", &id, &other)),
+                });
+            let (owner, body) = match (read, unreadable) {
+                (Ok(read), _) => read,
+                (Err(error), Unreadable::Fail) => return Err(error),
+                (Err(error), Unreadable::Skip) => {
+                    if first_warning(&self.db, "schedule_event", &id, raw_version) {
+                        tracing::warn!(%id, version, %error, "a schedule event this build cannot read is left out");
+                    }
+                    continue;
+                }
             };
             held.push(StoredScheduleEvent {
                 owner,
@@ -2073,6 +2153,12 @@ fn first_warning(db: &Db, kind: &str, id: &str, version: i64) -> bool {
             )
         });
     !matches!(changed, Ok(0))
+}
+
+#[derive(Clone, Copy)]
+enum Unreadable {
+    Fail,
+    Skip,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4970,6 +5056,235 @@ mod arrived_as_sent {
             serde_json::to_value(&record).unwrap()
         );
         assert_eq!(ToStore::record(&record), &record);
+    }
+}
+
+#[cfg(test)]
+mod schedule_trail {
+    use foundry_proto::away::{ScheduleEvent, TrailEvent};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord};
+    use foundry_proto::ids::{MachineId, ScheduleId};
+    use foundry_proto::settings::OnLimit;
+    use foundry_proto::units::EpochMs;
+    use rusqlite::params;
+    use tempfile::TempDir;
+
+    use crate::store::Store;
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn put(
+        store: &mut Store,
+        owner: MachineId,
+        version: u64,
+        (schedule, slot): (ScheduleId, u64),
+        at: u64,
+        event: TrailEvent,
+    ) {
+        let record = FactoryRecord {
+            owner,
+            version,
+            body: FactoryBody::ScheduleEvent(ScheduleEvent {
+                schedule,
+                slot: EpochMs(slot),
+                at: EpochMs(at),
+                event,
+            }),
+        };
+        store.apply_factory(&record, owner).unwrap();
+    }
+
+    fn fired() -> TrailEvent {
+        TrailEvent::Fired {
+            name: "nightly-deps".into(),
+        }
+    }
+
+    fn over() -> TrailEvent {
+        TrailEvent::OverLimit {
+            action: OnLimit::Stop,
+            limit_minutes: 120,
+        }
+    }
+
+    fn spoil(store: &Store, schedule: ScheduleId, slot: u64, owner: MachineId, record: &str) {
+        let changed = store
+            .db
+            .conn()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record) \
+                 VALUES ('schedule_event', ?1, ?2, 1, ?3)",
+                params![
+                    format!("{schedule}/{slot}/{owner}/1"),
+                    owner.to_string(),
+                    record
+                ],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    fn read(events: &[crate::store::factory::StoredScheduleEvent]) -> Vec<(ScheduleId, u64, u64)> {
+        events
+            .iter()
+            .map(|e| (e.body.schedule, e.body.slot.0, e.version))
+            .collect()
+    }
+
+    #[test]
+    fn a_row_of_a_slot_this_build_cannot_read_is_left_out_by_the_limit_reads_and_fails_slot_events()
+    {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let schedule = ScheduleId::random();
+        put(&mut store, owner, 1, (schedule, 1_000), 2_000, fired());
+        put(&mut store, owner, 2, (schedule, 1_000), 3_000, over());
+        let later = format!(
+            r#"{{"owner":"{owner}","version":1,"kind":"schedule_event","body":{{"schedule":"{schedule}","slot":1000,"at":"later","event":{{"event":"over_limit","action":"stop","limit_minutes":120}}}}}}"#
+        );
+        spoil(&store, schedule, 1_000, MachineId::random(), &later);
+        spoil(&store, schedule, 1_000, MachineId::random(), "not a record");
+        let want = [(schedule, 1_000, 1), (schedule, 1_000, 2)];
+        assert_eq!(
+            read(
+                &store
+                    .readable_slot_events(schedule, EpochMs(1_000))
+                    .unwrap()
+            ),
+            want
+        );
+        assert!(store.slot_events(schedule, EpochMs(1_000)).is_err());
+        assert_eq!(
+            read(&store.over_limit_trails_since(EpochMs(0)).unwrap()),
+            want
+        );
+    }
+
+    #[test]
+    fn an_over_limit_row_whose_schedule_or_slot_has_another_json_type_is_left_out_and_the_rest_read()
+     {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let schedule = ScheduleId::random();
+        put(&mut store, owner, 1, (schedule, 1_000), 2_000, fired());
+        put(&mut store, owner, 2, (schedule, 1_000), 3_000, over());
+        let event = r#"{"event":"over_limit","action":"stop","limit_minutes":120}"#;
+        for (n, (schedule_json, slot_json)) in [
+            (
+                format!("\"{}\"", ScheduleId::random()),
+                "\"1000\"".to_owned(),
+            ),
+            ("5".to_owned(), "1000".to_owned()),
+            (format!("\"{}\"", ScheduleId::random()), "1e300".to_owned()),
+            (format!("\"{}\"", ScheduleId::random()), "-5".to_owned()),
+            ("null".to_owned(), "1000".to_owned()),
+            (
+                format!("\"{}\"", ScheduleId::random()),
+                "9223372036854775808".to_owned(),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stranger = MachineId::random();
+            let record = format!(
+                r#"{{"owner":"{stranger}","version":1,"kind":"schedule_event","body":{{"schedule":{schedule_json},"slot":{slot_json},"at":4000,"event":{event}}}}}"#
+            );
+            spoil(&store, ScheduleId::random(), n as u64, stranger, &record);
+        }
+        assert_eq!(
+            read(&store.over_limit_trails_since(EpochMs(0)).unwrap()),
+            [(schedule, 1_000, 1), (schedule, 1_000, 2)]
+        );
+    }
+
+    #[test]
+    fn a_row_the_trail_reads_cannot_read_or_place_is_warned_of_once_with_its_id() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let schedule = ScheduleId::random();
+        put(&mut store, owner, 1, (schedule, 1_000), 2_000, fired());
+        put(&mut store, owner, 2, (schedule, 1_000), 3_000, over());
+        let (unreadable, misplaced) = (MachineId::random(), MachineId::random());
+        spoil(&store, schedule, 1_000, unreadable, "not a record");
+        let elsewhere = ScheduleId::random();
+        let record = format!(
+            r#"{{"owner":"{misplaced}","version":1,"kind":"schedule_event","body":{{"schedule":5,"slot":1000,"at":4000,"event":{{"event":"over_limit","action":"stop","limit_minutes":120}}}}}}"#
+        );
+        spoil(&store, elsewhere, 7, misplaced, &record);
+        let want = [(schedule, 1_000, 1), (schedule, 1_000, 2)];
+
+        let logged = crate::test_log::Logged::default();
+        let _capture = logged.capture();
+        for _ in 0..2 {
+            assert_eq!(
+                read(&store.over_limit_trails_since(EpochMs(0)).unwrap()),
+                want
+            );
+            assert_eq!(
+                read(
+                    &store
+                        .readable_slot_events(schedule, EpochMs(1_000))
+                        .unwrap()
+                ),
+                want
+            );
+        }
+        drop(_capture);
+
+        let warnings = logged.warnings();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let unreadable_id = format!("{schedule}/1000/{unreadable}/1");
+        let misplaced_id = format!("{elsewhere}/7/{misplaced}/1");
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|line| line.contains(&unreadable_id))
+                .count(),
+            1,
+            "{warnings:?}"
+        );
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|line| line.contains(&misplaced_id))
+                .count(),
+            1,
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn over_limit_trails_since_reads_each_whole_slot_with_an_over_limit_after_from_and_no_other_slot()
+     {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let (x, y) = (ScheduleId::random(), ScheduleId::random());
+        put(&mut store, owner, 1, (x, 1_000), 100, fired());
+        put(&mut store, owner, 2, (x, 1_000), 6_000, over());
+        put(&mut store, owner, 3, (x, 2_000), 200, fired());
+        put(&mut store, owner, 4, (x, 2_000), 300, over());
+        put(&mut store, owner, 5, (y, 1_000), 7_000, fired());
+        put(
+            &mut store,
+            owner,
+            6,
+            (y, 1_000),
+            8_000,
+            TrailEvent::Prompted,
+        );
+        assert_eq!(
+            read(&store.over_limit_trails_since(EpochMs(5_000)).unwrap()),
+            [(x, 1_000, 1), (x, 1_000, 2)]
+        );
+        assert_eq!(
+            read(&store.over_limit_trails_since(EpochMs(9_000)).unwrap()),
+            []
+        );
     }
 }
 

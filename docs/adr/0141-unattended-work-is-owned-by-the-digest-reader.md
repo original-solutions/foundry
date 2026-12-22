@@ -17,11 +17,9 @@ The factory builds issues and schedules start sessions while nobody watches. Wor
 
 These parts are decided here and built by other issues. Until each lands, Foundry does not do what the rows above say of it.
 
-- #2007 enforces `Schedule.on_limit`: it ends or raises a session past its limit. Today the field is stored and nothing acts on it.
 - #2011 shows the digest on a page. Today only `GET /api/digest` serves it.
 - #2011 also hands `digest::since` to the webhook poster in `daemon.rs`. Until then the poster sends attention items only, and no digest.
 - #1980 builds the merge the factory makes under `factory.autonomy: merge` and council.md CN8, and the `merge-recorded` step that records it. Until then the factory merges nothing itself, whatever `autonomy` says, and the list of merges the factory made is empty.
-- #2007 writes the last two kinds of event in a schedule's trail: a slot going over its limit, and a slot archived. A slot's trail already records when it fires, is placed, starts, changes state and ends, and the digest's `scheduled` and `wedged_slots` and `GET /api/schedules/{id}/runs` serve those. Until #2007 lands, no slot shows as over its limit or archived.
 
 ## Consequences
 
