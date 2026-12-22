@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::base64::encode_url;
 use crate::clock::Clock;
-use crate::factory::text::sha256;
 use crate::join::Keys;
 use crate::lock::lock;
 use crate::secrets::{ISSUED_KEY_PREFIX, ISSUED_KEY_TAIL_AT_LEAST, in_issued_key};
@@ -586,7 +585,7 @@ impl SessionKeys {
     }
 
     fn mark(&self, gateway: &str) -> Option<PathBuf> {
-        let hash = sha256(named(gateway));
+        let hash = encode_url(digest(&SHA256, named(gateway).as_bytes()).as_ref());
         self.data
             .as_ref()
             .map(|data| data.join(format!("{REVOKED_MARK}{hash}")))
