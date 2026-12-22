@@ -102,6 +102,7 @@ use crate::machine::{Over, over_limits};
 use crate::raise::{Fleet, Item, Kind, Source};
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
+use crate::store::factory::StoredScheduleEvent;
 use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, store_revision};
@@ -1462,6 +1463,11 @@ impl Attention {
         items.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
         Ok(items)
     }
+}
+
+pub fn limit_items(fleet: &Fleet, trail: &[StoredScheduleEvent]) -> Vec<Item> {
+    let _ = (fleet, trail);
+    Vec::new()
 }
 
 struct Hit {
@@ -8720,6 +8726,613 @@ mod tests {
                      the edit made on this-mac"
                 )
             );
+        }
+    }
+
+    mod limit {
+        use super::*;
+        use crate::store::factory::StoredScheduleEvent;
+        use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
+        use foundry_proto::ids::ScheduleId;
+        use foundry_proto::record::Origin;
+        use foundry_proto::settings::{Hour, Minute, OnLimit, Schedule, When};
+
+        const LIMIT: u32 = 120;
+        const OVER_AT: u64 = 9_000_000;
+
+        struct Case {
+            world: World,
+            owner: MachineId,
+            session: Session,
+            schedule: ScheduleId,
+            slot: EpochMs,
+            trail: Vec<StoredScheduleEvent>,
+        }
+
+        fn schedule(id: ScheduleId, name: &str) -> Schedule {
+            Schedule {
+                id,
+                project: ProjectId::random(),
+                base: None,
+                name: name.into(),
+                model: "sonnet".into(),
+                prompt: "update the deps".into(),
+                when: When::Day {
+                    hour: Hour::new(9).unwrap(),
+                    minute: Minute::new(0).unwrap(),
+                },
+                zone: "Australia/Brisbane".into(),
+                paused: false,
+                armed: EpochMs(0),
+                fired: None,
+                effort: None,
+                limit_minutes: Some(LIMIT),
+                on_limit: Some(OnLimit::Stop),
+                limit_stamp: Stamp::NONE,
+            }
+        }
+
+        impl Case {
+            fn of(peer: bool, state: SessionState, on_limit: OnLimit) -> Self {
+                let mut case = Self::unnamed(peer, state, on_limit);
+                let me = case.world.me;
+                case.note(
+                    me,
+                    1_000,
+                    TrailEvent::Fired {
+                        name: "nightly-deps".into(),
+                    },
+                );
+                case
+            }
+
+            fn unnamed(peer: bool, state: SessionState, on_limit: OnLimit) -> Self {
+                let mut world = World::new();
+                let owner = if peer { world.peer } else { world.me };
+                let mut session = world.session(owner, state);
+                let schedule = ScheduleId::random();
+                let slot = EpochMs(1_000);
+                session.origin = Some(Origin::Scheduled { schedule, slot });
+                world.put_session(owner, session.clone(), false);
+                let mut case = Self {
+                    world,
+                    owner,
+                    session,
+                    schedule,
+                    slot,
+                    trail: Vec::new(),
+                };
+                case.by_owner(
+                    2_000,
+                    TrailEvent::Started {
+                        session: case.session.id,
+                        limit_minutes: LIMIT,
+                        on_limit,
+                    },
+                );
+                case.state(3_000, TrailState::Working, None);
+                case
+            }
+
+            fn note(&mut self, writer: MachineId, at: u64, event: TrailEvent) {
+                let version = self.trail.iter().filter(|e| e.owner == writer).count() as u64 + 1;
+                self.trail.push(StoredScheduleEvent {
+                    owner: writer,
+                    version,
+                    body: ScheduleEvent {
+                        schedule: self.schedule,
+                        slot: self.slot,
+                        at: EpochMs(at),
+                        event,
+                    },
+                });
+                self.trail
+                    .sort_by_key(|e| (e.body.schedule, e.body.slot, e.owner, e.version));
+            }
+
+            fn by_owner(&mut self, at: u64, event: TrailEvent) {
+                self.note(self.owner, at, event);
+            }
+
+            fn state(&mut self, at: u64, to: TrailState, waiting_for: Option<&str>) {
+                self.by_owner(
+                    at,
+                    TrailEvent::State {
+                        to,
+                        waiting_for: waiting_for.map(str::to_owned),
+                    },
+                );
+            }
+
+            fn over(&mut self, action: OnLimit) {
+                self.by_owner(
+                    OVER_AT,
+                    TrailEvent::OverLimit {
+                        action,
+                        limit_minutes: LIMIT,
+                    },
+                );
+            }
+
+            fn ended(&mut self, state: SessionState) {
+                self.by_owner(OVER_AT + 1_000, TrailEvent::Ended { code: Some(0) });
+                self.session.state = state;
+                let (owner, body) = (self.owner, self.session.clone());
+                self.world.put_session(owner, body, false);
+            }
+
+            fn close_terminal(&mut self) {
+                let (owner, terminal, workspace) =
+                    (self.owner, self.session.terminal, self.session.workspace);
+                self.world
+                    .terminal(owner, terminal, workspace, Some(Some(0)), true);
+            }
+
+            fn items(&self) -> Vec<Item> {
+                let fleet = Fleet {
+                    me: self.world.me,
+                    records: self.world.records.clone(),
+                    settings: self.world.settings.clone(),
+                    online: self.world.online.clone(),
+                };
+                limit_items(&fleet, &self.trail)
+            }
+
+            fn only(&self) -> Item {
+                let items = self.items();
+                assert_eq!(items.len(), 1, "{items:?}");
+                items.into_iter().next().unwrap()
+            }
+
+            fn detail(&self) -> String {
+                self.only().detail.expect("a detail")
+            }
+        }
+
+        #[test]
+        fn a_scheduled_session_with_no_over_limit_in_its_trail_raises_nothing() {
+            let case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            assert_eq!(case.items(), []);
+        }
+
+        #[test]
+        fn a_stopped_session_is_one_item_of_its_owner_that_says_it_was_stopped() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            case.by_owner(
+                OVER_AT + 500,
+                TrailEvent::LimitDone {
+                    action: OnLimit::Stop,
+                },
+            );
+            case.ended(SessionState::Finished);
+            case.close_terminal();
+            let item = case.only();
+            assert_eq!(item.id, format!("scheduled_over_limit:{}", case.session.id));
+            assert_eq!(item.kind, Kind::ScheduledOverLimit);
+            assert_eq!(item.machine, case.world.me);
+            assert_eq!(item.machine_name, "this-mac");
+            assert_eq!(
+                item.title.as_deref(),
+                Some("Scheduled session over its limit")
+            );
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("nightly-deps on this-mac: stopped after 120 minutes; Resume it to carry on")
+            );
+            assert_eq!(
+                item.todo,
+                "Resume it from its card, or archive its workspace"
+            );
+            assert_eq!(item.terminal, None);
+        }
+
+        #[test]
+        fn a_stopped_session_waiting_on_a_permission_prompt_names_the_tool() {
+            let mut case = Case::of(false, SessionState::WaitingForYou, OnLimit::Stop);
+            case.state(4_000, TrailState::WaitingForYou, Some("Bash"));
+            case.over(OnLimit::Stop);
+            case.ended(SessionState::Finished);
+            assert_eq!(
+                case.detail(),
+                "nightly-deps on this-mac: stopped after 120 minutes while waiting for \
+                 permission to use Bash; Resume it to carry on"
+            );
+        }
+
+        #[test]
+        fn only_the_newest_state_before_over_limit_names_a_tool() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.state(4_000, TrailState::WaitingForYou, Some("Bash"));
+            case.state(5_000, TrailState::Working, None);
+            case.over(OnLimit::Stop);
+            case.state(OVER_AT + 100, TrailState::WaitingForYou, Some("Edit"));
+            case.ended(SessionState::Finished);
+            assert_eq!(
+                case.detail(),
+                "nightly-deps on this-mac: stopped after 120 minutes; Resume it to carry on"
+            );
+        }
+
+        #[test]
+        fn a_stop_not_yet_done_says_it_is_stopping_it_and_points_at_its_terminal() {
+            let mut case = Case::of(false, SessionState::Stuck, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            let item = case.only();
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("nightly-deps on this-mac: stopping it after 120 minutes")
+            );
+            assert_eq!(item.todo, "Open its terminal and see what it is doing");
+            assert_eq!(item.terminal, Some(case.session.terminal));
+        }
+
+        #[test]
+        fn a_stop_that_failed_says_it_could_not_stop_it() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            case.by_owner(OVER_AT + 90_000, TrailEvent::StopFailed);
+            let item = case.only();
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("nightly-deps on this-mac: could not stop it: it is still running")
+            );
+            assert_eq!(item.todo, "Open its terminal and see what it is doing");
+        }
+
+        #[test]
+        fn notify_says_it_is_still_running_then_that_it_ran_past_and_ended() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Notify);
+            case.over(OnLimit::Notify);
+            case.by_owner(
+                OVER_AT + 1,
+                TrailEvent::LimitDone {
+                    action: OnLimit::Notify,
+                },
+            );
+            let item = case.only();
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("nightly-deps on this-mac: still running past 120 minutes")
+            );
+            assert_eq!(item.todo, "Open its terminal and see what it is doing");
+            assert_eq!(item.terminal, Some(case.session.terminal));
+            case.ended(SessionState::Finished);
+            assert_eq!(
+                case.detail(),
+                "nightly-deps on this-mac: ran past 120 minutes and ended"
+            );
+        }
+
+        #[test]
+        fn the_item_carries_its_over_limit_at_and_its_sentence() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            let item = case.only();
+            assert_eq!(item.raised_at, Some(EpochMs(OVER_AT)));
+            assert_eq!(
+                item.sentence.as_deref(),
+                Some(
+                    "The scheduled session of nightly-deps on this-mac passed its 120-minute limit"
+                )
+            );
+            assert_eq!(
+                serde_json::to_value(item.kind).unwrap(),
+                serde_json::to_value(foundry_proto::settings::AwayKind::ScheduledOverLimit)
+                    .unwrap()
+            );
+        }
+
+        #[test]
+        fn with_no_fired_event_the_name_is_the_schedules_in_the_settings() {
+            let mut case = Case::unnamed(false, SessionState::Working, OnLimit::Stop);
+            let id = case.schedule;
+            case.world
+                .settings
+                .schedules
+                .insert(id, schedule(id, "weekly-audit"));
+            case.over(OnLimit::Stop);
+            assert_eq!(
+                case.detail(),
+                "weekly-audit on this-mac: stopping it after 120 minutes"
+            );
+        }
+
+        #[test]
+        fn with_no_name_anywhere_it_is_a_removed_schedule() {
+            let mut case = Case::unnamed(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            let item = case.only();
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("a removed schedule on this-mac: stopping it after 120 minutes")
+            );
+            assert_eq!(
+                item.sentence.as_deref(),
+                Some(
+                    "The scheduled session of a removed schedule on this-mac passed its \
+                     120-minute limit"
+                )
+            );
+        }
+
+        #[test]
+        fn a_session_of_a_peer_is_raised_the_same_with_the_peer_as_its_machine() {
+            let mut case = Case::of(true, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            let item = case.only();
+            assert_eq!(item.machine, case.world.peer);
+            assert_eq!(item.machine_name, "trilogy-mac");
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("nightly-deps on trilogy-mac: stopping it after 120 minutes")
+            );
+        }
+
+        #[test]
+        fn the_item_clears_when_any_machine_resumes_the_session() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            case.ended(SessionState::Finished);
+            assert_eq!(case.items().len(), 1);
+            let peer = case.world.peer;
+            let mut resumed = case.world.session(peer, SessionState::Working);
+            resumed.resumed_from = Some(case.session.id);
+            case.world.put_session(peer, resumed, false);
+            assert_eq!(case.items(), []);
+        }
+
+        #[test]
+        fn the_item_clears_when_the_session_is_prompted() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Notify);
+            case.over(OnLimit::Notify);
+            assert_eq!(case.items().len(), 1);
+            case.by_owner(OVER_AT + 10, TrailEvent::Prompted);
+            assert_eq!(case.items(), []);
+        }
+
+        #[test]
+        fn the_item_clears_when_the_workspace_is_archived() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            case.ended(SessionState::Finished);
+            assert_eq!(case.items().len(), 1);
+            case.by_owner(OVER_AT + 10_000, TrailEvent::Archived);
+            assert_eq!(case.items(), []);
+        }
+
+        #[test]
+        fn the_item_clears_when_the_workspace_record_is_deleted() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            case.ended(SessionState::Finished);
+            let (owner, workspace) = (case.owner, case.session.workspace);
+            case.world.put_workspace(owner, workspace, None, true);
+            assert_eq!(case.items(), []);
+        }
+
+        #[test]
+        fn an_over_limit_seen_twice_is_still_one_item() {
+            let mut case = Case::of(false, SessionState::Working, OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            case.over(OnLimit::Stop);
+            assert_eq!(case.items().len(), 1);
+        }
+
+        fn named(store: &mut Store, me: MachineId, peer: MachineId) {
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            let machine = |id, name: &str| Machine {
+                id,
+                name: name.into(),
+                address: "100.64.0.1".into(),
+                key: Hex::default(),
+            };
+            held.machines = vec![machine(me, "this-mac"), machine(peer, "trilogy-mac")];
+            store.apply_settings(held).unwrap();
+        }
+
+        fn stored_session(owner: MachineId, schedule: ScheduleId, slot: EpochMs) -> AnyRecord {
+            AnyRecord::Session(Record {
+                owner,
+                version: 1,
+                deleted: false,
+                body: Session {
+                    id: SessionId::random(),
+                    workspace: WorkspaceId::random(),
+                    terminal: TerminalId::random(),
+                    model: "opus".into(),
+                    state: SessionState::Working,
+                    name: None,
+                    since: None,
+                    folder: None,
+                    conversation: None,
+                    transcript: None,
+                    resumed_from: None,
+                    account: None,
+                    run: None,
+                    origin: Some(Origin::Scheduled { schedule, slot }),
+                },
+            })
+        }
+
+        fn event(
+            owner: MachineId,
+            version: u64,
+            schedule: ScheduleId,
+            slot: EpochMs,
+            event: TrailEvent,
+        ) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::ScheduleEvent(ScheduleEvent {
+                    schedule,
+                    slot,
+                    at: EpochMs(crate::wall::system_ms()),
+                    event,
+                }),
+            }
+        }
+
+        fn attention_on(store: Store, me: MachineId) -> (Arc<Mutex<Store>>, Attention) {
+            let store = Arc::new(Mutex::new(store));
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            (store.clone(), Attention::new(me, store, peers, coordinator))
+        }
+
+        fn over_limits(items: Vec<Item>) -> Vec<Item> {
+            items
+                .into_iter()
+                .filter(|i| i.kind == Kind::ScheduledOverLimit)
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_peers_session_over_its_limit_is_raised_here_from_the_synced_trail() {
+            let data = tempfile::tempdir().unwrap();
+            let (me, peer) = (MachineId::random(), MachineId::random());
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            named(&mut store, me, peer);
+            let (schedule, slot) = (ScheduleId::random(), EpochMs(1_000));
+            let session = stored_session(peer, schedule, slot);
+            let AnyRecord::Session(record) = &session else {
+                unreachable!()
+            };
+            let id = record.body.id;
+            store.apply(&session, peer).unwrap();
+            let trail = [
+                TrailEvent::Fired {
+                    name: "nightly-deps".into(),
+                },
+                TrailEvent::Started {
+                    session: id,
+                    limit_minutes: LIMIT,
+                    on_limit: OnLimit::Stop,
+                },
+                TrailEvent::OverLimit {
+                    action: OnLimit::Stop,
+                    limit_minutes: LIMIT,
+                },
+            ];
+            for (version, body) in trail.into_iter().enumerate() {
+                let record = event(peer, version as u64 + 1, schedule, slot, body);
+                store.apply_factory(&record, peer).unwrap();
+            }
+            let (_store, attention) = attention_on(store, me);
+            let items = over_limits(attention.items().await.unwrap());
+            assert_eq!(items.len(), 1, "{items:?}");
+            let item = &items[0];
+            assert_eq!(item.id, format!("scheduled_over_limit:{id}"));
+            assert_eq!(item.machine, peer);
+            assert_eq!(
+                item.detail.as_deref(),
+                Some("nightly-deps on trilogy-mac: stopping it after 120 minutes")
+            );
+            assert!(item.raised_at.is_some());
+            assert_eq!(
+                item.sentence.as_deref(),
+                Some(
+                    "The scheduled session of nightly-deps on trilogy-mac passed its 120-minute limit"
+                )
+            );
+        }
+
+        #[tokio::test]
+        async fn an_over_limit_written_after_the_items_were_cached_shows_once_the_revision_moves() {
+            let data = tempfile::tempdir().unwrap();
+            let (me, peer) = (MachineId::random(), MachineId::random());
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            named(&mut store, me, peer);
+            let (schedule, slot) = (ScheduleId::random(), EpochMs(1_000));
+            let session = stored_session(me, schedule, slot);
+            let AnyRecord::Session(record) = &session else {
+                unreachable!()
+            };
+            let id = record.body.id;
+            store.apply(&session, me).unwrap();
+            store
+                .write_own_factory(
+                    me,
+                    FactoryBody::ScheduleEvent(ScheduleEvent {
+                        schedule,
+                        slot,
+                        at: EpochMs(crate::wall::system_ms()),
+                        event: TrailEvent::Started {
+                            session: id,
+                            limit_minutes: LIMIT,
+                            on_limit: OnLimit::Notify,
+                        },
+                    }),
+                )
+                .unwrap();
+            let (store, attention) = attention_on(store, me);
+            assert_eq!(over_limits(attention.items().await.unwrap()), []);
+            assert_eq!(over_limits(attention.items().await.unwrap()), []);
+            store
+                .lock()
+                .unwrap()
+                .write_own_factory(
+                    me,
+                    FactoryBody::ScheduleEvent(ScheduleEvent {
+                        schedule,
+                        slot,
+                        at: EpochMs(crate::wall::system_ms()),
+                        event: TrailEvent::OverLimit {
+                            action: OnLimit::Notify,
+                            limit_minutes: LIMIT,
+                        },
+                    }),
+                )
+                .unwrap();
+            let items = over_limits(attention.items().await.unwrap());
+            assert_eq!(items.len(), 1, "{items:?}");
+            assert_eq!(
+                items[0].detail.as_deref(),
+                Some("a removed schedule on this-mac: still running past 120 minutes")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_trail_older_than_ninety_days_raises_nothing() {
+            let data = tempfile::tempdir().unwrap();
+            let (me, peer) = (MachineId::random(), MachineId::random());
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            named(&mut store, me, peer);
+            let (schedule, slot) = (ScheduleId::random(), EpochMs(1_000));
+            let session = stored_session(me, schedule, slot);
+            let AnyRecord::Session(record) = &session else {
+                unreachable!()
+            };
+            let id = record.body.id;
+            store.apply(&session, me).unwrap();
+            let long_ago = EpochMs(crate::wall::system_ms() - 91 * 24 * 60 * 60 * 1_000);
+            for event in [
+                TrailEvent::Started {
+                    session: id,
+                    limit_minutes: LIMIT,
+                    on_limit: OnLimit::Notify,
+                },
+                TrailEvent::OverLimit {
+                    action: OnLimit::Notify,
+                    limit_minutes: LIMIT,
+                },
+            ] {
+                store
+                    .write_own_factory(
+                        me,
+                        FactoryBody::ScheduleEvent(ScheduleEvent {
+                            schedule,
+                            slot,
+                            at: long_ago,
+                            event,
+                        }),
+                    )
+                    .unwrap();
+            }
+            let (_store, attention) = attention_on(store, me);
+            assert_eq!(over_limits(attention.items().await.unwrap()), []);
         }
     }
 }
