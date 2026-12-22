@@ -783,7 +783,7 @@ mod digest {
             &run,
             BEFORE,
             "session_launched",
-            json!({ "title": "Fix the parser" }),
+            json!({ "thread_id": "s1", "title": "Fix the parser" }),
         );
         night.run(
             &run,
@@ -1263,7 +1263,12 @@ mod digest {
         let project = night.project("alpha");
         let told = "fetch https://bot:hunter2@example.com/r failed";
         let run = run_of("alpha", 7, 1);
-        night.run(&run, AFTER, "session_launched", json!({ "title": told }));
+        night.run(
+            &run,
+            AFTER,
+            "session_launched",
+            json!({ "thread_id": "s1", "title": told }),
+        );
         night.run(&run, AFTER, "stuck", json!({ "reason": told }));
         night.holds(
             project,
@@ -1277,7 +1282,7 @@ mod digest {
         let asks = state(TrailState::WaitingForYou, Some(told));
         night.trail(schedule, 1, AFTER, asks);
         let shown = serde_json::to_string(&night.digest(&[])).unwrap();
-        assert!(shown.contains("example.com"), "{shown}");
+        assert_eq!(shown.matches("example.com").count(), 6, "{shown}");
         assert!(!shown.contains("hunter2"), "{shown}");
     }
 }
