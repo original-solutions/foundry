@@ -263,6 +263,8 @@ fn secret_set_help_names_github_tokens() {
     for words in ["gateway-management", "github:<login>", LOGIN_RULE] {
         assert!(help.contains(words), "{words} missing from help: {help}");
     }
+    // Once among the secrets it stores and once among the names it takes.
+    assert_eq!(help.matches("notify-webhook").count(), 2, "help: {help}");
 }
 
 /// `bytes` as text with every run of white space made one space.

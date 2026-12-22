@@ -4726,6 +4726,39 @@ mod notify_webhook {
     }
 
     #[test]
+    fn a_value_that_is_no_web_url_is_refused_with_one_fixed_text_and_stores_nothing() {
+        let secrets = MemorySecrets::default();
+        for value in [
+            "hooks.example.test/unique-hook-mark",
+            "ftp://hooks.example.test/unique-hook-mark",
+            " https://hooks.example.test/unique-hook-mark",
+            "https://hooks.example.test/unique-hook-mark ",
+            "https:///unique-hook-mark",
+            "ghp_unique-hook-mark",
+        ] {
+            let from_route = store_value(&secrets, "notify-webhook", value).unwrap_err();
+            let from_stdin =
+                set_from(&secrets, "notify-webhook", format!("{value}\n").as_bytes()).unwrap_err();
+            for refused in [from_route.to_string(), from_stdin.to_string()] {
+                assert_eq!(
+                    refused,
+                    "the notification webhook must be an http or https URL with a host, on one line",
+                    "{value}"
+                );
+            }
+            assert_eq!(secrets.get("notify-webhook").unwrap(), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_refused_value_leaves_the_stored_one() {
+        let secrets = MemorySecrets::default();
+        store_value(&secrets, "notify-webhook", URL).unwrap();
+        store_value(&secrets, "notify-webhook", "hooks.example.test").unwrap_err();
+        assert_eq!(secrets.get("notify-webhook").unwrap().as_deref(), Some(URL));
+    }
+
+    #[test]
     fn a_name_close_to_it_is_still_refused() {
         let secrets = MemorySecrets::default();
         for name in [

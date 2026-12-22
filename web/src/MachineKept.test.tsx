@@ -729,6 +729,16 @@ describe("MachineKept", () => {
       expect(within(row()).queryByRole("button")).toBeNull();
     });
 
+    it("says nothing is posted to it yet, before and after a save", async () => {
+      mockFetch(new Response(null, { status: 204 }));
+      await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      expect(screen.getByText("Foundry posts nothing to it yet.")).toBeTruthy();
+      type("New notification webhook", url);
+      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      await within(row()).findByText("Stored. Only the acting coordinator posts.");
+      expect(screen.getByText("Foundry posts nothing to it yet.")).toBeTruthy();
+    });
+
     it("comes in its own part after Integration tokens", async () => {
       await show({ capabilities: on, held: held({ notify_webhook: false }) });
       const headings = screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
