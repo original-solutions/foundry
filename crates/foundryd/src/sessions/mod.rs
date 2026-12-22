@@ -29,7 +29,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use bytes::Bytes;
 use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
-use foundry_proto::factory::{FactoryBody, IdentityKey};
+use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Origin, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::OnLimit;
@@ -186,6 +186,10 @@ fn trail_state(state: SessionState) -> Option<TrailState> {
 }
 
 /// A first prompt's text: trimmed, and none when blank.
+fn at_or_now(since: Option<u64>) -> EpochMs {
+    EpochMs(since.unwrap_or_else(crate::wall::system_ms))
+}
+
 fn first_prompt(text: &str) -> Option<String> {
     Some(text.trim())
         .filter(|t| !t.is_empty())
@@ -1005,23 +1009,22 @@ impl Inner {
             drop(body);
             return Err(SessionError::Ended);
         }
-        if let Err(error) = self.write(body.clone()).await {
+        let started = Self::schedule_event(
+            body.origin,
+            at_or_now(body.since),
+            TrailEvent::Started {
+                session: id,
+                limit_minutes: choice
+                    .limit_minutes
+                    .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
+                on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
+            },
+        );
+        if let Err(error) = self.write_started(body.clone(), started).await {
             self.abandon(id, body, Some(terminal)).await;
             return Err(error);
         }
-        let origin = body.origin;
         drop(body);
-        let started = TrailEvent::Started {
-            session: id,
-            limit_minutes: choice
-                .limit_minutes
-                .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
-            on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
-        };
-        if self.trail(origin, started.clone()).await.is_err() {
-            let inner = self.clone();
-            tokio::spawn(async move { inner.trail_until_written(origin, started).await });
-        }
 
         let first = FirstPrompt::new(prompt.as_deref()).tied_to(live.first_pending.clone());
         self.run(&live, terminal, floor, first);
@@ -1636,6 +1639,7 @@ impl Inner {
         transcript: Option<&str>,
     ) -> Result<SessionState, SessionError> {
         let event = Event::Hook(Hook::UserPromptSubmit);
+        let at = EpochMs(crate::wall::system_ms());
         let mut body = live.body.lock().await;
         if !self.is_live(live) {
             return Ok(body.state);
@@ -1660,7 +1664,7 @@ impl Inner {
         } else {
             TrailEvent::Prompted
         };
-        self.trail(body.origin, event).await?;
+        self.trail(body.origin, at, event).await?;
         answer
     }
 
@@ -1678,43 +1682,53 @@ impl Inner {
         Ok(held.iter().any(|held| found(&held.body.event)))
     }
 
-    async fn trail(&self, origin: Option<Origin>, event: TrailEvent) -> Result<(), SessionError> {
+    fn schedule_event(
+        origin: Option<Origin>,
+        at: EpochMs,
+        event: TrailEvent,
+    ) -> Option<ScheduleEvent> {
         let Some(Origin::Scheduled { schedule, slot }) = origin else {
+            return None;
+        };
+        Some(ScheduleEvent {
+            schedule,
+            slot,
+            at,
+            event,
+        })
+    }
+
+    async fn trail(
+        &self,
+        origin: Option<Origin>,
+        at: EpochMs,
+        event: TrailEvent,
+    ) -> Result<(), SessionError> {
+        let Some(event) = Self::schedule_event(origin, at, event) else {
             return Ok(());
         };
         let me = self.me;
-        let body = FactoryBody::ScheduleEvent(ScheduleEvent {
-            schedule,
-            slot,
-            at: EpochMs(crate::wall::system_ms()),
-            event,
-        });
-        self.on_store(move |store| store.write_own_factory(me, body).map(|_| ()))
+        self.on_store(move |store| store.write_trail(me, event))
             .await
-            .inspect_err(|error| {
-                tracing::warn!(%schedule, slot = slot.0, "sessions: a trail event could not be written: {error}");
-            })
     }
 
-    async fn note(&self, origin: Option<Origin>, event: TrailEvent) {
-        let _ = self.trail(origin, event).await;
+    async fn note(&self, origin: Option<Origin>, at: EpochMs, event: TrailEvent) {
+        let _ = self.trail(origin, at, event).await;
     }
 
-    async fn trail_until_written(&self, origin: Option<Origin>, event: TrailEvent) {
-        let mut backoff = Backoff::new();
-        while self.trail(origin, event.clone()).await.is_err() {
-            tokio::time::sleep(backoff.next_wait()).await;
-        }
-    }
-
-    async fn ended(&self, origin: Option<Origin>, code: Option<i32>) -> Result<(), SessionError> {
+    async fn ended(
+        &self,
+        origin: Option<Origin>,
+        at: EpochMs,
+        code: Option<i32>,
+    ) -> Result<(), SessionError> {
         if self
             .slot_holds(origin, |event| matches!(event, TrailEvent::Ended { .. }))
             .await?
         {
             return Ok(());
         }
-        self.trail(origin, TrailEvent::Ended { code }).await
+        self.trail(origin, at, TrailEvent::Ended { code }).await
     }
 
     fn waiting_for(live: &Live) -> Option<String> {
@@ -1802,14 +1816,18 @@ impl Inner {
                 let waiting_for = (next == SessionState::WaitingForYou)
                     .then(|| Self::waiting_for(live))
                     .flatten();
-                self.note(body.origin, TrailEvent::State { to, waiting_for })
-                    .await;
+                self.note(
+                    body.origin,
+                    at_or_now(body.since),
+                    TrailEvent::State { to, waiting_for },
+                )
+                .await;
             }
         }
         if next.is_ended()
             && let Event::Exited(code) = event
         {
-            self.ended(body.origin, code).await?;
+            self.ended(body.origin, at_or_now(body.since), code).await?;
         }
         if matches!(
             event,
@@ -1860,6 +1878,29 @@ impl Inner {
 
     /// Writes `body` as this machine's newest record of its session, on the blocking pool so a
     /// busy store never stalls an async worker.
+    async fn write_started(
+        &self,
+        body: Session,
+        started: Option<ScheduleEvent>,
+    ) -> Result<(), SessionError> {
+        let me = self.me;
+        self.on_store(move |store| {
+            store.write_own_with_trail(
+                |version| {
+                    AnyRecord::Session(Record {
+                        owner: me,
+                        version,
+                        deleted: false,
+                        body,
+                    })
+                },
+                started,
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     async fn write(&self, body: Session) -> Result<(), SessionError> {
         let me = self.me;
         self.on_store(move |store| {

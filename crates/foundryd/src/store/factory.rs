@@ -21,6 +21,7 @@ use foundry_proto::factory::{
     SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
+use foundry_proto::record::AnyRecord;
 use foundry_proto::units::EpochMs;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -606,6 +607,43 @@ impl Store {
         };
         self.db
             .write(touched, |tx| write_own_in_tx(tx, owner, body))
+    }
+
+    pub fn write_trail(
+        &mut self,
+        owner: MachineId,
+        event: ScheduleEvent,
+    ) -> Result<(), StoreError> {
+        let (schedule, slot) = (event.schedule, event.slot);
+        self.write_own_factory(owner, FactoryBody::ScheduleEvent(event))
+            .map(|_| ())
+            .inspect_err(|error| {
+                tracing::warn!(%schedule, slot = slot.0, "the trail of a scheduled run was not written: {error}");
+            })
+    }
+
+    pub fn write_own_with_trail(
+        &mut self,
+        make: impl FnOnce(u64) -> AnyRecord,
+        trail: Option<ScheduleEvent>,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        if trail.is_some() {
+            self.fault(super::Op::ApplyFactory)?;
+        }
+        #[cfg(test)]
+        let faults = &self.faults;
+        self.db.write(Touched::Fleet, |tx| {
+            let version = super::next_own_version(tx)?;
+            let record = make(version);
+            #[cfg(test)]
+            super::fault_on(faults, super::Op::Apply(super::key(&record).0))?;
+            let applied = super::apply_in_tx(tx, &record, record.owner())?;
+            if let Some(event) = trail {
+                write_own_in_tx(tx, record.owner(), FactoryBody::ScheduleEvent(event))?;
+            }
+            Ok((version, applied))
+        })
     }
 
     pub fn write_own_run_events(

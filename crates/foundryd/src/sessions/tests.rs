@@ -7954,15 +7954,67 @@ mod scheduled {
             .collect()
     }
 
+    fn live_session_records(f: &Fixture) -> usize {
+        f.store
+            .lock()
+            .unwrap()
+            .since(f.me, 0)
+            .unwrap()
+            .iter()
+            .filter(|record| matches!(record, AnyRecord::Session(held) if !held.deleted))
+            .count()
+    }
+
     #[tokio::test]
-    async fn a_started_that_cannot_be_written_is_written_once_the_store_answers() {
+    async fn a_started_that_cannot_be_written_fails_the_start_and_leaves_no_session_record() {
         let f = Fixture::new("- wait_input\n").await;
-        f.store.lock().unwrap().fail(Op::ApplyFactory, 2);
+        f.store.lock().unwrap().fail(Op::ApplyFactory, 1);
+        let start = f
+            .sessions
+            .start_chosen(
+                WorkspaceId::random(),
+                f.worktree.path(),
+                MODEL,
+                None,
+                &scheduled(),
+            )
+            .await;
+        settle().await;
+
+        assert!(start.is_err());
+        assert_eq!(f.store.lock().unwrap().failing(Op::ApplyFactory), 0);
+        assert_eq!(live_session_records(&f), 0);
+        assert_eq!(started(&f), []);
+    }
+
+    #[tokio::test]
+    async fn a_session_record_that_cannot_be_written_writes_no_started() {
+        let f = Fixture::new("- wait_input\n").await;
+        f.store.lock().unwrap().fail(Op::Apply("session"), 1);
+        let start = f
+            .sessions
+            .start_chosen(
+                WorkspaceId::random(),
+                f.worktree.path(),
+                MODEL,
+                None,
+                &scheduled(),
+            )
+            .await;
+        settle().await;
+
+        assert!(start.is_err());
+        assert_eq!(f.store.lock().unwrap().failing(Op::Apply("session")), 0);
+        assert_eq!(live_session_records(&f), 0);
+        assert_eq!(started(&f), []);
+    }
+
+    #[tokio::test]
+    async fn a_started_is_written_with_the_session_record_that_holds_its_origin() {
+        let f = Fixture::new("- wait_input\n").await;
         let id = start_scheduled(&f).await;
 
-        until_trail(&f, "started", |t| !t.is_empty()).await;
-        settle().await;
-        assert_eq!(f.store.lock().unwrap().failing(Op::ApplyFactory), 0);
+        assert_eq!(f.record(id).unwrap().body.origin, Some(origin()));
         assert_eq!(
             started(&f),
             [TrailEvent::Started {
@@ -7990,6 +8042,13 @@ mod scheduled {
         settle().await;
         assert_eq!(f.store.lock().unwrap().failing(Op::ApplyFactory), 0);
         assert_eq!(ends(&f), [TrailEvent::Ended { code: Some(0) }]);
+        let since = f.record(id).unwrap().body.since.unwrap();
+        let ended: Vec<EpochMs> = every_event(&f.store)
+            .into_iter()
+            .filter(|held| matches!(held.event, TrailEvent::Ended { .. }))
+            .map(|held| held.at)
+            .collect();
+        assert_eq!(ended, [EpochMs(since)]);
     }
 
     #[tokio::test]
