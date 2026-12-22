@@ -92,6 +92,22 @@ describe("hand off", () => {
     expect(client.getQueryState([...directorLearningsKey, "p1", 1])?.isInvalidated).toBe(true);
   });
 
+  it("moves focus from the pressed Save to the Saved that takes its place", async () => {
+    fakeDaemon({ [`POST ${saveOf(0)}`]: () => json(200, { saved: true }) });
+    await renderApp(<DirectorProposals summary={summary({})} />);
+    const pressed = save(item("The proposed learning"))!;
+    pressed.focus();
+    fireEvent.click(pressed);
+    const saved = await screen.findByText("Saved");
+    await waitFor(() => expect(document.activeElement).toBe(saved));
+  });
+
+  it("leaves focus alone when a proposal is Saved from the start", async () => {
+    fakeDaemon({});
+    await renderApp(<DirectorProposals summary={summary({ saved: true })} />);
+    expect(document.activeElement === screen.getByText("Saved")).toBe(false);
+  });
+
   it("shows why a Save was refused and leaves Save to press again", async () => {
     fakeDaemon({ [`POST ${saveOf(0)}`]: () => json(503, { error: "this machine no longer acts as coordinator" }) });
     await renderApp(<DirectorProposals summary={summary({})} />);

@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { directorLearningsKey, saveProposal } from "./directorApi";
 import type { Stamp } from "./generated/wire";
-import { button } from "./Modal";
+import { button, lostFocus } from "./Modal";
 
 type Proposal = { project: string; project_name: string; text: string; events: string[]; saved: boolean };
 
@@ -28,6 +29,10 @@ function Proposed({ summary, index, proposal }: { summary: Stamp; index: number;
     mutationFn: () => saveProposal(summary, index),
     onSuccess: () => client.invalidateQueries({ queryKey: directorLearningsKey }),
   });
+  const said = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (save.isSuccess && lostFocus()) said.current?.focus();
+  }, [save.isSuccess]);
   return (
     <li className="flex flex-wrap items-start gap-x-3 gap-y-2 py-3 text-[13px]">
       <div className="min-w-0 flex-1 basis-56">
@@ -42,7 +47,7 @@ function Proposed({ summary, index, proposal }: { summary: Stamp; index: number;
         </ul>
       </div>
       {proposal.saved || save.data ? (
-        <span role="status" className="text-xs text-(--set-muted)">
+        <span ref={said} tabIndex={-1} role="status" className="text-xs outline-none text-(--set-muted)">
           Saved
         </span>
       ) : (
@@ -51,7 +56,7 @@ function Proposed({ summary, index, proposal }: { summary: Stamp; index: number;
         </button>
       )}
       {save.isError && (
-        <p role="alert" className="basis-full text-xs text-red-400">
+        <p role="alert" className="basis-full text-xs text-(--set-err)">
           {save.error.message}
         </p>
       )}
