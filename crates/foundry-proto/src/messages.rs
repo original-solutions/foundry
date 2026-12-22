@@ -1826,3 +1826,14 @@ mod legacy_login_tests {
         assert!(read(r#"{"on":true}"#).is_empty());
     }
 }
+
+#[cfg(test)]
+mod agent_providers_tests {
+    use super::*;
+
+    #[test]
+    fn agent_providers_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(AGENT_PROVIDERS_SINCE, COUNCIL_REVIEW_SINCE + 1);
+        const { assert!(PROTOCOL >= AGENT_PROVIDERS_SINCE) };
+    }
+}

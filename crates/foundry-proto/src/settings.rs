@@ -7856,6 +7856,28 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_seat_with_only_codex_is_written_and_one_without_it_writes_no_codex() {
+            let codex = AgentModel {
+                model: "gpt-5.5-codex".into(),
+                effort: "high".into(),
+            };
+            let settings = CouncilSettings {
+                intent: CouncilSeat {
+                    codex: Some(codex),
+                    ..CouncilSeat::default()
+                },
+                ..council_set()
+            };
+            assert_round_trip(&settings);
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["intent"],
+                serde_json::json!({ "codex": { "model": "gpt-5.5-codex", "effort": "high" } })
+            );
+            assert!(json["correctness"].get("codex").is_none(), "{json}");
+        }
+
+        #[test]
         fn an_unknown_key_in_the_value_or_in_a_seat_is_ignored() {
             let read: CouncilSettings = serde_json::from_value(serde_json::json!({
                 "correctness": { "model": "opus", "temperature": 3 },

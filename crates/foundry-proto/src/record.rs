@@ -1089,3 +1089,34 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod agent_providers_tests {
+    use super::tests::session;
+    use super::*;
+    use crate::assert_round_trip;
+
+    #[test]
+    fn a_session_with_no_provider_is_claude_s_and_a_claude_session_writes_none() {
+        let session = session();
+        assert_eq!(session.body.provider, Provider::Claude);
+        let json = serde_json::to_value(&session).unwrap();
+        assert!(json["body"].get("provider").is_none(), "{json}");
+        assert_eq!(
+            serde_json::from_value::<Record<Session>>(json).unwrap(),
+            session
+        );
+    }
+
+    #[test]
+    fn a_codex_session_round_trips_and_a_later_provider_reads_as_unknown() {
+        let mut codex = session();
+        codex.body.provider = Provider::Codex;
+        assert_round_trip(&codex);
+        let mut json = serde_json::to_value(&codex).unwrap();
+        assert_eq!(json["body"]["provider"], "codex", "{json}");
+        json["body"]["provider"] = "gemini".into();
+        let read: Record<Session> = serde_json::from_value(json).unwrap();
+        assert_eq!(read.body.provider, Provider::Unknown);
+    }
+}
