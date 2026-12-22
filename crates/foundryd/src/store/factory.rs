@@ -15,12 +15,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::away::{AwayPost, Posted, ScheduleEvent};
+use foundry_proto::director_thread::{
+    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, in_thread_order,
+};
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
     HostRun, HostRunBody, HostSession, MachineHeld, ManualWorkspace, ResumeAsk, RunEvent, RunId,
     SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
+use foundry_proto::settings::Stamp;
 use foundry_proto::units::EpochMs;
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -621,6 +625,76 @@ impl Store {
                 .map(|event| write_own_in_tx(tx, owner, FactoryBody::RunEvent(event)))
                 .collect()
         })
+    }
+
+    pub fn write_thread_entry(
+        &mut self,
+        owner: MachineId,
+        entry: impl FnOnce(Stamp) -> FactoryBody,
+    ) -> Result<(Stamp, Applied), StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        self.db.write(Touched::Fleet, |tx| {
+            write_thread_entry_in_tx(tx, owner, entry)
+        })
+    }
+
+    pub fn write_own_factory_telling(
+        &mut self,
+        owner: MachineId,
+        body: FactoryBody,
+        entry: impl FnOnce(Stamp) -> FactoryBody,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::ApplyFactory)?;
+        #[cfg(test)]
+        let faults = &self.faults;
+        self.db.write(Touched::Fleet, |tx| {
+            let (version, applied) = write_own_in_tx(tx, owner, body)?;
+            if applied == Applied::Stored {
+                #[cfg(test)]
+                super::fault_on(faults, super::Op::ThreadEntry)?;
+                let (_, told) = write_thread_entry_in_tx(tx, owner, entry)?;
+                if told != Applied::Stored {
+                    return Err(StoreError::ThreadEntry(told));
+                }
+            }
+            Ok((version, applied))
+        })
+    }
+
+    pub fn director_thread(&self) -> Result<Vec<FactoryBody>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT kind, id, version, record FROM factory_records
+             WHERE kind IN ('director_event', 'director_message', 'director_reply',
+                            'director_summary')",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut thread = Vec::new();
+        for (kind, id, version, json) in rows {
+            match decode_row(&kind, &id, &json) {
+                Ok(body) => match body.place() {
+                    Some(place) if body.kind() == kind => thread.push((place, body)),
+                    _ => return Err(wrong_kind_of(&kind, &id, &body)),
+                },
+                Err(error) => {
+                    if first_warning(&self.db, &kind, &id, version) {
+                        tracing::warn!(%kind, %id, %error, "a Director thread entry this build cannot read is left out");
+                    }
+                }
+            }
+        }
+        thread.sort_by(|(a, _), (b, _)| in_thread_order(a, b));
+        Ok(thread.into_iter().map(|(_, body)| body).collect())
     }
 
     pub fn write_own_council_settles(
@@ -1889,6 +1963,55 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
     Ok(from_sql(version))
 }
 
+fn write_thread_entry_in_tx(
+    tx: &Transaction<'_>,
+    owner: MachineId,
+    entry: impl FnOnce(Stamp) -> FactoryBody,
+) -> Result<(Stamp, Applied), StoreError> {
+    let place = Stamp {
+        seq: own_thread_count(tx)?
+            .max(highest_thread_count(tx)?)
+            .saturating_add(1),
+        by: owner,
+    };
+    let (_, applied) = write_own_in_tx(tx, owner, entry(place))?;
+    tx.prepare_cached(
+        "INSERT INTO own_thread_count (only, count) VALUES (1, ?1)
+         ON CONFLICT (only) DO UPDATE SET count = excluded.count",
+    )?
+    .execute([to_sql("place", place.seq)?])?;
+    Ok((place, applied))
+}
+
+fn own_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let count: Option<i64> = tx
+        .prepare_cached("SELECT count FROM own_thread_count")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    Ok(count.map_or(0, from_sql))
+}
+
+fn highest_thread_count(tx: &Transaction<'_>) -> Result<u64, StoreError> {
+    let mut query = tx.prepare_cached("SELECT MAX(id) FROM factory_records WHERE kind = ?1")?;
+    let mut highest = 0;
+    for kind in [
+        "director_event",
+        "director_message",
+        "director_reply",
+        "director_summary",
+        "director_saved",
+    ] {
+        let id: Option<String> = query.query_row([kind], |row| row.get(0))?;
+        let count = id
+            .as_deref()
+            .and_then(|id| id.split('/').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        highest = highest.max(count);
+    }
+    Ok(highest)
+}
+
 fn apply_factory_in_tx(
     tx: &Transaction<'_>,
     record: &FactoryRecord,
@@ -1910,6 +2033,13 @@ fn apply_factory_in_tx(
         | FactoryBody::ResumeAsk(ResumeAsk { generation, .. }) => {
             to_sql("generation", *generation)?;
         }
+        FactoryBody::DirectorEvent(DirectorEvent { place, .. })
+        | FactoryBody::DirectorMessage(DirectorMessage { place, .. })
+        | FactoryBody::DirectorReply(DirectorReply { place, .. })
+        | FactoryBody::DirectorSummary(DirectorSummary { place, .. })
+        | FactoryBody::DirectorSaved(DirectorSaved { summary: place, .. }) => {
+            to_sql("place", place.seq)?;
+        }
         FactoryBody::Held(_)
         | FactoryBody::Turn(_)
         | FactoryBody::ManualWorkspace(_)
@@ -1924,6 +2054,9 @@ fn apply_factory_in_tx(
         | FactoryBody::Account(AccountRecord { owner, .. })
             if *owner != record.owner =>
         {
+            return Ok(Applied::NotOwner);
+        }
+        body if body.place().is_some_and(|place| place.by != record.owner) => {
             return Ok(Applied::NotOwner);
         }
         _ => {}
@@ -3549,6 +3682,7 @@ mod director_records {
             decided: None,
             posted_by: None,
             apps: Vec::new(),
+            refused_label: None,
         }
     }
 
@@ -3975,6 +4109,10 @@ mod perf_factory_batch {
 
 #[cfg(test)]
 mod arrived_as_sent {
+    use foundry_proto::director_thread::{
+        DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+        DirectorReply, DirectorSaved, DirectorSummary,
+    };
     use foundry_proto::factory::{
         AccountRecord, AccountStatus, FactoryBody, FactoryRecord, FactoryStatus, HostRun,
         HostRunBody, HostSession, IdentityKey, Keyboard, MachineHeld, ManualWorkspace, Plan,
@@ -3982,6 +4120,7 @@ mod arrived_as_sent {
         SessionTurn, VimsRun,
     };
     use foundry_proto::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
+    use foundry_proto::settings::Stamp;
     use foundry_proto::state::SessionState;
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -4088,7 +4227,10 @@ mod arrived_as_sent {
     }
 
     fn every_kind(owner: MachineId) -> Vec<(FactoryBody, &'static str, Value)> {
+        const AT: &str = "2026-12-22T09:00:00.000Z";
         let run = RunId::new("acme/later", 1, 1).unwrap();
+        let place = |seq| Stamp { seq, by: owner };
+        let message = DirectorMessageId(uuid::Uuid::from_u128(7));
         vec![
             (
                 FactoryBody::RunEvent(RunEvent {
@@ -4133,6 +4275,61 @@ mod arrived_as_sent {
             (host_session(owner), "/body/power", json!("hibernating")),
             (manual_workspace(owner), "/body/power", json!("hibernating")),
             (account(owner), "/body/status", json!("disabled")),
+            (
+                FactoryBody::DirectorEvent(DirectorEvent {
+                    place: place(1),
+                    at: AT.into(),
+                    project: Some(ProjectId::random()),
+                    issue: Some(1),
+                    run: None,
+                    event: DirectorEventKind::DraftMade,
+                    text: "Use the lease generation.".into(),
+                    work: None,
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message,
+                    place: place(2),
+                    at: AT.into(),
+                    text: "Why?".into(),
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::DirectorReply(DirectorReply {
+                    message,
+                    place: place(3),
+                    at: AT.into(),
+                    answer: DirectorAnswer::Answered {
+                        text: "It cannot be clicked twice.".into(),
+                    },
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::DirectorSummary(DirectorSummary {
+                    place: place(4),
+                    at: AT.into(),
+                    text: "One draft.".into(),
+                    learnings: vec![],
+                    covers: vec![place(1)],
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
+            (
+                FactoryBody::DirectorSaved(DirectorSaved {
+                    summary: place(4),
+                    proposal: 0,
+                }),
+                "/body/later",
+                json!("kept"),
+            ),
         ]
     }
 
@@ -4237,7 +4434,7 @@ mod arrived_as_sent {
                 |record| panic!("refused {record:?}"),
             )
             .unwrap();
-        assert_eq!(stored_versions, (1..=8).collect::<Vec<u64>>());
+        assert_eq!(stored_versions, (1..=13).collect::<Vec<u64>>());
 
         for (kind, json) in &sent_as {
             assert_eq!(&stored(&store, kind), json, "{kind}");
@@ -4276,6 +4473,277 @@ mod arrived_as_sent {
             serde_json::to_value(&record).unwrap()
         );
         assert_eq!(ToStore::record(&record), &record);
+    }
+}
+
+#[cfg(test)]
+mod director_thread {
+    use foundry_proto::director_thread::{
+        DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId, DirectorSaved,
+    };
+    use foundry_proto::factory::{FactoryBody, FactoryRecord};
+    use foundry_proto::ids::MachineId;
+    use foundry_proto::settings::Stamp;
+    use tempfile::TempDir;
+    use uuid::Uuid;
+
+    use crate::store::{Applied, Op, Store, StoreError};
+
+    fn machine(id: u128) -> MachineId {
+        MachineId(Uuid::from_u128(id))
+    }
+
+    fn open() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        (dir, store)
+    }
+
+    fn event(place: Stamp, text: &str) -> FactoryBody {
+        FactoryBody::DirectorEvent(DirectorEvent {
+            place,
+            at: "2026-12-22T09:00:00.000Z".into(),
+            project: None,
+            issue: None,
+            run: None,
+            event: DirectorEventKind::DraftMade,
+            text: text.into(),
+            work: None,
+        })
+    }
+
+    fn message(place: Stamp) -> FactoryBody {
+        FactoryBody::DirectorMessage(DirectorMessage {
+            id: DirectorMessageId(Uuid::from_u128(u128::from(place.seq))),
+            place,
+            at: "2026-12-22T09:00:00.000Z".into(),
+            text: "Why?".into(),
+        })
+    }
+
+    fn record(owner: MachineId, version: u64, body: FactoryBody) -> FactoryRecord {
+        FactoryRecord {
+            owner,
+            version,
+            body,
+        }
+    }
+
+    fn places(store: &Store) -> Vec<(u64, MachineId)> {
+        store
+            .director_thread()
+            .unwrap()
+            .iter()
+            .map(|body| body.place().unwrap())
+            .map(|place| (place.seq, place.by))
+            .collect()
+    }
+
+    fn held(store: &Store) -> i64 {
+        store
+            .db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_entry_takes_a_count_one_past_every_stamp_held_of_any_kind_and_any_machine() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        let (first, applied) = store
+            .write_thread_entry(me, |place| event(place, "one"))
+            .unwrap();
+        assert_eq!(
+            (first, applied),
+            (Stamp { seq: 1, by: me }, Applied::Stored)
+        );
+        store
+            .apply_factory(&record(peer, 1, message(Stamp { seq: 9, by: peer })), peer)
+            .unwrap();
+        let (second, _) = store
+            .write_thread_entry(me, |place| event(place, "two"))
+            .unwrap();
+        assert_eq!(second, Stamp { seq: 10, by: me });
+        let summary = Stamp { seq: 40, by: peer };
+        let saved = FactoryBody::DirectorSaved(DirectorSaved {
+            summary,
+            proposal: 0,
+        });
+        store.apply_factory(&record(peer, 2, saved), peer).unwrap();
+        let (third, _) = store.write_thread_entry(me, message).unwrap();
+        assert_eq!(third, Stamp { seq: 41, by: me });
+        assert_eq!(places(&store), [(1, me), (9, peer), (10, me), (41, me)]);
+    }
+
+    #[test]
+    fn a_record_and_the_entry_that_reports_it_are_stored_together_or_not_at_all() {
+        let (_dir, mut store) = open();
+        let me = machine(1);
+        let own = || {
+            FactoryBody::DirectorSaved(DirectorSaved {
+                summary: Stamp { seq: 3, by: me },
+                proposal: 0,
+            })
+        };
+        store.fail(Op::ThreadEntry, 1);
+        store
+            .write_own_factory_telling(me, own(), |place| event(place, "one"))
+            .unwrap_err();
+        assert_eq!(held(&store), 0);
+
+        let (version, applied) = store
+            .write_own_factory_telling(me, own(), |place| event(place, "one"))
+            .unwrap();
+        assert_eq!((version, applied), (1, Applied::Stored));
+        assert_eq!(held(&store), 2);
+        assert_eq!(places(&store), [(4, me)]);
+    }
+
+    #[test]
+    fn a_record_whose_entry_is_refused_is_not_stored() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        let own = FactoryBody::DirectorSaved(DirectorSaved {
+            summary: Stamp { seq: 3, by: me },
+            proposal: 0,
+        });
+        let refused = store.write_own_factory_telling(me, own, |place| {
+            event(
+                Stamp {
+                    seq: place.seq,
+                    by: peer,
+                },
+                "one",
+            )
+        });
+        assert!(
+            matches!(refused, Err(StoreError::ThreadEntry(Applied::NotOwner))),
+            "{refused:?}"
+        );
+        assert_eq!(held(&store), 0);
+    }
+
+    #[test]
+    fn a_count_used_before_the_thread_was_deleted_is_never_used_again() {
+        let (dir, mut store) = open();
+        let me = machine(1);
+        let peer_dir = tempfile::tempdir().unwrap();
+        let mut peer = Store::open(peer_dir.path().join("foundry.db")).unwrap();
+        for text in ["one", "two"] {
+            store
+                .write_thread_entry(me, |place| event(place, text))
+                .unwrap();
+        }
+        let synced = store.factory_since(me, 0, 10).unwrap();
+        for record in &synced {
+            peer.apply_factory(record, me).unwrap();
+        }
+        store
+            .db
+            .conn()
+            .execute("DELETE FROM factory_records", [])
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+
+        let (third, applied) = store
+            .write_thread_entry(me, |place| event(place, "three"))
+            .unwrap();
+        assert_eq!(
+            (third, applied),
+            (Stamp { seq: 3, by: me }, Applied::Stored)
+        );
+        let last = synced.last().unwrap().version;
+        for record in store.factory_since(me, last, 10).unwrap() {
+            peer.apply_factory(&record, me).unwrap();
+        }
+        assert_eq!(places(&peer), [(1, me), (2, me), (3, me)]);
+    }
+
+    #[test]
+    fn a_thread_written_before_its_count_was_kept_goes_on_from_the_rows_held() {
+        let (_dir, mut store) = open();
+        let me = machine(1);
+        store
+            .apply_factory(&record(me, 1, event(Stamp { seq: 6, by: me }, "x")), me)
+            .unwrap();
+        store
+            .db
+            .conn()
+            .execute("DELETE FROM own_thread_count", [])
+            .unwrap();
+        let (next, _) = store
+            .write_thread_entry(me, |place| event(place, "two"))
+            .unwrap();
+        assert_eq!(next, Stamp { seq: 7, by: me });
+    }
+
+    #[test]
+    fn the_thread_reads_by_count_and_then_by_machine() {
+        let (_dir, mut store) = open();
+        let (low, high) = (machine(1), machine(2));
+        for (owner, version, seq) in [(high, 1, 2), (low, 1, 10), (low, 2, 2), (high, 2, 1)] {
+            let body = event(Stamp { seq, by: owner }, "x");
+            store
+                .apply_factory(&record(owner, version, body), owner)
+                .unwrap();
+        }
+        assert_eq!(places(&store), [(1, high), (2, low), (2, high), (10, low)]);
+    }
+
+    #[test]
+    fn an_entry_whose_place_names_another_machine_is_refused() {
+        let (_dir, mut store) = open();
+        let peer = machine(2);
+        let stolen = Stamp {
+            seq: 1,
+            by: machine(1),
+        };
+        assert_eq!(
+            store
+                .apply_factory(&record(peer, 1, event(stolen, "x")), peer)
+                .unwrap(),
+            Applied::NotOwner
+        );
+        assert_eq!(places(&store), []);
+    }
+
+    #[test]
+    fn a_count_sqlite_cannot_hold_is_refused() {
+        let (_dir, mut store) = open();
+        let peer = machine(2);
+        let place = Stamp {
+            seq: u64::MAX,
+            by: peer,
+        };
+        assert!(matches!(
+            store.apply_factory(&record(peer, 1, event(place, "x")), peer),
+            Err(StoreError::TooLarge { what: "place", .. })
+        ));
+    }
+
+    #[test]
+    fn an_entry_this_build_cannot_read_is_left_out_and_still_counted() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        store
+            .apply_factory(
+                &record(peer, 1, event(Stamp { seq: 6, by: peer }, "x")),
+                peer,
+            )
+            .unwrap();
+        store
+            .db
+            .conn()
+            .execute("UPDATE factory_records SET record = '{}'", [])
+            .unwrap();
+        assert_eq!(places(&store), []);
+        let (next, _) = store
+            .write_thread_entry(me, |place| event(place, "two"))
+            .unwrap();
+        assert_eq!(next.seq, 7);
+        assert_eq!(places(&store), [(7, me)]);
     }
 }
 

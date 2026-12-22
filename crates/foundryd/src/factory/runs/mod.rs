@@ -70,6 +70,7 @@ use super::messages::{self, Message, WorkLeft};
 use super::text;
 use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
 use crate::clock::Clock;
+use crate::factory::director_thread::Happened;
 use crate::factory::ledger::steps::Step;
 use crate::sessions::factory::SendRefused;
 use crate::store::StoreError;
@@ -641,6 +642,21 @@ impl<'a> RunContext<'a> {
             },
             cause,
         )
+    }
+
+    pub fn write_step_telling(
+        &self,
+        run: &RunId,
+        step: &Step,
+        cause: &Cause,
+        happened: Happened,
+    ) -> Result<(), RunError> {
+        let event = Event::StepChanged {
+            step: step.to_string(),
+        };
+        self.ledger
+            .write_telling(run, &event, cause, Some(happened))?;
+        Ok(())
     }
 
     /// The events of `run`, read as a [`Seen`].

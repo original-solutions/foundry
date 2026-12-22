@@ -6163,7 +6163,7 @@ pub(crate) mod tests {
             }
         }
 
-        fn read_at_44(key: &str) -> Result<(), String> {
+        fn read_before_agent_providers(key: &str) -> Result<(), String> {
             let key = key.strip_prefix("overwritten:").unwrap_or(key);
             match key.split_once(':') {
                 Some(("account_order" | "account_disabled" | "account_removed", "claude")) => {
@@ -6208,7 +6208,7 @@ pub(crate) mod tests {
                     .keys()
                     .map(ToString::to_string)
                     .chain(copy.overwritten.keys().map(ToString::to_string))
-                    .try_for_each(|key| read_at_44(&key))
+                    .try_for_each(|key| read_before_agent_providers(&key))
             };
             assert!(read(&settings).is_err());
             for protocol in ACCOUNTS_SINCE..crate::messages::AGENT_PROVIDERS_SINCE {

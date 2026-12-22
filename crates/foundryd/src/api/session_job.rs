@@ -170,6 +170,10 @@ impl<K: Kind> LiveHost<K> {
         })
     }
 
+    pub(super) fn transcript_of(&self, session: SessionId) -> Option<String> {
+        self.sessions.transcript(session)
+    }
+
     pub(super) fn end_sessions(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
         Box::pin(async move {

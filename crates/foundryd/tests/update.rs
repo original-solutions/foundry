@@ -19,6 +19,95 @@ use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+const PROJECT: &str = "0b0e7a52-6d0f-4c58-9a51-0c1f6a3f2b11";
+const BUILD: &str = "7c1b0f4e-52a1-4a57-8a0e-6f6f0f3f7a01";
+const CONVERSATION: &str = "7c1b0f4e-52a1-4a57-8a0e-6f6f0f3f7a02";
+const EARLIER: &str = "7c1b0f4e-52a1-4a57-8a0e-6f6f0f3f7a03";
+
+fn plant_marks(home: &Path) {
+    for (session, mark) in [
+        (BUILD, format!("{PROJECT}\nbuild\n")),
+        (CONVERSATION, "director\nconversation\n".to_owned()),
+        (EARLIER, PROJECT.to_owned()),
+    ] {
+        let folder = home.join("sessions").join(session);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("factory"), mark).unwrap();
+        fs::set_permissions(folder.join("factory"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn whole_marks() -> [String; 3] {
+    [
+        format!("{PROJECT}\nbuild\n"),
+        "director\nconversation\n".to_owned(),
+        PROJECT.to_owned(),
+    ]
+}
+
+fn marks(home: &Path) -> [String; 3] {
+    [BUILD, CONVERSATION, EARLIER].map(|session| {
+        let mark = home.join("sessions").join(session).join("factory");
+        assert_eq!(
+            fs::metadata(&mark).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::read_to_string(mark).unwrap()
+    })
+}
+
+fn stopped_with_current_at(version: &str) -> [String; 3] {
+    stopped(Ready::start(), version)
+}
+
+fn stopped(mut ready: Ready, version: &str) -> [String; 3] {
+    plant_marks(ready.home.path());
+    let link = ready.home.path().join("current");
+    fs::remove_file(&link).unwrap();
+    symlink(Path::new("versions").join(version), &link).unwrap();
+    let pid = nix::unistd::Pid::from_raw(ready.child.id().try_into().unwrap());
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    let status = exited(&mut ready.child, Duration::from_secs(10), &ready.log);
+    assert_eq!(status.code(), Some(0), "{status:?}; {}", ready.log());
+    marks(ready.home.path())
+}
+
+#[test]
+fn a_daemon_stopped_for_an_earlier_version_leaves_marks_that_version_reads() {
+    assert_eq!(
+        stopped_with_current_at("0.0.1"),
+        [PROJECT, "director\nconversation\n", PROJECT]
+    );
+}
+
+#[test]
+fn a_daemon_stopped_for_its_own_or_a_later_version_leaves_its_marks_alone() {
+    for version in [VERSION, "999.0.0"] {
+        assert_eq!(stopped_with_current_at(version), whole_marks(), "{version}");
+    }
+}
+
+#[test]
+fn a_daemon_stopped_for_an_earlier_version_that_reads_the_kind_leaves_its_marks_alone() {
+    let ready = Ready::start();
+    let versions = ready.home.path().join("versions");
+    let earlier = versions.join("0.0.1");
+    fs::create_dir(&earlier).unwrap();
+    for file in fs::read_dir(versions.join(VERSION)).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), earlier.join(file.file_name())).unwrap();
+    }
+    assert_eq!(stopped(ready, "0.0.1"), whole_marks());
+}
+
+#[test]
+fn a_daemon_that_does_not_run_from_current_leaves_the_marks_alone() {
+    for exe in ["elsewhere/foundryd", "versions/0.0.2/foundryd"] {
+        let ready = Ready::start_at(exe, "0.0.1");
+        assert_eq!(stopped(ready, "0.0.1"), whole_marks(), "{exe}");
+    }
+}
+
 #[test]
 fn a_trial_that_used_its_starts_rolls_back_and_exits_cleanly() {
     let home = tempfile::tempdir().unwrap();
@@ -44,6 +133,7 @@ fn a_trial_that_used_its_starts_rolls_back_and_exits_cleanly() {
         ),
     )
     .unwrap();
+    plant_marks(home.path());
 
     let mut child = Command::new(home.path().join("current/foundryd"))
         .arg("run")
@@ -74,6 +164,10 @@ fn a_trial_that_used_its_starts_rolls_back_and_exits_cleanly() {
         serde_json::from_slice(&fs::read(home.path().join("update.json")).unwrap()).unwrap();
     assert_eq!(state["refused"], format!("v{VERSION}"));
     assert!(state["trial"].is_null(), "{state}");
+    assert_eq!(
+        marks(home.path()),
+        [PROJECT, "director\nconversation\n", PROJECT]
+    );
 }
 
 /// Waits up to `limit` for `child` to exit, and kills it if it has not.
@@ -116,6 +210,10 @@ impl Drop for Ready {
 
 impl Ready {
     fn start() -> Self {
+        Self::start_at("current/foundryd", VERSION)
+    }
+
+    fn start_at(exe: &str, current: &str) -> Self {
         // A terminal's socket path is at most about 100 bytes, which the system's own
         // temporary folder on macOS would take most of.
         let home = tempfile::Builder::new()
@@ -133,10 +231,15 @@ impl Ready {
         fs::write(next.join("foundryd"), "new").unwrap();
         fs::write(next.join("foundry-holder"), "new").unwrap();
         symlink(
-            Path::new("versions").join(VERSION),
+            Path::new("versions").join(current),
             home.path().join("current"),
         )
         .unwrap();
+        let exe = home.path().join(exe);
+        if !exe.exists() {
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::copy(env!("CARGO_BIN_EXE_foundryd"), &exe).unwrap();
+        }
         fs::write(home.path().join("update.json"), r#"{"ready":"v999.0.0"}"#).unwrap();
         // A stand-in for the Tailscale CLI that answers as a stopped Tailscale does.
         let tailscale = user.path().join("tailscale");
@@ -153,7 +256,7 @@ impl Ready {
             .port();
         let log = user.path().join("daemon.log");
 
-        let child = Command::new(home.path().join("current/foundryd"))
+        let child = Command::new(&exe)
             .arg("run")
             .env("FOUNDRY_HOME", home.path())
             .env("FOUNDRY_PORT", port.to_string())

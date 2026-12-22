@@ -2,6 +2,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use foundry_proto::director_thread::{DirectorEventKind, DirectorWork};
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecision, DirectorDraft, DirectorRecord, DirectorState,
     DirectorStateName, DirectorStop, HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind,
@@ -19,6 +20,7 @@ use crate::factory::director;
 use crate::factory::director_records::{
     DirectorRecordError, DirectorRecords, Move, New, add_app, is_app_login, names_app,
 };
+use crate::factory::director_thread::Happened;
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{
@@ -710,7 +712,8 @@ impl Director<'_> {
         } else {
             DirectorState::Drafted
         };
-        moved(records.move_to(
+        let made = happened(self.project.id, run, DirectorEventKind::DraftMade, &draft);
+        moved(records.move_telling(
             run,
             DirectorStateName::Waiting,
             Move {
@@ -718,6 +721,7 @@ impl Director<'_> {
                 draft: Some(draft),
                 ..Move::to(state)
             },
+            |_| Some(made.clone()),
         ))
     }
 
@@ -1037,20 +1041,26 @@ impl Drafter<'_> {
         reason: Option<String>,
         draft: Option<DirectorDraft>,
     ) -> Result<bool, LeaseLost> {
-        self.write_text(run, from, to, reason, draft, None)
+        let to = Move {
+            reason,
+            draft,
+            ..Move::to(to)
+        };
+        self.write_text(run, from, to, None)
     }
 
     fn write_text(
         &self,
         run: &RunId,
         from: &DirectorState,
-        to: DirectorState,
-        reason: Option<String>,
-        draft: Option<DirectorDraft>,
-        digests: Option<(String, String)>,
+        to: Move,
+        tell: Option<Happened>,
     ) -> Result<bool, LeaseLost> {
         self.guard.check()?;
-        let reason = reason.map(|reason| self.tracker.hide(&reason));
+        let to = Move {
+            reason: to.reason.map(|reason| self.tracker.hide(&reason)),
+            ..to
+        };
         let held = match self.director.read(run) {
             Ok(Some(held)) => held,
             Ok(None) => return Ok(false),
@@ -1065,25 +1075,18 @@ impl Drafter<'_> {
         };
         let unchanged = held.owner == self.me
             && held.record.generation == self.director.generation()
-            && held.record.state == to
-            && held.record.reason == reason
-            && draft.is_none()
-            && digests.as_ref().is_none_or(|(title, body)| {
+            && held.record.state == to.to
+            && held.record.reason == to.reason
+            && to.draft.is_none()
+            && to.digests.as_ref().is_none_or(|(title, body)| {
                 *title == held.record.title_digest && *body == held.record.body_digest
             });
         if held.record.state != *from || unchanged {
             return Ok(false);
         }
-        let moved = self.director.move_to(
-            run,
-            from.named(),
-            Move {
-                reason,
-                draft,
-                digests,
-                ..Move::to(to)
-            },
-        );
+        let moved = self
+            .director
+            .move_telling(run, from.named(), to, |_| tell.clone());
         match moved {
             Ok(record) => {
                 self.upsert(self.me, held.version, record);
@@ -1146,7 +1149,11 @@ impl Drafter<'_> {
         match self.launch(run, seen, machine, &name)? {
             Launched::Started(workspace, digests) => {
                 let drafting = DirectorState::Drafting { machine, workspace };
-                if !self.write_text(run, &waiting, drafting, None, None, Some(digests))? {
+                let drafting = Move {
+                    digests: Some(digests),
+                    ..Move::to(drafting)
+                };
+                if !self.write_text(run, &waiting, drafting, None)? {
                     self.room.give();
                 }
             }
@@ -1473,16 +1480,21 @@ impl Drafter<'_> {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(run.clone());
-                    self.write_text(run, from, from.clone(), None, None, Some(digests))?;
+                    let again = Move {
+                        digests: Some(digests),
+                        ..Move::to(from.clone())
+                    };
+                    self.write_text(run, from, again, None)?;
                 }
                 Ok(())
             }
             Reading::Done { result } => {
-                let (to, reason, draft) = match result {
+                let (to, reason, draft, transcript) = match result {
                     DirectorResult::Answer {
                         text,
                         citations,
                         learnings,
+                        transcript,
                     } => (
                         DirectorState::Drafted,
                         None,
@@ -1497,6 +1509,7 @@ impl Drafter<'_> {
                                 })
                                 .collect(),
                         }),
+                        transcript,
                     ),
                     DirectorResult::Person { reason } => (
                         DirectorState::LeftForPerson,
@@ -1505,6 +1518,7 @@ impl Drafter<'_> {
                                 .filter(|reason| !reason.is_empty())
                                 .unwrap_or_else(|| NO_ANSWER.into()),
                         ),
+                        None,
                         None,
                     ),
                     DirectorResult::Failed { code } => (
@@ -1518,10 +1532,24 @@ impl Drafter<'_> {
                             .into(),
                         ),
                         None,
+                        None,
                     ),
                     DirectorResult::Unknown => return Ok(()),
                 };
-                self.write(run, from, to, reason, draft)?;
+                let made = draft.as_ref().map(|draft| Happened {
+                    work: transcript.map(|transcript| DirectorWork {
+                        machine,
+                        transcript,
+                        turn: None,
+                    }),
+                    ..happened(self.project.id, run, DirectorEventKind::DraftMade, draft)
+                });
+                let to = Move {
+                    reason,
+                    draft,
+                    ..Move::to(to)
+                };
+                self.write_text(run, from, to, made)?;
                 Ok(())
             }
         }
@@ -1676,7 +1704,27 @@ fn citation_of(citation: &DirectorCitation) -> HeldCitation {
     }
 }
 
+fn happened(
+    project: ProjectId,
+    run: &RunId,
+    event: DirectorEventKind,
+    draft: &DirectorDraft,
+) -> Happened {
+    Happened {
+        project: Some(project),
+        issue: Some(run.issue()),
+        run: Some(run.clone()),
+        event,
+        text: match draft {
+            DirectorDraft::Answer { text, .. } => text.clone(),
+            DirectorDraft::Retry { reason, .. } => reason.clone(),
+        },
+        work: None,
+    }
+}
+
 pub struct Desk<'a> {
+    pub project: ProjectId,
     pub repo: &'a str,
     pub me: MachineId,
     pub sending: &'a Sending,
@@ -1853,7 +1901,11 @@ impl Desk<'_> {
             decision: Some(DirectorDecision::Left { machine }),
             ..Move::to(DirectorState::Left)
         };
-        Ok(self.decide(run, record.state.named(), left)?.map(drop))
+        Ok(self
+            .decide(run, record.state.named(), left, |record| {
+                self.told(run, DirectorEventKind::DraftLeft, record)
+            })?
+            .map(drop))
     }
 
     pub fn send(
@@ -1926,7 +1978,7 @@ impl Desk<'_> {
             decision: Some(decision),
             ..Move::to(DirectorState::Sending)
         };
-        let sending = match self.decide(run, record.state.named(), sending)? {
+        let sending = match self.decide(run, record.state.named(), sending, |_| None)? {
             Ok(sending) => sending,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -2053,7 +2105,7 @@ impl Desk<'_> {
             decision: Some(DirectorDecision::Director),
             ..Move::to(DirectorState::Sending)
         };
-        let Ok(sending) = self.decide(run, from.named(), sending)? else {
+        let Ok(sending) = self.decide(run, from.named(), sending, |_| None)? else {
             return Ok(());
         };
         let body =
@@ -2433,11 +2485,12 @@ impl Desk<'_> {
         run: &RunId,
         from: DirectorStateName,
         to: Move,
+        tell: impl Fn(&DirectorRecord) -> Option<Happened>,
     ) -> Result<Result<DirectorRecord, String>, LeaseLost> {
         self.guard.check()?;
         Ok(self
             .records
-            .move_to(run, from, to)
+            .move_telling(run, from, to, tell)
             .map_err(|error| match error {
                 DirectorRecordError::NotIn { .. } | DirectorRecordError::Decided { .. } => {
                     match self.record(run) {
@@ -2472,7 +2525,12 @@ impl Desk<'_> {
         {
             return Ok(Some(held.record));
         }
-        match self.records.move_to(run, from.named(), to) {
+        let sent = |record: &DirectorRecord| {
+            (*from == DirectorState::Sending && record.state == DirectorState::Posted)
+                .then(|| self.sent(run, record))
+                .flatten()
+        };
+        match self.records.move_telling(run, from.named(), to, sent) {
             Ok(record) => Ok(Some(record)),
             Err(error) => {
                 tracing::warn!(
@@ -2483,6 +2541,30 @@ impl Desk<'_> {
                 Ok(None)
             }
         }
+    }
+
+    fn sent(&self, run: &RunId, record: &DirectorRecord) -> Option<Happened> {
+        let Some(DirectorDecision::SentEdited { text, .. }) = &record.decision else {
+            return self.told(run, DirectorEventKind::DraftSent, record);
+        };
+        Some(Happened {
+            project: Some(self.project),
+            issue: Some(run.issue()),
+            run: Some(run.clone()),
+            event: DirectorEventKind::DraftEdited,
+            text: text.clone(),
+            work: None,
+        })
+    }
+
+    fn told(
+        &self,
+        run: &RunId,
+        event: DirectorEventKind,
+        record: &DirectorRecord,
+    ) -> Option<Happened> {
+        let draft = record.draft.as_ref()?;
+        Some(happened(self.project, run, event, draft))
     }
 }
 
@@ -2607,6 +2689,7 @@ impl Counter<'_> {
         );
         let records = ledger.director_records();
         let desk = Desk {
+            project: watched.project,
             repo: &watched.repo,
             me: self.me,
             sending: self.sending,
@@ -4122,6 +4205,7 @@ mod tests {
                 let records = rig.records();
                 let sending = Sending::default();
                 let desk = Desk {
+                    project: rig.project.id,
                     repo: REPO,
                     me: rig.me,
                     sending: &sending,
@@ -4294,6 +4378,69 @@ mod tests {
                     .record;
                 assert_eq!(left.state, DirectorState::LeftForPerson);
                 assert_eq!(left.reason.as_deref(), Some(ANSWERED));
+            }
+        }
+
+        mod director_thread {
+            use super::*;
+            use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind};
+            use foundry_proto::factory::FactoryBody;
+
+            fn events(rig: &Rig) -> Vec<DirectorEvent> {
+                rig.ledger
+                    .director_thread()
+                    .read()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|body| match body {
+                        FactoryBody::DirectorEvent(event) => Some(event),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn one_drafted_retry(rig: &Rig) {
+                let events = events(rig);
+                assert_eq!(events.len(), 1, "{events:?}");
+                let DirectorDraft::Retry { reason, .. } = the_test_retry() else {
+                    panic!("not a retry");
+                };
+                let made = &events[0];
+                assert_eq!(made.event, DirectorEventKind::DraftMade);
+                assert_eq!(made.text, reason);
+                assert_eq!(made.work, None);
+                assert_eq!(made.project, Some(rig.project.id));
+                assert_eq!((made.issue, made.run.clone()), (Some(5), Some(run())));
+            }
+
+            #[test]
+            fn a_retry_draft_writes_one_event_with_its_reason_and_no_work() {
+                let rig = Rig::new();
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                one_drafted_retry(&rig);
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                one_drafted_retry(&rig);
+            }
+
+            #[test]
+            fn a_retry_that_waits_out_a_pause_writes_its_event_once_when_it_is_drafted() {
+                let mut rig = Rig::new();
+                rig.settings.paused = true;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                rig.settings.paused = false;
+                for _ in 0..3 {
+                    rig.retry(&stopped(StuckCode::SessionStuck, None));
+                }
+                assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
+                one_drafted_retry(&rig);
+            }
+
+            #[test]
+            fn a_stop_with_no_retry_draft_writes_no_event() {
+                let mut rig = Rig::new();
+                rig.settings.stuck_retry = StuckRetryMode::Off;
+                rig.retry(&stopped(StuckCode::SessionStuck, None));
+                assert!(events(&rig).is_empty());
             }
         }
     }
