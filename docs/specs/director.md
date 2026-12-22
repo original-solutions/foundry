@@ -71,7 +71,7 @@ Out:
 - A text answer to a run stuck on review findings (`stuck_answer`). Decide it after the arbiter has run here for two weeks.
 - `needs_info: send`. A later spec, after the trial, with its numbers.
 - Editing an issue's body, title, file list or acceptance criteria.
-- Opening an issue, closing an issue, or merging. Pending amendment: [council.md](council.md) (approved) CN8 lets the factory, not the Director, merge; see its Amends.
+- Opening an issue, closing an issue, or merging. A merge under [council.md](council.md) CN8 is a factory path, not the Director's, and Pause Director does not stop it (D15).
 - Scanning past answers for learnings.
 - Fleet alerts: Factory idle, Foreign claim, Gate could not run, a machine alert.
 - A session that waits for a person in a workspace the person started.

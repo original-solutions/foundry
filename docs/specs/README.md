@@ -42,7 +42,7 @@ A status is one of:
 | [The Director thread](director-thread.md) | approved | none | `web/src/`, `crates/foundryd/src/factory/` |
 | [Session permissions](session-permissions.md) | approved | none | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/factory/placing.rs`, `crates/foundryd/src/factory/runs/resume.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundry-proto/src/factory.rs` |
 | [Machine skills](machine-skills.md) | approved | none | `crates/foundryd/src/skills/`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/lessons.rs`, `web/src/SettingsSkills.tsx` |
-| [The council](council.md) | approved | none | `crates/foundryd/src/factory/runs/gating/`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/sessions/factory.rs` |
+| [The council](council.md) | built | none | `crates/foundryd/src/factory/runs/gating/`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/sessions/factory.rs` |
 | [Onboarding personas](onboarding-personas.md) | approved | none | `docs/install.md`, `docs/guide/`, `web/e2e/global-setup.ts`, `docs/feature-map/launch.sh`, `crates/foundry-fake-agent/`, `crates/foundryd/tests/fleet/factory/` |
 | [Agent providers](agent-providers.md) | draft | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/secrets.rs`, `crates/foundryd/src/factory/held.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
 

@@ -45,6 +45,62 @@ The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's 
 
 With `review_gate: true` in that file, or `review` set to `review-gate`, `council` or `shadow`, a gate that passes does not mark the pull request ready yet. `review` wins over `review_gate`, so `review: off` turns the round off beside `review_gate: true`. The factory first runs one review-gate round on the gated commit, in the gate's own workspace, on the machine that ran the gate. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (10 by default) with findings still open, the run is stuck. A round whose open finding ids are exactly the ids of the last round sent back to the build session, in any order, also sticks the run as no progress. A round with other, fewer or added ids goes back to the build session.
 
+## Let the factory merge
+
+By default a person merges every pull request. A project can let the factory squash-merge the ones a clean council review passed.
+
+To turn it on, set both keys under `factory` in the `.dw/config.yml` on the repo's default branch:
+
+```yaml
+review: council
+autonomy: merge
+```
+
+The factory reads them from the default branch, never from a pull request, and reads them again right before a merge. `autonomy: merge` without `review: council`, or beside a bad `merge` block, loads as `autonomy: pr`. A bad block is, for example, one with a `merge.protected` prefix that is empty, starts with `/`, or has an empty, `.` or `..` segment. **Settings → Projects** and `foundryd factory check` then show `<field>: <reason>; the factory will not merge.` This is never a config error, and the project keeps building.
+
+The factory merges a run at **Ready for merge** only when all of these hold:
+
+1. The council passed the commit cleanly, on its first turn.
+2. Every seat gave `WIN: high` and `RISK: low`.
+3. The run was gated in CI (`gate_in_ci: true` in the same file), and every required check is green and comes from this pull request's own workflow runs. A run built on Vims is not gated in CI, so the factory never merges it.
+4. No finding on the pull request, in any run, was settled by a person or a ruling.
+5. The change touches no protected path.
+6. The change is at most `merge.max_lines` lines, added plus deleted (400 by default), and changes no binary file.
+7. The pull request is the factory's own, open and not a draft, from a branch of the same repository into the default branch.
+8. The default branch has not moved since the suite and the council ran, and its ruleset is as [Before you turn it on](#before-you-turn-it-on) says.
+9. GitHub says the pull request can be merged, with no conflict.
+10. It has no unresolved review thread, and no review asks for changes.
+11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
+
+**Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails.
+
+The protected paths are `.github/`, `.dw/`, `.claude/`, `.review.md`, `CLAUDE.md`, `AGENTS.md` and `.gitmodules`, at any depth, and every symlink and submodule. Add your own as path prefixes under `merge.protected`:
+
+```yaml
+merge:
+  max_lines: 200
+  protected: [src/auth, infra]
+```
+
+A prefix matches whole path segments, without regard to case: `src/auth` covers `src/auth/token.rs` and not `src/author.rs`.
+
+While the factory has not merged a run, its card says why, above **Merge**:
+
+- `Not merged by the factory: ` and the reason, such as `a seat rated the risk medium.` The factory will not merge that commit. **Merge** stays for you.
+- `The factory will merge this once <wait> clears.`, while a required check is still running, GitHub is still working out whether the pull request can be merged, or something is paused. The factory looks again on its next pass.
+
+The merge is a squash of the commit the council reviewed. The factory then comments on the pull request with the squash commit and the command that undoes it, `git revert <sha>`.
+
+### Before you turn it on
+
+- Every machine runs a build that has the council merge. Nothing checks this for you, so check each machine's version on the **Machines** page.
+- The repository has a ruleset on the default branch that requires status checks, with branches up to date before merging, and gives no bypass to the factory's login or its App. The factory reads rulesets only, because classic branch protection cannot be read without admin rights. A branch with classic protection alone never merges.
+
+### Risks
+
+- A build session holds `GH_TOKEN`, so it could merge its own pull request, and the Flow board's merge route checks the run, not who calls it. The factory's checks cover only the merges the coordinator sends. Give the build session's login no bypass on the ruleset either.
+- After each merge, every other open pull request is behind its base. Each must be updated, which makes a new commit that is gated and reviewed again.
+
 ## Which GitHub credential a project uses
 
 The factory calls GitHub with one credential for each project, and picks it again on each pass, in this order:

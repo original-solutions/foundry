@@ -212,7 +212,64 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
 7. **Progress** (Building and Gate runs). A 3 px bar on `flow-raised`, filled to `minutes_used / typical_minutes` and capped at full. It is `flow-accent` while at or under the project's typical time and `flow-warn` past it. Gate cards always use `flow-warn`. There is no bar when the project has no typical time. A run that waits for a gate slot has no bar.
 8. **Actions** (Need you and Ready for merge). Styled as the reference's buttons: primary is `flow-accent` on `flow-on-accent`, secondary is `flow-raised`. They are 26 px tall at `md` and wider, and 40 px below `md`, where the primary grows to fill the row.
    - Need you: per the Need you table.
-   - Ready for merge: a factory run card whose live run is at step `pr-open` shows button `Merge`, with a `flow-ok` fill, `flow-on-accent` text and the `git-merge` icon, and link `Open PR` in the secondary look, which opens the run's `pr_url` in a new tab. A manual card shows neither. Pressing `Merge` opens dialog `Merge PR #{n}?` with the run's title and buttons `Merge` and `Cancel`. Nothing is sent until the dialog's `Merge` is pressed, which posts `/api/factory/runs/{run}/merge`. While it is sent the button reads `Merging…` and is disabled. The project's lease holder squash-merges the pull request pinned to the commit the gate passed on, and refuses a run that is not at `pr-open` or has no gate pass. A refusal shows in a `role="alert"` line in `flow-err` on the card, and `Merge` can be pressed again. After a merge the button reads `Merged` and is disabled until the card leaves the column. A page loaded again before the card leaves shows `Merge`; pressing it again asks the holder, which answers a pull request GitHub reports merged as merged, and the button reads `Merged`. This is a person merging: the factory never merges unasked (`unattended-work.md` B1). Pending amendment: [council.md](council.md) (approved) CN8 changes this; see its Amends.
+   - Ready for merge: a factory run card whose live run is at step `pr-open` shows button `Merge`, with a `flow-ok` fill, `flow-on-accent` text and the `git-merge` icon, and link `Open PR` in the secondary look, which opens the run's `pr_url` in a new tab. A manual card shows neither. Pressing `Merge` opens dialog `Merge PR #{n}?` with the run's title and buttons `Merge` and `Cancel`. Nothing is sent until the dialog's `Merge` is pressed, which posts `/api/factory/runs/{run}/merge`. While it is sent the button reads `Merging…` and is disabled. The project's lease holder squash-merges the pull request pinned to the commit the gate passed on, and refuses a run that is not at `pr-open` or has no gate pass. A refusal shows in a `role="alert"` line in `flow-err` on the card, and `Merge` can be pressed again. After a merge the button reads `Merged` and is disabled until the card leaves the column. A page loaded again before the card leaves shows `Merge`; pressing it again asks the holder, which answers a pull request GitHub reports merged as merged, and the button reads `Merged`. This is a person merging. The factory never merges unasked, except under [council.md](council.md) CN8, where the coordinator merges a council-passed run itself (CN9) and the card leaves the board as it does after a person's merge (`unattended-work.md` B1).
+
+     A Ready for merge card of a project with `autonomy: merge` also shows why the factory has not merged it: `LiveRun.merge_note` (`crates/foundry-proto/src/factory.rs`, left out when empty), a whole sentence the daemon builds (`merge_note` in `crates/foundryd/src/factory/runs/activity.rs`). It shows as one line above the buttons in `MergeActions` (`web/src/flow/FlowCard.tsx`), so the card and the peek both show it. When a condition fails it reads `Not merged by the factory: <sentence>`, and `Merge` stays for a person. While a merge waits on one of CN8's three waiting states it reads `The factory will merge this once <wait> clears.` The words are the constants in `crates/foundryd/src/factory/council.rs`:
+
+     | CN8 | `<sentence>` |
+     |-----|--------------|
+     | 1 | `the council passed on its second turn, not its first.` |
+     | 2 | `a seat rated the risk high.` |
+     | 2 | `a seat rated the risk medium.` |
+     | 2 | `a seat rated the win low.` |
+     | 2 | `a seat rated the win medium.` |
+     | 3 | `the run was not gated in CI.` |
+     | 3 | `the run was built on Vims.` |
+     | 3 | `no required check is set for the default branch.` |
+     | 3 | `the required check <name> is not from a workflow run of this pull request.` |
+     | 3 | `the required check <name> did not finish in time.` |
+     | 3 | `the required check <name> failed.` |
+     | 4 | `a finding on this pull request was settled by a person or a ruling.` |
+     | 5 | `the change touches the protected path <path>.` |
+     | 5 | `the change touches a symlink or submodule at <path>.` |
+     | 6 | `the change is <n> lines, over the limit of <max>.` |
+     | 6 | `the change includes the binary file <path>.` |
+     | 7 | `the pull request is not the factory's own.` |
+     | 7 | `the pull request is closed.` |
+     | 7 | `the pull request is a draft.` |
+     | 7 | `the pull request comes from another repository.` |
+     | 7 | `the pull request does not target the default branch.` |
+     | 8 | `the default branch moved after the review.` |
+     | 8 | `the default branch has no ruleset requiring checks and up-to-date branches.` |
+     | 8 | `the ruleset <name> can be bypassed by the merging login.` |
+     | 8 | `the ruleset <name> does not say whether the merging login can bypass it.` |
+     | 9 | `GitHub reports a merge conflict.` |
+     | 9 | `GitHub did not say the pull request is mergeable after three reads.` |
+     | 10 | `the pull request has an unresolved review thread.` |
+     | 10 | `a review requests changes.` |
+     | Any, when its evidence cannot be read | `<what> could not be read.` |
+     | The merge GitHub refused (CN9) | `GitHub refused the merge: <message>.` |
+     | The merge whose answer was lost (CN9) | `the answer to its merge was lost, so it will not send it again.` |
+
+     | CN8 | `<what>` |
+     |-----|----------|
+     | 1 | `the council's pass` |
+     | 2 | `the seats' verdicts` |
+     | 3 | `the run's gate`, `the run's machine`, `the required checks`, `the required check <name>` |
+     | 4 | `the pull request's findings` |
+     | 5 and 6 | `the change's file list` |
+     | 7 | `the pull request` |
+     | 8 | `the default branch's tip`, `the default branch's rules`, `the rulesets` |
+     | 9 | `GitHub's mergeability` |
+     | 10 | `the pull request's review threads`, `the pull request's reviews` |
+     | 11 | `the factory pause`, `the project's Factory switch`, `the pause on this machine` |
+
+     | CN8 | `<wait>` |
+     |-----|----------|
+     | 3 | `the required check <name>` |
+     | 9 | `GitHub's mergeability check` |
+     | 11 | `the factory pause`, `the project's Factory switch`, `the pause on this machine` |
+
      On a card whose live run has `conflict: true`, `MergeActions` shows button `Resolve conflicts` in place of `Merge`, with the `flow-accent` fill, `flow-on-accent` text and Lucide's `GitPullRequestArrow` icon. `Open PR` stays. Pressing it posts `/api/factory/runs/{run}/resolve-conflicts` with no confirm dialog. While the post is sent the button reads `Resolving…` and is disabled. After a 200 it reads `Session asked` and stays disabled until the card leaves the column. A refusal shows its message in the card's existing `role="alert"` line in `flow-err`, and the button can be pressed again. A card with `conflict` false or absent shows `Merge` and its dialog as above. After the round starts the run's label moves to `building`, and the card moves to Building by the placement rules.
 
 The Need you column has the `flow-accent-wash` fill and a `flow-accent-line` stroke. A card in it whose reason is `flow-err` takes a `flow-err-line` stroke. An alert card keeps the `flow-border` stroke.
@@ -511,7 +568,7 @@ A builder iterates until the test passes, and changes app code only, apart from 
 - Motion.
 - The Settings and Fleet frames, apart from the `Status` section above.
 - New Need you actions: Send to builder, Pause, Fix repo access. Answering a drafted Director answer (`Send answer`, `Edit`, `Leave`) and the `director_token_missing` card (warn, `Open Settings` to Settings · Machines) were added since, by [director.md](director.md) D7 and [one-director.md](one-director.md) M6; the Need you table above does not list them.
-- The factory merging a pull request on its own, at any size or confidence. The board sends a merge only on a person's confirmed press of `Merge` on a run card. Pending amendment: [council.md](council.md) (approved) CN8 changes this; see its Amends. The merge route itself checks the run, not who calls it: any caller that reaches the daemon's API can send it, and the confirm dialog guards only the board.
+- The factory merging a pull request on its own, at any size or confidence, except under [council.md](council.md) CN8. Otherwise the board sends a merge only on a person's confirmed press of `Merge` on a run card. The merge route itself checks the run, not who calls it: any caller that reaches the daemon's API can send it, and the confirm dialog guards only the board.
 - `Merge` on a manual card, and a merge queue.
 - Per-reviewer rows, checks and acceptance in the peek.
 - The `no output` warning.
