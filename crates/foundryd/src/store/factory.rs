@@ -610,14 +610,7 @@ impl Store {
         #[cfg(test)]
         let faults = &self.faults;
         self.db.write(Touched::Fleet, |tx| {
-            let version = next_own_factory_version(tx)?;
-            let record = FactoryRecord {
-                owner,
-                version,
-                body,
-            };
-            let applied =
-                apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
+            let (version, applied) = write_own_in_tx(tx, owner, body)?;
             if applied == Applied::Stored {
                 #[cfg(test)]
                 super::fault_on(faults, super::Op::ThreadEntry)?;
@@ -1736,12 +1729,7 @@ fn write_thread_entry_in_tx(
         seq: highest_thread_count(tx)?.saturating_add(1),
         by: owner,
     };
-    let record = FactoryRecord {
-        owner,
-        version: next_own_factory_version(tx)?,
-        body: entry(place),
-    };
-    let applied = apply_factory_in_tx(tx, &record, None, &owner.to_string(), &mut Vec::new())?;
+    let (_, applied) = write_own_in_tx(tx, owner, entry(place))?;
     Ok((place, applied))
 }
 
