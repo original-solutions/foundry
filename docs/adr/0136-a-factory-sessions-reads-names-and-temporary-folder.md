@@ -1,4 +1,4 @@
-# 135. A factory session reads its own saved tool output, is denied the names Tailscale gives, and reaches its temporary folder by a short name on Linux
+# 136. A factory session reads its own saved tool output, is denied the names Tailscale gives, and reaches its temporary folder by a short name on Linux
 
 Status: accepted, 2026-12-22
 
