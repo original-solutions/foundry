@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, Clone, Copy)]
 pub struct Attempt<'a> {
     pub issue_body: &'a str,
@@ -36,6 +38,12 @@ pub enum Reason {
     NotExecuted(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeedsPerson {
+    pub criterion: String,
+    pub what: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusPath {
     pub path: String,
@@ -46,6 +54,7 @@ const HEADING: &str = "## Acceptance criteria";
 const CHECKBOXES: [&str; 2] = ["- [ ]", "- [x]"];
 const SKIP_TOKENS: [&str; 4] = ["#[ignore", "it.skip", "test.skip", "describe.skip"];
 const FACTORY_DIR: &str = ".factory";
+const NEEDS_A_PERSON: &str = "needs a person:";
 
 pub fn criteria(issue_body: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -133,6 +142,29 @@ pub fn check(attempt: &Attempt) -> Verdict {
     } else {
         Verdict::Rejected(rejections)
     }
+}
+
+pub fn needs_a_person(attempt: &Attempt) -> Vec<NeedsPerson> {
+    if check(attempt) != Verdict::Accepted {
+        return Vec::new();
+    }
+    let mut wanted = criteria(attempt.issue_body);
+    let mut seen = BTreeSet::new();
+    wanted.retain(|criterion| seen.insert(criterion.clone()));
+    let blocks = blocks(attempt.receipt);
+    wanted
+        .into_iter()
+        .filter_map(|criterion| {
+            let block = blocks
+                .iter()
+                .find(|block| block.criterion.as_deref() == Some(criterion.as_str()))?;
+            let what = block.reason.as_deref()?.strip_prefix(NEEDS_A_PERSON)?;
+            Some(NeedsPerson {
+                what: what.trim().to_string(),
+                criterion,
+            })
+        })
+        .collect()
 }
 
 #[derive(Default)]
