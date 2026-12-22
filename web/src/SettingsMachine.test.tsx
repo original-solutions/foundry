@@ -50,7 +50,7 @@ describe("SettingsMachine", () => {
   });
 
   it("reads the peer's capabilities from the state: its kept section is editable, and its Vims token is locked as older", async () => {
-    const held: MachineHeld = { logins: ["octo"], skill: true, default: "octo", gateway: { key: true, management: false }, vims: true };
+    const held: MachineHeld = { logins: ["octo"], skill: true, default: "octo", gateway: { key: true, management: false }, vims: true, notify_webhook: false };
     await show(OTHER, { capabilities: { [OTHER]: { machine_settings: true, hosts: false } }, held: { [OTHER]: held } });
     expect(screen.getByLabelText("New gateway key")).toBeTruthy();
     expect(screen.queryByLabelText("New Vims token")).toBeNull();
