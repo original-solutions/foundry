@@ -8289,7 +8289,10 @@ exec "$agent" "$@""#;
 
         #[tokio::test]
         async fn a_store_that_cannot_read_the_gateway_keys_still_starts_a_factory_session() {
-            let mut f = Fx::new(&format!("{IDLE}- print_env: ANTHROPIC_AUTH_TOKEN\n- wait_input\n")).await;
+            let mut f = Fx::new(&format!(
+                "{IDLE}- print_env: ANTHROPIC_AUTH_TOKEN\n- wait_input\n"
+            ))
+            .await;
             let secrets = Arc::new(NoGatewayReads(f.secrets.clone()));
             let keyed = in_mode(&mut f, KeysMode::Issued, secrets).await;
 

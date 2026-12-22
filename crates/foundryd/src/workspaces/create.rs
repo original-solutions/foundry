@@ -328,6 +328,26 @@ impl Inner {
             .collect();
         env.push((super::REVIEW_TOKEN_VAR.into(), token.to_owned()));
         let (install, secrets) = (self.gateway_url.clone(), self.secrets.clone());
+        if self.keys_mode != foundry_proto::factory::KeysMode::Static {
+            let url = tokio::task::spawn_blocking(move || {
+                crate::gateway::url_now(install, secrets.as_deref())
+            })
+            .await?;
+            return match url {
+                Ok(Some((base_url, _))) => {
+                    env.extend(issued_review_env(base_url));
+                    Ok(env)
+                }
+                Ok(None) => Ok(env),
+                Err(error) => {
+                    tracing::warn!(%error, "a review round cannot start: the gateway URL cannot be read");
+                    Err(WorkspaceError::ReviewNotReady(format!(
+                        "the secret {} could not be read; see the daemon log",
+                        crate::secrets::GATEWAY_URL
+                    )))
+                }
+            };
+        }
         match tokio::task::spawn_blocking(move || {
             crate::gateway::stored_gateway(install, secrets.as_deref())
         })
@@ -722,4 +742,12 @@ fn needed_ref(checkout: &Checkout) -> Option<String> {
         Checkout::NewBranch { base, .. } => Some(format!("refs/remotes/origin/{base}")),
         Checkout::Branch { .. } | Checkout::Commit { .. } => None,
     }
+}
+
+fn issued_review_env(base_url: String) -> [(String, String); 3] {
+    [
+        ("ANTHROPIC_BASE_URL".to_owned(), base_url),
+        ("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new()),
+        ("ANTHROPIC_API_KEY".to_owned(), String::new()),
+    ]
 }

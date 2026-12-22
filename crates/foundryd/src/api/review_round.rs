@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::factory::KeysMode;
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 use tokio::process::Command;
@@ -12,10 +13,12 @@ use tokio::process::Command;
 use super::jobs::Jobs;
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
+use crate::gateway::{stored_gateway, url_now};
 use crate::lock::lock;
 use crate::secrets::redact;
+use crate::session_keys::Refusal;
 use crate::sessions::factory::{GateStart, SendRefused};
-use crate::sessions::{SessionError, Sessions};
+use crate::sessions::{RoundKeys, SessionError, Sessions, refusal_sentence};
 use crate::workspaces::{
     REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_TOKEN_VAR,
     ReviewSetup, WorkspaceError, Workspaces,
@@ -64,6 +67,99 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<u64, SendRefused>>;
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
+
+    fn issue(&self, round: String) -> BoxFuture<'static, Result<Option<RoundKey>, String>>;
+
+    fn key_done(&self, key: RoundKey);
+}
+
+pub(crate) enum RoundKey {
+    Issued { round: String, key: String },
+    Static { round: String, key: String },
+}
+
+impl RoundKey {
+    pub(crate) fn round(&self) -> &str {
+        match self {
+            RoundKey::Issued { round, .. } | RoundKey::Static { round, .. } => round,
+        }
+    }
+
+    pub(crate) fn value(&self) -> &str {
+        match self {
+            RoundKey::Issued { key, .. } | RoundKey::Static { key, .. } => key,
+        }
+    }
+}
+
+const ROUND_KEY_MIN_TTL: u64 = 3600;
+
+pub(crate) fn round_choice(
+    why: &Refusal,
+    allowed: bool,
+    gateway_secret: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    if !allowed {
+        return Err(refusal_sentence(why).to_owned());
+    }
+    gateway_secret()
+}
+
+fn issue_round(found: RoundKeys, round: String) -> Result<Option<RoundKey>, String> {
+    let RoundKeys {
+        mode,
+        keys,
+        install,
+        secrets,
+    } = found;
+    let url = url_now(install.clone(), secrets.as_deref()).map_err(|error| {
+        tracing::warn!(%error, "the gateway URL cannot be read, so no review round starts");
+        refusal_sentence(&Refusal::Failed { status: None }).to_owned()
+    })?;
+    let Some((base_url, _)) = url else {
+        return Ok(None);
+    };
+    let refused = match keys.start(&base_url, &round, Some(ROUND_KEY_MIN_TTL)) {
+        Ok(key) => {
+            return Ok(Some(RoundKey::Issued {
+                round,
+                key: key.expose().to_owned(),
+            }));
+        }
+        Err(refused) => refused,
+    };
+    tracing::warn!(%refused, "the gateway did not issue a review round's key");
+    let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
+    let key = round_choice(&refused.why, allowed, || {
+        stored_gateway(install, secrets.as_deref())
+            .map_err(|missing| {
+                tracing::warn!("{}", missing.log);
+                missing.said
+            })?
+            .map(|gateway| gateway.key)
+            .ok_or_else(|| refusal_sentence(&refused.why).to_owned())
+    })?;
+    keys.static_key_began(&round);
+    Ok(Some(RoundKey::Static { round, key }))
+}
+
+struct HeldKey {
+    host: Arc<dyn RoundHost>,
+    key: Option<RoundKey>,
+}
+
+impl HeldKey {
+    fn value(&self) -> Option<&str> {
+        self.key.as_ref().map(RoundKey::value)
+    }
+}
+
+impl Drop for HeldKey {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.host.key_done(key);
+        }
+    }
 }
 
 pub(crate) struct LiveHost {
@@ -189,6 +285,36 @@ impl RoundHost for LiveHost {
                 tracing::warn!(%workspace, error = %redact(&error.to_string()), "a review session did not end");
             }
         })
+    }
+
+    fn issue(&self, round: String) -> BoxFuture<'static, Result<Option<RoundKey>, String>> {
+        let found = self.sessions.round_keys();
+        Box::pin(async move {
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            tokio::task::spawn_blocking(move || issue_round(found, round))
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "a review round's key was not issued");
+                    Err(refusal_sentence(&Refusal::Failed { status: None }).to_owned())
+                })
+        })
+    }
+
+    fn key_done(&self, key: RoundKey) {
+        let Some(found) = self.sessions.round_keys() else {
+            return;
+        };
+        let keys = found.keys;
+        let done = move || match &key {
+            RoundKey::Issued { .. } => keys.end(key.round()),
+            RoundKey::Static { .. } => keys.static_key_ended(key.round()),
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(done)),
+            Err(_) => done(),
+        }
     }
 }
 
@@ -427,11 +553,25 @@ async fn run(job: Job) {
             return job.ends(Phase::Lost, "the review session did not start");
         }
     };
-    let tokenless: Vec<(String, String)> = env
+    let held = match host.issue(SessionId::random().to_string()).await {
+        Ok(key) => HeldKey {
+            host: host.clone(),
+            key,
+        },
+        Err(said) => {
+            host.end(workspace).await;
+            return job.ends(Phase::Lost, &said);
+        }
+    };
+    let mut tokenless: Vec<(String, String)> = env
         .iter()
         .filter(|(key, _)| key != REVIEW_TOKEN_VAR)
+        .filter(|(key, _)| held.value().is_none() || key != MODEL_KEY_VAR)
         .cloned()
         .collect();
+    if let Some(key) = held.value() {
+        tokenless.push((MODEL_KEY_VAR.to_owned(), key.to_owned()));
+    }
     let watcher = Watcher {
         host: host.as_ref(),
         session,
@@ -448,6 +588,7 @@ async fn run(job: Job) {
     })
     .await;
     host.end(workspace).await;
+    drop(held);
     match reviewed {
         Err(_) => return job.set(Phase::TimedOut),
         Ok(None) => return job.ends(Phase::Lost, &exited("review", None)),
@@ -662,6 +803,7 @@ impl Pinned {
 }
 
 const STDERR_KEPT: usize = 4096;
+const MODEL_KEY_VAR: &str = "ANTHROPIC_AUTH_TOKEN";
 
 async fn child(
     program: &Path,
@@ -722,7 +864,7 @@ async fn run_program(
 fn hidden_tail(stderr: &[u8], env: &[(String, String)]) -> String {
     let mut text = String::from_utf8_lossy(stderr).into_owned();
     for (key, value) in env {
-        if key == REVIEW_TOKEN_VAR && !value.is_empty() {
+        if (key == REVIEW_TOKEN_VAR || key == MODEL_KEY_VAR) && !value.is_empty() {
             text = text.replace(value.as_str(), "***");
         }
     }
@@ -914,10 +1056,11 @@ mod tests {
 
         fn key_done(&self, key: RoundKey) {
             let issued = matches!(key, RoundKey::Issued { .. });
-            self.done
-                .lock()
-                .unwrap()
-                .push((issued, key.round().to_owned(), key.value().to_owned()));
+            self.done.lock().unwrap().push((
+                issued,
+                key.round().to_owned(),
+                key.value().to_owned(),
+            ));
         }
     }
 
@@ -2197,7 +2340,7 @@ mod tests {
             );
             let asked = asked(&rig);
             assert_eq!(asked.len(), 1);
-            assert!(asked[0].parse::<SessionId>().is_ok(), "{}", asked[0]);
+            assert!(uuid::Uuid::parse_str(&asked[0]).is_ok(), "{}", asked[0]);
             assert_ne!(
                 Some(asked[0].clone()),
                 rig.host.session.lock().unwrap().map(|id| id.to_string())
@@ -2301,9 +2444,11 @@ mod tests {
 
         #[test]
         fn a_rounds_choice_with_the_static_key_allowed_takes_the_gateway_secret() {
-            let chosen = round_choice(&Refusal::NotEnrolled, true, || {
-                Ok(GATEWAY_SECRET.to_owned())
-            });
+            let chosen = round_choice(
+                &Refusal::NotEnrolled,
+                true,
+                || Ok(GATEWAY_SECRET.to_owned()),
+            );
             assert_eq!(chosen.unwrap(), GATEWAY_SECRET);
         }
 

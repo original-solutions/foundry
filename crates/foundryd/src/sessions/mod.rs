@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::Router;
-use axum::routing::post;
+use axum::routing::{get, post};
 use bytes::Bytes;
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
@@ -39,9 +39,12 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use crate::gateway::{Gateway, gateway_key, stored_gateway};
+use foundry_proto::factory::KeysMode;
+
+use crate::gateway::{Gateway, gateway_key, stored_gateway, url_now};
 use crate::lock::lock;
 use crate::secrets::{GATEWAY, Secrets};
+use crate::session_keys::{Refusal, SessionKeys};
 #[cfg(test)]
 use crate::store::Op;
 use crate::store::{SharedStore, Store, StoreError};
@@ -217,6 +220,7 @@ struct Inner {
     inherited: OnceLock<Vec<(String, String)>>,
     folders: OnceLock<FolderOf>,
     wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
+    session_keys: OnceLock<(KeysMode, Arc<SessionKeys>)>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
     factory: Mutex<factory::FactoryState>,
@@ -301,6 +305,7 @@ impl Sessions {
                     config.gateway_url.clone(),
                 )),
                 config,
+                session_keys: OnceLock::new(),
                 trust: Mutex::new(()),
                 live: Mutex::default(),
                 unsettle: Mutex::default(),
@@ -323,6 +328,21 @@ impl Sessions {
         self.inner.login.set_secrets(secrets.clone());
         let _ = self.inner.secrets.set(secrets);
         self
+    }
+
+    pub fn with_session_keys(self, mode: KeysMode, keys: Arc<SessionKeys>) -> Self {
+        let _ = self.inner.session_keys.set((mode, keys));
+        self
+    }
+
+    pub(crate) fn round_keys(&self) -> Option<RoundKeys> {
+        let (mode, keys) = self.inner.session_keys()?;
+        (mode != KeysMode::Static).then(|| RoundKeys {
+            mode,
+            keys,
+            install: self.inner.config.gateway_url.clone(),
+            secrets: self.inner.secrets.get().cloned(),
+        })
     }
 
     pub fn login(&self) -> Arc<claude::Login> {
@@ -461,6 +481,7 @@ impl Sessions {
     pub fn router(&self) -> Router {
         Router::new()
             .route("/hooks/{session}", post(hooks::hook))
+            .route("/hooks/{session}/key", get(hooks::key))
             .with_state(self.inner.clone())
     }
 
@@ -590,36 +611,47 @@ impl Inner {
             Kind::Gate(launch) => (Some(launch), true, None, &PLAIN),
             Kind::Resume(resume) => (None, false, Some(resume), &PLAIN),
         };
-        // The key is read now, so one stored since the daemon started is used, and a start with
-        // a URL and none, or with no login, stops before it writes anything.
-        let gateway = self.gateway_now().await?;
-        let (bound, account) = match (&gateway, resume) {
-            (Some(_), _) => (None, None),
-            (
-                None,
-                Some(Resume {
-                    account: Some(bound),
-                    ..
-                }),
-            ) => (Some(bound.clone()), self.login.resume(bound).await?),
-            (None, Some(_)) => {
-                self.login.check().await?;
-                (None, None)
-            }
-            (None, None) => self
-                .login
-                .choose(choice.account.as_ref(), choice.try_again)
-                .await?
-                .map_or((None, None), |chosen| {
-                    (Some(chosen.account), chosen.config_dir)
-                }),
-        };
         let id = SessionId::random();
-        let (prompt, prompt_body) = match prompt {
-            Some(text) if factory.is_none() => {
-                let (line, body) = self.typed_first(id, text).await?;
-                (Some(line), body)
+        let gateway = self.issue_now(id).await?;
+        let chosen = async {
+            Ok::<_, SessionError>(match (&gateway, resume) {
+                (Some(_), _) => (None, None),
+                (
+                    None,
+                    Some(Resume {
+                        account: Some(bound),
+                        ..
+                    }),
+                ) => (Some(bound.clone()), self.login.resume(bound).await?),
+                (None, Some(_)) => {
+                    self.login.check().await?;
+                    (None, None)
+                }
+                (None, None) => self
+                    .login
+                    .choose(choice.account.as_ref(), choice.try_again)
+                    .await?
+                    .map_or((None, None), |chosen| {
+                        (Some(chosen.account), chosen.config_dir)
+                    }),
+            })
+        }
+        .await;
+        let (bound, account) = match chosen {
+            Ok(chosen) => chosen,
+            Err(error) => {
+                self.end_keys(id).await;
+                return Err(error);
             }
+        };
+        let (prompt, prompt_body) = match prompt {
+            Some(text) if factory.is_none() => match self.typed_first(id, text).await {
+                Ok((line, body)) => (Some(line), body),
+                Err(error) => {
+                    self.end_keys(id).await;
+                    return Err(error);
+                }
+            },
             text => (text.map(str::to_owned), None),
         };
         let shared = match self.on_store(|store| store.settings_shared()).await {
@@ -637,9 +669,15 @@ impl Inner {
             .flat_map(|f| f.env.iter())
             .find(|(name, _)| name == crate::git_auth::GH_TOKEN_VAR)
             .map(|(_, value)| value.clone());
-        let key = gateway.as_ref().map(|gateway| gateway.key.clone());
-        let inherited =
-            claude::inherited_credentials(gateway.is_some(), |name| self.inherited(name));
+        let key = gateway.as_ref().and_then(Credential::static_key);
+        let helper = gateway
+            .as_ref()
+            .and_then(Credential::helper)
+            .map(|base_url| (self.keycurl(id), base_url.to_owned()));
+        let inherited = match helper {
+            Some(_) => Vec::new(),
+            None => claude::inherited_credentials(gateway.is_some(), |name| self.inherited(name)),
+        };
         let given_json = claude::given_json(key.as_deref(), gh_token.as_deref(), &inherited);
         let given_values: Vec<String> = key
             .into_iter()
@@ -649,6 +687,7 @@ impl Inner {
         let written = {
             let (settings, curl, token) = (settings.clone(), curl.clone(), token.clone());
             let given = given.clone();
+            let key_url = format!("{url}/key");
             let data = self.data.clone();
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
@@ -676,6 +715,10 @@ impl Inner {
                 };
                 if let Some((path, _)) = &prompt_body {
                     claude::allow_read(&mut json, path);
+                }
+                if let Some((keycurl, base_url)) = &helper {
+                    claude::write_key_curl(keycurl, &key_url, &token)?;
+                    claude::key_helper(&mut json, keycurl, base_url);
                 }
                 let seen = if sees_hub {
                     let listed = listed.or_else(|| crate::skills::hub::find(hub_home));
@@ -1179,17 +1222,26 @@ impl Inner {
     /// one, so the hooks reach this daemon on whatever port it took.
     async fn take_up(self: &Arc<Self>, session: Session, cursor: u64) {
         let (id, terminal) = (session.id, session.terminal);
-        let (_, curl, given) = self.files(id);
+        let (settings, curl, given) = self.files(id);
         let url = self.hook_url(id);
+        let keycurl = self.keycurl(id);
         let token = blocking(move || {
             let token = claude::curl_token(&curl)?;
+            if claude::names_key_helper(&settings)
+                && let Err(error) = claude::rewrite_key_curl(&keycurl, &format!("{url}/key"), &token)
+            {
+                tracing::warn!(session = %id, %error, "the session's key curl config was not written again, so its key helper may not reach this daemon");
+            }
             Some((claude::rewrite_curl_config(&curl, &url, &token), token))
         })
         .await
         .ok()
         .flatten();
+        if self.issued_mode() {
+            self.count_static(id, given.clone()).await;
+        }
         // What the session was given, so it stays hidden though the store has since changed.
-        let secrets = self.secrets.get().cloned();
+        let secrets = self.secrets.get().cloned().filter(|_| !self.issued_mode());
         let given = blocking(move || given_or_write(&id, &given, secrets.as_deref()))
             .await
             .unwrap_or_default();
@@ -1284,6 +1336,32 @@ impl Inner {
         files(&self.dir, id)
     }
 
+    async fn count_static(&self, id: SessionId, given: PathBuf) {
+        let Some((_, keys)) = self.session_keys() else {
+            return;
+        };
+        let install = self.config.gateway_url.clone();
+        let secrets = self.secrets.get().cloned();
+        let counted = blocking(move || {
+            let gateway = matches!(url_now(install, secrets.as_deref()), Ok(Some(_)));
+            if gateway && claude::given_names_auth_token(&given) {
+                keys.static_key_began(&id.to_string());
+            }
+        })
+        .await;
+        if let Err(error) = counted {
+            tracing::warn!(session = %id, %error, "the session's static key was not counted");
+        }
+    }
+
+    fn keycurl(&self, id: SessionId) -> PathBuf {
+        keycurl_file(&self.dir, id)
+    }
+
+    async fn end_keys(&self, id: SessionId) {
+        end_keys(self.session_keys().map(|(_, keys)| keys), id).await;
+    }
+
     fn inherited(&self, name: &str) -> Option<String> {
         #[cfg(test)]
         if let Some(vars) = self.inherited.get() {
@@ -1295,10 +1373,18 @@ impl Inner {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }
 
-    /// The gateway a start uses: none with no `FOUNDRY_GATEWAY_URL` and no stored URL readable,
-    /// else the URL and key held now, so either stored since the daemon started counts. A key
-    /// missing or unreadable under a URL is [`SessionError::Refused`] with the text [`gateway`] says.
-    async fn gateway_now(&self) -> Result<Option<Gateway>, SessionError> {
+    fn session_keys(&self) -> Option<(KeysMode, Arc<SessionKeys>)> {
+        self.session_keys
+            .get()
+            .map(|(mode, keys)| (*mode, keys.clone()))
+    }
+
+    fn issued_mode(&self) -> bool {
+        self.session_keys()
+            .is_some_and(|(mode, _)| mode != KeysMode::Static)
+    }
+
+    async fn stored_now(&self) -> Result<Option<Gateway>, SessionError> {
         let install = self.config.gateway_url.clone();
         let secrets = self.secrets.get().cloned();
         blocking(move || stored_gateway(install, secrets.as_deref()))
@@ -1307,6 +1393,54 @@ impl Inner {
                 tracing::warn!("{}", missing.log);
                 SessionError::Refused(missing.said)
             })
+    }
+
+    async fn issue_now(&self, id: SessionId) -> Result<Option<Credential>, SessionError> {
+        let Some((mode, keys)) = self
+            .session_keys()
+            .filter(|(mode, _)| *mode != KeysMode::Static)
+        else {
+            return Ok(self.stored_now().await?.map(Credential::Static));
+        };
+        let install = self.config.gateway_url.clone();
+        let secrets = self.secrets.get().cloned();
+        let url = blocking(move || url_now(install, secrets.as_deref()))
+            .await?
+            .map_err(|error| {
+                tracing::warn!(%error, "the gateway URL cannot be read, so no session starts");
+                SessionError::Refused(refusal_sentence(&Refusal::Failed { status: None }).into())
+            })?;
+        let Some((base_url, _)) = url else {
+            return Ok(None);
+        };
+        let issued = {
+            let (keys, base_url, session) = (keys.clone(), base_url.clone(), id.to_string());
+            blocking(move || keys.start(&base_url, &session, None).map(drop)).await?
+        };
+        let refused = match issued {
+            Ok(()) => return Ok(Some(Credential::Issued { base_url })),
+            Err(refused) => refused,
+        };
+        tracing::warn!(session = %id, %refused, "the gateway did not issue a session key");
+        let allowed = mode == KeysMode::IssuedOrStatic && keys.static_key_allowed(&refused.why);
+        let install = self.config.gateway_url.clone();
+        let secrets = self.secrets.get().cloned();
+        let chosen = blocking(move || {
+            start_choice(&refused.why, allowed, || {
+                stored_gateway(install, secrets.as_deref())
+                    .map_err(|missing| {
+                        tracing::warn!("{}", missing.log);
+                        missing.said
+                    })?
+                    .ok_or_else(|| refusal_sentence(&refused.why).to_owned())
+            })
+        })
+        .await?
+        .map_err(SessionError::Refused)?;
+        if matches!(chosen, Credential::Static(_)) {
+            keys.static_key_began(&id.to_string());
+        }
+        Ok(Some(chosen))
     }
 
     /// Starts the terminal, and gives it with the highest version this machine has written
@@ -1318,7 +1452,7 @@ impl Inner {
         workspace: WorkspaceId,
         worktree: &Path,
         model: &str,
-        gateway: Option<&Gateway>,
+        gateway: Option<&Credential>,
         factory: Option<&FactoryLaunch>,
         lessons_prompt: Option<String>,
         skill_stage: Option<&Path>,
@@ -1348,7 +1482,7 @@ impl Inner {
         if let Some(effort) = effort {
             argv.extend(["--effort".into(), effort.to_owned()]);
         }
-        let mut env: Vec<(String, String)> = gateway.into_iter().flat_map(Gateway::env).collect();
+        let mut env: Vec<(String, String)> = gateway.map(Credential::env).unwrap_or_default();
         if let Some(dir) = account {
             env.push((
                 crate::claude_auth::CONFIG_DIR_VAR.into(),
@@ -1519,12 +1653,14 @@ impl Inner {
                 let job = self.harvest(live.id, body.workspace, hider);
                 let (harvesting, wait, id) =
                     (live.harvesting.clone(), self.harvest_wait(), live.id);
-                let (data, dir, secrets) = (
+                let (data, dir, secrets, keys) = (
                     self.data.clone(),
                     self.dir.clone(),
                     self.secrets.get().cloned(),
+                    self.session_keys().map(|(_, keys)| keys),
                 );
                 tokio::spawn(async move {
+                    end_keys(keys, id).await;
                     harvesting.ended(wait, id).await;
                     if let Some(job) = job
                         && tokio::time::timeout(wait, job.run_logged("session-end"))
@@ -1586,6 +1722,7 @@ impl Inner {
     }
 
     async fn discard(&self, id: SessionId) {
+        self.end_keys(id).await;
         self.end_skills(id).await;
         self.remove_files(id).await;
         let folder = factory::folder(&self.dir, id);
@@ -1660,6 +1797,84 @@ impl Inner {
 async fn end_skills(data: &Path, id: SessionId) {
     let data = data.to_path_buf();
     let _ = blocking(move || crate::skills::end(&data, id)).await;
+}
+
+pub(crate) enum Credential {
+    Issued { base_url: String },
+    Static(Gateway),
+}
+
+pub(crate) const HELPER_TTL_VAR: &str = "CLAUDE_CODE_API_KEY_HELPER_TTL_MS";
+
+pub(crate) const HELPER_TTL_MS: &str = "300000";
+
+impl Credential {
+    pub(crate) fn env(&self) -> Vec<(String, String)> {
+        match self {
+            Self::Issued { base_url } => claude::issued_env(base_url).to_vec(),
+            Self::Static(gateway) => gateway.env().to_vec(),
+        }
+    }
+
+    pub(crate) fn helper(&self) -> Option<&str> {
+        match self {
+            Self::Issued { base_url } => Some(base_url),
+            Self::Static(_) => None,
+        }
+    }
+
+    fn static_key(&self) -> Option<String> {
+        match self {
+            Self::Issued { .. } => None,
+            Self::Static(gateway) => Some(gateway.key.clone()),
+        }
+    }
+}
+
+pub(crate) struct RoundKeys {
+    pub(crate) mode: KeysMode,
+    pub(crate) keys: Arc<SessionKeys>,
+    pub(crate) install: Option<String>,
+    pub(crate) secrets: Option<Arc<dyn Secrets>>,
+}
+
+pub(crate) fn refusal_sentence(why: &Refusal) -> &'static str {
+    match why {
+        Refusal::NotEnrolled => {
+            "sessions cannot start: this machine is not enrolled with the gateway (run `foundryd keys show` and enroll it)"
+        }
+        Refusal::Revoked => "sessions cannot start: the gateway has revoked this machine",
+        Refusal::StaleRequest => {
+            "sessions cannot start: this machine's clock is more than 2 minutes off the gateway's"
+        }
+        _ => "sessions cannot start: the gateway did not issue a session key; see the daemon log",
+    }
+}
+
+pub(crate) fn start_choice(
+    why: &Refusal,
+    allowed: bool,
+    gateway: impl FnOnce() -> Result<Gateway, String>,
+) -> Result<Credential, String> {
+    if !allowed {
+        return Err(refusal_sentence(why).to_owned());
+    }
+    gateway().map(Credential::Static)
+}
+
+async fn end_keys(keys: Option<Arc<SessionKeys>>, id: SessionId) {
+    let Some(keys) = keys else {
+        return;
+    };
+    let session = id.to_string();
+    let ended = blocking(move || {
+        keys.end(&session);
+        keys.static_key_ended(&session);
+    })
+    .await;
+    if let Err(error) = ended {
+        tracing::warn!(session = %id, %error, "the session's key was not ended");
+    }
 }
 
 async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) {
@@ -2074,7 +2289,7 @@ const RESUMED: &str = ".resumed";
 
 const TEMP: &str = ".tmp";
 
-fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
+fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 6] {
     let (settings, curl, given) = files(dir, id);
     [
         settings,
@@ -2082,8 +2297,15 @@ fn every_file(dir: &Path, id: SessionId) -> [PathBuf; 5] {
         given,
         prompt_file(dir, id),
         at_rest_file(dir, id),
+        keycurl_file(dir, id),
     ]
 }
+
+fn keycurl_file(dir: &Path, id: SessionId) -> PathBuf {
+    dir.join(format!("{id}{KEYCURL}"))
+}
+
+const KEYCURL: &str = ".keycurl";
 
 fn resumed_file(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(format!("{id}{RESUMED}"))

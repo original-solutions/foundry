@@ -409,6 +409,7 @@ struct State {
     asked: BTreeMap<String, BTreeSet<String>>,
     issuing: BTreeSet<String>,
     ended: BTreeMap<String, Duration>,
+    static_use: BTreeSet<String>,
 }
 
 impl State {
@@ -585,6 +586,24 @@ impl SessionKeys {
             }
         }
         result
+    }
+}
+
+impl SessionKeys {
+    pub fn static_key_allowed(&self, _why: &Refusal) -> bool {
+        false
+    }
+
+    pub fn static_key_began(&self, id: &str) {
+        lock(&self.state).static_use.insert(id.to_owned());
+    }
+
+    pub fn static_key_ended(&self, id: &str) {
+        lock(&self.state).static_use.remove(id);
+    }
+
+    pub fn static_key_in_use(&self) -> bool {
+        !lock(&self.state).static_use.is_empty()
     }
 }
 

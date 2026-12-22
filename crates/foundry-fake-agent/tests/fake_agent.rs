@@ -575,7 +575,7 @@ mod key_helper {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(0), "{stdout}");
-        assert!(stdout.contains("KEY_LENGTH=25"), "{stdout}");
+        assert!(stdout.contains("KEY_LENGTH=24"), "{stdout}");
         assert!(!stdout.contains("fsk_secret-key-text-9921"), "{stdout}");
         assert!(
             !String::from_utf8_lossy(&output.stderr).contains("fsk_secret-key-text-9921"),

@@ -1286,6 +1286,82 @@ pub fn rewrite_curl_config(path: &Path, url: &str, token: &str) -> Result<(), Se
     })
 }
 
+pub fn key_helper(settings: &mut Value, keycurl: &Path, base_url: &str) {
+    settings["apiKeyHelper"] = Value::from(format!(
+        "curl -q -sS -f -m 10 --retry 3 --retry-connrefused -K {}",
+        shell_quote(&keycurl.to_string_lossy())
+    ));
+    settings["env"] = Value::Object(
+        issued_env(base_url)
+            .into_iter()
+            .map(|(name, value)| (name, Value::from(value)))
+            .collect(),
+    );
+}
+
+pub fn issued_env(base_url: &str) -> [(String, String); 4] {
+    [
+        ("ANTHROPIC_BASE_URL".to_owned(), base_url.to_owned()),
+        ("ANTHROPIC_AUTH_TOKEN".to_owned(), String::new()),
+        ("ANTHROPIC_API_KEY".to_owned(), String::new()),
+        (
+            super::HELPER_TTL_VAR.to_owned(),
+            super::HELPER_TTL_MS.to_owned(),
+        ),
+    ]
+}
+
+pub fn names_key_helper(settings: &Path) -> bool {
+    helper_base_url(settings).is_some()
+}
+
+pub fn helper_base_url(settings: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(settings).ok()?;
+    let json: Value = serde_json::from_str(&text).ok()?;
+    json.get("apiKeyHelper")?.as_str()?;
+    json.get("env")?
+        .get("ANTHROPIC_BASE_URL")?
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
+
+fn key_curl_config(url: &str, token: &str) -> String {
+    debug_assert!(!url.contains(['"', '\\', '\n']) && !token.contains(['"', '\\', '\n']));
+    format!(
+        "header = \"Authorization: Bearer {token}\"\n\
+         url = \"{url}\"\n\
+         noproxy = \"*\"\n"
+    )
+}
+
+pub fn write_key_curl(path: &Path, url: &str, token: &str) -> Result<(), SessionError> {
+    write_new_unsynced(path, key_curl_config(url, token).as_bytes())
+}
+
+pub fn rewrite_key_curl(path: &Path, url: &str, token: &str) -> Result<(), SessionError> {
+    let new = path.with_extension("keycurl.new");
+    let _ = std::fs::remove_file(&new);
+    write_new_private(&new, key_curl_config(url, token).as_bytes())?;
+    std::fs::rename(&new, path).map_err(|source| SessionError::Io {
+        what: format!("{}: replace the file", path.display()),
+        source,
+    })
+}
+
+pub(super) fn given_names_auth_token(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|given| {
+            given
+                .get("ANTHROPIC_AUTH_TOKEN")?
+                .as_str()
+                .map(|key| !key.is_empty())
+        })
+        .unwrap_or(false)
+}
+
 /// The bearer token in the curl config [`write_curl_config`] wrote at `path`, or `None` when
 /// the file cannot be read or holds no `Authorization: Bearer` header line.
 pub fn curl_token(path: &Path) -> Option<String> {

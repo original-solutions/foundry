@@ -513,12 +513,18 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         .await?
     };
     let me = keys.me();
+    let session_keys = Arc::new(crate::session_keys::SessionKeys::new(
+        clock.clone(),
+        Arc::new(crate::session_keys::Http),
+        keys.clone(),
+    ));
 
     let terminals = Arc::new(Terminals::new(me, store.clone(), &home, holder));
     terminals.reattach_all().await?;
     let workspaces = Workspaces::new(me, store.clone(), &home, terminals.clone())
         .with_secrets(secrets.clone())
         .with_gateway_url(gateway_url.clone())
+        .with_keys_mode(gateway_keys)
         .with_review_link(crate::factory::held::review_link(match &seams.user_home {
             Some(home) => Some(home.clone().into()),
             None => std::env::var_os("HOME"),
@@ -559,6 +565,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         },
     )
     .with_secrets(secrets.clone())
+    .with_session_keys(gateway_keys, session_keys)
     .with_lessons(lessons.sender())
     .with_folders(crate::workspaces::folder_in);
     #[cfg(test)]

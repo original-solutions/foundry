@@ -7440,10 +7440,16 @@ pub(super) mod issued_keys {
         f.server.abort();
         let _ = (&mut f.server).await;
         let keyed = keyed();
-        f.sessions = Sessions::new(f.me, f.store.clone(), f.terminals.clone(), f.data.path(), config)
-            .with_secrets(secrets)
-            .with_folders(crate::workspaces::folder_in)
-            .with_session_keys(mode, keyed.keys.clone());
+        f.sessions = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            config,
+        )
+        .with_secrets(secrets)
+        .with_folders(crate::workspaces::folder_in)
+        .with_session_keys(mode, keyed.keys.clone());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))
             .await
             .unwrap();
@@ -7467,10 +7473,16 @@ pub(super) mod issued_keys {
             ..f.sessions.inner.config.clone()
         };
         let keyed = keyed();
-        let new = Sessions::new(f.me, f.store.clone(), f.terminals.clone(), f.data.path(), config)
-            .with_secrets(f.secrets.clone())
-            .with_folders(crate::workspaces::folder_in)
-            .with_session_keys(mode, keyed.keys.clone());
+        let new = Sessions::new(
+            f.me,
+            f.store.clone(),
+            f.terminals.clone(),
+            f.data.path(),
+            config,
+        )
+        .with_secrets(f.secrets.clone())
+        .with_folders(crate::workspaces::folder_in)
+        .with_session_keys(mode, keyed.keys.clone());
         drop(std::mem::replace(&mut f.sessions, new));
         f.sessions.adopt().await;
         f.port = port;
@@ -7479,10 +7491,7 @@ pub(super) mod issued_keys {
     }
 
     fn keycurl_file(f: &Fixture, id: SessionId) -> PathBuf {
-        f.data
-            .path()
-            .join("sessions")
-            .join(format!("{id}.keycurl"))
+        f.data.path().join("sessions").join(format!("{id}.keycurl"))
     }
 
     fn settings(f: &Fixture, id: SessionId) -> serde_json::Value {
@@ -7498,7 +7507,9 @@ pub(super) mod issued_keys {
     fn line_of(seen: &str, name: &str) -> String {
         seen.lines()
             .map(str::trim)
-            .find(|line| line.starts_with(&format!("{name}=")) || line.starts_with(&format!("{name} ")))
+            .find(|line| {
+                line.starts_with(&format!("{name}=")) || line.starts_with(&format!("{name} "))
+            })
             .unwrap_or_else(|| panic!("no line for {name} in {seen}"))
             .to_owned()
     }
@@ -7587,8 +7598,14 @@ pub(super) mod issued_keys {
         let id = f.start().await;
 
         let seen = seen(&f, id, |seen| seen.contains("STARTED")).await;
-        assert_eq!(line_of(&seen, "ANTHROPIC_BASE_URL"), format!("ANTHROPIC_BASE_URL={GATEWAY_AT}"));
-        assert_eq!(line_of(&seen, "ANTHROPIC_AUTH_TOKEN"), "ANTHROPIC_AUTH_TOKEN=");
+        assert_eq!(
+            line_of(&seen, "ANTHROPIC_BASE_URL"),
+            format!("ANTHROPIC_BASE_URL={GATEWAY_AT}")
+        );
+        assert_eq!(
+            line_of(&seen, "ANTHROPIC_AUTH_TOKEN"),
+            "ANTHROPIC_AUTH_TOKEN="
+        );
         assert_eq!(line_of(&seen, "ANTHROPIC_API_KEY"), "ANTHROPIC_API_KEY=");
         assert_eq!(
             line_of(&seen, "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"),
@@ -7633,7 +7650,10 @@ pub(super) mod issued_keys {
         );
         let text = std::fs::read_to_string(&keycurl).unwrap();
         assert!(
-            text.contains(&format!("header = \"Authorization: Bearer {}\"", f.token(id))),
+            text.contains(&format!(
+                "header = \"Authorization: Bearer {}\"",
+                f.token(id)
+            )),
             "{text}"
         );
         assert!(text.contains("noproxy = \"*\""), "{text}");
@@ -7672,7 +7692,11 @@ pub(super) mod issued_keys {
             assert!(!text.contains(&minted[0]), "{}", path.display());
             assert!(!text.contains(&f.key), "{}", path.display());
         }
-        assert!(!std::fs::read_to_string(f.given_file(id)).unwrap().contains(&f.key));
+        assert!(
+            !std::fs::read_to_string(f.given_file(id))
+                .unwrap()
+                .contains(&f.key)
+        );
     }
 
     #[tokio::test]
@@ -7682,7 +7706,12 @@ pub(super) mod issued_keys {
         let one = f.start().await;
         let other = f.start().await;
 
-        assert_eq!(get_key(format!("{}/key", f.url(one)), Some(f.token(other))).await.0, 403);
+        assert_eq!(
+            get_key(format!("{}/key", f.url(one)), Some(f.token(other)))
+                .await
+                .0,
+            403
+        );
         assert_eq!(get_key(format!("{}/key", f.url(one)), None).await.0, 403);
         let (status, body) = get_key(format!("{}/key", f.url(one)), Some(f.token(one))).await;
         assert_eq!(status, 200);
@@ -7703,7 +7732,12 @@ pub(super) mod issued_keys {
         );
         assert!(settings(&f, id).get("apiKeyHelper").is_none());
         assert!(!keycurl_file(&f, id).exists());
-        assert_eq!(get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await.0, 403);
+        assert_eq!(
+            get_key(format!("{}/key", f.url(id)), Some(f.token(id)))
+                .await
+                .0,
+            403
+        );
         f.enter(id).await;
         let seen = super::issued_keys::seen(&f, id, |seen| seen.contains("FIRST")).await;
         assert_eq!(lengths(&seen), ["KEY_LENGTH=0"]);
@@ -7723,7 +7757,12 @@ pub(super) mod issued_keys {
         let id = f.start().await;
 
         assert!(settings(&f, id).get("apiKeyHelper").is_none());
-        assert_eq!(get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await.0, 403);
+        assert_eq!(
+            get_key(format!("{}/key", f.url(id)), Some(f.token(id)))
+                .await
+                .0,
+            403
+        );
         assert_eq!(keyed.issuer.urls(), Vec::<String>::new());
     }
 
@@ -7734,12 +7773,16 @@ pub(super) mod issued_keys {
             gateway_url: None,
             ..f.sessions.inner.config.clone()
         };
-        f.secrets.set(GATEWAY_URL, "http://127.0.0.1:9/first").unwrap();
+        f.secrets
+            .set(GATEWAY_URL, "http://127.0.0.1:9/first")
+            .unwrap();
         let secrets = f.secrets.clone();
         let keyed = rebuild(&mut f, config, secrets, KeysMode::Issued).await;
         let id = f.start().await;
         seen(&f, id, |seen| seen.contains("STARTED")).await;
-        f.secrets.set(GATEWAY_URL, "http://127.0.0.1:9/second").unwrap();
+        f.secrets
+            .set(GATEWAY_URL, "http://127.0.0.1:9/second")
+            .unwrap();
         keyed.clock.advance(Duration::from_secs(3000));
 
         f.enter(id).await;
@@ -7751,7 +7794,10 @@ pub(super) mod issued_keys {
         for url in keyed.issuer.urls() {
             assert!(url.starts_with("http://127.0.0.1:9/first/"), "{url}");
         }
-        assert_eq!(settings(&f, id)["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:9/first");
+        assert_eq!(
+            settings(&f, id)["env"]["ANTHROPIC_BASE_URL"],
+            "http://127.0.0.1:9/first"
+        );
     }
 
     #[tokio::test]
@@ -7787,7 +7833,10 @@ pub(super) mod issued_keys {
 
         let text = std::fs::read_to_string(keycurl_file(&f, id)).unwrap();
         assert!(
-            text.contains(&format!("url = \"http://127.0.0.1:{}/hooks/{id}/key\"", f.port)),
+            text.contains(&format!(
+                "url = \"http://127.0.0.1:{}/hooks/{id}/key\"",
+                f.port
+            )),
             "{text}"
         );
         assert_eq!(before.issuer.revokes(), 0);
@@ -7841,7 +7890,11 @@ pub(super) mod issued_keys {
             }
             keyed.clock.advance(Duration::from_secs(31));
         }
-        assert!(!logged.text().contains("body-sentinel-5150"), "{}", logged.text());
+        assert!(
+            !logged.text().contains("body-sentinel-5150"),
+            "{}",
+            logged.text()
+        );
     }
 
     #[tokio::test]
@@ -7922,7 +7975,10 @@ pub(super) mod issued_keys {
         let id = f.start().await;
 
         let seen = seen(&f, id, |seen| seen.contains("STARTED")).await;
-        assert_eq!(line_of(&seen, "ANTHROPIC_AUTH_TOKEN"), "ANTHROPIC_AUTH_TOKEN=");
+        assert_eq!(
+            line_of(&seen, "ANTHROPIC_AUTH_TOKEN"),
+            "ANTHROPIC_AUTH_TOKEN="
+        );
         assert_eq!(keyed.issuer.issues(), 1);
     }
 
@@ -7939,14 +7995,25 @@ pub(super) mod issued_keys {
         assert!(after.keys.static_key_in_use());
         assert!(settings(&f, id).get("apiKeyHelper").is_none());
         assert!(!keycurl_file(&f, id).exists());
-        assert_eq!(get_key(format!("{}/key", f.url(id)), Some(f.token(id))).await.0, 403);
+        assert_eq!(
+            get_key(format!("{}/key", f.url(id)), Some(f.token(id)))
+                .await
+                .0,
+            403
+        );
         to_the_end(&f, id).await;
-        until("the static key to be let go", || !after.keys.static_key_in_use()).await;
+        until("the static key to be let go", || {
+            !after.keys.static_key_in_use()
+        })
+        .await;
         assert_eq!(after.issuer.urls(), Vec::<String>::new());
     }
 
     fn a_gateway() -> Result<Gateway, String> {
-        Ok(gateway(GATEWAY_AT.to_owned(), KEY.to_owned()))
+        Ok(Gateway {
+            base_url: GATEWAY_AT.to_owned(),
+            key: KEY.to_owned(),
+        })
     }
 
     #[test]
@@ -7964,11 +8031,12 @@ pub(super) mod issued_keys {
     #[test]
     fn a_starts_choice_with_the_static_key_not_allowed_refuses_with_the_sentence() {
         let mut asked = false;
-        let refused = start_choice(&Refusal::Revoked, false, || {
+        let Err(refused) = start_choice(&Refusal::Revoked, false, || {
             asked = true;
             a_gateway()
-        })
-        .unwrap_err();
+        }) else {
+            panic!("the start was not refused");
+        };
 
         assert_eq!(refused, REVOKED);
         assert!(!asked, "the gateway secret was read");
@@ -8007,7 +8075,10 @@ pub(super) mod issued_keys {
             ("ANTHROPIC_API_KEY", ""),
             ("CLAUDE_CODE_API_KEY_HELPER_TTL_MS", "300000"),
         ] {
-            assert!(env.contains(&(name.to_owned(), value.to_owned())), "{env:?}");
+            assert!(
+                env.contains(&(name.to_owned(), value.to_owned())),
+                "{env:?}"
+            );
         }
         assert_eq!(chosen.helper(), Some(GATEWAY_AT));
     }
