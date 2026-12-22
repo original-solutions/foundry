@@ -50,7 +50,8 @@ use super::{
 use crate::factory::director::Sent;
 use crate::factory::director_records::{DirectorRecordError, Move as DirectorMove};
 use crate::factory::github::read::{
-    is_branch_path, is_instructor, is_plain_ref_name, is_safe_branch_name, is_utc_second,
+    is_app_bot, is_branch_path, is_instructor, is_plain_ref_name, is_safe_branch_name,
+    is_utc_second,
 };
 use crate::factory::github::{
     Blocker, Claim, FactoryIdentity, IssueDetail, OtherKind, TrackerError, newest_claim,
@@ -167,7 +168,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
         repo,
         issue,
         &ctx.config.instructors,
-        ctx.project.bot.as_deref(),
+        ctx.project.bot.as_slice(),
     )?;
     let (labeled_at, labeled_by, readied_by, directed) =
         match director_label(ctx, issue, &approval)? {
@@ -256,7 +257,7 @@ pub fn claim(ctx: &RunContext<'_>, issue: u64, target: Target) -> Result<ClaimOu
 
 struct DirectorLabel {
     by: String,
-    bot: Option<String>,
+    bots: Vec<String>,
     stopped: RunId,
     record: DirectorRecord,
 }
@@ -271,15 +272,13 @@ fn director_label(
         return Ok(None);
     };
     let identity = director_identity(ctx, &record);
-    let as_recorded = if identity.bot == ctx.project.bot {
+    let as_recorded = if identity.bots == ctx.project.bot.as_slice() {
         None
     } else {
-        Some(ctx.tracker()?.approval(
-            ctx.repo(),
-            issue,
-            &ctx.config.instructors,
-            identity.bot.as_deref(),
-        )?)
+        Some(
+            ctx.tracker()?
+                .approval(ctx.repo(), issue, &ctx.config.instructors, &identity.bots)?,
+        )
     };
     let by = match as_recorded.as_ref().unwrap_or(approval) {
         Approval::Approved { labeled_by: by, .. }
@@ -290,12 +289,12 @@ fn director_label(
             Refusal::EditedAfterLabel { .. }
             | Refusal::EditHistoryIncomplete { .. }
             | Refusal::TimelineShortOfLabel { .. },
-        ) => project_labeller(ctx, issue, &identity)?,
+        ) => project_labeller(ctx, issue, identity.clone())?,
         Approval::Refused(_) => None,
     };
     Ok(by.map(|by| DirectorLabel {
         by,
-        bot: identity.bot,
+        bots: identity.bots,
         stopped,
         record,
     }))
@@ -306,6 +305,17 @@ fn director_identity(ctx: &RunContext<'_>, record: &DirectorRecord) -> FactoryId
         directing::authors(ctx.project.identity(), &ctx.settings.project.director),
         record,
     )
+}
+
+pub(super) fn known_apps(ctx: &RunContext<'_>, seen: &Seen) -> Result<Vec<String>, RunError> {
+    let stored = match &seen.director_accepted {
+        Some(stopped) => ctx.director.read(stopped)?,
+        None => None,
+    };
+    Ok(match stored {
+        Some(stored) => director_identity(ctx, &stored.record).bots,
+        None => ctx.project.bot.clone().into_iter().collect(),
+    })
 }
 
 fn readied_record(
@@ -327,7 +337,7 @@ fn readied_record(
 fn project_labeller(
     ctx: &RunContext<'_>,
     issue: u64,
-    identity: &FactoryIdentity,
+    identity: FactoryIdentity,
 ) -> Result<Option<String>, RunError> {
     let others: Vec<String> = ctx
         .config
@@ -337,14 +347,15 @@ fn project_labeller(
         .cloned()
         .collect();
     Ok(
-        match ctx.tracker()?.approval(ctx.repo(), issue, &others, None)? {
+        match ctx.tracker()?.approval(ctx.repo(), issue, &others, &[])? {
             Approval::Refused(Refusal::LabeledByNonInstructor { by: Some(by), .. }) => {
                 if identity.is_own_login(&by) {
                     Some(by)
-                } else if identity.is_factory(&by, Some("Bot")) {
-                    identity.bot.clone()
                 } else {
-                    None
+                    identity
+                        .bots
+                        .into_iter()
+                        .find(|bot| is_app_bot(&by, Some("Bot"), bot))
                 }
             }
             _ => None,
@@ -358,7 +369,7 @@ fn director_approval(
     label: DirectorLabel,
 ) -> Result<Result<DirectorLabel, ClaimOutcome>, RunError> {
     let issue = detail.number;
-    let Some(why) = director_check(ctx, detail, &label.record, label.bot.as_deref())? else {
+    let Some(why) = director_check(ctx, detail, &label.record, &label.bots)? else {
         return Ok(Ok(label));
     };
     ctx.held()?;
@@ -421,9 +432,11 @@ fn director_check(
     ctx: &RunContext<'_>,
     detail: &IssueDetail,
     record: &DirectorRecord,
-    bot: Option<&str>,
+    bots: &[String],
 ) -> Result<Option<String>, RunError> {
-    let approves = bot.is_some_and(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
+    let approves = bots
+        .iter()
+        .any(|bot| bot.eq_ignore_ascii_case(&record.approved_by))
         || is_instructor(Some(&record.approved_by), &ctx.config.instructors);
     if !approves {
         return Ok(Some(format!(
@@ -444,7 +457,7 @@ fn director_check(
             detail.number,
             &record.approved_at,
             &ctx.config.instructors,
-            bot,
+            bots,
         )? {
             TextCheck::Unchanged => None,
             TextCheck::Changed => Some(
@@ -1103,7 +1116,7 @@ fn finish_begun_path(
             ctx.repo(),
             issue,
             &ctx.config.instructors,
-            ctx.project.bot.as_deref(),
+            ctx.project.bot.as_slice(),
         )? {
             Approval::Refused(refusal) => Some(refusal),
             Approval::Approved { .. } => None,
@@ -1844,7 +1857,7 @@ fn build(
         issue,
         approved_at,
         &ctx.config.instructors,
-        ctx.project.bot.as_deref(),
+        &known_apps(ctx, seen)?,
     )?;
     // A history that cannot be judged counts as changed.
     if check != TextCheck::Unchanged {

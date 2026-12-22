@@ -17,7 +17,7 @@ use super::progress::Seen;
 use super::{RunProject, StuckCode, StuckStop};
 use crate::factory::director;
 use crate::factory::director_records::{
-    DirectorRecordError, DirectorRecords, Move, New, is_app_login,
+    DirectorRecordError, DirectorRecords, Move, New, add_app, is_app_login, names_app,
 };
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
@@ -275,6 +275,7 @@ pub struct First<'a> {
     pub run: &'a RunId,
     pub mode: NeedsInfoMode,
     pub text: Option<(&'a str, &'a str)>,
+    pub apps: &'a [String],
     pub seen: &'a Seen,
 }
 
@@ -295,6 +296,7 @@ pub fn settle(
             body,
             approved_at: first.seen.approved_at.as_deref().unwrap_or_default(),
             approved_by: first.seen.approved_by.as_deref().unwrap_or_default(),
+            apps: first.apps,
             state,
             reason: reason.as_deref(),
         })?;
@@ -422,6 +424,7 @@ impl Director<'_> {
             text: text
                 .as_ref()
                 .map(|(title, body)| (title.as_str(), body.as_str())),
+            apps: self.project.bot.as_slice(),
             seen,
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
@@ -612,6 +615,7 @@ impl Director<'_> {
             body: &body,
             approved_at: seen.approved_at.as_deref().unwrap_or_default(),
             approved_by: seen.approved_by.as_deref().unwrap_or_default(),
+            apps: self.project.bot.as_slice(),
             state: state.clone(),
             reason: reason.as_deref(),
         };
@@ -1678,10 +1682,14 @@ pub fn authors(mut identity: FactoryIdentity, director: &str) -> FactoryIdentity
     identity
 }
 
-pub fn authors_of(mut identity: FactoryIdentity, record: &DirectorRecord) -> FactoryIdentity {
-    if let Some(app) = &record.posted_app {
-        identity.bot = Some(app.clone());
+pub(super) fn add_known_apps(bots: &mut Vec<String>, record: &DirectorRecord) {
+    for app in std::iter::once(&record.approved_by).chain(&record.apps) {
+        add_app(bots, app);
     }
+}
+
+pub fn authors_of(mut identity: FactoryIdentity, record: &DirectorRecord) -> FactoryIdentity {
+    add_known_apps(&mut identity.bots, record);
     match record.posted_by.as_deref() {
         Some(login) if !is_app_login(login) => authors(identity, login),
         _ => identity,
@@ -2142,6 +2150,7 @@ impl Desk<'_> {
             &from,
             Move {
                 posted_by: Some(poster.login().to_owned()),
+                apps: self.authors.bots.clone(),
                 ..Move::to(DirectorState::Sending)
             },
             None,
@@ -2262,6 +2271,7 @@ impl Desk<'_> {
         let reason = record.reason.clone().filter(|_| from == readied);
         let moving = Move {
             posted_by: Some(poster.login().to_owned()),
+            apps: self.authors.bots.clone(),
             ..Move::to(readied.clone())
         };
         if self.settle(run, &from, moving, reason.clone())?.is_none() {
@@ -2316,7 +2326,7 @@ impl Desk<'_> {
 
     fn may_be_the_app_s(&self, comment: &IssueComment, record: &DirectorRecord) -> bool {
         let run = &record.run;
-        self.authors.bot.is_none()
+        self.authors.bots.is_empty()
             && record.posted_by.is_none()
             && comment.author.as_deref().is_some_and(is_app_login)
             && director::read_comment(&comment.body, run.issue(), run.attempt())
@@ -2374,7 +2384,7 @@ impl Desk<'_> {
                 issue,
                 &record.approved_at,
                 self.instructors,
-                known.bot.as_deref(),
+                &known.bots,
             )
             .map_err(hidden)?;
         match check {
@@ -2431,6 +2441,7 @@ impl Desk<'_> {
             && held.record.state == *from
             && held.record.reason == to.reason
             && (to.posted_by.is_none() || held.record.posted_by == to.posted_by)
+            && to.apps.iter().all(|app| names_app(&held.record.apps, app))
         {
             return Ok(Some(held.record));
         }
@@ -2580,7 +2591,7 @@ impl Counter<'_> {
             authors: authors(
                 FactoryIdentity {
                     logins: watched.logins.clone(),
-                    bot: self.reach.bot(owner),
+                    bots: self.reach.bot(owner).into_iter().collect(),
                 },
                 &watched.director,
             ),
@@ -2650,6 +2661,7 @@ mod tests {
             run,
             mode: NeedsInfoMode::Draft,
             text: Some(("Add the director record", "## Outcome")),
+            apps: &[],
             seen,
         }
     }
@@ -3690,6 +3702,7 @@ mod tests {
                     body: "## Outcome",
                     approved_at: "2026-12-18T09:00:00Z",
                     approved_by: "tomkaczocha",
+                    apps: &[],
                     state: DirectorState::Waiting,
                     reason: None,
                 })
@@ -3881,6 +3894,7 @@ mod tests {
                     body: "## Outcome",
                     approved_at: "2026-12-18T09:00:00Z",
                     approved_by: "tomkaczocha",
+                    apps: &[],
                     state: DirectorState::Waiting,
                     reason: None,
                 })
@@ -4058,6 +4072,7 @@ mod tests {
                         body: "## Outcome",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })
@@ -4137,6 +4152,7 @@ mod tests {
                         body: "## Outcome",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })
@@ -4161,6 +4177,7 @@ mod tests {
                         body: "## Outcome",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })
@@ -4201,6 +4218,7 @@ mod tests {
                         body: "## Outcome",
                         approved_at: "2026-12-18T09:00:00Z",
                         approved_by: "tomkaczocha",
+                        apps: &[],
                         state: DirectorState::Waiting,
                         reason: None,
                     })

@@ -7427,6 +7427,7 @@ mod director {
                 body: "Do the thing.",
                 approved_at: LABELED_AT,
                 approved_by: "tom",
+                apps: &[],
                 state: DirectorState::Waiting,
                 reason: None,
             })

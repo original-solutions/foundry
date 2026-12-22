@@ -10,6 +10,7 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::messages::FACTORY_RESUME_SINCE;
 use foundry_proto::settings::SharedSettings;
 
+use super::directing::add_known_apps;
 use super::gating;
 use super::progress::{
     Seen, UNREACHABLE_FOR, launched_workspace, read_progress, resumed_in_place, run_machine,
@@ -122,6 +123,7 @@ struct Resumable {
     session: SessionId,
     owner: MachineId,
     approved_at: String,
+    director_accepted: Option<RunId>,
 }
 
 pub fn ask<P>(
@@ -136,7 +138,13 @@ where
     let found = resumable(asking.ledger, run)?;
     let settings = asking.ledger.lock().settings()?;
     let (tracker, bot) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
-    issue_allows(&*tracker, run, &found.approved_at, bot.as_deref())?;
+    let mut bots: Vec<String> = bot.into_iter().collect();
+    if let Some(stopped) = &found.director_accepted
+        && let Some(stored) = asking.ledger.director_records().read(stopped)?
+    {
+        add_known_apps(&mut bots, &stored.record);
+    }
+    issue_allows(&*tracker, run, &found.approved_at, &bots)?;
     let online = (asking.online)();
     machine_allows(
         &asking.ledger.lock(),
@@ -218,6 +226,7 @@ fn resumable(ledger: &Ledger, run: &RunId) -> Result<Resumable, NotAsked> {
         session,
         owner,
         approved_at,
+        director_accepted: seen.director_accepted,
     })
 }
 
@@ -225,7 +234,7 @@ fn issue_allows<T: Tracker + ?Sized>(
     tracker: &T,
     run: &RunId,
     approved_at: &str,
-    bot: Option<&str>,
+    bots: &[String],
 ) -> Result<(), NotAsked> {
     let (repo, issue) = (run.repo(), run.issue());
     let refused = |said: String| Err(NotAsked::Refused(said));
@@ -241,7 +250,7 @@ fn issue_allows<T: Tracker + ?Sized>(
         return refused(format!("issue {issue} no longer carries {stuck}"));
     }
     let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
-    match tracker.text_check(repo, issue, approved_at, &instructors, bot)? {
+    match tracker.text_check(repo, issue, approved_at, &instructors, bots)? {
         TextCheck::Unchanged => Ok(()),
         _ => refused(format!(
             "the text of issue {issue} changed since it was approved"
@@ -537,6 +546,19 @@ fn missing(
                 approved,
                 before.approved_by.as_deref(),
                 CauseStep::Start,
+            ));
+        }
+        if at.director_accepted.is_none()
+            && let Some(answered) = &before.director_accepted
+        {
+            missing.push((
+                Event::StepChanged {
+                    step: Step::DirectorAccepted {
+                        run: answered.clone(),
+                    }
+                    .to_string(),
+                },
+                cause.clone(),
             ));
         }
         if at.last_pr.is_none()

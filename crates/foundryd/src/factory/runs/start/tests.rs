@@ -56,7 +56,7 @@ fn claimed(rig: &Rig) -> RunId {
 fn login_identity(bot: Option<&str>) -> FactoryIdentity {
     FactoryIdentity {
         logins: vec![LOGIN.into()],
-        bot: bot.map(str::to_string),
+        bots: bot.map(str::to_string).into_iter().collect(),
     }
 }
 
@@ -3083,7 +3083,7 @@ mod the_launch {
             rig.sim.set_approval(answer.to_string());
             assert_eq!(
                 rig.sim
-                    .approval(REPO, ISSUE, &rig.ctx().config.instructors, None)
+                    .approval(REPO, ISSUE, &rig.ctx().config.instructors, &[])
                     .unwrap(),
                 Approval::Refused(Refusal::LabelNotFound)
             );
@@ -3165,7 +3165,7 @@ mod the_launch {
             rig.sim.set_approval(answer.to_string());
             assert_eq!(
                 rig.sim
-                    .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors, None)
+                    .text_check(REPO, ISSUE, LABELED_AT, &rig.ctx().config.instructors, &[])
                     .unwrap(),
                 TextCheck::Unjudged
             );
@@ -4371,6 +4371,7 @@ mod the_launch {
                     body: "Do the thing.",
                     approved_at: LABELED_AT,
                     approved_by,
+                    apps: &[],
                     state: DirectorState::Waiting,
                     reason: None,
                 })
@@ -5216,6 +5217,61 @@ mod the_launch {
             }
 
             #[test]
+            fn an_app_s_approval_stands_when_only_a_login_ever_wrote() {
+                let mut rig = needs_info_rig();
+                answered_for(&rig, APP_BOT);
+                moved_by(&rig, LOGIN);
+                labelled(&rig, LOGIN, &[(EDITED_AT, APP_SLUG)]);
+                let run = taken_as_the_director_s(&rig, APP_BOT);
+                assert_eq!(launched(&mut rig, &run), directed(None, &person()));
+            }
+
+            #[test]
+            fn every_app_that_wrote_is_still_known_once_the_project_has_another() {
+                for approved_by in [APP_BOT, "tom"] {
+                    let mut rig = needs_info_rig();
+                    rig.project.bot = Some("another-app[bot]".into());
+                    answered_for(&rig, approved_by);
+                    moved_by(&rig, APP_BOT);
+                    moved_by(&rig, "another-app[bot]");
+                    labelled(&rig, LOGIN, &[(EDITED_AT, APP_SLUG)]);
+                    let run = taken_as_the_director_s(&rig, approved_by);
+                    assert_eq!(launched(&mut rig, &run), directed(None, &person()));
+                }
+            }
+
+            #[test]
+            fn the_unread_app_s_own_edit_is_passed_over_before_the_launch() {
+                let mut rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, APP_BOT);
+                labelled(&rig, APP_SLUG, &[(EDITED_AT, APP_SLUG)]);
+                let run = taken_as_the_director_s(&rig, "tom");
+                assert_eq!(launched(&mut rig, &run), directed(None, &person()));
+            }
+
+            #[test]
+            fn a_stranger_s_edit_after_the_claim_still_stops_the_launch() {
+                for editor in ["mallory", "another-app"] {
+                    let mut rig = needs_info_rig();
+                    answered(&rig, 2, sent(&rig));
+                    moved_by(&rig, APP_BOT);
+                    labelled(&rig, APP_SLUG, &[(EDITED_AT, APP_SLUG)]);
+                    let run = taken_as_the_director_s(&rig, "tom");
+                    assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+                    labelled(&rig, APP_SLUG, &[(EDITED_AT, editor)]);
+                    show_second(&mut rig, "fac/8-2");
+                    assert_eq!(
+                        pass(&rig, &run),
+                        StartStep::Stuck {
+                            reason: messages::TEXT_CHANGED.into()
+                        },
+                        "{editor}"
+                    );
+                }
+            }
+
+            #[test]
             fn a_person_named_as_the_recorded_app_s_slug_is_not_the_app() {
                 let rig = needs_info_rig();
                 answered(&rig, 2, sent(&rig));
@@ -5254,7 +5310,7 @@ mod the_launch {
                             .ctx()
                             .tracker()
                             .unwrap()
-                            .approval(REPO, ISSUE, &rig.config.instructors, Some(APP_BOT))
+                            .approval(REPO, ISSUE, &rig.config.instructors, &[APP_BOT.into()])
                             .unwrap();
                         assert!(
                             matches!(
@@ -8566,7 +8622,7 @@ mod factory_identity {
     fn a_pull_request_by_an_earlier_login_is_the_runs_own_after_a_fallback() {
         let identity = FactoryIdentity {
             logins: vec!["second".into(), LOGIN.into()],
-            bot: None,
+            bots: Vec::new(),
         };
         assert!(is_own_pull(Some(LOGIN), &identity));
         assert!(is_own_pull(Some("SECOND"), &identity));

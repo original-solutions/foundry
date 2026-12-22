@@ -570,7 +570,7 @@ impl Gate<'_, '_> {
         let comments = ctx.tracker()?.typed_comments(ctx.repo(), self.pr)?;
         let identity = ctx.project.identity();
         let mut never = identity.logins;
-        never.extend(identity.bot);
+        never.extend(identity.bots);
         never.push(ctx.settings.project.director.clone());
         never.retain(|login| !login.is_empty());
         let settles = council::settles(&comments, &ctx.config.instructors, &never, &record);

@@ -10190,7 +10190,7 @@ mod director {
             decision: None,
             decided: None,
             posted_by: None,
-            posted_app: None,
+            apps: Vec::new(),
         }
     }
 
@@ -13224,7 +13224,7 @@ mod director {
                     instructors: &instructors,
                     authors: FactoryIdentity {
                         logins: vec![LOGIN.into(), DIRECTOR.into()],
-                        bot: None,
+                        bots: Vec::new(),
                     },
                 };
                 act(&desk, &self.events)
@@ -15048,7 +15048,59 @@ mod director {
                 assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
                 let back = record(&rig, &run).unwrap();
                 assert_eq!(back.state, DirectorState::Drafted);
-                assert_eq!((back.posted_by, back.posted_app), (None, None));
+                assert_eq!(
+                    (back.posted_by, back.apps),
+                    (None, vec![APP_BOT.to_string()])
+                );
+            }
+
+            #[test]
+            fn the_record_keeps_the_project_s_app_from_its_first_write() {
+                for label in ["factory:needs-info", "factory:stuck"] {
+                    let mut rig = Rig::new();
+                    rig.project.bot = Some(APP_BOT.into());
+                    drafting(&mut rig);
+                    rig.shared.director.stuck_retry = StuckRetryMode::Draft;
+                    rig.hub.issue(5, &[label]);
+                    let run = if label == "factory:stuck" {
+                        super::super::retry::stuck_on_a_server_error(&rig, 5)
+                    } else {
+                        stopped(&rig, 5, 1, Stop::default())
+                    };
+
+                    directed(&mut rig, DIRECTOR);
+
+                    let first = record(&rig, &run).expect("a record");
+                    assert_eq!((first.posted_by, first.apps), (None, vec![APP_BOT.into()]));
+                }
+            }
+
+            #[test]
+            fn a_post_that_never_landed_leaves_the_project_s_app_on_the_record() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                assert_eq!(record(&rig, &run).unwrap().apps, Vec::<String>::new());
+                hand.faults().posts.push_back(Fault::Fail);
+
+                assert!(send(&rig, &run).is_err());
+
+                assert_eq!(record(&rig, &run).unwrap().apps, [APP_BOT]);
+                assert_eq!(hand.moves(), 0);
+            }
+
+            #[test]
+            fn a_write_adds_the_project_s_app_to_the_record_beside_the_earlier_one() {
+                let mut rig = Rig::new();
+                let (run, hand) = as_the_project(&mut rig);
+                hand.faults().moves.push_back(Fault::Fail);
+                assert_eq!(send(&rig, &run), Ok(()));
+                rig.project.bot = Some("another-app[bot]".into());
+
+                directed(&mut rig, DIRECTOR);
+
+                let moved = record(&rig, &run).unwrap();
+                assert_eq!(moved.posted_by.as_deref(), Some(LOGIN));
+                assert_eq!(moved.apps, [APP_BOT, "another-app[bot]"]);
             }
 
             #[test]
@@ -15164,8 +15216,8 @@ mod director {
                 directed(&mut rig, DIRECTOR);
                 let owed = record(&rig, &run).unwrap();
                 assert_eq!(
-                    (owed.posted_by.as_deref(), owed.posted_app.as_deref()),
-                    (Some(LOGIN), Some(APP_BOT))
+                    (owed.posted_by.as_deref(), owed.apps),
+                    (Some(LOGIN), vec![APP_BOT.to_string()])
                 );
 
                 directed(&mut rig, DIRECTOR);
@@ -21604,7 +21656,7 @@ mod factory_identity {
             identity.logins,
             vec!["second".to_string(), LOGIN.to_string()]
         );
-        assert_eq!(identity.bot.as_deref(), Some("acme-foundry[bot]"));
+        assert_eq!(identity.bots, ["acme-foundry[bot]"]);
     }
 }
 
@@ -27180,6 +27232,31 @@ mod a_starting_ask {
                 "state_changed"
             ]
         );
+    }
+
+    #[test]
+    fn a_resumed_run_is_still_one_the_director_answered() {
+        let mut rig = Rig::new();
+        let answered = RunId::new(REPO, 7, 9).unwrap();
+        let step = format!("director-accepted {answered}");
+        let run = stuck_after_a_pull_request_with(
+            &rig,
+            7,
+            vec![Event::StepChanged { step: step.clone() }],
+        );
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(resumed());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let copied = rig
+            .ledger
+            .read(&next_run(&run))
+            .unwrap()
+            .iter()
+            .filter(|event| event.data["step"] == step.as_str())
+            .count();
+        assert_eq!(copied, 1);
     }
 
     #[test]

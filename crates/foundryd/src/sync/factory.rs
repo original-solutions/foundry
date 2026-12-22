@@ -1703,7 +1703,7 @@ mod tests {
                     decision: None,
                     decided: None,
                     posted_by: None,
-                    posted_app: None,
+                    apps: Vec::new(),
                 }),
             }
         }
