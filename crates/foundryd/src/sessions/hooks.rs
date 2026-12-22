@@ -2433,8 +2433,9 @@ mod council_seat {
         let repeated = "{a}".repeat(20_000);
         let open = "{".repeat(20_000);
         let long = "a".repeat(MOST_PATTERN_BYTES + 1);
+        let stars = "*".repeat(MOST_PATTERN_BYTES + 1);
         let braces = "{a}".repeat(MOST_BRACES + 1);
-        for pattern in [&nested, &repeated, &open, &long, &braces] {
+        for pattern in [&nested, &repeated, &open, &long, &stars, &braces] {
             assert!(
                 decided(&s, &call("Glob", json!({"pattern": pattern}))).is_err(),
                 "{}",
@@ -2988,6 +2989,19 @@ mod tool_check {
     }
 
     #[test]
+    fn a_path_below_a_second_name_of_a_folder_is_known_as_below_that_folder() {
+        let t = tree();
+        let other = t.home.join("other");
+        symlink(t.home.join(".ssh"), &other).unwrap();
+        let shut = [t.home.join(".ssh")];
+        for path in ["", "id_ed25519", "missing", "missing/deeper"] {
+            assert!(is_same_file_as_any(&other.join(path), &shut), "{path}");
+        }
+        assert!(!is_same_file_as_any(&t.worktree, &shut));
+        assert!(!is_same_file_as_any(&t.home, &shut));
+    }
+
+    #[test]
     fn a_search_with_no_path_is_checked_where_the_session_stands() {
         let t = tree();
         let src = t.worktree.join("src");
@@ -3095,6 +3109,7 @@ mod tool_check {
             &text(&t.data.join("*")),
             &"{a}".repeat(MOST_BRACES + 1),
             &"a".repeat(MOST_PATTERN_BYTES + 1),
+            &"*".repeat(MOST_PATTERN_BYTES + 1),
         ] {
             assert!(glob(json!({"pattern": pattern})).is_err(), "{pattern}");
         }
