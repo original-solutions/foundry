@@ -33,12 +33,27 @@ pub enum ResumedStep {
 pub fn build_session(
     store: &Store,
     run: &RunId,
-    _workspace: WorkspaceId,
+    workspace: WorkspaceId,
     session: SessionId,
     now: u64,
 ) -> Result<Result<MachineId, String>, StoreError> {
-    let Some(record) = store.session(session)?.filter(|record| !record.deleted) else {
-        return Ok(Err(format!("the session of run {run} is no longer stored")));
+    let replacement = match next_of(run) {
+        Ok(next) => store.replacement_in(workspace, session, &next)?,
+        Err(_) => None,
+    };
+    let record = match replacement {
+        Some(record) => record,
+        None => {
+            let Some(record) = store.session(session)?.filter(|record| !record.deleted) else {
+                return Ok(Err(format!("the session of run {run} is no longer stored")));
+            };
+            if record.body.run.as_ref() != Some(run) {
+                return Ok(Err(format!(
+                    "session of run {run} is not marked with it, so it is not resumed"
+                )));
+            }
+            record
+        }
     };
     if record.body.conversation.is_none() {
         return Ok(Err(format!(

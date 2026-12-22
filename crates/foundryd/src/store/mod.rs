@@ -13,6 +13,7 @@ use tokio::sync::watch;
 
 use db::{Db, Touched};
 
+use foundry_proto::factory::RunId;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::SharedSettings;
@@ -622,14 +623,14 @@ impl Store {
     /// rest. A row this build cannot read is none, as [`sessions_of`](Self::sessions_of) leaves
     /// it out.
     pub fn session(&self, id: SessionId) -> Result<Option<Record<Session>>, StoreError> {
-        self.first_session(SESSION_BY_ID, id.to_string())
+        self.first_session(SESSION_BY_ID, id.to_string(), |_| true)
     }
 
     /// The session record that runs in terminal `id`, deleted or not, with its owner, read
     /// through an index without the other sessions. Should two name the terminal, the one with
     /// the highest version. A row this build cannot read is left out.
     pub fn session_on(&self, id: TerminalId) -> Result<Option<Record<Session>>, StoreError> {
-        self.first_session(SESSION_ON_TERMINAL, id.to_string())
+        self.first_session(SESSION_ON_TERMINAL, id.to_string(), |_| true)
     }
 
     /// The session record of workspace `id` with the highest version, deleted or not, with its
@@ -637,18 +638,36 @@ impl Store {
     /// sessions, as a start after an end makes, and only the newest is given. A row this build
     /// cannot read is left out, and the next newest answers.
     pub fn session_in(&self, id: WorkspaceId) -> Result<Option<Record<Session>>, StoreError> {
-        self.first_session(SESSION_IN_WORKSPACE, id.to_string())
+        self.first_session(SESSION_IN_WORKSPACE, id.to_string(), |_| true)
+    }
+
+    pub fn replacement_in(
+        &self,
+        workspace: WorkspaceId,
+        from: SessionId,
+        run: &RunId,
+    ) -> Result<Option<Record<Session>>, StoreError> {
+        self.first_session(SESSION_IN_WORKSPACE, workspace.to_string(), |record| {
+            !record.deleted
+                && record.body.resumed_from == Some(from)
+                && record.body.run.as_ref() == Some(run)
+        })
     }
 
     /// The first session record `sql` gives for `key` that this build can read. The rows after
     /// it are never read.
-    fn first_session(&self, sql: &str, key: String) -> Result<Option<Record<Session>>, StoreError> {
+    fn first_session(
+        &self,
+        sql: &str,
+        key: String,
+        wanted: impl Fn(&Record<Session>) -> bool,
+    ) -> Result<Option<Record<Session>>, StoreError> {
         let mut query = self.db.read(sql)?;
         let mut rows = query.query(params![key])?;
         while let Some(row) = rows.next()? {
             let (version, json): (i64, String) = (row.get(0)?, row.get(1)?);
             match serde_json::from_str(&json) {
-                Ok(AnyRecord::Session(record)) => return Ok(Some(record)),
+                Ok(AnyRecord::Session(record)) if wanted(&record) => return Ok(Some(record)),
                 // Rows are stored under their own kind, so a session row holds a session.
                 Ok(_) => {}
                 Err(error) => {
