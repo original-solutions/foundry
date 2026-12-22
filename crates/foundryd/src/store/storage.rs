@@ -29,6 +29,7 @@ pub struct WorkspaceSize {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct NamedSize {
     pub name: String,
     pub bytes: u64,
