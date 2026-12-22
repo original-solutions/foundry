@@ -669,6 +669,22 @@ mod driven {
             assert_eq!(side.created().len(), 1);
         }
     }
+
+    #[test]
+    fn a_restart_half_way_through_the_record_writes_only_what_is_missing() {
+        let mut whole = Side::running();
+        whole.reads(finds(&["c1"]));
+        let steps = whole.shadow_steps();
+        let mut side = Side::running();
+        for step in &steps[..2] {
+            side.flow.rig.step(&side.flow.run, step);
+        }
+        side.restarts();
+        side.reads(finds(&["c1"]));
+        assert_eq!(side.shadow_steps(), steps);
+        assert_eq!(side.comments().len(), 1);
+        assert_eq!(side.archives(), [shadow_ws(2)]);
+    }
 }
 
 mod told {
@@ -679,6 +695,52 @@ mod told {
         change(&mut side);
         side.reads(passed());
         side.only_comment()
+    }
+
+    fn hides_hunter2(side: &mut Side) {
+        let fake = side.flow.rig.fake.clone();
+        side.flow.rig.tracker = Hiding::new(
+            fake.clone(),
+            Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+        )
+        .with_poster(poster())
+        .with_council_poster(fake.council_posting());
+    }
+
+    #[test]
+    fn a_secret_never_reaches_the_comment_or_the_ledger() {
+        let finding = || {
+            let mut found = finds(&["c1"]);
+            if let CouncilReviewRead::Done(done) = &mut found {
+                for finding in done
+                    .seats
+                    .iter_mut()
+                    .flat_map(|seat| &mut seat.verdicts)
+                    .flat_map(|verdict| &mut verdict.findings)
+                {
+                    finding.text = "the fault prints hunter2".into();
+                }
+            }
+            found
+        };
+        let refusal = || CouncilReviewRead::CouldNotRun {
+            kind: CouncilNoRun::TimedOut,
+            reason: "no seat took hunter2".into(),
+            turn: Some(1),
+        };
+        for read in [finding(), refusal()] {
+            let mut side = Side::running();
+            hides_hunter2(&mut side);
+            side.reads(read);
+            let comment = side.only_comment();
+            assert!(comment.contains("[hidden]"), "{comment}");
+            assert!(!comment.contains("hunter2"), "{comment}");
+            let steps = side.flow.steps();
+            assert!(
+                !steps.iter().any(|step| step.contains("hunter2")),
+                "{steps:?}"
+            );
+        }
     }
 
     #[test]
@@ -843,7 +905,7 @@ mod kept_apart {
         let held: Vec<(&str, CouncilFindingState)> = start
             .findings
             .iter()
-            .map(|held| (held.id.as_str(), held.state.clone()))
+            .map(|held| (held.id.as_str(), held.state))
             .collect();
         assert_eq!(
             held,
