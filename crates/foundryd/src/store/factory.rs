@@ -5860,14 +5860,7 @@ mod hand_off {
     fn a_summary_is_read_for_what_it_lists_once_and_not_again_at_each_thread_record() {
         let (_dir, mut store) = open();
         put(&mut store, 1, 1, summary(place(1, 1), vec![place(2, 2)]));
-        store
-            .db
-            .conn()
-            .execute(
-                "UPDATE factory_records SET record = 'read again' WHERE kind = 'director_summary'",
-                [],
-            )
-            .unwrap();
+        left_by_an_older_build(&store, 1, 1, summary(place(1, 1), vec![place(3, 2)]));
         assert_eq!(put(&mut store, 2, 1, event(place(2, 2))), Applied::Stale);
         assert_eq!(put(&mut store, 2, 2, event(place(3, 2))), Applied::Stored);
     }
