@@ -8740,6 +8740,7 @@ mod view_tests {
                 resumed_from: None,
                 account: None,
                 run: Some(run_id()),
+                origin: None,
             }
         }
 
@@ -10772,6 +10773,7 @@ mod refusal_log {
                 resumed_from: None,
                 account: None,
                 run: None,
+                origin: None,
             },
         });
         store.apply(&record, me).unwrap();

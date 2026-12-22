@@ -778,9 +778,9 @@ mod gateway_url_clear {
                 ),
                 (
                     "gateway-management",
-                    "foundryd secret clear gateway-management: cleared; a running foundryd \
-                     keeps checking the gateway with a management key it already holds until \
-                     its next restart\n",
+                    "foundryd secret clear gateway-management: cleared; in static \
+                     key mode a running foundryd keeps checking the gateway with a management \
+                     key it already holds until its next restart\n",
                 ),
             ] {
                 let home = tempfile::tempdir().unwrap();
