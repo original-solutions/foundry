@@ -32,6 +32,7 @@ pub(super) struct Gated {
 }
 
 const REREAD_FLOOR: Duration = Duration::from_secs(5 * 60);
+const GATE_VERDICT: &str = "the gate's verdict";
 
 pub(super) struct Budget {
     since: Option<(u64, u64)>,
@@ -993,11 +994,13 @@ impl Gate<'_, '_> {
                 let items = messages::needs_person_kept(
                     receipt::needs_a_person(&attempt)
                         .into_iter()
-                        .map(|item| receipt::NeedsPerson {
-                            criterion: self.ctx.hide(&item.criterion),
-                            what: self.ctx.hide(&item.what),
+                        .map(|item| {
+                            Ok(receipt::NeedsPerson {
+                                criterion: self.hidden(&item.criterion, GATE_VERDICT)?,
+                                what: self.hidden(&item.what, GATE_VERDICT)?,
+                            })
                         })
-                        .collect(),
+                        .collect::<Result<Vec<_>, RunError>>()?,
                 );
                 if !items.is_empty() {
                     self.write(
