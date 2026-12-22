@@ -10,6 +10,11 @@ export const dismissable = (item: AttentionItem) => item.kind === "setting_overw
 
 export const retryable = (item: AttentionItem) => item.kind === "run_stuck" && item.retryable === true;
 
+export function runOfItem(item: AttentionItem): string | undefined {
+  const colon = item.id.indexOf(":");
+  return colon < 0 ? undefined : item.id.slice(colon + 1).split(":")[0];
+}
+
 export const closable = (item: AttentionItem): item is AttentionItem & { terminal: string } =>
   item.kind === "setup_failed" && item.terminal !== null;
 
@@ -35,6 +40,8 @@ export async function dismissItem(id: string): Promise<void> {
   const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/dismiss`);
   if (status !== 204) throw refused(status, json);
 }
+
+export const RETRY_SENT = "Retry sent. The factory takes the issue up on its next pass.";
 
 export async function retryItem(id: string): Promise<void> {
   const { status, json } = await post(`/api/attention/${encodeURIComponent(id)}/retry`);
