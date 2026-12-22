@@ -943,6 +943,7 @@ struct Req {
     retired: Vec<String>,
     receipt: Option<bool>,
     criteria: Vec<String>,
+    needs_person: Vec<receipt::NeedsPerson>,
     council: Option<CouncilReq>,
 }
 
@@ -1519,10 +1520,11 @@ impl Log {
             }
             Step::GateSessionRetried { attempt, k, .. } => {
                 self.note(attempt, k);
-                if let Some(req) = self.req(Some(k))
-                    && let Some(old) = req.session_id.take()
-                {
-                    req.retired.push(old);
+                if let Some(req) = self.req(Some(k)) {
+                    req.needs_person.clear();
+                    if let Some(old) = req.session_id.take() {
+                        req.retired.push(old);
+                    }
                 }
                 self.gates.retried.push(attempt);
             }
@@ -1539,6 +1541,11 @@ impl Log {
             } => {
                 self.note(attempt, k);
                 self.session_stuck.insert(k, verdict);
+            }
+            Step::GateReceiptNeedsPerson { k, items } => {
+                if let Some(req) = self.req(Some(k)) {
+                    req.needs_person = items;
+                }
             }
             Step::GateReceiptPassed { k } => {
                 if let Some(req) = self.req(Some(k)) {
@@ -1950,6 +1957,18 @@ impl Log {
                 self.queued_now = None;
                 self.left_queue(attempt);
                 self.ruled_from.insert(attempt, from);
+                let needs_person = self
+                    .gates
+                    .reqs
+                    .iter()
+                    .rev()
+                    .find(|req| {
+                        req.attempt == from
+                            && req.sha.eq_ignore_ascii_case(&head)
+                            && req.receipt == Some(true)
+                    })
+                    .map(|req| req.needs_person.clone())
+                    .unwrap_or_default();
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1957,6 +1976,7 @@ impl Log {
                     machine: target,
                     session: true,
                     receipt: Some(true),
+                    needs_person,
                     ..Req::default()
                 });
                 self.ruled_gate = Some(RuledGate {
@@ -4292,6 +4312,19 @@ impl Gate<'_, '_> {
             ),
             None => comment,
         };
+        let needs = log
+            .gates
+            .reqs
+            .iter()
+            .rev()
+            .find(|req| {
+                req.attempt == pass.attempt
+                    && req.sha.eq_ignore_ascii_case(&pass.sha)
+                    && req.receipt == Some(true)
+            })
+            .map(|req| messages::needs_person_section(&pass.sha, &req.needs_person))
+            .unwrap_or_default();
+        let comment = format!("{comment}{needs}");
         apply_actions(
             self.ctx,
             self.issue,

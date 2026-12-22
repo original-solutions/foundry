@@ -261,6 +261,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ChecksWaiting { .. }
         | Step::ChecksRereading { .. }
         | Step::ChecksSpent { .. }
+        | Step::GateReceiptNeedsPerson { .. }
         | Step::GateReceiptPassed { .. } => Some(RunActivity::Checks),
         Step::ReviewRequested { .. }
         | Step::ReviewSaved { .. }
@@ -414,6 +415,10 @@ mod tests {
             (
                 &format!("gate-session-started 1 {SESSION}"),
                 Some(RunActivity::GateSession),
+            ),
+            (
+                r#"gate-receipt-needs-person 1 [{"criterion":"a","what":"b"}]"#,
+                Some(RunActivity::Checks),
             ),
             ("gate-receipt-passed 1", Some(RunActivity::Checks)),
             (
