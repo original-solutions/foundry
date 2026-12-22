@@ -6,6 +6,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use serde_json::Value;
 
+use crate::away::{TrailEvent, TrailState};
 use crate::director_thread::{
     DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary,
 };
@@ -60,6 +61,8 @@ fn decls() -> BTreeMap<String, String> {
         decls: BTreeMap::new(),
     };
     collect.visit::<UiMessage>();
+    collect.visit::<TrailEvent>();
+    collect.visit::<TrailState>();
     collect.visit::<SharedSettings>();
     collect.visit::<FactoryStatus>();
     collect.visit::<FactorySettings>();
