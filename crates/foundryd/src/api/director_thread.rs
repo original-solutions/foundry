@@ -1192,6 +1192,8 @@ mod tests {
         }
 
         mod held_here {
+            use std::os::unix::fs::PermissionsExt as _;
+
             use super::*;
 
             const NOT_HELD: &str =
@@ -1211,12 +1213,18 @@ mod tests {
                 );
             }
 
-            fn account(served: &Served, owner: MachineId, id: u128, removed: bool) -> PathBuf {
+            fn account(
+                served: &Served,
+                owner: MachineId,
+                provider: Provider,
+                id: u128,
+                removed: bool,
+            ) -> PathBuf {
                 let directory = served.dir.path().join(format!("accounts/{id}"));
                 let body = FactoryBody::Account(AccountRecord {
                     id: AccountId(Uuid::from_u128(id)),
                     owner,
-                    provider: Provider::Claude,
+                    provider,
                     identity: IdentityKey::new("org", "a@example.com"),
                     email: "a@example.com".into(),
                     plan: Plan::default(),
@@ -1293,37 +1301,42 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn this_machines_accounts_are_served_removed_ones_too_and_no_other_machines() {
+            async fn this_machines_claude_accounts_are_served_removed_ones_too_and_no_others() {
                 let served = Served::new().await;
                 let me = served.me;
                 for (seq, removed) in [(1, false), (2, true)] {
-                    let path = account(&served, me, u128::from(seq), removed);
+                    let path = account(&served, me, Provider::Claude, u128::from(seq), removed);
                     let place = Stamp { seq, by: me };
                     served.own(worked(place, me, &path, None));
                     assert_eq!(served.steps(place).await, json!([said("From an account")]));
                 }
-                let theirs = account(&served, machine(3), 3, false);
+                let theirs = account(&served, machine(3), Provider::Claude, 3, false);
                 is_not_held(&served, 1, &theirs).await;
+                let unknown = account(&served, me, Provider::Unknown, 4, false);
+                is_not_held(&served, 2, &unknown).await;
             }
 
             #[tokio::test]
             async fn a_transcript_that_cannot_be_read_is_an_error_without_its_path() {
                 let served = Served::new().await;
                 let name = "n".repeat(300);
-                let place = Stamp {
-                    seq: 1,
-                    by: served.me,
-                };
-                let path = served.sessions().join(format!("{name}.jsonl"));
-                served.own(worked(place, served.me, &path, None));
-                let (status, answer) = served.work(place).await;
-                assert_eq!(status, 500, "{answer}");
-                let said = answer["error"].as_str().unwrap();
-                assert!(
-                    said.starts_with("the session's transcript could not be read: "),
-                    "{said}"
-                );
-                assert!(!said.contains(&name) && !said.contains(".claude"), "{said}");
+                let locked = served.transcript(&[wrote("Locked away")]);
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+                for (seq, path) in [
+                    (1, served.sessions().join(format!("{name}.jsonl"))),
+                    (2, locked),
+                ] {
+                    let place = Stamp { seq, by: served.me };
+                    served.own(worked(place, served.me, &path, None));
+                    let (status, answer) = served.work(place).await;
+                    assert_eq!(status, 500, "{answer}");
+                    let said = answer["error"].as_str().unwrap();
+                    assert!(
+                        said.starts_with("the session's transcript could not be read: "),
+                        "{said}"
+                    );
+                    assert!(!said.contains(&name) && !said.contains(".claude"), "{said}");
+                }
             }
 
             #[tokio::test]

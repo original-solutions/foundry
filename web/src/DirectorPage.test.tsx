@@ -255,11 +255,14 @@ describe("DirectorPage work", () => {
     expect(screen.queryByText(REASONING)).toBeNull();
   });
 
-  it("keeps the work it has read when a later answer is not work", async () => {
+  it.each([
+    ["is not work", () => json(200, {})],
+    ["says an older Foundry runs there now", () => json(400, { error: "laptop runs an older Foundry", reason: "not_carried" })],
+  ])("keeps the work it has read when a later answer %s", async (_, later) => {
     const { answer, client } = await openPage({ ...threadOf(event(1, { work: OTHER })), ...workIs(200, { state: "kept", steps: [{ kind: "said", text: "I will read the spec." }] }) });
     await showWork();
     await screen.findByText("I will read the spec.");
-    answer("POST /api/machines/:id/director/work", () => json(200, {}));
+    answer("POST /api/machines/:id/director/work", later);
     fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
     await showWork();
     await waitFor(() => expect(client.getQueryCache().find({ queryKey: ["director-work"], exact: false })?.state.status).toBe("error"));
@@ -315,5 +318,12 @@ describe("directorWork", () => {
     expect(vi.getTimerCount()).toBe(1);
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(await said).toBe("no answer in 30 s");
+  });
+
+  it("leaves no timer behind once it is answered", async () => {
+    vi.useFakeTimers();
+    fakeDaemon({ "POST /api/machines/:id/director/work": () => json(200, { state: "gone" }) });
+    expect(await directorWork(OTHER, { seq: 1, by: ME })).toEqual({ state: "gone" });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
