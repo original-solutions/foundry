@@ -1403,6 +1403,9 @@ mod tests {
                         .sessions()
                         .join(format!("../{}/session.jsonl", folder(DRAFT))),
                     dir.join("missing.jsonl"),
+                    dir.join("elsewhere")
+                        .join(folder(DRAFT))
+                        .join("missing.jsonl"),
                     Path::new(".claude/projects")
                         .join(folder(DRAFT))
                         .join("session.jsonl"),
