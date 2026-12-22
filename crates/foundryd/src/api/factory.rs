@@ -10685,6 +10685,19 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_settle_whose_answer_cannot_be_hidden_is_still_made_and_says_so() {
+            let fleet = one_stuck("council").await;
+            let alone = &fleet[0];
+            alone.secrets.readable_for(2);
+            let ask = json!({ "ids": ["c1"], "reason": "the lock is held" });
+            let (status, answer) = alone.post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["unreadable"], json!(true), "{answer}");
+            let reasons: Vec<String> = settles(alone).into_iter().map(|s| s.reason).collect();
+            assert_eq!(reasons, ["the lock is held"]);
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn a_closed_finding_and_one_no_saved_review_lists_are_neither_read_nor_settled() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
             let alone = &fleet[0];
