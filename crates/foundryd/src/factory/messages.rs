@@ -1305,7 +1305,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String]) -> Message {
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
              result: pass\n\n\
-             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
+             A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` only when something you can read at this commit shows the criterion is not met. A result you cannot see from here is not a failure: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the suite's result itself. Judge such a criterion by what the tree does show. When nothing there contradicts it, write `result: pass` and a line `reason: not seen here: <what you could not see>`."
         ),
     )
 }
@@ -4261,7 +4261,7 @@ mod tests {
                      test: <path in the git tree at this commit>\n\
                      implementation: <path in the git tree at this commit>\n\
                      result: pass\n\n\
-                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line."
+                     A criterion the issue does not ask the suite to run uses `test: verified <path>`. A criterion that asks for `#[ignore]`, skipped or hand-run tests is one the suite does not run, so it uses `test: verified <path>`: a plain `test:` path to a file that ignores or skips a test is rejected. The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed. A failure uses `result: fail` and a `reason:` line. Write `result: fail` only when something you can read at this commit shows the criterion is not met. A result you cannot see from here is not a failure: whether a command, a test or CI passes, what the pull request says, a measurement, or a check a person makes. The factory reads the suite's result itself. Judge such a criterion by what the tree does show. When nothing there contradicts it, write `result: pass` and a line `reason: not seen here: <what you could not see>`."
                 )
             );
         }
@@ -4294,9 +4294,12 @@ mod tests {
         use super::*;
 
         fn body() -> String {
-            gate_session_first(".factory/issue.md", &["`npx vitest run` passes.".to_owned()])
-                .body
-                .unwrap()
+            gate_session_first(
+                ".factory/issue.md",
+                &["`npx vitest run` passes.".to_owned()],
+            )
+            .body
+            .unwrap()
         }
 
         #[test]
@@ -4322,7 +4325,8 @@ mod tests {
         }
 
         #[test]
-        fn the_first_message_says_to_judge_what_the_tree_shows_and_pass_with_the_unseen_part_named() {
+        fn the_first_message_says_to_judge_what_the_tree_shows_and_pass_with_the_unseen_part_named()
+        {
             let body = body();
             assert!(
                 body.contains(

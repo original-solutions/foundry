@@ -563,6 +563,17 @@ mod tests {
         }
 
         #[test]
+        fn a_passing_block_that_names_what_could_not_be_seen_is_accepted() {
+            let receipt = PASSING.replacen(
+                "result: pass\n",
+                "result: pass\nreason: not seen here: whether CI passes\n",
+                1,
+            );
+            assert_ne!(receipt, PASSING);
+            assert_eq!(Tree::new().check(ISSUE, &receipt), Verdict::Accepted);
+        }
+
+        #[test]
         fn criterion_text_matches_after_trim_and_blank_lines_may_hold_spaces() {
             let receipt = "\n\ncriterion:    The first thing works.   \n\
                 test: crates/a/src/first.rs\n\
