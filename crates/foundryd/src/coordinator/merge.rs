@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
+    AGENT_PROVIDERS_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
+    SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
-    CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
+    CODEX_KEYS, CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
     ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
     StampKey,
 };
@@ -117,6 +118,9 @@ pub(super) fn with_copy_among(
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
+    }
+    if speak < AGENT_PROVIDERS_SINCE {
+        keep_codex(held, &mut copy);
     }
     if speak < SCHEDULE_EFFORT_SINCE {
         keep_schedule_efforts(held, &mut copy);
@@ -436,6 +440,18 @@ fn keep_key(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) 
         None => {
             copy.overwritten.remove(key);
         }
+    }
+}
+
+fn keep_codex(held: &SharedSettings, copy: &mut SharedSettings) {
+    copy.accounts.providers.remove(&Provider::Codex);
+    if let Some(ours) = held.accounts.providers.get(&Provider::Codex) {
+        copy.accounts
+            .providers
+            .insert(Provider::Codex, ours.clone());
+    }
+    for key in CODEX_KEYS {
+        keep_key(held, copy, &key);
     }
 }
 

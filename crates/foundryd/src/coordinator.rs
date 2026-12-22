@@ -10572,7 +10572,7 @@ mod tests {
         use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, RELAY_TURNS_SINCE};
 
         use foundry_proto::ids::AccountId;
-        use foundry_proto::settings::ProviderAccounts;
+        use foundry_proto::settings::{CODEX_KEYS, ProviderAccounts};
 
         use super::*;
 
@@ -10781,6 +10781,33 @@ mod tests {
                     let made = made(&coordinator, None, edit.clone()).await;
                     assert!(made.is_ok(), "{edit:?}: {made:?}");
                 }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_copy_from_a_machine_below_the_constant_loses_no_codex_account() {
+            for edit in taking_away() {
+                let mut settings = fleet();
+                settings.factory = None;
+                let (_dir, coordinator) = acting_here(settings, Some(BELOW));
+                made(&coordinator, None, edit.clone()).await.unwrap();
+                let held = coordinator.held().await.unwrap();
+                assert!(held.accounts.providers.contains_key(&Provider::Codex));
+
+                let older = held.for_protocol(BELOW);
+                assert!(!older.accounts.providers.contains_key(&Provider::Codex));
+                assert_eq!(with_copy(&held, BELOW, older.clone()), held, "{edit:?}");
+
+                let theirs = numbered(&older, &Edit::Priority { order: vec![id(B)] }, id(B));
+                let merged = with_copy(&held, BELOW, theirs.clone());
+                assert_eq!(merged.accounts, held.accounts, "{edit:?}");
+                assert_eq!(merged.priority, theirs.priority);
+                for key in CODEX_KEYS {
+                    let key = StampKey::Setting(key);
+                    assert_eq!(merged.stamps.get(&key), held.stamps.get(&key), "{edit:?}");
+                }
+                let back = merged.for_protocol(BELOW);
+                assert_eq!(with_copy(&merged, BELOW, back), merged, "{edit:?}");
             }
         }
 

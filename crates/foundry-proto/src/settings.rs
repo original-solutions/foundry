@@ -958,6 +958,12 @@ impl SharedSettings {
             }
             copy.accounts.providers.retain(|_, held| !held.is_empty());
         }
+        if protocol < crate::messages::AGENT_PROVIDERS_SINCE {
+            copy.accounts.providers.remove(&Provider::Codex);
+            copy.stamps
+                .retain(|key, _| !CODEX_KEYS.contains(key.setting()));
+            copy.overwritten.retain(|key, _| !CODEX_KEYS.contains(key));
+        }
         copy
     }
 
@@ -1131,6 +1137,12 @@ pub enum SettingKey {
     Council,
     Away,
 }
+
+pub const CODEX_KEYS: [SettingKey; 3] = [
+    SettingKey::AccountOrder(Provider::Codex),
+    SettingKey::AccountDisabled(Provider::Codex),
+    SettingKey::AccountRemoved(Provider::Codex),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Family {
@@ -6105,6 +6117,72 @@ pub(crate) mod tests {
             ] {
                 assert!(!key.is_account(), "{key}");
             }
+        }
+
+        fn read_at_44(key: &str) -> Result<(), String> {
+            let key = key.strip_prefix("overwritten:").unwrap_or(key);
+            match key.split_once(':') {
+                Some(("account_order" | "account_disabled" | "account_removed", "claude")) => {
+                    Ok(())
+                }
+                Some(("account_order" | "account_disabled" | "account_removed", _)) => {
+                    Err(format!("`{key}` names no setting"))
+                }
+                _ => Ok(()),
+            }
+        }
+
+        fn holding_codex() -> SharedSettings {
+            let mut settings = settings_with_accounts();
+            let claude = settings.accounts.providers[&Provider::Claude].clone();
+            settings.accounts.providers.insert(Provider::Codex, claude);
+            let by = settings.machines[0].id;
+            for key in CODEX_KEYS {
+                for stamped in [
+                    StampKey::Setting(key.clone()),
+                    StampKey::Overwritten(key.clone()),
+                ] {
+                    settings.stamps.insert(stamped, Stamp { seq: 90, by });
+                }
+                settings.overwritten.insert(
+                    key,
+                    Overwritten {
+                        kept: None,
+                        lost: None,
+                        lost_stamp: Stamp { seq: 1, by },
+                    },
+                );
+            }
+            settings
+        }
+
+        #[test]
+        fn a_copy_below_agent_providers_holds_no_key_an_older_peer_cannot_read() {
+            let settings = holding_codex();
+            let read = |copy: &SharedSettings| -> Result<(), String> {
+                copy.stamps
+                    .keys()
+                    .map(ToString::to_string)
+                    .chain(copy.overwritten.keys().map(ToString::to_string))
+                    .try_for_each(|key| read_at_44(&key))
+            };
+            assert!(read(&settings).is_err());
+            for protocol in ACCOUNTS_SINCE..crate::messages::AGENT_PROVIDERS_SINCE {
+                let copy = settings.for_protocol(protocol);
+                assert_eq!(read(&copy), Ok(()), "protocol {protocol}");
+                assert!(!copy.accounts.providers.contains_key(&Provider::Codex));
+                assert!(copy.accounts.providers.contains_key(&Provider::Claude));
+                assert!(
+                    copy.stamps
+                        .contains_key(&StampKey::Setting(SettingKey::AccountOrder(
+                            Provider::Claude
+                        )))
+                );
+            }
+            assert_eq!(
+                settings.for_protocol(crate::messages::AGENT_PROVIDERS_SINCE),
+                settings
+            );
         }
 
         #[test]
