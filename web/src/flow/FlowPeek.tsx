@@ -1,7 +1,8 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, useRef, useState } from "react";
-import { ApiError, type LiveRun, type Project, runFindings, settleFindings } from "../api";
+import { ApiError, type HeldUp, type LiveRun, type Project, type RunFinding, runFindings, settleFindings } from "../api";
+import { retryable } from "../attention/attention";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
@@ -319,13 +320,22 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
         </p>
       )}
       <DirectorPeek card={card} edit={edit} />
-      {held === "stuck" && card.run && <CouncilFindings run={card.run.item.run} />}
+      {card.run?.held === "stuck" && <CouncilFindings stop={card.run.item} retry={card.items.some(retryable)} />}
       <NeedActions card={card} drafts={false} />
     </div>
   );
 }
 
-function CouncilFindings({ run }: { run: string }) {
+const COUNCIL_STOPS = ["review-rounds-spent", "review-no-progress", "review-no-change"];
+
+function stoppedOn(stop: HeldUp, findings: RunFinding[]): boolean {
+  if (stop.code !== "session-stuck") return stop.code !== undefined && COUNCIL_STOPS.includes(stop.code);
+  const named: string[] = stop.reason.toLowerCase().match(/\bc\d+\b/g) ?? [];
+  return findings.some((f) => named.includes(f.id));
+}
+
+function CouncilFindings({ stop, retry }: { stop: HeldUp; retry: boolean }) {
+  const { run } = stop;
   const client = useQueryClient();
   const { state, machines, here } = useFleetView();
   const [picked, setPicked] = useState<string[]>([]);
@@ -349,8 +359,8 @@ function CouncilFindings({ run }: { run: string }) {
       </p>
     );
   }
-  if (read.data.length === 0) return null;
   const open = read.data.filter((f) => f.state === "open");
+  if (open.length === 0 && !(retry && stoppedOn(stop, read.data))) return null;
   const ids = open.filter((f) => picked.includes(f.id)).map((f) => f.id);
   const acting = actingCoordinator(machines, here);
   const older = acting && !acting.here && state.capabilities[acting.machine]?.council_settle !== true ? machines.find((m) => m.id === acting.machine) : undefined;
