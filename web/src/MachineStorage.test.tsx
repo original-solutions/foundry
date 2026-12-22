@@ -245,6 +245,36 @@ describe("Cleanup log", () => {
     expect(reads.filter((r) => r.url.endsWith("/cleanups")).map((r) => r.body)).toEqual([{}, {}, { before: 41 }, { before: 101 }]);
   });
 
+  it("says why it could not read the log, and still shows the disk", async () => {
+    daemon(() => answer(), undefined, ME, { [`POST /api/machines/${ME}/cleanups`]: () => json(500, { error: "the store is locked" }) });
+    await open();
+    const log = await section("Cleanup log");
+    expect((await within(log).findByRole("alert")).textContent).toBe("Could not read the cleanup log: the store is locked.");
+    expect(within(log).queryByText("Nothing deleted yet.")).toBeNull();
+    expect(within(log).queryByText("Loading the cleanup log…")).toBeNull();
+    expect(within(await section("Disk")).getByRole("img", { name: "Disk by what fills it" })).toBeDefined();
+  });
+
+  it("keeps the rows shown when a later read of the log fails, says why, and clears it at the next good read", async () => {
+    let fails = false;
+    daemon(() => answer(), undefined, ME, {
+      [`POST /api/machines/${ME}/cleanups`]: () => (fails ? json(503, { error: "the machine did not answer" }) : json(200, { rows: span(3, 1), freed: 5e9 } satisfies CleanupsAnswer)),
+    });
+    await open();
+    const log = await section("Cleanup log");
+    await waitFor(() => expect(texts(log, "listitem")).toHaveLength(3));
+    expect(within(log).queryByRole("alert")).toBeNull();
+    fails = true;
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect((await within(log).findByRole("alert")).textContent).toBe("Could not read the cleanup log: the machine did not answer.");
+    expect(texts(log, "listitem")).toHaveLength(3);
+    expect(within(log).getByText("About 5.0 GB freed in the last 7 days")).toBeDefined();
+    fails = false;
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await waitFor(() => expect(within(log).queryByRole("alert")).toBeNull());
+    expect(texts(log, "listitem")).toHaveLength(3);
+  });
+
   it("says why older rows could not be read, and keeps the button", async () => {
     daemon(() => answer(), () => ({ rows: span(200, 101), freed: 0 }), ME, {
       [`POST /api/machines/${ME}/cleanups`]: (init) => (init.body === "{}" ? json(200, { rows: span(200, 101), freed: 0 }) : json(500, { error: "no" })),

@@ -592,6 +592,33 @@ describe("what fills each disk", () => {
     expect(asked(reads)).toEqual([`/api/machines/${ME}/storage`]);
   });
 
+  it("drops the bar, the sizes and their age when a measured machine goes offline, and keeps its free disk and the Storage link", async () => {
+    const { reads } = fakeDaemon({ [`POST /api/machines/${OTHER}/storage`]: storage({ measured: measured() }) });
+    function Leave() {
+      const [online, setOnline] = useState([ME, OTHER]);
+      return (
+        <>
+          <button type="button" onClick={() => setOnline([ME])}>
+            laptop leaves
+          </button>
+          <Machines machines={live(both, twoMachines, {}, online)} history={{}} here={ME} connected />
+        </>
+      );
+    }
+    await renderApp(<Leave />);
+    await within(card("laptop")).findByRole("img", { name: "Disk by what fills it" });
+    expect(within(card("laptop")).getByText("Measured 24 min ago")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "laptop leaves" }));
+    const laptop = card("laptop");
+    await within(laptop).findByText("offline");
+    expect(within(laptop).queryByRole("img", { name: "Disk by what fills it" })).toBeNull();
+    expect(within(laptop).queryByRole("list", { name: "What fills the disk" })).toBeNull();
+    expect(within(laptop).queryByText(/^Measured /)).toBeNull();
+    expect(within(laptop).getByText("Disk free")).toBeDefined();
+    expect(within(laptop).getByRole("link", { name: "Storage" }).getAttribute("href")).toBe(`/machines/${OTHER}/storage`);
+    expect(asked(reads).filter((url) => url.includes(OTHER))).toHaveLength(1);
+  });
+
   it("tells an older machine by its protocol, and asks it nothing", async () => {
     const { reads } = fakeDaemon({ [`POST /api/machines/${ME}/storage`]: storage({ measured: measured() }) });
     await page([ME, OTHER], { [ME]: STORAGE_SINCE, [OTHER]: STORAGE_SINCE - 1 });
