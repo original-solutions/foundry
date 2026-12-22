@@ -5180,6 +5180,42 @@ mod the_launch {
             }
 
             #[test]
+            fn the_unread_app_s_own_edit_after_its_label_still_delivers_the_answer() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, APP_BOT);
+                labelled(&rig, APP_SLUG, &[(EDITED_AT, APP_SLUG)]);
+                taken_as_the_director_s(&rig, "tom");
+            }
+
+            #[test]
+            fn a_stranger_s_edit_after_the_unread_app_s_label_moves_the_issue_back() {
+                let rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                moved_by(&rig, APP_BOT);
+                labelled(&rig, APP_SLUG, &[(EDITED_AT, "mallory")]);
+                moved_back(&rig, "factory:needs-info");
+            }
+
+            #[test]
+            fn the_app_that_posted_is_still_known_once_a_login_moved_the_label() {
+                for (approved_by, edits) in [
+                    (APP_BOT, &[][..]),
+                    ("tom", &[(EDITED_AT, APP_SLUG)][..]),
+                    (APP_BOT, &[(EDITED_AT, APP_SLUG)][..]),
+                ] {
+                    for mover in [LOGIN, "former-bot"] {
+                        let rig = needs_info_rig();
+                        answered_for(&rig, approved_by);
+                        moved_by(&rig, APP_BOT);
+                        moved_by(&rig, mover);
+                        labelled(&rig, mover, edits);
+                        taken_as_the_director_s(&rig, approved_by);
+                    }
+                }
+            }
+
+            #[test]
             fn a_person_named_as_the_recorded_app_s_slug_is_not_the_app() {
                 let rig = needs_info_rig();
                 answered(&rig, 2, sent(&rig));

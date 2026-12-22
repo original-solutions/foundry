@@ -16,7 +16,9 @@ use super::gating::read_required_checks;
 use super::progress::Seen;
 use super::{RunProject, StuckCode, StuckStop};
 use crate::factory::director;
-use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move, New};
+use crate::factory::director_records::{
+    DirectorRecordError, DirectorRecords, Move, New, is_app_login,
+};
 use crate::factory::gate;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::github::{
@@ -1676,22 +1678,14 @@ pub fn authors(mut identity: FactoryIdentity, director: &str) -> FactoryIdentity
     identity
 }
 
-pub fn authors_of(
-    project: FactoryIdentity,
-    director: &str,
-    record: &DirectorRecord,
-) -> FactoryIdentity {
-    let mut identity = authors(project, director);
-    match record.posted_by.as_deref() {
-        Some(bot) if is_app_login(bot) => identity.bot = Some(bot.to_owned()),
-        Some(login) => identity = authors(identity, login),
-        None => {}
+pub fn authors_of(mut identity: FactoryIdentity, record: &DirectorRecord) -> FactoryIdentity {
+    if let Some(app) = &record.posted_app {
+        identity.bot = Some(app.clone());
     }
-    identity
-}
-
-fn is_app_login(login: &str) -> bool {
-    login.ends_with("[bot]")
+    match record.posted_by.as_deref() {
+        Some(login) if !is_app_login(login) => authors(identity, login),
+        _ => identity,
+    }
 }
 
 enum Read {
@@ -2197,10 +2191,11 @@ impl Desk<'_> {
                 return Ok(None);
             }
         };
+        let known = authors_of(self.authors.clone(), sending);
         let found = comments
             .iter()
             .rev()
-            .find(|comment| self.posted_for(comment, sending, poster.login()));
+            .find(|comment| posted_for(comment, sending, &known, poster.login()));
         match found {
             Some(comment) => {
                 let url = format!(
@@ -2319,22 +2314,6 @@ impl Desk<'_> {
         }
     }
 
-    fn posted_for(&self, comment: &IssueComment, record: &DirectorRecord, poster: &str) -> bool {
-        let run = &record.run;
-        let author = comment.author.as_deref();
-        let named = |login: &str| author.is_some_and(|author| author.eq_ignore_ascii_case(login));
-        let recorded = record
-            .comment
-            .as_deref()
-            .and_then(|url| url.rsplit_once("#issuecomment-"))
-            .is_some_and(|(_, id)| id == comment.id.to_string());
-        (recorded
-            || self.authors.is_own_comment(author)
-            || named(poster)
-            || record.posted_by.as_deref().is_some_and(named))
-            && director::read_comment(&comment.body, run.issue(), run.attempt())
-    }
-
     fn may_be_the_app_s(&self, comment: &IssueComment, record: &DirectorRecord) -> bool {
         let run = &record.run;
         self.authors.bot.is_none()
@@ -2373,8 +2352,9 @@ impl Desk<'_> {
         else {
             return Ok(Read::Dead(NO_STOP_COMMENT));
         };
+        let known = authors_of(self.authors.clone(), record);
         let own_comment = |comment: &IssueComment| {
-            own.is_some_and(|login| self.posted_for(comment, record, login))
+            own.is_some_and(|login| posted_for(comment, record, &known, login))
         };
         if comments
             .iter()
@@ -2394,10 +2374,7 @@ impl Desk<'_> {
                 issue,
                 &record.approved_at,
                 self.instructors,
-                self.authors.bot.as_deref().or(record
-                    .posted_by
-                    .as_deref()
-                    .filter(|login| is_app_login(login))),
+                known.bot.as_deref(),
             )
             .map_err(hidden)?;
         match check {
@@ -2469,6 +2446,25 @@ impl Desk<'_> {
             }
         }
     }
+}
+
+fn posted_for(
+    comment: &IssueComment,
+    record: &DirectorRecord,
+    known: &FactoryIdentity,
+    poster: &str,
+) -> bool {
+    let run = &record.run;
+    let author = comment.author.as_deref();
+    let recorded = record
+        .comment
+        .as_deref()
+        .and_then(|url| url.rsplit_once("#issuecomment-"))
+        .is_some_and(|(_, id)| id == comment.id.to_string());
+    (recorded
+        || known.is_own_comment(author)
+        || author.is_some_and(|author| author.eq_ignore_ascii_case(poster)))
+        && director::read_comment(&comment.body, run.issue(), run.attempt())
 }
 
 pub fn refusal(director: &str, logins: &[String], instructors: &[String]) -> Option<String> {

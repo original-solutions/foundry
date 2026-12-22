@@ -10190,6 +10190,7 @@ mod director {
             decision: None,
             decided: None,
             posted_by: None,
+            posted_app: None,
         }
     }
 
@@ -15042,11 +15043,12 @@ mod director {
             fn a_post_that_never_landed_leaves_no_login_on_the_draft() {
                 let mut rig = Rig::new();
                 let (run, hand) = as_the_project(&mut rig);
+                hand.posts_as(APP_BOT);
                 hand.faults().posts.push_back(Fault::Fail);
                 assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
                 let back = record(&rig, &run).unwrap();
                 assert_eq!(back.state, DirectorState::Drafted);
-                assert_eq!(back.posted_by, None);
+                assert_eq!((back.posted_by, back.posted_app), (None, None));
             }
 
             #[test]
@@ -15142,6 +15144,52 @@ mod director {
                 assert_eq!((hand.posts(), hand.moves()), (0, 1));
             }
 
+            fn posted_as_the_app_which_reworded_the_issue(rig: &mut Rig) -> (RunId, Hand) {
+                rig.project.bot = Some(APP_BOT.into());
+                let gh = Arc::new(AppReworded {
+                    hub: rig.hub.clone(),
+                });
+                let (run, hand) = sendable_with(rig, gh);
+                hand.posts_as(APP_BOT);
+                (run, hand)
+            }
+
+            #[test]
+            fn a_label_move_that_fails_as_a_login_leaves_the_app_that_posted_on_the_record() {
+                let mut rig = Rig::new();
+                let (run, hand) = posted_as_the_app_which_reworded_the_issue(&mut rig);
+                hand.faults().moves.extend([Fault::Fail, Fault::Fail]);
+                assert_eq!(send(&rig, &run), Ok(()));
+                at_a_machine_without_the_app(&mut rig, &hand);
+                directed(&mut rig, DIRECTOR);
+                let owed = record(&rig, &run).unwrap();
+                assert_eq!(
+                    (owed.posted_by.as_deref(), owed.posted_app.as_deref()),
+                    (Some(LOGIN), Some(APP_BOT))
+                );
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+                assert_eq!((hand.posts(), hand.moves()), (1, 3));
+                assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+            }
+
+            #[test]
+            fn the_recorded_app_s_own_edit_is_passed_over_once_the_project_has_another_app() {
+                let mut rig = Rig::new();
+                let (run, hand) = posted_as_the_app_which_reworded_the_issue(&mut rig);
+                hand.faults().moves.push_back(Fault::Fail);
+                assert_eq!(send(&rig, &run), Ok(()));
+                rig.project.bot = Some("another-app[bot]".into());
+                hand.posts_as(LOGIN);
+
+                directed(&mut rig, DIRECTOR);
+
+                assert_eq!(state_of(&rig, &run), Some(("readied", None)));
+                assert_eq!((hand.posts(), hand.moves()), (1, 2));
+            }
+
             struct AppReworded {
                 hub: Arc<Hub>,
             }
@@ -15168,12 +15216,7 @@ mod director {
             #[test]
             fn a_machine_without_the_app_still_passes_over_the_recorded_app_s_own_edit() {
                 let mut rig = Rig::new();
-                rig.project.bot = Some(APP_BOT.into());
-                let gh = Arc::new(AppReworded {
-                    hub: rig.hub.clone(),
-                });
-                let (run, hand) = sendable_with(&mut rig, gh);
-                hand.posts_as(APP_BOT);
+                let (run, hand) = posted_as_the_app_which_reworded_the_issue(&mut rig);
                 hand.faults().posts.push_back(Fault::Lose);
                 hand.faults().reads = 1;
                 assert!(send(&rig, &run).is_err());

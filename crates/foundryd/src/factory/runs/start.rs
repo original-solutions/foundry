@@ -303,8 +303,7 @@ fn director_label(
 
 fn director_identity(ctx: &RunContext<'_>, record: &DirectorRecord) -> FactoryIdentity {
     directing::authors_of(
-        ctx.project.identity(),
-        &ctx.settings.project.director,
+        directing::authors(ctx.project.identity(), &ctx.settings.project.director),
         record,
     )
 }

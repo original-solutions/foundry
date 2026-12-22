@@ -638,6 +638,8 @@ pub struct DirectorRecord {
     pub decided: Option<DirectorDecided>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted_app: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -6497,6 +6499,7 @@ pub(crate) mod tests {
                 decision: None,
                 decided: None,
                 posted_by: None,
+                posted_app: None,
             }
         }
 
@@ -6612,6 +6615,7 @@ pub(crate) mod tests {
                 "decision",
                 "decided",
                 "posted_by",
+                "posted_app",
             ] {
                 assert!(json.get(key).is_none(), "{key} in {json}");
             }
@@ -6691,10 +6695,12 @@ pub(crate) mod tests {
             fn is_written_by_name_and_reads_back() {
                 let named = DirectorRecord {
                     posted_by: Some("softfac-bot".into()),
+                    posted_app: Some("acme-foundry[bot]".into()),
                     ..record()
                 };
                 let json = serde_json::to_value(&named).unwrap();
                 assert_eq!(json["posted_by"], "softfac-bot", "{json}");
+                assert_eq!(json["posted_app"], "acme-foundry[bot]", "{json}");
                 assert_eq!(
                     serde_json::from_value::<DirectorRecord>(json).unwrap(),
                     named

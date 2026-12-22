@@ -11,6 +11,10 @@ use crate::factory::text::sha256;
 use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
 
+pub fn is_app_login(login: &str) -> bool {
+    login.ends_with("[bot]")
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DirectorRecordError {
     #[error("run {run} has no director record")]
@@ -149,6 +153,7 @@ impl DirectorRecords {
             decision: None,
             decided: None,
             posted_by: None,
+            posted_app: None,
             run: new.run,
         };
         self.store(&mut store, record)
@@ -189,6 +194,7 @@ impl DirectorRecords {
             record.decision = None;
             record.decided = None;
             record.posted_by = None;
+            record.posted_app = None;
         }
         let decides = to.decision.is_some();
         if let Some(decision) = to.decision {
@@ -207,7 +213,11 @@ impl DirectorRecords {
             record.comment = Some(self.hidden(&comment));
         }
         if let Some(login) = to.posted_by {
-            record.posted_by = Some(self.hidden(&login));
+            let login = self.hidden(&login);
+            if is_app_login(&login) {
+                record.posted_app = Some(login.clone());
+            }
+            record.posted_by = Some(login);
         }
         if let Some((title, body)) = to.digests {
             record.title_digest = title;
@@ -1425,6 +1435,7 @@ mod tests {
                 decision: Some(decision),
                 decided: None,
                 posted_by: None,
+                posted_app: None,
             };
             let (_, applied) = store
                 .lock()
