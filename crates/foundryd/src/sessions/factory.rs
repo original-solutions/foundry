@@ -43,8 +43,8 @@ const DIRECTOR_OWNER: &str = "director";
 pub(super) const WORKSPACE: &str = "workspace";
 pub(super) const GATE: &str = "gate";
 pub(super) const COUNCIL: &str = "council";
-const TRANSCRIPT: &str = "transcript";
-const DONE: &str = "done";
+pub(super) const TRANSCRIPT: &str = "transcript";
+pub(super) const DONE: &str = "done";
 pub(super) const ASKED_BY: &str = "asked-by-comment";
 pub(super) const SEAT_REFUSALS: &str = "council-refused";
 pub(super) const SEAT_REFUSAL: &str = "x\n";
@@ -388,6 +388,13 @@ pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+fn keep_in(folder: &Path, name: &str, text: &str) -> Result<(), SessionError> {
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    turns::write_text(&folder.join(name), text)
 }
 
 pub(super) fn seat_refusals(folder: &Path) -> PathBuf {
@@ -1826,9 +1833,9 @@ impl Inner {
                 return;
             }
         }
-        let file = folder(&self.dir, id).join(TRANSCRIPT);
+        let own = folder(&self.dir, id);
         let text = path.to_owned();
-        let kept = blocking(move || turns::write_text(&file, &text)).await;
+        let kept = blocking(move || keep_in(&own, TRANSCRIPT, &text)).await;
         if let Err(error) = kept.and_then(|kept| kept) {
             tracing::warn!(session = %id, %error, "the place of a session's transcript was not kept");
         }
@@ -1838,12 +1845,12 @@ impl Inner {
         let over: Vec<SessionId> = {
             let state = lock(&self.factory);
             over.into_iter()
-                .filter(|id| !state.done_with.contains(id))
+                .filter(|id| state.workspaces.contains_key(id) && !state.done_with.contains(id))
                 .collect()
         };
         for id in &over {
-            let file = folder(&self.dir, *id).join(DONE);
-            let kept = blocking(move || turns::write_text(&file, "")).await;
+            let own = folder(&self.dir, *id);
+            let kept = blocking(move || keep_in(&own, DONE, "")).await;
             if let Err(error) = kept.and_then(|kept| kept) {
                 tracing::warn!(session = %id, %error, "that a session is done with was not kept");
             }

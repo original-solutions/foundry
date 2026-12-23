@@ -32,7 +32,9 @@ use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 use crate::terminals::HELD;
 
-use super::factory::{ASKED_BY, COUNCIL, FactoryArgs, GATE, MARK, SEAT_REFUSALS, WORKSPACE};
+use super::factory::{
+    ASKED_BY, COUNCIL, DONE, FactoryArgs, GATE, MARK, SEAT_REFUSALS, TRANSCRIPT, WORKSPACE,
+};
 use super::state::Hook;
 use super::{GIVEN, KEYCURL, SessionError};
 
@@ -309,6 +311,8 @@ fn foundry_machinery() -> Vec<String> {
         SEAT_REFUSALS,
         REACH,
         ASKED_BY,
+        TRANSCRIPT,
+        DONE,
     ];
     [
         "/sessions/*.json",
@@ -1088,8 +1092,8 @@ pub const UNANSWERED: &str = "Foundry's daemon did not answer, so this call was 
      unchecked and did not run. This is not a refusal of the path, the host or the tool. Wait a \
      few seconds, then make the same call again; do not stop for it.";
 
-pub const SEAT_UNCHECKED: &str = "Foundry could not check this read, so it was refused. A \
-     council seat reads only its workspace and its own message files.";
+pub const SEAT_UNCHECKED: &str = "Foundry could not check this read, so it was refused. This \
+     session reads only inside the folders Foundry gave it.";
 
 pub(super) fn tool_allow(hook: Hook) -> Value {
     json!({"hookSpecificOutput": {
