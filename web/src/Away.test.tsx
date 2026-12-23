@@ -27,8 +27,11 @@ function routerOf() {
   });
 }
 
-function inApp(ui: ReactNode, router: ReturnType<typeof routerOf>, records: AnyRecord[], held: SharedSettings) {
-  return <RouterContextProvider router={router}>{withFleet(ui, { sent: { records, settings: held, synced: true, held: {}, capabilities: {} } })}</RouterContextProvider>;
+type Link = { synced?: boolean; stale?: boolean };
+
+function inApp(ui: ReactNode, router: ReturnType<typeof routerOf>, records: AnyRecord[], held: SharedSettings, factory?: Record<string, FactoryStatus>, { synced = true, stale = false }: Link = {}) {
+  const state = { records, settings: held, factory, synced, held: {}, capabilities: {} };
+  return <RouterContextProvider router={router}>{withFleet(ui, { sent: state, state, stale })}</RouterContextProvider>;
 }
 
 function fleetAt(states: { s1?: SessionState; s2?: SessionState; s3?: SessionState } = {}, versions: { s1?: number; s2?: number; s3?: number } = {}, extra: AnyRecord[] = []): AnyRecord[] {
@@ -103,13 +106,13 @@ afterEach(() => {
 function view(records: AnyRecord[], onOpen = vi.fn(), statuses?: Record<string, FactoryStatus>, held: SharedSettings = settings()) {
   const client = new QueryClient();
   const router = routerOf();
-  const ui = (r: AnyRecord[]) => (
+  const ui = (r: AnyRecord[], link: Link = {}) => (
     <QueryClientProvider client={client}>
-      {inApp(<Away records={r} synced machines={withFactory(fleet(r, held, briefs), statuses)} onOpen={onOpen} />, router, r, held)}
+      {inApp(<Away records={r} synced={link.synced ?? true} machines={withFactory(fleet(r, held, briefs), statuses)} onOpen={onOpen} />, router, r, held, statuses, link)}
     </QueryClientProvider>
   );
   const rendered = render(ui(records));
-  return { onOpen, client, router, unmount: rendered.unmount, move: (r: AnyRecord[]) => rendered.rerender(ui(r)) };
+  return { onOpen, client, router, unmount: rendered.unmount, move: (r: AnyRecord[], link?: Link) => rendered.rerender(ui(r, link)) };
 }
 
 const panel = () => screen.getByRole("complementary", { name: "While you were away" });
@@ -333,6 +336,9 @@ describe("unattended work", () => {
   const digests = () => reads.filter((url) => url.startsWith("/api/digest"));
   const fleetSection = () => screen.findByRole("region", { name: "Fleet" });
   const part = async (name: string) => within(await fleetSection()).getByRole("region", { name });
+  const id = (n: number) => run(n).run;
+  const live = (...runs: number[]) => factoryStatus("p1", Object.fromEntries(runs.map((n) => [id(n), []])));
+  const hrefs = async (name: string) => within(await part(name)).getAllByRole("link").map((a) => a.getAttribute("href"));
   const settle = () => act(() => new Promise((done) => setTimeout(done, 20)));
   const utc = (extra: Partial<SharedSettings> = {}) => settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/original-solutions/foundry.git" }] as SharedSettings["projects"], ...extra });
 
@@ -394,6 +400,74 @@ describe("unattended work", () => {
     away(80, 100);
     await waitFor(() => expect(digests()).toHaveLength(2));
     expect(digests()[1]).toBe(`/api/digest?since=${at(60)}`);
+  });
+
+  it("ends an absence whose digest is empty and that moved no session, so a session that moves later opens no card", async () => {
+    answers({});
+    const { move } = view(fleetAt());
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+
+    move(fleetAt({}, { s1: 3 }));
+    await settle();
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    away(20, 21);
+    away(30, 50);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    expect(digests()[1]).toBe(`/api/digest?since=${at(30)}`);
+  });
+
+  it.each<[string, Link]>([
+    ["the daemon is lost", { stale: true }],
+    ["the records are not read", { synced: false }],
+  ])("does not end an absence while %s, as the sessions it moved are not known yet", async (_, link) => {
+    answers({});
+    const { move } = view(fleetAt());
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    move(fleetAt(), link);
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    move(fleetAt({}, { s1: 3 }));
+    expect(within(panel()).getByRole("button", { name: /^Open opus in fix login/ })).toBeDefined();
+  });
+
+  it("reads from the first absence again while its card shows only a session", async () => {
+    answers({});
+    const { move } = view(fleetAt());
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    move(fleetAt({}, { s1: 3 }));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+
+    away(20, 40);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    await settle();
+    expect(within(panel()).getByRole("button", { name: /^Open opus in fix login/ })).toBeDefined();
+    expect(within(panel()).getByText("40m")).toBeDefined();
+    expect(digests()[1]).toBe(`/api/digest?since=${at(0)}`);
+  });
+
+  it("reads from the first absence again while its card shows only that the digest could not be read", async () => {
+    digest = () => json(500, { error: "the store is locked" });
+    view(fleetAt());
+    away(0, 12);
+    await screen.findByRole("alert");
+
+    away(20, 40);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    await screen.findByRole("alert");
+    expect(within(panel()).getByText("40m")).toBeDefined();
+    expect(digests()[1]).toBe(`/api/digest?since=${at(0)}`);
   });
 
   it("keeps the card open for a digest still being read when the last session line is opened", async () => {
@@ -490,7 +564,7 @@ describe("unattended work", () => {
 
   it("opens a wedged or ready run's card on the Flow board", async () => {
     answers({ wedged_runs: [run(9, { code: "gate_red", reason: "the gate is red" })], ready: [run(12, { pr_url: pull(120) })] });
-    const { router } = view(fleetAt());
+    const { router } = view(fleetAt(), vi.fn(), factoryStatus("p1", { [id(12)]: [] }, { [id(9)]: { kind: "stuck" } }));
     away(0, 12);
     const wedged = within(await part("Wedged since"));
     expect(wedged.getByText("gate_red · the gate is red")).toBeDefined();
@@ -514,7 +588,7 @@ describe("unattended work", () => {
 
   it("lists a run that was ready and then finished only where it finished", async () => {
     answers({ ready: [run(12), run(21), run(22), run(41)], merged: [run(21)], merged_by_factory: [run(22)], ended: [run(41)] });
-    view(fleetAt());
+    view(fleetAt(), vi.fn(), live(12, 41));
     away(0, 12);
     const names = async (of: string) => within(await part(of)).getAllByRole("link").map((a) => a.textContent);
     expect(await names("Ready for review")).toEqual(["demo #12 Issue 12", "demo #21 Issue 21", "demo #22 Issue 22"]);
@@ -530,10 +604,44 @@ describe("unattended work", () => {
 
   it("links a wedged run that has finished since to its pull request, else its issue, as its card is gone", async () => {
     answers({ wedged_runs: [run(9), run(21, { pr_url: pull(210) }), run(22), run(41)], merged: [run(21, { pr_url: pull(210) })], merged_by_factory: [run(22)], ended: [run(41)] });
-    view(fleetAt());
+    view(fleetAt(), vi.fn(), live(9, 22));
     away(0, 12);
     const links = within(await part("Wedged since")).getAllByRole("link");
     expect(links.map((a) => a.getAttribute("href"))).toEqual(["/?card=original-solutions__foundry__9__1", pull(210), issue(22), issue(41)]);
+  });
+
+  it("links a wedged run that a newer attempt replaced to its pull request, else its issue", async () => {
+    answers({ wedged_runs: [run(9), run(3, { pr_url: pull(30) }), run(4)] });
+    view(fleetAt(), vi.fn(), live(9));
+    away(0, 12);
+    expect(await hrefs("Wedged since")).toEqual(["/?card=original-solutions__foundry__9__1", pull(30), issue(4)]);
+  });
+
+  it("leaves out a run that was ready and has left the factory since, and lists one it holds up", async () => {
+    answers({ ready: [run(12, { pr_url: pull(120) }), run(13, { pr_url: pull(130) }), run(14)] });
+    view(fleetAt(), vi.fn(), factoryStatus("p1", { [id(12)]: [] }, { [id(14)]: { kind: "stuck" } }));
+    away(0, 12);
+    expect(await hrefs("Ready for review")).toEqual(["/?card=original-solutions__foundry__12__1", "/?card=original-solutions__foundry__14__1"]);
+  });
+
+  it("opens no card for a digest whose only run was ready and has left the factory since", async () => {
+    answers({ ready: [run(13, { pr_url: pull(130) })] });
+    view(fleetAt(), vi.fn(), live(12));
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it.each([
+    ["not been heard", undefined],
+    ["been heard for another project only", factoryStatus("p2", {})],
+    ["been heard from a machine that does not run it", { p1: { ...factoryStatus("p1", {}).p1, holds: false } }],
+  ])("lists a ready run with its pull request or issue while its project's factory has %s", async (_, statuses) => {
+    answers({ ready: [run(12, { pr_url: pull(120) }), run(13)] });
+    view(fleetAt(), vi.fn(), statuses);
+    away(0, 12);
+    expect(await hrefs("Ready for review")).toEqual([pull(120), issue(13)]);
   });
 
   it("says why a held issue waits, and links it to its issue where its project's repo is known", async () => {

@@ -1,10 +1,10 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { digest, type AnyRecord, type Mark } from "./api";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { digest, type AnyRecord, type FactoryStatus, type Mark } from "./api";
 import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Moved } from "./absence";
 import { issueUrl } from "./factory";
-import type { MachineView } from "./fleet";
+import type { FleetState, MachineView } from "./fleet";
 import { useFleetView } from "./FleetView";
 import type { Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, SlotWedged } from "./generated/rest";
 import { githubRepo } from "./integrations";
@@ -31,8 +31,8 @@ export function Away({
   onShown?: (sessions: string[]) => void;
 }) {
   const client = useQueryClient();
-  const showing = useRef(false);
-  const left = useLeft(records, synced, showing);
+  const { state, stale } = useFleetView();
+  const left = useLeft(records, synced);
   const [gone, setGone] = useState<{ of?: number; ids: string[] }>({ ids: [] });
   const dismissed = gone.of === left.since?.at ? gone.ids : [];
   const list = left.since && synced ? moved(left.since, records, machines).filter((m) => !dismissed.includes(m.row.session)) : [];
@@ -62,11 +62,14 @@ export function Away({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  const listed = fleet.data !== undefined && hasEntries(fleet.data);
+  const entries = fleet.data && withoutGone(fleet.data, state.factory);
+  const listed = entries !== undefined && hasEntries(entries);
   const quiet = list.length === 0 && !listed && !fleet.isError;
+  const over = left.since !== undefined && quiet && fleet.isSuccess && synced && !stale;
+  const { close } = left;
   useLayoutEffect(() => {
-    showing.current = !quiet || fleet.isPending;
-  });
+    if (over) close();
+  }, [over, close]);
   if (!left.since || quiet) return null;
   const from = left.since.at;
 
@@ -103,7 +106,7 @@ export function Away({
         </button>
       </header>
       <div className="overflow-y-auto">
-        {listed && <Fleet of={fleet.data} />}
+        {listed && <Fleet of={entries} />}
         {fleet.isError && <p role="alert" className="px-4 py-2.5 text-xs text-red-400">Could not read the fleet's digest: {fleet.error.message}</p>}
         {list.length > 0 && (
           <ul className="flex flex-col gap-0.5 p-1.5">
@@ -127,11 +130,24 @@ function hasEntries({ needs_you, wedged_runs, wedged_slots, ready, merged, merge
 
 const finishedRuns = ({ merged, merged_by_factory, ended }: Digest): Set<string> => new Set([...merged, ...merged_by_factory, ...ended].map((run) => run.run));
 
-const unfinished = (runs: DigestRun[], finished: Set<string>): DigestRun[] => runs.filter((run) => !finished.has(run.run));
+const isCurrent = (run: DigestRun, status: FactoryStatus | undefined): boolean => [...(status?.runs ?? []), ...(status?.held_up ?? [])].some((current) => current.run === run.run);
+
+function withoutGone(of: Digest, factory: FleetState["factory"]): Digest {
+  const finished = finishedRuns(of);
+  const { ready } = of;
+  return {
+    ...of,
+    ready: ready.filter((run) => {
+      const status = factory?.[run.project];
+      return !finished.has(run.run) && (!status?.holds || isCurrent(run, status));
+    }),
+  };
+}
 
 function Fleet({ of }: { of: Digest }) {
+  const { factory } = useFleetView().state;
   const finished = finishedRuns(of);
-  const ready = unfinished(of.ready, finished);
+  const hasCard = (run: DigestRun) => !finished.has(run.run) && isCurrent(run, factory?.[run.project]);
   return (
     <section aria-label="Fleet" className="flex flex-col gap-3 border-b border-neutral-800 px-4 py-3">
       <Part heading="Needs you now" shown={of.needs_you.length > 0}>
@@ -144,18 +160,18 @@ function Fleet({ of }: { of: Digest }) {
       <Part heading="Wedged since" shown={of.wedged_runs.length + of.wedged_slots.length > 0}>
         <Entries>
           {of.wedged_runs.map((run) => (
-            <RunEntry key={run.run} run={run} card={!finished.has(run.run)} />
+            <RunEntry key={run.run} run={run} card={hasCard(run)} />
           ))}
           {of.wedged_slots.map(({ slot, why }) => (
             <SlotEntry key={`${slot.schedule}@${slot.slot}`} slot={slot} why={wedgedWords[why]} />
           ))}
         </Entries>
       </Part>
-      <Part heading="Ready for review" shown={ready.length + of.merged.length + of.merged_by_factory.length + of.held.length > 0}>
-        {ready.length > 0 && (
+      <Part heading="Ready for review" shown={of.ready.length + of.merged.length + of.merged_by_factory.length + of.held.length > 0}>
+        {of.ready.length > 0 && (
           <Entries>
-            {ready.map((run) => (
-              <RunEntry key={run.run} run={run} card />
+            {of.ready.map((run) => (
+              <RunEntry key={run.run} run={run} card={hasCard(run)} />
             ))}
           </Entries>
         )}
@@ -316,7 +332,7 @@ function Line({ m, turns, steps, onOpen }: { m: Moved; turns: number; steps: Mar
   );
 }
 
-function useLeft(records: AnyRecord[], synced: boolean, showing: { readonly current: boolean }): { since?: Left & { back: number }; close: () => void } {
+function useLeft(records: AnyRecord[], synced: boolean): { since?: Left & { back: number }; close: () => void } {
   const [left, setLeft] = useState<Left & { back: number }>();
   const latest = useRef({ records, synced });
   useLayoutEffect(() => {
@@ -326,8 +342,7 @@ function useLeft(records: AnyRecord[], synced: boolean, showing: { readonly curr
     let held: Left | undefined;
     const cameBack = (from: Left | undefined) => {
       const back = Date.now();
-      const shown = showing.current;
-      if (from && back - from.at >= AWAY_MS) setLeft((open) => (open && shown ? { ...open, back } : { ...from, back }));
+      if (from && back - from.at >= AWAY_MS) setLeft((open) => ({ ...(open ?? from), back }));
     };
     const hide = () => {
       if (held || !latest.current.synced) return;
@@ -348,6 +363,7 @@ function useLeft(records: AnyRecord[], synced: boolean, showing: { readonly curr
       document.removeEventListener("visibilitychange", change);
       window.removeEventListener("pagehide", hide);
     };
-  }, [showing]);
-  return { since: left, close: () => setLeft(undefined) };
+  }, []);
+  const close = useCallback(() => setLeft(undefined), []);
+  return { since: left, close };
 }
