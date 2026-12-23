@@ -27,6 +27,7 @@ afterEach(() => {
 
 const HUB_NOTE = "Codex reads its own skills folder, not this machine's skills hub.";
 const demo = { id: "p1", name: "demo", repo: "/tmp/demo.git" };
+const shop = { ...demo, repo: "https://github.com/o/shop" };
 const codex: AgentHeld = { provider: "codex", models: [{ model: "gpt-5-codex", efforts: ["low", "high"] }, { model: "gpt-5-mini", efforts: ["low"] }] };
 const hub = [{ name: "review", description: "Reviews" }];
 const machine = (agents?: AgentHeld[], skills?: typeof hub) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents, hub: skills });
@@ -35,21 +36,25 @@ const machines = [
   { id: "m2", name: "laptop", online: true },
   { id: "m3", name: "foundry-w4", online: true },
   { id: "m4", name: "older", online: true },
+  { id: "m5", name: "oldest", online: true },
 ];
 const choices = { machine_settings: true, hosts: true, start_choices: true };
 
-function Box({ here = codex, schedulable = false }: { here?: AgentHeld; schedulable?: boolean }) {
+function Box({ here = codex, schedulable = false, vims = false }: { here?: AgentHeld; schedulable?: boolean; vims?: boolean }) {
   const launch = useCreateWorkspace();
-  const given = settings({ accounts: { defaults: { provider: "claude", model: "opus", effort: "medium" } } });
-  return withFleet(<Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={given} schedulable={schedulable} />, {
+  const given = settings({
+    accounts: { defaults: { provider: "claude", model: "opus", effort: "medium" } },
+    project_host: vims ? { p1: { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" } } : {},
+  });
+  return withFleet(<Composer id="task" projects={[vims ? shop : demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={given} held={{ ...machine([here], hub), vims }} schedulable={schedulable} />, {
     state: {
       ...emptyState,
       synced: true,
       settings: given,
       capabilities: { m2: choices, m3: choices, m4: choices },
-      held: { m1: machine([here], hub), m2: machine([codex]), m3: machine(), m4: machine([codex]) },
+      held: { m1: machine([here], hub), m2: machine([codex]), m3: machine(), m4: machine([codex]), m5: machine() },
       protocol: AGENT_PROVIDERS_SINCE,
-      protocols: { m2: AGENT_PROVIDERS_SINCE, m3: AGENT_PROVIDERS_SINCE, m4: AGENT_PROVIDERS_SINCE - 1 },
+      protocols: { m2: AGENT_PROVIDERS_SINCE, m3: AGENT_PROVIDERS_SINCE, m4: AGENT_PROVIDERS_SINCE - 1, m5: AGENT_PROVIDERS_SINCE - 1 },
     },
     here: "m1",
   });
@@ -119,13 +124,30 @@ describe("where the Composer offers Codex", () => {
     expect(popover.queryByRole("button", { name: "Codex" })).toBeNull();
   });
 
-  it.each(["choose", "m4"])("does not offer it for %s", async (id) => {
+  it.each(["choose", "m4", "m5"])("does not offer it for %s", async (id) => {
     daemon();
     await renderApp(<Box />);
     await on(id);
     const popover = await openPicker();
     expect(popover.queryByRole("button", { name: "Codex" })).toBeNull();
     expect(popover.queryByText(/not installed/)).toBeNull();
+  });
+
+  it("does not offer it for Vims, which starts on Claude's model", async () => {
+    const calls = daemon();
+    await renderApp(<Box vims />);
+    await pickCodex("gpt-5-mini");
+    await on("vims");
+    expect(modelButton().getAttribute("aria-label")).toBe("Model opus");
+    const popover = await openPicker();
+    expect(popover.queryByText(/Codex/)).toBeNull();
+    fireEvent.click(modelButton());
+    type("Fix it");
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(created(calls)).toBeDefined());
+    const sent = JSON.stringify([created(calls), sessions(calls)]);
+    expect(sent).toContain('"model":"opus"');
+    expect(sent).not.toMatch(/codex|provider|gpt-/);
   });
 
   it("does not offer it for a schedule, which keeps Claude's model and effort", async () => {
@@ -228,6 +250,22 @@ describe("Codex's skills in the Composer", () => {
     type("/revi");
     expect(screen.queryByRole("listbox", { name: "Skills" })).toBeNull();
     expect(screen.getByText(HUB_NOTE)).toBeDefined();
+  });
+
+  it("starts a skill's command on Codex where the machine's hub has no such skill", async () => {
+    const calls = daemon();
+    await renderApp(<Box />);
+    await on("m2");
+    type("/review the diff");
+    const start = screen.getByRole<HTMLButtonElement>("button", { name: "Start" });
+    expect(await screen.findByText("laptop has no review skill. Pick a machine that has it, or let Foundry choose.")).toBeDefined();
+    expect(start.disabled).toBe(true);
+    await pickCodex();
+    expect(screen.queryByText(/has no review skill/)).toBeNull();
+    expect(start.disabled).toBe(false);
+    fireEvent.click(start);
+    await waitFor(() => expect(sessions(calls)).toHaveLength(1));
+    expect(sessions(calls)[0]).toEqual({ model: "gpt-5-codex", provider: "codex", prompt: "/review the diff" });
   });
 
   it("says nothing of a hub on a machine without one", async () => {

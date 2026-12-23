@@ -308,12 +308,13 @@ export function NewSession({
     );
   };
   const pickProvider = (next: SessionProvider) => {
-    if (next === provider) return;
+    if (next === provider || start.isPending) return;
     setWanted(next);
     setAccount(undefined);
     start.reset();
   };
   const pickAccount = (identity: IdentityKey) => {
+    if (start.isPending) return;
     setAccount(identity);
     start.reset();
   };
@@ -398,7 +399,7 @@ export function NewSession({
                   <StaticAccount>{`None signed in on ${machine.name}`}</StaticAccount>
                 ) : null}
                 {unsure && !gatewayed && (
-                  <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{`This machine's own Claude login if it has one that is not disabled or removed in Foundry, otherwise ${unsure.email} (API key). Pick an account to be sure.`}</p>
+                  <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{`This machine's own Claude login if it has one that is not disabled or removed in Foundry, otherwise ${unsure.email} (API key).${choosing ? " Pick an account to be sure." : ""}`}</p>
                 )}
                 {hub && <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{CODEX_SKILLS}</p>}
               </Field>
@@ -407,7 +408,7 @@ export function NewSession({
                   reason={refusal.reason}
                   message={refusal.message}
                   onTryAgain={() => send(true)}
-                  onSignIn={machine ? () => setSigningIn({ ...(codex ? { provider } : {}), selected: machine.id, email: picked?.email }) : undefined}
+                  onSignIn={machine ? () => setSigningIn({ ...(codex ? { provider } : {}), selected: machine.id, email: codex ? current?.email : picked?.email }) : undefined}
                   onPick={menu ? () => setMenuOpen(true) : undefined}
                 />
               ) : start.isError && (

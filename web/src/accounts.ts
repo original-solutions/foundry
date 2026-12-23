@@ -88,10 +88,10 @@ export interface AgentFleet {
 
 export function codexOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | undefined {
   if (!CODEX_OPEN.sessions || !fleet?.synced || machine === undefined) return undefined;
-  const codex = fleet.held[machine]?.agents?.find((agent) => agent.provider === "codex");
-  if (codex === undefined) return "missing";
+  const held = fleet.held[machine];
   const speaks = machine === here ? fleet.protocol : fleet.protocols?.[machine];
-  return speaks !== undefined && speaks >= AGENT_PROVIDERS_SINCE ? codex : undefined;
+  if (held === undefined || speaks === undefined || speaks < AGENT_PROVIDERS_SINCE) return undefined;
+  return held.agents?.find((agent) => agent.provider === "codex") ?? "missing";
 }
 
 export interface CodexPick {
@@ -103,7 +103,7 @@ export interface CodexPick {
 
 export function codexPick(reported: AgentHeldModel[] | undefined, model: string | undefined, effort: string | undefined): CodexPick {
   const entry = reported?.find((m) => m.model === model) ?? reported?.[0];
-  const efforts = entry ? (entry.efforts ?? []) : EFFORTS;
+  const efforts = entry ? (entry.efforts ?? []).filter((e) => EFFORTS.includes(e)) : EFFORTS;
   return {
     models: (reported ?? []).map((m) => m.model),
     efforts,

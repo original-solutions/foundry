@@ -26,7 +26,7 @@ afterEach(() => {
 
 const codex: AgentHeld = { provider: "codex", models: [{ model: "gpt-5-codex", efforts: ["low"] }] };
 const held = (agents?: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
-const fleet = (over: Partial<AgentFleet> = {}): AgentFleet => ({ synced: true, held: { m1: held([codex]), m2: held([codex]), m3: held() }, protocol: AGENT_PROVIDERS_SINCE, protocols: { m2: AGENT_PROVIDERS_SINCE }, ...over });
+const fleet = (over: Partial<AgentFleet> = {}): AgentFleet => ({ synced: true, held: { m1: held([codex]), m2: held([codex]), m3: held() }, protocol: AGENT_PROVIDERS_SINCE, protocols: { m2: AGENT_PROVIDERS_SINCE, m3: AGENT_PROVIDERS_SINCE }, ...over });
 
 describe("codexOn", () => {
   it("is the entry a machine that speaks it reports, this machine by its own protocol", () => {
@@ -45,6 +45,13 @@ describe("codexOn", () => {
     expect(codexOn(undefined, "m1", "m1")).toBeUndefined();
   });
 
+  it("is unknown, not missing, on a machine too old to report an agent, and before a machine has reported at all", () => {
+    expect(codexOn(fleet({ protocols: { m3: AGENT_PROVIDERS_SINCE - 1 } }), "m1", "m3")).toBeUndefined();
+    expect(codexOn(fleet({ protocols: {} }), "m1", "m3")).toBeUndefined();
+    expect(codexOn(fleet({ held: { m1: held() }, protocol: AGENT_PROVIDERS_SINCE - 1 }), "m1", "m1")).toBeUndefined();
+    expect(codexOn(fleet({ held: {} }), "m1", "m1")).toBeUndefined();
+  });
+
   it("is never known while Codex is closed", () => {
     codexOpen.sessions = false;
     expect(codexOn(fleet(), "m1", "m1")).toBeUndefined();
@@ -59,6 +66,12 @@ describe("codexPick", () => {
     expect(codexPick(reported, "a", "high")).toEqual({ models: ["a", "b"], efforts: ["low", "high"], model: "a", effort: "high" });
     expect(codexPick(reported, "a", "max")).toEqual({ models: ["a", "b"], efforts: ["low", "high"], model: "a", effort: undefined });
     expect(codexPick(reported, "b", "high")).toEqual({ models: ["a", "b"], efforts: [], model: "b", effort: undefined });
+  });
+
+  it("offers none of a model's efforts that Foundry cannot start", () => {
+    const newer = [{ model: "a", efforts: ["minimal", "low", "ultra", "high"] }];
+    expect(codexPick(newer, "a", "low")).toMatchObject({ efforts: ["low", "high"], effort: "low" });
+    expect(codexPick(newer, "a", "ultra")).toMatchObject({ efforts: ["low", "high"], effort: undefined });
   });
 
   it("takes the first reported model when none was picked or the machine does not report the one picked", () => {

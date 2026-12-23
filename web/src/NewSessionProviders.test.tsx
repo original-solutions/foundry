@@ -4,7 +4,7 @@ import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
 import { AGENT_PROVIDERS_SINCE, EFFORTS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, Provider } from "./generated/wire";
-import { json, mockFetch, renderApp, withFleet } from "./test-utils";
+import { fakeDaemon, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
 const codexOpen = vi.hoisted(() => ({ sessions: true }));
 vi.mock("./generated/limits", async (importOriginal) => ({
@@ -57,10 +57,11 @@ interface Machine {
   hub?: typeof HUB;
   protocol?: number;
   here?: string;
+  startChoices?: boolean;
   settings?: AccountSettings;
 }
 
-function page({ accounts = [login, plan, openaiKey], agents = [codexCli], gateway = null, hub, protocol = AGENT_PROVIDERS_SINCE, here = "m1", settings }: Machine = {}) {
+function page({ accounts = [login, plan, openaiKey], agents = [codexCli], gateway = null, hub, protocol = AGENT_PROVIDERS_SINCE, here = "m1", startChoices = true, settings }: Machine = {}) {
   const speaks = here === "m1" ? { protocol } : { protocol: AGENT_PROVIDERS_SINCE, protocols: { m1: protocol } };
   return withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, {
     here,
@@ -68,7 +69,7 @@ function page({ accounts = [login, plan, openaiKey], agents = [codexCli], gatewa
       ...emptyState,
       synced: true,
       ...speaks,
-      capabilities: { m1: { machine_settings: true, hosts: true, start_choices: true } },
+      capabilities: { m1: { machine_settings: true, hosts: true, start_choices: startChoices } },
       accounts,
       settings: { ...emptyState.settings, accounts: settings },
       held: { m1: { logins: [], skill: false, default: null, gateway, vims: null, hub, agents } },
@@ -157,6 +158,12 @@ describe("where New Session offers Codex", () => {
     const popover = await picker(await dialogOf({ protocol: AGENT_PROVIDERS_SINCE - 1, here }));
     expect(popover.queryByRole("button", { name: "Codex" })).toBeNull();
     expect(popover.queryByText(/is not installed on/)).toBeNull();
+  });
+
+  it.each(["m1", "m2"])("does not say Codex is missing from a machine too old to report it, seen from %s", async (here) => {
+    const popover = await picker(await dialogOf({ agents: [], protocol: AGENT_PROVIDERS_SINCE - 1, here }));
+    expect(popover.getByTestId("provider").textContent).toBe("Claude");
+    expect(popover.queryByText(/Codex/)).toBeNull();
   });
 
   it("offers it on another machine by that machine's own protocol", async () => {
@@ -375,6 +382,15 @@ describe("a Codex start New Session was refused", () => {
     expect(await screen.findByText("Use the same name on each machine for the same ChatGPT account.")).toBeDefined();
   });
 
+  it("signs in again the account in use when none was picked", async () => {
+    mockFetch(json(503, { error: "Work is signed out on foundry-w4.", reason: "account_signed_out" }));
+    const { dialog } = await onCodex();
+    fireEvent.click(startButton(dialog));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Sign in again" }));
+    expect(await screen.findByRole("heading", { name: "Sign in as Work" })).toBeDefined();
+    expect(screen.queryByRole("textbox", { name: "Label" })).toBeNull();
+  });
+
   it("clears the refusal when the provider changes", async () => {
     mockFetch(json(503, { error: TURN, reason: "account_turn_failed" }));
     const { dialog, popover } = await onCodex();
@@ -382,6 +398,68 @@ describe("a Codex start New Session was refused", () => {
     await within(dialog).findByTestId("account-refused-notice");
     fireEvent.click(popover.getByRole("button", { name: "Claude" }));
     expect(within(dialog).queryByTestId("account-refused-notice")).toBeNull();
+  });
+});
+
+describe("a start New Session has sent and not heard back from", () => {
+  async function pendingStart(machine?: Machine) {
+    let answer: (reply: Response) => void = () => {};
+    const calls = fakeDaemon({}, new Promise<Response>((resolve) => (answer = resolve))).calls;
+    const { dialog, popover } = await onCodex(machine);
+    fireEvent.click(startButton(dialog));
+    await waitFor(() => expect(startButton(dialog).disabled).toBe(true));
+    const ends = async () => {
+      expect(startButton(dialog).disabled).toBe(true);
+      fireEvent.click(startButton(dialog));
+      answer(json(201, { id: "s2" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(calls.map((c) => c.body)).toEqual([{ model: "gpt-5-codex", provider: "codex" }]);
+    };
+    return { dialog, popover, ends };
+  }
+
+  it("keeps its provider, and starts once", async () => {
+    const { dialog, popover, ends } = await pendingStart();
+    fireEvent.click(popover.getByRole("button", { name: "Claude" }));
+    expect(triggerOf(dialog).textContent).toMatch(/^Codex · gpt-5-codex/);
+    await ends();
+  });
+
+  it("keeps its account, and starts once", async () => {
+    const { dialog, ends } = await pendingStart();
+    fireEvent.click((await accountMenu(dialog)).getByRole("menuitemradio", { name: /Metered/ }));
+    expect(accountTrigger(dialog).textContent).toBe("AccountWork (automatic)Subscription");
+    await ends();
+  });
+});
+
+describe("New Session on a machine that takes no start choices", () => {
+  const older = { here: "m2", startChoices: false };
+
+  it("names the login in use and what pays, with no menu", async () => {
+    const dialog = await dialogOf(older);
+    expect(within(dialog).getByText("alex@acme.dev (automatic)").parentElement?.textContent).toBe("Accountalex@acme.dev (automatic)Subscription");
+    expect(within(dialog).queryByRole("button", { name: /^Account/ })).toBeNull();
+  });
+
+  it("says a Claude key outside the order may not be the account, and asks for no pick it cannot take", async () => {
+    const dialog = await dialogOf({ ...older, accounts: [claudeKey] });
+    expect(within(dialog).getByText(UNSURE.replace(" Pick an account to be sure.", ""))).toBeDefined();
+    expect(dialog.textContent).not.toMatch(/\(automatic\)|Pick an account/);
+    expect(within(dialog).queryByRole("button", { name: /^Account/ })).toBeNull();
+  });
+
+  it("still sends the Codex account picked, and try_again", async () => {
+    const calls = mockFetch(json(503, { error: "Metered has completed no turn.", reason: "account_turn_failed" }), json(201, { id: "s2" }));
+    const { dialog } = await onCodex(older);
+    fireEvent.click((await accountMenu(dialog)).getByRole("menuitemradio", { name: /Metered/ }));
+    fireEvent.click(startButton(dialog));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls.map((c) => c.body)).toEqual([
+      { model: "gpt-5-codex", provider: "codex", account: "key/2" },
+      { model: "gpt-5-codex", provider: "codex", account: "key/2", try_again: true },
+    ]);
   });
 });
 
