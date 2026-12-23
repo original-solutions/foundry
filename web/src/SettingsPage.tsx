@@ -71,7 +71,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
         </nav>
         <AllSettings groups={groups} where={where} />
       </div>
-      <div ref={content} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <div ref={content} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
         {category === "accounts" ? (
           <SettingsAccounts {...props} />
         ) : (
