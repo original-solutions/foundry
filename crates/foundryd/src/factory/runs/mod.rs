@@ -460,8 +460,7 @@ impl<'a> RunContext<'a> {
     }
 
     pub(super) fn suite_elsewhere(&self, target: Target) -> bool {
-        false
-            && self.config.review_gate
+        self.config.review_gate
             && self
                 .view
                 .protocol(target)

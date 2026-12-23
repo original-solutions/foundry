@@ -17,6 +17,7 @@ use tokio::time::Instant;
 use super::brief::acts_on;
 use super::claude::{self, TurnEnd};
 use super::state::{Event, Hook, at_rest_after};
+use super::whole_suite;
 use super::{Backoff, Inner, Live, lock};
 
 /// How long a hook whose record cannot be written is tried again for, with a growing wait. No
@@ -373,6 +374,15 @@ fn tool_decision(
             .globbed(input.get("path"), named("pattern")?)
             .map(|()| None),
         "WebFetch" => fetched_host(named("url")?).map(Some),
+        "Bash"
+            if reach.suite_elsewhere
+                && input
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(whole_suite::runs_it) =>
+        {
+            Err(whole_suite::REFUSED.into())
+        }
         "Bash" => Ok(None),
         _ if PATH_FREE.contains(&tool) => Ok(None),
         _ => Err(format!(
