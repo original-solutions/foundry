@@ -2751,16 +2751,19 @@ describe("App", () => {
       expect(within(top).getByRole("link", { name: /^Settings/ })).toBeDefined();
     });
 
-    it("follows the route in the top bar: Flow is current on /, Machines and Settings on their own pages", async () => {
+    it("follows the route in the top bar: Flow is current on /, Machines, Director and Settings on their own pages", async () => {
       mockActions();
       const router = await open("/", live);
       const nav = () => within(screen.getByRole("navigation", { name: "Foundry" }));
-      const links = () => [nav().getByRole("link", { name: /^Flow/ }), nav().getByRole("link", { name: /^Machines/ }), nav().getByRole("link", { name: /^Settings/ })];
+      const links = () => [nav().getByRole("link", { name: /^Flow/ }), nav().getByRole("link", { name: /^Machines/ }), nav().getByRole("link", { name: "Director" }), nav().getByRole("link", { name: /^Settings/ })];
       const current = () => links().filter((l) => l.className.split(" ").includes("font-semibold")).map((l) => l.textContent);
       expect(current()).toEqual(["Flow"]);
       fireEvent.click(nav().getByRole("link", { name: /^Machines/ }));
       await waitFor(() => expect(router.state.location.pathname).toBe("/machines"));
       expect(current()).toEqual(["Machines"]);
+      fireEvent.click(nav().getByRole("link", { name: "Director" }));
+      await waitFor(() => expect(router.state.location.pathname).toBe("/director"));
+      expect(current()).toEqual(["Director"]);
       fireEvent.click(nav().getByRole("link", { name: /^Settings/ }));
       await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/settings/));
       expect(current()).toEqual(["Settings"]);

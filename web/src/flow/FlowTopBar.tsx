@@ -15,6 +15,10 @@ export const releaseWaiting = (machines: MachineView[]): boolean => waitingRelea
 
 export const needsMark = "min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-semibold tabular-nums bg-amber-400 text-neutral-950";
 
+const countCorner = "max-md:absolute max-md:-top-3 max-md:left-full max-md:-translate-x-1/2";
+
+const dot = "size-1.5 rounded-full max-md:absolute max-md:top-0 max-md:-right-2";
+
 export type FlowNeeds = { count: number; unread: boolean; words: string | undefined };
 
 export function useFlowNeeds(board: FlowBoard): FlowNeeds {
@@ -36,7 +40,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
   const phoneNav = useParams({ strict: false }).terminalId === undefined;
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-4 max-md:gap-2 border-b border-(--flow-border) bg-(--flow-bg) px-6 font-flow max-md:px-4 leading-[normal] text-(--flow-text)">
-      <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7 max-md:gap-4">
+      <nav aria-label="Foundry" className="flex min-w-0 items-center gap-7 max-lg:gap-4 max-md:gap-3">
         <Link to="/" aria-label="Foundry" className={`flex shrink-0 items-center gap-2 text-[15px] font-semibold text-(--flow-text)${phoneNav ? "" : " max-md:hidden"}`}>
           <LucideFactory className="size-4.5 flow-accent-icon" />
           <span aria-hidden>Foundry</span>
@@ -44,7 +48,7 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
         <Link to="/" aria-label={needs.words ? `Flow, ${needs.words}` : "Flow"} className={link(onFlow, phoneNav)}>
           Flow
           {!onFlow && needs.words && (
-            <span aria-hidden className={needsMark}>
+            <span aria-hidden className={`${needsMark} ${countCorner}`}>
               {needs.unread ? "!" : needs.count}
             </span>
           )}
@@ -53,14 +57,17 @@ export function FlowTopBar({ needs }: { needs: FlowNeeds }) {
           Machines
           {offline > 0 && (
             <>
-              <span aria-hidden className="size-1.5 rounded-full bg-(--flow-err)" />
+              <span aria-hidden className={`${dot} bg-(--flow-err)`} />
               <span className="sr-only">, {markWords("offline", offline)}</span>
             </>
           )}
         </Link>
+        <Link to="/director" className={link(!onFlow && path.startsWith("/director"), phoneNav)}>
+          Director
+        </Link>
         <Link to={release ? "/settings/$category" : "/settings"} params={release ? { category: "machines" } : undefined} aria-label={release ? "Settings, release waiting" : "Settings"} className={link(!onFlow && path.startsWith("/settings"), phoneNav)}>
           Settings
-          {release && <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />}
+          {release && <span aria-hidden className={`${dot} bg-(--flow-accent)`} />}
         </Link>
       </nav>
       <div className="flex shrink-0 items-center gap-2.5 max-md:gap-2">
