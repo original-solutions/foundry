@@ -8,9 +8,13 @@ A changes read runs git several times, and a fleet has dozens of workspaces. A s
 
 ## Decision
 
-`BOARD_BUSY_EVERY` polls a workspace's changes in the preview only while an agent in it works. Otherwise the preview reads them when it opens. `addsSteps` reads steps on a timer only for starting and working sessions. `useRereadTrailsOnChange` in `web/src/poll.ts` re-reads a trail when its glyph changes, not its label, which can change with the run's stage without new steps. Every view of a trail (the catch-up card, the Steps panel and the preview) spreads `readAgainOnlyOnChange` and calls `useRereadTrailsOnChange`, so a trail whose owner answered 404 or 400 is read again only when its session's state changes. A view that switches its trail read on later, as the preview's `LastTurn` does once it rests, keeps a gone read switched on, because switching a query on reads it again.
+`BOARD_BUSY_EVERY` polls a workspace's changes in the preview only while an agent in it works. Otherwise the preview reads them when it opens. `addsSteps` reads steps on a timer only for starting and working sessions. `useRereadTrailsOnChange` in `web/src/poll.ts` re-reads a trail when its glyph changes, not its label, which can change with the run's stage without new steps. Every view of a trail (the catch-up card, the Steps panel, the preview and the steps in the Flow board's peek) spreads `readAgainOnlyOnChange` and calls `useRereadTrailsOnChange`, so a trail whose owner answered 404 or 400 is read again only when its session's state changes. Any other trail on screen is also read again when the window regains focus or the network returns. A view that switches its trail read on later, as the preview's `LastTurn` does once it rests, keeps a gone read switched on, because switching a query on reads it again.
 
 A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a workspace's shipping at most once in that time. `ShipChip` in the terminal header reads it the same way, with `retry: false` and `keepGone`, every `CHECKS_EVERY` only while its checks are pending, and again when the open terminal's glyph changes through `useRereadOnChange`, with no other timer.
+
+`Before you merge`, in the Flow board's peek and merge confirm, reads one run's pull request from GitHub, through the project's lease holder, when it opens. The answer stays fresh for `SHIPPING_STALE`, and repeats on a timer, every `CHECKS_EVERY`, only while its checks are pending or GitHub has not worked out whether the pull request conflicts. When the window regains focus or the network returns, an answer older than `SHIPPING_STALE` is read again, so that someone who comes back to an open peek or confirm does not merge on an old answer. A card on the board does not read it.
+
+`At the gate`, in the same peek, reads one run's record when it opens and again when the run's activity changes, through `useRereadOnChange`, with no timer. It too is read again when the window regains focus or the network returns.
 
 `ChangesButton` reads nothing until the changes have been opened once.
 
@@ -22,7 +26,10 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a wo
 - `web/src/poll.ts`: `useRereadTrailsOnChange`
 - `web/src/poll.ts`: `readAgainOnlyOnChange`
 - `web/src/Peek.tsx`: `LastTurn`
+- `web/src/flow/StepsPart.tsx`: `StepsPart`
 - `web/src/shippingRead.ts`: `SHIPPING_STALE`
 - `web/src/ShipLine.tsx`: `ShipLine`
 - `web/src/ShipLine.tsx`: `ShipChip`
 - `web/src/TerminalHeader.tsx`: `ChangesButton`
+- `web/src/flow/MergeBrief.tsx`: `MergeBrief`
+- `web/src/flow/GatePart.tsx`: `useGateLog`

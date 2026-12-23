@@ -5,6 +5,7 @@ import { prNumber } from "../factory";
 import { Stop } from "../FactoryStop";
 import { Modal } from "../Modal";
 import { type Act, ActItems, claimPress, type Context, menu, type NewTaskFrom, SESSION_ICON, SHELL_ICON, useReturnFocus, useTerminalActions, workspaceActs } from "../TerminalMenu";
+import { idOf, lookAt } from "./changes";
 import { copyText } from "./CopyLink";
 import type { LabelChange } from "./labels";
 import { type FlowCard, issueOf, stoppable } from "./place";
@@ -17,9 +18,18 @@ const RELEASE_ICON = "M5 3.5l7 4.5-7 4.5z";
 const SELECT_ICON = "M2.5 2.5h11v11h-11zM5.5 8l2 2 3-4";
 const COPY_ICON = "M5.5 5.5h8.5v8.5H5.5zM10.5 5.5v-2A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2";
 
-export function linkActs(key: string, what: string, url: string): Act[] {
+export function linkActs(key: string, what: string, url: string, onOpen?: () => void): Act[] {
   return [
-    { key: `open-${key}`, label: `Open ${what} on GitHub`, icon: OPEN_ICON, run: () => void window.open(url, "_blank", "noopener"), group: "link" },
+    {
+      key: `open-${key}`,
+      label: `Open ${what} on GitHub`,
+      icon: OPEN_ICON,
+      run: () => {
+        onOpen?.();
+        window.open(url, "_blank", "noopener");
+      },
+      group: "link",
+    },
     { key: `copy-${key}`, label: `Copy link to ${what}`, icon: COPY_ICON, run: () => void copyText(url), group: "link" },
   ];
 }
@@ -37,7 +47,7 @@ export function cardLinkTargets(card: FlowCard, projects: Project[]): CardLink[]
 }
 
 function cardLinks(card: FlowCard, projects: Project[]): Act[] {
-  return cardLinkTargets(card, projects).flatMap((link) => linkActs(link.key, link.what, link.url));
+  return cardLinkTargets(card, projects).flatMap((link) => linkActs(link.key, link.what, link.url, link.key === "issue" ? () => lookAt([idOf(card)]) : undefined));
 }
 
 function fleetActs(card: FlowCard, at: Context | undefined): Act[] {

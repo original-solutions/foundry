@@ -12,7 +12,8 @@ use crate::api::director_settings::{
 };
 use crate::api::director_thread::{DirectorThreadList, DirectorWorkShown};
 use crate::api::factory::{
-    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, RunFindings, Written,
+    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, ReadyPull, RunFindings,
+    Written,
 };
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
@@ -84,6 +85,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<ProjectFactorySaved>();
     collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<RunFindings>();
+    collect.visit::<ReadyPull>();
     collect.visit::<MachineList>();
     collect.visit::<Made>();
     collect.visit::<Chosen<Made>>();

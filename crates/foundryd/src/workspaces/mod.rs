@@ -139,6 +139,7 @@ mod writable;
 
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub use pr::{Checks, PrHead, PrState, PullRequest, Review, Shipping};
+pub(crate) use pr::{FIELDS as PULL_FIELDS, Listed as ListedPull, pull_request as listed_pull};
 pub use restore::{Refusal, Restored};
 pub use storage::{LiveWorktree, OnDisk, Unclaimed};
 

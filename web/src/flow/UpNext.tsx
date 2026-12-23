@@ -3,12 +3,15 @@ import type { Project } from "../api";
 import type { MachineView } from "../fleet";
 import { readStored, store } from "../storage";
 import { PointMenuTrigger } from "../TerminalMenu";
+import { about, type Ahead } from "./ahead";
 import { type Group, groupsOf } from "./BlockedView";
 import { CardMenu, type LabelChoices, LabelMenuButton, useCardActs } from "./CardMenu";
-import { Head, INNER, titleOf } from "./FlowCard";
+import { ChangeFlag } from "./ChangeFlag";
+import { Head, INNER } from "./FlowCard";
 import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labels";
 import { BUTTON, look } from "./look";
-import { type FlowBoard, type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
+import { type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
+import { titleOf } from "./cardText";
 
 export type QueueGroup = "postponed" | "waiting";
 
@@ -49,7 +52,7 @@ type Queue = {
   waiting: { cards: FlowCard[]; groups: Group[] } | undefined;
 };
 
-function upNextQueue(cards: FlowCard[], board: FlowBoard, opts: QueueOpts): Queue {
+function upNextQueue(cards: FlowCard[], opts: QueueOpts): Queue {
   const groups = upNextGroups(cards);
   const [next, ...rest] = groups.claimable;
   const until = (opts.phone ? PHONE_UNTIL : THEN_UNTIL) - 1;
@@ -59,12 +62,12 @@ function upNextQueue(cards: FlowCard[], board: FlowBoard, opts: QueueOpts): Queu
     then: more > 0 ? rest.slice(0, until) : rest,
     more,
     postponed: { cards: groups.postponed, rows: opts.shown.postponed ? groups.postponed : [] },
-    waiting: opts.phone ? undefined : { cards: groups.waiting, groups: opts.shown.waiting ? groupsOf(groups.waiting, board) : [] },
+    waiting: opts.phone ? undefined : { cards: groups.waiting, groups: opts.shown.waiting ? groupsOf(groups.waiting) : [] },
   };
 }
 
-export function upNextOrder(cards: FlowCard[], board: FlowBoard, opts: QueueOpts): FlowCard[] {
-  const queue = upNextQueue(cards, board, opts);
+export function upNextOrder(cards: FlowCard[], opts: QueueOpts): FlowCard[] {
+  const queue = upNextQueue(cards, opts);
   return [...(queue.next === undefined ? [] : [queue.next]), ...queue.then, ...queue.postponed.rows, ...(queue.waiting?.groups ?? []).flatMap((group) => group.cards)];
 }
 
@@ -100,11 +103,23 @@ function Entry({
   };
   return (
     <PointMenuTrigger open={menu ? setMenuAt : undefined}>
-      <article ref={box} tabIndex={-1} data-card={card.key} aria-label={titleOf(card)} aria-current={selected ? "true" : undefined} onClick={onClick} className={`cursor-pointer leading-[normal] ${className(selected)}`}>
+      <article ref={box} tabIndex={-1} data-card={card.key} aria-label={titleOf(card)} aria-current={selected ? "true" : undefined} onClick={onClick} className={`relative scroll-my-16 cursor-pointer leading-[normal] ${className(selected)}`}>
         {children}
         {menu && <CardMenu acts={acts} choices={choices} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
       </article>
     </PointMenuTrigger>
+  );
+}
+
+function StartsIn({ left, words = false }: { left: number | undefined; words?: boolean }) {
+  if (left === undefined) return null;
+  return (
+    <>
+      <span className="sr-only">{`Likely to start in about ${about(left)}`}</span>
+      <span aria-hidden data-starts title="Likely to start then, when a slot frees" className="hidden shrink-0 font-flow-mono text-[11px] text-(--flow-accent-text) group-focus-within/column:inline group-hover/column:inline max-md:inline pointer-coarse:inline">
+        {`${words ? "starts in " : ""}~${about(left)}`}
+      </span>
+    </>
   );
 }
 
@@ -114,6 +129,7 @@ type Shared = {
   selected: string | undefined;
   onPick: (card: FlowCard, event: MouseEvent) => void;
   counts: Map<string, number>;
+  starts: Ahead["starts"];
   choices: (card: FlowCard) => LabelChoices | undefined;
   picked: Set<string> | undefined;
   onCheck: (card: FlowCard) => void;
@@ -152,9 +168,12 @@ function SelectBar({ count, busy, onBulk, onDone }: { count: number; busy: boole
   );
 }
 
+const GIVES_WAY = "pointer-fine:md:max-xl:group-focus-within/column:hidden pointer-fine:md:max-xl:group-hover/column:hidden";
+
 function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: Shared }) {
   const count = shared.counts.get(card.key);
   const high = card.ready?.high_priority === true;
+  const starts = shared.starts.get(card.key);
   return (
     <Entry
       card={card}
@@ -164,13 +183,15 @@ function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: 
       onPick={shared.onPick}
       className={(on) => `flex flex-col gap-1 border-b border-(--flow-border) px-2.5 py-2 last:border-b-0 ${on ? "outline-[1.5px] outline-offset-[-1.5px] outline-(--flow-accent) outline-solid" : ""}`}
     >
-      <div className="flex items-center gap-1.5">
+      <div className={`flex items-center gap-1.5 ${starts === undefined ? "" : "pointer-coarse:flex-wrap"}`}>
         <Check card={card} shared={shared} />
-        {place !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-dim)">{place}</span>}
+        {place !== undefined && <span className={`font-flow-mono text-[11px] text-(--flow-dim) ${starts === undefined ? "" : GIVES_WAY}`}>{place}</span>}
         <Head card={card} projects={shared.projects} machines={shared.machines} />
+        <ChangeFlag card={card} inline />
+        <StartsIn left={starts} />
         {(count !== undefined || high) && <span className="flex-1" />}
         <Unlocks count={count} />
-        {high && <span className="text-[11px] text-(--flow-dim)">high</span>}
+        {high && <span className={`text-[11px] text-(--flow-dim) ${starts === undefined ? "" : GIVES_WAY}`}>high</span>}
       </div>
       <h3 className="text-xs leading-4 font-normal break-words text-(--flow-text)">{titleOf(card)}</h3>
     </Entry>
@@ -199,6 +220,7 @@ function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
       onPick={shared.onPick}
       className={(on) => `flex flex-col gap-2 rounded-lg bg-(--flow-card) p-3 outline-solid outline-(--flow-accent) ${on ? "outline-[1.5px] outline-offset-[-0.75px]" : "outline-1 outline-offset-[-0.5px]"}`}
     >
+      <ChangeFlag card={card} />
       <div className="flex items-center gap-1.5">
         <Check card={card} shared={shared} />
         <span className="font-flow-mono text-[10px] font-semibold tracking-[1.5px] text-(--flow-accent-text)">NEXT</span>
@@ -207,8 +229,9 @@ function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
         <Unlocks count={shared.counts.get(card.key)} />
       </div>
       <h3 className="text-sm leading-[19px] font-semibold break-words text-(--flow-text)">{titleOf(card)}</h3>
-      <div data-meta className="text-[11px] text-(--flow-dim)">
+      <div data-meta className="flex items-baseline gap-2 text-[11px] text-(--flow-dim)">
         {choices === undefined ? meta : <LabelMenuButton choices={choices}>{meta}</LabelMenuButton>}
+        <StartsIn left={shared.starts.get(card.key)} words />
       </div>
     </Entry>
   );
@@ -232,30 +255,30 @@ function GroupRow({ name, count, line, shown, onToggle }: { name: string; count:
 
 export function UpNext({
   cards,
-  board,
   projects,
   machines,
   phone,
   open,
   onOpen,
   selected,
+  starts,
   onPick,
 }: {
   cards: FlowCard[];
-  board: FlowBoard;
   projects: Project[];
   machines: MachineView[];
   phone: boolean;
   open: boolean;
   onOpen: () => void;
   selected: string | undefined;
+  starts: Ahead["starts"];
   onPick: (card: FlowCard, event: MouseEvent) => void;
 }) {
   const shown = useShownGroups();
   const { alert } = useLabels();
   const [picked, setPicked] = useState<Set<string>>();
   const [busy, setBusy] = useState(false);
-  const { next, then, more, postponed, waiting } = upNextQueue(cards, board, { phone, open, shown });
+  const { next, then, more, postponed, waiting } = upNextQueue(cards, { phone, open, shown });
   const selecting = picked !== undefined;
   useEffect(() => {
     if (!selecting) return;
@@ -284,7 +307,7 @@ export function UpNext({
       if (!now.delete(card.key)) now.add(card.key);
       return now;
     });
-  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), choices, picked, onCheck };
+  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), starts, choices, picked, onCheck };
   const top = waiting === undefined ? undefined : topBlocker(waiting.cards);
   const onBulk = (bulk: Bulk) => {
     if (picked === undefined) return;

@@ -131,6 +131,8 @@ body {
   --animate-arrive: arrive 1.4s ease-out;
   --animate-drain: drain linear forwards;
   --animate-nudge: nudge 1.4s ease-out;
+  --animate-flag-in: flag-in 1.2s ease-out;
+  --animate-dock-in: dock-in 180ms ease-out;
   @keyframes state-in {
     0% {
       transform: scale(2.2);
@@ -172,6 +174,24 @@ body {
     }
     100% {
       box-shadow: 0 0 0 8px transparent;
+    }
+  }
+  @keyframes flag-in {
+    0% {
+      box-shadow: 0 0 0 2px var(--flow-accent-text);
+    }
+    100% {
+      box-shadow: 0 0 0 10px transparent;
+    }
+  }
+  @keyframes dock-in {
+    0% {
+      transform: translateY(0.5rem);
+      opacity: 0;
+    }
+    100% {
+      transform: translateY(0);
+      opacity: 1;
     }
   }
   @keyframes drain {

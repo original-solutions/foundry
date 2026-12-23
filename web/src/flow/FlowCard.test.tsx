@@ -13,10 +13,11 @@ import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { button, primaryButton } from "../Modal";
-import { FlowCard, Head, leadOf } from "./FlowCard";
+import { FlowCard, Head } from "./FlowCard";
 import { clearFlowFilter, setFlowFilter } from "./filter";
 import { look } from "./look";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
+import { leadOf } from "./cardText";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -704,8 +705,19 @@ describe("flow card meta", () => {
   });
 
   it("adds the attempt while gating", () => {
+    expect(meta(show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 0, gate_attempt: 2 }), "gate"))).textContent).toContain("attempt 2");
+    cleanup();
     const m = meta(show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 2, minutes_used: 9 }), "gate")));
     expect(within(m).getByText("foundry-studio · attempt 3")).toBeDefined();
+  });
+
+  it.each([
+    ["the gate runs on another machine than the build", "rack", "rack-2 · attempt 1 · built on foundry-studio"],
+    ["the gate runs where the build did", ME, "foundry-studio · attempt 1"],
+    ["the gate's machine is unknown", "gone", "foundry-studio · attempt 1"],
+  ])("names where the gate runs, first, when %s", (_when, gate_machine, said) => {
+    const m = meta(show(runCard(liveRun({ gating: true, holds_gate: true, gate_machine }), "gate"), { machines: [studio, { ...studio, id: "rack", name: "rack-2" }] }));
+    expect(within(m).getByText(said)).toBeDefined();
   });
 
   it("adds gate passed in Ready for merge", () => {
@@ -1626,9 +1638,9 @@ describe("flow card shared menu, long-press and keyboard", () => {
 describe("flow card activity row", () => {
   const copy: [RunActivity, string][] = [
     ["setting_up", "Setting up the build"],
-    ["gate_running", "Running the gate"],
+    ["gate_running", "Running the test suite"],
     ["gate_slot", "Waiting for a gate machine"],
-    ["gate_session", "Gate session checking the receipt"],
+    ["gate_session", "Checking the acceptance criteria"],
     ["checks", "Waiting for GitHub checks"],
     ["reviewing", "Reviewing the pull request"],
     ["sending_back", "Sending findings back to the build"],
