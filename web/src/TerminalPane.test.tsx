@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { emptyState, fleet, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
-import type { AnyRecord, HostSession, ManualWorkspace } from "./api";
+import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace } from "./api";
 import { nextSteps } from "./next";
 import { TerminalHeader } from "./TerminalHeader";
 import { refocusTerminal } from "./panes";
@@ -1807,5 +1807,107 @@ describe("factory build session", () => {
     expect(screen.getByText("gate red three times")).toBeTruthy();
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByTestId("resume-run")).toBeNull();
+  });
+});
+
+describe("the background of an ended or stuck session's page", () => {
+  const RUN = "o__r__12__1";
+  const REASON = "gate red three times";
+  const closed = terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 });
+  const exited = terminal(ME, "t1", "w1", "exited");
+  const live = terminal(ME, "t1", "w1", "running");
+  const session = (run?: string): AnyRecord => ({
+    kind: "session",
+    owner: ME,
+    version: 3,
+    deleted: false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state: "failed", name: null, since: Date.now(), conversation: "c1", run },
+  });
+  const show = async (shown: AnyRecord[], { look, stuck = false, running = false }: { look?: "flow"; stuck?: boolean; running?: boolean } = {}) => {
+    const records = [workspace(ME, "w1", "auth-fix"), ...shown];
+    const all = factoryStatus("p1", {});
+    const factory: Record<string, FactoryStatus> = stuck ? { p1: { ...all.p1, held_up: [heldUp({ run: RUN, kind: "stuck", reason: REASON, sessions: ["s1"], approved_at: "2026-12-01T00:00:00Z" })] } } : {};
+    const state = { ...emptyState, synced: true, records, factory };
+    await renderApp(
+      withFleet(<TerminalPane id="t1" running={running} name="opus" here look={look} />, { state, sent: state, machines: fleet(records, settings(), {}, [ME]) }),
+      "/terminals/t1",
+    );
+    return screen.getByTestId("terminal-pane");
+  };
+  const end = () => {
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+  };
+  const refuse = (pane: HTMLElement) => {
+    const big = new File(["x"], "video.mov");
+    Object.defineProperty(big, "size", { value: MAX_FILE_BYTES + 1 });
+    fireEvent.drop(pane, { dataTransfer: { types: ["Files"], files: [big], items: [{ kind: "file" }] } });
+  };
+  const backgrounds = (element: Element) => [...element.classList].filter((name) => name.startsWith("bg-"));
+  const ambers = (element: Element) => [...element.classList].filter((name) => name.startsWith("text-amber-"));
+  const strip = (pane: HTMLElement, text: string) => {
+    const found = [...pane.children].find((child) => child.textContent?.includes(text));
+    if (!found) throw new Error(`no strip says ${text}`);
+    return found;
+  };
+
+  beforeEach(() => {
+    fakeDaemon({ "GET /api/attention": () => json(200, { items: [] }) });
+  });
+
+  it.each([
+    ["an ended session", session(), false, "Resume"],
+    ["an ended build session", session(RUN), false, "Ended. It resumes through its run."],
+    ["a stuck build session", session(RUN), true, REASON],
+  ])("follows the theme for %s whose terminal is gone", async (_, record, stuck, text) => {
+    const pane = await show([closed, record], { stuck });
+    expect(within(pane).getByText(text)).toBeTruthy();
+    expect(backgrounds(pane)).toEqual(["bg-neutral-950"]);
+  });
+
+  it.each([
+    ["an ended session", session()],
+    ["an ended build session", session(RUN)],
+  ])("is the Flow terminal colour for %s in the Flow look", async (_, record) => {
+    expect(backgrounds(await show([closed, record], { look: "flow" }))).toEqual(["bg-(--flow-term)"]);
+  });
+
+  it("follows the theme under an ended terminal that is still there, for its status line and its stuck run, and leaves the terminal black", async () => {
+    const pane = await show([exited, session(RUN)], { stuck: true });
+    end();
+    expect(backgrounds(strip(pane, "Failed"))).toEqual(["bg-neutral-950"]);
+    expect(backgrounds(strip(pane, REASON))).toEqual(["bg-neutral-950"]);
+    expect(backgrounds(pane)).toEqual(["bg-black"]);
+    expect(backgrounds(pane.children[0])).toEqual([]);
+  });
+
+  it.each([
+    ["follows the theme", undefined, ["bg-neutral-950"], ["text-amber-300"]],
+    ["stays the Flow terminal colour in the Flow look", "flow", [], ["text-amber-400"]],
+  ] as const)("%s for the line that says a file was not sent, in an amber that reads on it", async (_, look, background, amber) => {
+    const pane = await show([live, session()], { look, running: true });
+    refuse(pane);
+    expect(backgrounds(strip(pane, "video.mov"))).toEqual(background);
+    expect(ambers(strip(pane, "video.mov"))).toEqual(amber);
+  });
+
+  it.each([
+    ["follows the theme", undefined, ["bg-neutral-950"], ["text-amber-300"]],
+    ["stays the Flow terminal colour in the Flow look", "flow", [], ["text-amber-400"]],
+  ] as const)("%s for the line that says the terminal lost its connection, in an amber that reads on it", async (_, look, background, amber) => {
+    const pane = await show([live, session()], { look, running: true });
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1006));
+    expect(backgrounds(strip(pane, "Disconnected; reconnecting"))).toEqual(background);
+    expect(ambers(strip(pane, "Disconnected; reconnecting"))).toEqual(amber);
+  });
+
+  it("stays the Flow terminal colour under a terminal in the Flow look", async () => {
+    const pane = await show([exited, session()], { look: "flow" });
+    end();
+    expect(backgrounds(strip(pane, "Failed"))).toEqual([]);
+    expect(backgrounds(pane)).toEqual(["bg-(--flow-term)"]);
   });
 });
