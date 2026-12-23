@@ -11,7 +11,6 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::{CompactAt, SharedSettings};
 use foundry_proto::state::SessionState;
-use futures::future::BoxFuture;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::body::{self, Project, Turn};
@@ -21,14 +20,13 @@ use super::sessions::{
 };
 use super::{DirectorThread, DirectorThreadError, Happened, settled};
 use crate::clock::Clock;
-use crate::coordinator::Coordinator;
-use crate::factory::github_repo;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::list::runs_in;
 use crate::factory::ledger::read::events;
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::worker::WorkerError;
+use crate::factory::{ActingCoordinator, github_repo};
 use crate::schedule::Hold;
 use crate::store::{Store, StoreError};
 
@@ -806,16 +804,6 @@ fn line(message: DirectorMessageId) -> String {
     )
 }
 
-pub trait Acts: Send + Sync {
-    fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>>;
-}
-
-impl Acts for Coordinator {
-    fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>> {
-        Box::pin(Coordinator::acting(self))
-    }
-}
-
 pub trait Part: Send + 'static {
     fn tick(&mut self, sessions: &dyn ThreadSessions);
     fn stop(&mut self, sessions: &dyn ThreadSessions);
@@ -867,7 +855,7 @@ pub struct Driver {
     pub hide: Hide,
     pub wall: WallClock,
     pub clock: Arc<dyn Clock>,
-    pub acts: Arc<dyn Acts>,
+    pub acts: Arc<dyn ActingCoordinator>,
     pub sessions: Arc<dyn ThreadSessions>,
 }
 
@@ -948,13 +936,12 @@ mod tests {
     use foundry_proto::record::{AnyRecord, Record, Session};
     use foundry_proto::settings::{CompactAt, Project, SharedSettings, Stamp};
     use foundry_proto::state::SessionState;
-    use futures::future::BoxFuture;
     use tempfile::TempDir;
     use uuid::Uuid;
 
     use super::{
-        Acts, Conversation, Driver, REPLY_LIMIT_MS, SIZE_GRACE_MS, START_RETRY_MS,
-        ruling_in_flight, run, running,
+        Conversation, Driver, REPLY_LIMIT_MS, SIZE_GRACE_MS, START_RETRY_MS, ruling_in_flight, run,
+        running,
     };
     use crate::clock::Clock;
     use crate::factory::director_thread::sessions::{
@@ -1917,17 +1904,40 @@ mod tests {
     }
 
     mod driving {
+        use foundry_proto::factory::HostRun;
+
         use super::*;
+        use crate::factory::vims::Vims;
+        use crate::factory::vims::admission::{Grant, Reply, RoomAsk};
+        use crate::factory::{ActingCoordinator, Answering};
 
         struct Told(Mutex<Option<MachineId>>);
 
-        impl Acts for Told {
-            fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>> {
+        impl ActingCoordinator for Told {
+            fn acting(&self) -> Answering<'_, Result<MachineId, StoreError>> {
                 let acting = self.0.lock().unwrap().ok_or(StoreError::TooLarge {
                     what: "a test's acting read",
                     value: 0,
                 });
                 Box::pin(async move { acting })
+            }
+
+            fn room_now(&self, _: RoomAsk) -> Answering<'_, Result<Reply, StoreError>> {
+                unreachable!("the conversation asks for no room")
+            }
+
+            fn grant_room(
+                &self,
+                _: &[HostRun],
+                _: Option<&dyn Vims>,
+                _: u32,
+                _: Duration,
+            ) -> Vec<Grant> {
+                unreachable!("the conversation grants no room")
+            }
+
+            fn drop_room(&self) {
+                unreachable!("the conversation holds no room")
             }
         }
 
