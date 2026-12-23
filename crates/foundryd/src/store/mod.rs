@@ -345,6 +345,7 @@ pub(crate) enum Op {
     SessionTurn,
     SessionsOf,
     Since,
+    SlotEvents,
     ThreadEntry,
     Workspace,
 }
@@ -491,15 +492,7 @@ impl Store {
         &mut self,
         make: impl FnOnce(u64) -> AnyRecord,
     ) -> Result<(u64, Applied), StoreError> {
-        #[cfg(test)]
-        let faults = &self.faults;
-        self.db.write(Touched::Fleet, |tx| {
-            let version = next_own_version(tx)?;
-            let record = make(version);
-            #[cfg(test)]
-            fault_on(faults, Op::Apply(key(&record).0))?;
-            Ok((version, apply_in_tx(tx, &record, record.owner())?))
-        })
+        self.write_own_with_trail(make, None)
     }
 
     /// Every record held from `owner` with a version above `version`, lowest version first.
