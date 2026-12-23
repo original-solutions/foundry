@@ -82,6 +82,18 @@ describe("the peek's steps", () => {
     expect(readout()).toContain("run 2 of 2");
   });
 
+  it("keeps the step a finger was dragged to once it lifts", async () => {
+    await part();
+    const strip = await slider();
+    strip.getBoundingClientRect = () => ({ left: 100, width: 300, top: 0, height: 40, right: 400, bottom: 40, x: 100, y: 0, toJSON: () => ({}) });
+    fireEvent.pointerMove(strip, { clientX: 140, pointerType: "touch", buttons: 0 });
+    expect(readout()).toContain("run 2 of 2");
+    fireEvent.pointerDown(strip, { clientX: 390, pointerType: "touch", buttons: 1 });
+    fireEvent.pointerMove(strip, { clientX: 140, pointerType: "touch", buttons: 1 });
+    fireEvent.pointerLeave(strip, { pointerType: "touch" });
+    expect(readout()).toContain("run 1 of 2");
+  });
+
   it("marks every run of the command shown", async () => {
     await part();
     await slider();

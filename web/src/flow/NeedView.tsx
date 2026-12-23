@@ -1,22 +1,23 @@
-import { Dialog } from "radix-ui";
 import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "../api";
 import { useReplyDraft } from "../composerDraft";
 import type { MachineView } from "../fleet";
-import { useReturnFocus } from "../Modal";
 import { unreached, useReply } from "../Said";
 import { typing } from "../shortcut";
 import { answerAt, askWord, isQuiet, stepFrom, todosOf } from "./asks";
+import { BoardDialog } from "./BoardDialog";
 import { CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { followed, idOf } from "./changes";
-import { Head, liveOf, projectChip, rowLook, titleOf } from "./FlowCard";
+import { Head } from "./FlowCard";
 import { holdsOf } from "./holds";
-import { LucideChevronLeft, LucideChevronRight, LucideExternalLink, LucideX } from "./icons";
+import { LucideChevronLeft, LucideChevronRight, LucideExternalLink } from "./icons";
 import { barLook, look } from "./look";
-import { decidable, DirectorBlock, NeedActions, needOf, TONE, useShownDraft } from "./NeedYou";
+import { decidable, DirectorBlock, NeedActions, useShownDraft } from "./NeedYou";
 import { onThis, PeekTerminal } from "./PeekTerminal";
-import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard as Placed, issueOf, upNextGroups, waitedSince } from "./place";
+import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard as Placed, issueOf, liveOf, upNextGroups, waitedSince } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
+import { projectChip, rowLook, sessionTitle, titleOf } from "./cardText";
+import { needOf, TONE } from "./needText";
 
 const HEAD = "font-flow-mono text-[10px] leading-[normal] tracking-[1.5px] text-(--flow-muted)";
 const NAMED = 3;
@@ -188,7 +189,12 @@ function Detail({ card, left, back, projects, machines, here, now }: { card: Pla
   const acts = useCardActs(card, projects, () => setStopping(true));
   const word = askWord(card);
   const since = waitedSince(card);
-  const lead = card.lead?.kind === "session" ? card.lead : undefined;
+  const top = card.lead?.kind === "session" ? card.lead : undefined;
+  const [pinned, setPinned] = useState(top?.terminal);
+  const kept = card.terminals.find((one) => one.kind === "session" && one.terminal === pinned);
+  if (kept === undefined && top !== undefined && top.terminal !== pinned) setPinned(top.terminal);
+  const lead = kept?.kind === "session" ? kept : top;
+  const other = left === undefined && top !== undefined && lead !== undefined && top.terminal !== lead.terminal ? top : undefined;
   const row = lead && rowLook(lead, card, now);
   const place = card.workspaces[0];
   return (
@@ -218,6 +224,11 @@ function Detail({ card, left, back, projects, machines, here, now }: { card: Pla
         </p>
       )}
       {left === undefined && <HoldsBack cards={back} />}
+      {other && (
+        <button type="button" onClick={() => setPinned(other.terminal)} className={`${look(false)} cursor-pointer self-start max-md:flex-none`}>
+          {`Go to its other session: ${rowLook(other, card, now).label}`}
+        </button>
+      )}
       {lead && row && (
         <section aria-label="Its terminal" className="overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid">
           <p className="flex items-baseline gap-2 px-3 py-2 text-xs leading-[normal]">
@@ -228,7 +239,7 @@ function Detail({ card, left, back, projects, machines, here, now }: { card: Pla
           <PeekTerminal terminal={lead} name={row.name} here={here} readOnly={liveOf(card)?.gating === true} />
         </section>
       )}
-      {lead && isQuiet(card) && lead.state === "idle" && lead.relay !== true && onThis(lead.machine, here) && <ReplyForm terminal={lead.terminal} name={titleOf(card)} />}
+      {lead && isQuiet(card) && lead.state === "idle" && lead.relay !== true && onThis(lead.machine, here) && <ReplyForm key={lead.terminal} terminal={lead.terminal} name={sessionTitle(card, lead)} />}
       <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
     </div>
   );
@@ -256,7 +267,6 @@ export function NeedView({
   onClose: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
-  const focus = useReturnFocus();
   const body = useRef<HTMLDivElement>(null);
   const need = board.columns.need;
   const back = useMemo(() => {
@@ -296,59 +306,43 @@ export function NeedView({
     step(to);
   };
   return (
-    <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-30 bg-black/60" />
-        <Dialog.Content
-          ref={panel}
-          tabIndex={-1}
-          aria-describedby={undefined}
-          onKeyDown={onKeyDown}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            panel.current?.focus();
-          }}
-          {...focus}
-          onEscapeKeyDown={(event) => {
-            event.stopPropagation();
-            if (!(event.target instanceof HTMLTextAreaElement) || event.target.closest("form") === null || event.target.value === "") return;
-            event.preventDefault();
-            panel.current?.focus();
-          }}
-          className="motion-safe:animate-dock-in fixed inset-0 z-30 m-auto flex flex-col overflow-hidden bg-(--flow-bg) font-flow leading-[normal] text-(--flow-text) outline-none md:h-[min(820px,calc(100dvh-48px))] md:w-[min(1080px,calc(100vw-48px))] md:rounded-xl md:shadow-[0_16px_60px_var(--flow-shadow)] md:outline-1 md:outline-(--flow-border) md:outline-solid"
-        >
-          <div className="flex shrink-0 items-center gap-3 border-b border-(--flow-border) px-5 py-3 max-md:px-4">
-            <Dialog.Title className="flex items-center gap-1.75 font-flow-mono text-[10px] font-normal tracking-[1.5px] text-(--flow-muted)">
-              <span aria-hidden className="size-1.5 rounded-full bg-(--flow-accent)" />
-              NEED YOU
-            </Dialog.Title>
-            <span className="font-flow-mono text-xs text-(--flow-accent-text)">{count}</span>
-            <span aria-live="polite" className="sr-only">
-              {card && `${count}: ${titleOf(card)}`}
-            </span>
-            <Dialog.Close aria-label="Back to the board" title="Back to the board (Esc)" className="-m-1 ml-auto grid size-6 cursor-pointer place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text) max-md:-m-3 max-md:ml-auto max-md:size-10">
-              <LucideX className="size-4" />
-            </Dialog.Close>
-          </div>
-          <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[272px_minmax(0,1fr)]">
-            <Rail need={need} at={at} back={back} projects={projects} now={now} onGo={onGo} />
-            <div ref={body} className="min-h-0 overflow-y-auto">
-              {card && <Detail key={card.key} card={card} left={left} back={back.get(card.key) ?? []} projects={projects} machines={machines} here={here} now={now} />}
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2 border-t border-(--flow-border) px-5 py-3 max-md:px-4">
-            <button type="button" disabled={!before} onClick={() => step(before)} className={`${barLook(false)} max-md:flex-1`}>
-              <LucideChevronLeft className="size-3.5" />
-              Previous
-            </button>
-            <button type="button" disabled={!after} onClick={() => step(after)} className={`${barLook(left !== undefined && after !== undefined)} max-md:flex-1`}>
-              Next
-              <LucideChevronRight className="size-3.5" />
-            </button>
-            <span className="ml-auto text-[11px] text-(--flow-muted) max-md:hidden">J next · K previous · Esc back to the board</span>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <BoardDialog
+      title="NEED YOU"
+      dot="bg-(--flow-accent)"
+      head={
+        <>
+          <span className="font-flow-mono text-xs text-(--flow-accent-text)">{count}</span>
+          <span aria-live="polite" className="sr-only">
+            {card && `${count}: ${titleOf(card)}`}
+          </span>
+        </>
+      }
+      panel={panel}
+      onKeyDown={onKeyDown}
+      onEscape={(event) => {
+        if (!(event.target instanceof HTMLTextAreaElement) || event.target.closest("form") === null || event.target.value === "") return;
+        event.preventDefault();
+        panel.current?.focus();
+      }}
+      onClose={onClose}
+    >
+      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[272px_minmax(0,1fr)]">
+        <Rail need={need} at={at} back={back} projects={projects} now={now} onGo={onGo} />
+        <div ref={body} className="min-h-0 overflow-y-auto">
+          {card && <Detail key={card.key} card={card} left={left} back={back.get(card.key) ?? []} projects={projects} machines={machines} here={here} now={now} />}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2 border-t border-(--flow-border) px-5 py-3 max-md:px-4">
+        <button type="button" disabled={!before} onClick={() => step(before)} className={`${barLook(false)} max-md:flex-1`}>
+          <LucideChevronLeft className="size-3.5" />
+          Previous
+        </button>
+        <button type="button" disabled={!after} onClick={() => step(after)} className={`${barLook(left !== undefined && after !== undefined)} max-md:flex-1`}>
+          Next
+          <LucideChevronRight className="size-3.5" />
+        </button>
+        <span className="ml-auto text-[11px] text-(--flow-muted) max-md:hidden">J next · K previous · Esc back to the board</span>
+      </div>
+    </BoardDialog>
   );
 }

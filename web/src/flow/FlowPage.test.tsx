@@ -415,6 +415,20 @@ describe("going through what needs you", () => {
     fireEvent.keyDown(view()!, { key: "Escape" });
     const back = await screen.findByRole("article", { name: "issue 1" });
     await waitFor(() => expect(back.getAttribute("aria-current")).toBe("true"));
+    expect(document.activeElement).toBe(back);
+  });
+
+  it("brings the card out from behind the More row to go back to it, with its peek closed", async () => {
+    const building = [11, 12, 13, 14, 15, 16, 17].map((issue) => holding(issue));
+    const setView = await showLive(fleet({ factory: { p1: status("p1", { runs: building, held_up: [held(20)] }) } }));
+    fireEvent.keyDown(document.body, { key: "a" });
+    act(() => setView(fleet({ factory: { p1: status("p1", { runs: [...building, holding(20, ME, { title: "run 20" })] }) } })));
+    expect(screen.queryByRole("article", { name: "run 20", hidden: true })).toBeNull();
+    fireEvent.keyDown(view()!, { key: "Escape" });
+    const back = await screen.findByRole("article", { name: "run 20" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    expect(back.getAttribute("aria-current")).toBe("true");
+    expect(screen.queryByRole("complementary", { name: "Peek" })).toBeNull();
   });
 
   it("opens with A on the selected card, closing its peek, and not while typing", async () => {
@@ -2157,6 +2171,18 @@ describe("flow board on a phone", () => {
       first.unmount();
       await live(withGate);
       expect(viewed()).toEqual(["Building"]);
+    });
+
+    it("gives each column its own vertical place back when the board is opened again", async () => {
+      const column = (id: string) => document.querySelector<HTMLElement>(`[data-column="${id}"]`)!;
+      const first = await live(withGate);
+      await read();
+      column("building").scrollTop = 800;
+      fireEvent.scroll(column("building"));
+      first.unmount();
+      await live(withGate);
+      expect(column("building").scrollTop).toBe(800);
+      expect(column("gate").scrollTop).toBe(0);
     });
 
     it("goes to the column of the card named by card=, over the one it was on", async () => {

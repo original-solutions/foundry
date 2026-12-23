@@ -1,7 +1,7 @@
 import type { Project } from "../api";
 import { retryable } from "../attention/attention";
-import { rowLook } from "./FlowCard";
-import { kindWord, rowOf, type Tone } from "./NeedYou";
+import { rowLook } from "./cardText";
+import { kindWord, rowOf, type Tone } from "./needText";
 import { blockersOf, type FlowCard, QUIET } from "./place";
 
 export function heldBackBy(card: FlowCard, next: FlowCard[], projects: Project[]): FlowCard[] {

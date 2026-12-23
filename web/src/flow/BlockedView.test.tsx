@@ -32,7 +32,7 @@ describe("blocked view", () => {
   function show(blocked: FlowCard[], others: FlowCard[] = [], open = vi.fn(), back = vi.fn()) {
     render(
       <BlockedView count={blocked.length} onBack={back}>
-        <HoldsList all waiting={blocked} board={boardOf([...others, ...blocked])} factory={undefined} projects={projects} machines={[]} now={0} onGo={() => {}} onIssue={open} />
+        <HoldsList all waiting={blocked} board={boardOf([...others, ...blocked])} factory={undefined} projects={projects} machines={[]} reachOf={() => undefined} now={0} onGo={() => {}} onIssue={open} />
       </BlockedView>,
     );
     return { open, back };

@@ -4,11 +4,12 @@ import type { MachineView } from "../fleet";
 import { plural } from "../labels";
 import { readStored, store } from "../storage";
 import { about, type Ahead, type RunAhead } from "./ahead";
-import { activityText, projectChip, titleOf } from "./FlowCard";
+import { activityText, lastKnown, projectChip, titleOf } from "./cardText";
+import { TONE } from "./needText";
 import { closestToLimit, type Lane, lanesOf } from "./lanes";
 import { BUTTON } from "./look";
-import { TONE } from "./NeedYou";
 import { COLUMN_NAMES, type FlowBoard, type FlowCard, minutesText } from "./place";
+import type { ReachOf } from "./reach";
 import { machineNote } from "./SlotsStrip";
 
 const OPEN_KEY = "foundry.flow.slots";
@@ -25,11 +26,12 @@ export function useSlotsView(): [boolean, (open: boolean) => void] {
   ];
 }
 
-function stateOf(lane: Lane, machines: MachineView[]): { text: string; look: string; plain?: boolean } {
+function stateOf(lane: Lane, machines: MachineView[], reachOf: ReachOf): { text: string; look: string; plain?: boolean } {
   if (lane.card?.dead) return { text: "dead", look: TONE.err };
   if (lane.card?.column === "need") return { text: "Needs you", look: "text-(--flow-accent-text)" };
   const activity = activityText(lane.item, machines);
-  return { text: activity ?? (lane.card ? COLUMN_NAMES[lane.card.column] : lane.item.step), look: "text-(--flow-muted)", plain: !activity };
+  const reach = lane.card && reachOf(lane.card);
+  return { text: lastKnown(activity ?? (lane.card ? COLUMN_NAMES[lane.card.column] : lane.item.step), reach), look: "text-(--flow-muted)", plain: !activity && !reach?.offline };
 }
 
 function nextOf(lane: Lane, ahead: RunAhead | undefined): string | undefined {
@@ -56,9 +58,9 @@ function Track({ lane }: { lane: Lane }) {
   );
 }
 
-function Row({ lane, ahead, projects, machines, selected, onGo }: { lane: Lane; ahead: RunAhead | undefined; projects: Project[]; machines: MachineView[]; selected: boolean; onGo: (key: string) => void }) {
+function Row({ lane, ahead, projects, machines, reachOf, selected, onGo }: { lane: Lane; ahead: RunAhead | undefined; projects: Project[]; machines: MachineView[]; reachOf: ReachOf; selected: boolean; onGo: (key: string) => void }) {
   const chip = projectChip(lane.project, projects);
-  const state = stateOf(lane, machines);
+  const state = stateOf(lane, machines, reachOf);
   const key = lane.card?.key;
   const pace = lane.past !== undefined ? `${minutesText(lane.past)} past usual` : lane.usual !== undefined ? `${minutesText(lane.used)} of a usual ${minutesText(lane.usual)}` : `${minutesText(lane.used)}, no usual time yet`;
   const next = nextOf(lane, ahead);
@@ -110,6 +112,7 @@ export function SlotsView({
   board,
   factory,
   machines,
+  reachOf,
   held,
   projects,
   max,
@@ -123,6 +126,7 @@ export function SlotsView({
   board: FlowBoard;
   factory: Record<string, FactoryStatus> | undefined;
   machines: MachineView[];
+  reachOf: ReachOf;
   held: Record<string, MachineHeld>;
   projects: Project[];
   max: number | undefined;
@@ -200,7 +204,7 @@ export function SlotsView({
             </h3>
             <ul aria-label={group.name}>
               {group.lanes.map((lane) => (
-                <Row key={lane.run} lane={lane} ahead={ahead.runs.get(lane.run)} projects={projects} machines={machines} selected={lane.run === selected} onGo={onGo} />
+                <Row key={lane.run} lane={lane} ahead={ahead.runs.get(lane.run)} projects={projects} machines={machines} reachOf={reachOf} selected={lane.run === selected} onGo={onGo} />
               ))}
             </ul>
           </div>
@@ -210,8 +214,9 @@ export function SlotsView({
             <h3 className={HEAD}>No run</h3>
             <ul aria-label="Machines with no run" className="flex flex-col gap-1.5 px-2 pt-1 text-xs text-(--flow-muted)">
               {empty.map((m) => {
-                const note = machineNote(m, held);
-                return <li key={m.id}>{note.off || note.stopped ? note.why : `${m.name} is online`}</li>;
+                const waits = m.status === "unknown";
+                const note = machineNote(m, held, waits);
+                return <li key={m.id}>{waits || note.off || note.stopped ? note.why : `${m.name} is online`}</li>;
               })}
             </ul>
           </div>

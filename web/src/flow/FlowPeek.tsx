@@ -20,7 +20,7 @@ import { usePeekEscape } from "../usePeekEscape";
 import { ArbiterPart } from "./ArbiterPart";
 import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
 import { useCopied } from "./CopyLink";
-import { directorTokenWait, Head, leadOf, liveOf, mergeable, MergeActions, rowLook, titleOf } from "./FlowCard";
+import { Head, mergeable, MergeActions } from "./FlowCard";
 import {
   LucideArchive,
   LucideCircleStop,
@@ -40,15 +40,17 @@ import {
   LucideX,
 } from "./icons";
 import { look } from "./look";
-import { decidable, DraftFoot, draftHead, draftKind, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
+import { decidable, DraftFoot, draftHead, draftKind, NeedActions, useEditedSend, useShownDraft } from "./NeedYou";
 import type { RunAhead } from "./ahead";
 import { GatePart, showsGate } from "./GatePart";
 import { MergeBrief } from "./MergeBrief";
 import { PeekStages } from "./PeekStages";
 import { onThis, PeekTerminal } from "./PeekTerminal";
-import { type FlowCard as Placed, type FlowTerminal, relayed, stoppable } from "./place";
+import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
 import { StepsPart } from "./StepsPart";
+import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
+import { needOf, TONE } from "./needText";
 
 const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
 

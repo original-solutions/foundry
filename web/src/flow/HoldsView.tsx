@@ -1,17 +1,18 @@
-import { Dialog } from "radix-ui";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import type { FactoryStatus, Project } from "../api";
 import type { MachineView } from "../fleet";
-import { useReturnFocus } from "../Modal";
 import { typing } from "../shortcut";
 import { askWord } from "./asks";
-import { activityText, liveOf, projectChip, titleOf } from "./FlowCard";
+import { BoardDialog } from "./BoardDialog";
+import { activityText, lastKnown, projectChip, titleOf } from "./cardText";
+import { liveOf } from "./place";
+import type { ReachOf } from "./reach";
+import { TONE } from "./needText";
 import { type Behind, type Hold, holdsOf, waitsFor, type Where } from "./holds";
-import { LucideExternalLink, LucideX } from "./icons";
+import { LucideExternalLink } from "./icons";
 import { changeLabels, type LabelChange, useLabels } from "./labels";
 import { pastUsual } from "./lanes";
 import { look } from "./look";
-import { TONE } from "./NeedYou";
 import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard, minutesText, upNextGroups, waitedSince } from "./place";
 
 const HEAD = "font-flow-mono text-[10px] leading-[normal] font-normal tracking-[1.5px] text-(--flow-muted)";
@@ -25,6 +26,7 @@ export interface HoldsProps {
   factory: Record<string, FactoryStatus> | undefined;
   projects: Project[];
   machines: MachineView[];
+  reachOf: ReachOf;
   now: number;
   onGo: (key: string) => void;
   onIssue: (card: FlowCard) => void;
@@ -41,7 +43,7 @@ export function HoldsButton({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-function stateOf({ card, place }: Hold, { factory, machines, now }: HoldsProps): ReactNode {
+function stateOf({ card, place }: Hold, { factory, machines, reachOf, now }: HoldsProps): ReactNode {
   if (card === undefined) return "No card on the board, so nothing here says when it lands";
   if (card.kind === "ready") {
     if (card.ready?.postponed) return <span className={TONE.warn}>Postponed, so the factory skips it</span>;
@@ -64,7 +66,7 @@ function stateOf({ card, place }: Hold, { factory, machines, now }: HoldsProps):
   const past = live && pastUsual(live.minutes_used, card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes);
   return (
     <>
-      {(live && activityText(live, machines)) ?? COLUMN_NAMES[card.column]}
+      {lastKnown((live && activityText(live, machines)) ?? COLUMN_NAMES[card.column], reachOf(card))}
       {past !== undefined && <span className={TONE.warn}>{` · ${minutesText(past)} past usual`}</span>}
     </>
   );
@@ -251,7 +253,6 @@ function Summary({ onFind, ...props }: HoldsProps & { onFind: (hold: Hold) => vo
 
 export function HoldsView({ onClose, ...props }: HoldsProps & { onClose: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
-  const focus = useReturnFocus();
   const find = (hold: Hold) => {
     const row = [...(panel.current?.querySelectorAll<HTMLElement>("[data-holder]") ?? [])].find((one) => one.dataset.holder === hold.key);
     row?.scrollIntoView?.({ block: "center" });
@@ -273,38 +274,11 @@ export function HoldsView({ onClose, ...props }: HoldsProps & { onClose: () => v
     rows[at < 0 ? 0 : Math.min(Math.max(at + by, 0), rows.length - 1)].focus();
   };
   return (
-    <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-30 bg-black/60" />
-        <Dialog.Content
-          ref={panel}
-          tabIndex={-1}
-          aria-describedby={undefined}
-          onKeyDown={onKeyDown}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            panel.current?.focus();
-          }}
-          {...focus}
-          onEscapeKeyDown={(event) => event.stopPropagation()}
-          className="motion-safe:animate-dock-in fixed inset-0 z-30 m-auto flex h-[min(820px,calc(100dvh-48px))] w-[min(1080px,calc(100vw-48px))] flex-col overflow-hidden rounded-xl bg-(--flow-bg) font-flow leading-[normal] text-(--flow-text) shadow-[0_16px_60px_var(--flow-shadow)] outline-1 outline-(--flow-border) outline-solid"
-        >
-          <div className="flex shrink-0 items-center gap-3 border-b border-(--flow-border) px-5 py-3">
-            <Dialog.Title className={`flex items-center gap-1.75 ${HEAD}`}>
-              <span aria-hidden className="size-1.5 rounded-full bg-(--flow-muted)" />
-              WHAT HOLDS WORK BACK
-            </Dialog.Title>
-            <span className="ml-auto text-[11px] text-(--flow-muted)">J next · K previous · Enter goes to it · Esc back to the board</span>
-            <Dialog.Close aria-label="Back to the board" title="Back to the board (Esc)" className="-m-1 grid size-6 cursor-pointer place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text)">
-              <LucideX className="size-4" />
-            </Dialog.Close>
-          </div>
-          <div className="relative min-h-0 flex-1 overflow-y-auto px-6 py-5">
-            <Summary {...props} onFind={find} />
-            <HoldsList {...props} />
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <BoardDialog title="WHAT HOLDS WORK BACK" dot="bg-(--flow-muted)" head={<span className="ml-auto text-[11px] text-(--flow-muted)">J next · K previous · Enter goes to it · Esc back to the board</span>} panel={panel} onKeyDown={onKeyDown} onClose={onClose}>
+      <div className="relative min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <Summary {...props} onFind={find} />
+        <HoldsList {...props} />
+      </div>
+    </BoardDialog>
   );
 }

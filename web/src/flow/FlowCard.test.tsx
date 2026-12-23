@@ -13,10 +13,11 @@ import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { button, primaryButton } from "../Modal";
-import { FlowCard, Head, leadOf } from "./FlowCard";
+import { FlowCard, Head } from "./FlowCard";
 import { clearFlowFilter, setFlowFilter } from "./filter";
 import { look } from "./look";
 import type { Column, FlowCard as Placed, FlowTerminal } from "./place";
+import { leadOf } from "./cardText";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;

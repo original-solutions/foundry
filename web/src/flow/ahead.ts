@@ -1,8 +1,7 @@
 import type { FactoryStatus } from "../api";
 import { NO_RUN_SLOT } from "../generated/limits";
-import { attemptOf, liveOf } from "./FlowCard";
 import { pastUsual } from "./lanes";
-import { ageText, type FlowBoard, type FlowCard, upNextGroups } from "./place";
+import { ageText, attemptOf, type FlowBoard, type FlowCard, liveOf, upNextGroups } from "./place";
 
 export interface Pace {
   usual: number;

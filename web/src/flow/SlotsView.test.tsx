@@ -6,13 +6,13 @@ import { factoryStatus, liveRun, ME, OTHER } from "../test-fixtures";
 import type { Column, FlowBoard, FlowCard } from "./place";
 import { SlotsView } from "./SlotsView";
 
-const machine = (id: string, name: string): MachineView => ({ id, name, listed: true, status: "online", sample: null, workspaces: [] });
+const machine = (id: string, name: string, status: MachineView["status"] = "online"): MachineView => ({ id, name, listed: true, status, sample: null, workspaces: [] });
 
 const run = (issue: number, extra: Partial<LiveRun> = {}): LiveRun => liveRun({ run: `o__r__${issue}__1`, title: `issue ${issue}`, machine: ME, step: "building", holds_slot: true, minutes_used: 5, ...extra });
 
 const card = (item: LiveRun, column: Column, extra: Partial<FlowCard> = {}): FlowCard => ({ key: item.run, kind: "run", column, project: "p1", title: item.title, workspaces: [], terminals: [], items: [], feedbackWaiting: false, dead: false, waitsForGateSlot: false, blocked: false, run: { item }, ...extra });
 
-function view(cards: FlowCard[], machines: MachineView[]) {
+function view(cards: FlowCard[], machines: MachineView[], extra: Partial<Parameters<typeof SlotsView>[0]> = {}) {
   const columns: FlowBoard["columns"] = { need: [], next: [], building: [], gate: [], merge: [] };
   for (const one of cards) columns[one.column].push(one);
   const runs = cards.map((one) => one.run!.item as LiveRun);
@@ -21,6 +21,7 @@ function view(cards: FlowCard[], machines: MachineView[]) {
       board={{ columns, offBoard: [] }}
       factory={{ p1: { ...factoryStatus("p1", {}).p1, runs } }}
       machines={machines}
+      reachOf={(one) => (machines.find((m) => m.id === one.run?.item.machine)?.status === "offline" ? { machine: "rack", offline: true } : undefined)}
       held={{}}
       projects={[{ id: "p1", name: "demo", repo: "r" }]}
       max={6}
@@ -30,6 +31,7 @@ function view(cards: FlowCard[], machines: MachineView[]) {
       onGo={() => {}}
       onClose={() => {}}
       toggle={{ current: null }}
+      {...extra}
     />,
   );
 }
@@ -47,6 +49,16 @@ describe("slot by slot", () => {
     expect(under("vims")).toEqual([expect.stringContaining("issue 2")]);
     expect(under("A machine not on this fleet")).toEqual([expect.stringContaining("issue 3")]);
     expect(under("Machines with no run")).toEqual([expect.stringContaining("rack")]);
+  });
+
+  it("calls what an offline machine's run was doing the last known, and no machine online that it has not heard from", () => {
+    const late = run(2, { machine: OTHER });
+    view([card(run(1, { activity: "setting_up", machine: OTHER }), "building"), card(late, "building")], [machine(ME, "studio", "unknown"), machine(OTHER, "rack", "offline")], {
+      held: { [ME]: { logins: ["octo"], skill: false, default: "octo", gateway: { key: true, management: false }, vims: false } },
+      ahead: { runs: new Map([[late.run, { build: { usual: 20, left: 12 } }]]), starts: new Map(), slots: [], ready: [] },
+    });
+    expect(under("rack")).toEqual([expect.stringMatching(/Last known: Setting up the build$/), expect.stringMatching(/Last known: Building·frees in ~.+$/)]);
+    expect(under("Machines with no run")).toEqual(["Waiting to hear from studio again"]);
   });
 
   it("says a run is dead or needs you before what it was doing", () => {

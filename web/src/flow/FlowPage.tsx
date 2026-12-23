@@ -13,7 +13,7 @@ import { MD, useMediaQuery } from "../media";
 import { lostFocus, useFocusBack } from "../Modal";
 import { holdBoardFocus, releaseBoardFocus } from "../panes";
 import { useShell } from "../pages";
-import { FlowCard, focusCard, leadOf } from "./FlowCard";
+import { FlowCard, focusCard } from "./FlowCard";
 import { aheadOf } from "./ahead";
 import { FlowBody } from "./FlowBody";
 import { waitsFor } from "./holds";
@@ -37,11 +37,13 @@ import { SLOTS_VIEW, SlotsView, useSlotsView } from "./SlotsView";
 import { useFlowAttention } from "./attention";
 import { useBoard, useShowCard } from "./useFlowBoard";
 import { typing } from "../shortcut";
+import { leadOf } from "./cardText";
 
 declare module "@tanstack/history" {
   interface HistoryState {
     blockedPushed?: true;
     focusCard?: true;
+    peekClosed?: true;
   }
 }
 
@@ -230,7 +232,7 @@ export function FlowPage({
       setWasOpen(false);
       setChosen(card.key);
       setFound({ key: card.key, column: card.column });
-      setPeekOpen(hasPeek(card));
+      setPeekOpen(hasPeek(card) && router.history.location.state.peekClosed !== true);
       setOpened((was) => new Set(was).add(card.column));
       if (router.history.location.state.focusCard === true) setStepped({ key: card.key });
       const group = card.column !== "next" ? undefined : card.ready?.postponed === true ? "postponed" : card.blocked ? "waiting" : undefined;
@@ -476,6 +478,7 @@ export function FlowPage({
     factory,
     projects: settings.projects,
     machines,
+    reachOf,
     now,
     onGo: (card: string) => {
       setHoldsOpen(false);
@@ -516,6 +519,7 @@ export function FlowPage({
                     board={all}
                     factory={factory}
                     machines={machines}
+                    reachOf={reachOf}
                     held={held}
                     projects={settings.projects}
                     max={overview.data?.settings.max_runs}
@@ -561,7 +565,7 @@ export function FlowPage({
           onClose={() => {
             setFacing(undefined);
             if (faced === undefined) setStepped({});
-            else if (!board.columns[faced.column].includes(faced)) showCard(faced.key);
+            else if (!order.includes(faced)) void navigate({ to: ".", search: (s) => ({ ...s, card: faced.key }), state: { focusCard: true, peekClosed: true } });
             else {
               setChosen(faced.key);
               setStepped({ key: faced.key });

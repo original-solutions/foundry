@@ -334,6 +334,27 @@ describe("a workspace that stopped", () => {
     expect(within(view()).queryByRole("alert")).toBeNull();
   });
 
+  it("stays on the session it opened with when another one becomes the card's lead, and goes there when asked", async () => {
+    const both = (lead: number, ...states: SessionState[]): FlowCard => {
+      const one = manual("pair", "idle");
+      const terminals = states.map((state, i): FlowTerminal => ({ ...(one.lead as Extract<FlowTerminal, { kind: "session" }>), terminal: `t-${i}`, session: `s-${i}`, state }));
+      const sessions = states.map((state, i) => ({ id: `s-${i}`, model: "opus", name: "claude", state, terminal: `t-${i}`, title: `talk ${i}` }));
+      return { ...one, workspaces: [{ ...one.workspaces[0], workspace: { ...one.workspaces[0].workspace, sessions } }], terminals, lead: terminals[lead] };
+    };
+    await show(boardOf([both(0, "idle", "idle")]));
+    type("talk 0", "first");
+    act(() => setBoard(boardOf([both(1, "idle", "idle")])));
+    expect(within(view()).getByTestId("terminal t-0")).toBeDefined();
+    expect(reply("talk 0").value).toBe("first");
+    press("Go to its other session: Idle");
+    expect(within(view()).getByTestId("terminal t-1")).toBeDefined();
+    expect(reply("talk 1").value).toBe("");
+    act(() => setBoard(boardOf([{ ...both(0, "idle", "idle"), terminals: both(0, "idle", "idle").terminals.slice(0, 1) }])));
+    expect(within(view()).getByTestId("terminal t-0")).toBeDefined();
+    act(() => setBoard(boardOf([both(1, "idle", "idle")])));
+    expect(within(view()).getByTestId("terminal t-0")).toBeDefined();
+  });
+
   it("starts a new line on Shift+Enter and takes an input method's Enter, and sends neither", async () => {
     await show(boardOf([manual("idle-one", "idle")]));
     type("idle-one", "half a thought");

@@ -7,7 +7,7 @@ import { couldNot, plural } from "../labels";
 import { useShell } from "../pages";
 import { fewAtOnce, pollEvery } from "../poll";
 import { CHECKS_EVERY, checksPending, SHIPPING_STALE, shippingQuery } from "../shippingRead";
-import { titleOf } from "./FlowCard";
+import { titleOf } from "./cardText";
 import { buildAt, type Fact, type FactTone, factsOf, filesOf, nameOf, type Overlap, overlapsOf, type Read, type Unlocked, unlockedBy, verdictOf } from "./mergeFacts";
 import type { FlowCard } from "./place";
 import { CROSS, StatusMark, TICK } from "./StatusMark";

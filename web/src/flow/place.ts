@@ -65,6 +65,10 @@ export interface FlowCard {
   blocked: boolean;
 }
 
+export const liveOf = (card: FlowCard): LiveRun | undefined => (card.run && card.run.held === undefined ? card.run.item : undefined);
+
+export const attemptOf = (live: LiveRun): number => live.gate_attempt ?? live.gate_retries_used + 1;
+
 export const relayed = (card: FlowCard, workspace: string): boolean => card.terminals.some((t) => t.kind === "session" && t.relay === true && t.workspace === workspace);
 
 export const stoppable = (card: FlowCard): boolean =>
@@ -421,8 +425,6 @@ export function qualifierAge(ms: number): string {
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)} h`;
 }
 
-const liveOf = (card: FlowCard): LiveRun[] => (card.run && card.run.held === undefined ? [card.run.item] : []);
-
 function oldest(now: number, times: number[], text: (ms: number) => string): { qualifier?: string } {
   return times.length === 0 ? {} : { qualifier: `oldest ${text(now - Math.min(...times))}` };
 }
@@ -437,12 +439,13 @@ export function waitedSince(card: FlowCard): number | undefined {
 
 export function headers(board: FlowBoard, now: number, maxGates?: number): Record<Column, Header> {
   const { need, next, building, gate, merge } = board.columns;
+  const runsOf = (card: FlowCard) => liveOf(card) ?? [];
   const waited = need.flatMap((c) => waitedSince(c) ?? []);
   const groups = upNextGroups(next);
   const queued = [groups.postponed.length > 0 && `${groups.postponed.length} postponed`, groups.waiting.length > 0 && `${groups.waiting.length} blocked`].filter(Boolean).join(" · ");
-  const minutesUsed = building.flatMap(liveOf).map((r) => r.minutes_used);
-  const held = gate.flatMap(liveOf).filter((r) => r.holds_gate === true).length;
-  const built = merge.flatMap(liveOf).flatMap((r) => (r.built_at === undefined ? [] : [r.built_at]));
+  const minutesUsed = building.flatMap(runsOf).map((r) => r.minutes_used);
+  const held = gate.flatMap(runsOf).filter((r) => r.holds_gate === true).length;
+  const built = merge.flatMap(runsOf).flatMap((r) => (r.built_at === undefined ? [] : [r.built_at]));
   return {
     need: { count: need.length, ...oldest(now, waited, qualifierAge) },
     next: { count: groups.claimable.length, ...(queued !== "" && { qualifier: `+${queued}` }) },

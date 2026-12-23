@@ -9,7 +9,7 @@ import { useNow } from "../StepsPanel";
 import { useFlowAttention } from "./attention";
 import { type Change, idOf, lookAt, observe, type Outcome, OUTCOMES, sceneOf, useChanges } from "./changes";
 import { filterOn, type FlowFilter, matches, useFlowFilter } from "./filter";
-import { projectChip, titleOf } from "./FlowCard";
+import { projectChip, titleOf } from "./cardText";
 import { boardKey, factoryIn } from "./FlowPage";
 import { LucideChevronDown } from "./icons";
 import { BAR_BUTTON, barLook } from "./look";

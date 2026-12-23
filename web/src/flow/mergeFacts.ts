@@ -3,7 +3,7 @@ import { splitPath } from "../changes";
 import { gateWorkspace, prNumber } from "../factory";
 import { listed, plural } from "../labels";
 import { heldBackBy } from "./asks";
-import { attemptOf } from "./FlowCard";
+import { attemptOf } from "./place";
 import { blockerKeys, type FlowCard, relayed } from "./place";
 
 export type FactTone = "err" | "warn" | "unknown" | "wait" | "ok" | "quiet";

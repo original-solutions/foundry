@@ -7,10 +7,11 @@ import { about, type Ahead } from "./ahead";
 import { type Group, groupsOf } from "./BlockedView";
 import { CardMenu, type LabelChoices, LabelMenuButton, useCardActs } from "./CardMenu";
 import { ChangeFlag } from "./ChangeFlag";
-import { Head, INNER, titleOf } from "./FlowCard";
+import { Head, INNER } from "./FlowCard";
 import { changeLabels, type LabelAsk, type LabelChange, useLabels } from "./labels";
 import { BUTTON, look } from "./look";
 import { type FlowCard, topBlocker, unlocks, upNextGroups } from "./place";
+import { titleOf } from "./cardText";
 
 export type QueueGroup = "postponed" | "waiting";
 

@@ -10,7 +10,7 @@ import { letters } from "../face";
 import { heldUp, ME, settings, waitingIssue } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
-import { needOf } from "./NeedYou";
+import { needOf } from "./needText";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { ATTENTION_EVERY, flowAttentionKey } from "./attention";

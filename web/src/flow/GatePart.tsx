@@ -6,9 +6,9 @@ import type { MachineView } from "../fleet";
 import { couldNot, listed, plural } from "../labels";
 import { useRereadOnChange } from "../poll";
 import { useNow } from "../StepsPanel";
-import { activityText, attemptOf, liveOf, titleOf } from "./FlowCard";
+import { activityText, titleOf } from "./cardText";
 import { type GateAttempt, gateLog, type GatePart as Part, type GatePartKey, type GatePartState, leftOf } from "./gateLog";
-import { ageText, type FlowCard } from "./place";
+import { ageText, attemptOf, type FlowCard, liveOf } from "./place";
 import { CROSS, StatusMark, TICK } from "./StatusMark";
 import { FlowBoardContext, useShowCard } from "./useFlowBoard";
 
