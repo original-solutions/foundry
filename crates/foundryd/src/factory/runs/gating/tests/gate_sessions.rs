@@ -3354,6 +3354,7 @@ mod a_receipt_that_names_none_of_the_criteria {
         "gate-session-retried 1 1 1 the receipt names none of the issue's criteria";
     const UNPREFIXED: &str =
         "It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
+    const TWO: &str = "## Acceptance criteria\n\n- [ ] It works.\n- [ ] It runs.\n";
     const ELSEWHERE: &str =
         "criterion: It runs.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
 
@@ -3368,7 +3369,12 @@ mod a_receipt_that_names_none_of_the_criteria {
     }
 
     fn read_retried_in_its_workspace(read: FileRead) {
+        read_retried_against("## Acceptance criteria\n\n- [ ] It works.\n", read);
+    }
+
+    fn read_retried_against(body: &str, read: FileRead) {
         let (mut rig, run, _hub) = on();
+        rig.sim.set_body(body);
         placed(&mut rig, &run, 1);
         rig.worker.on_start_session(Ok(gsession(1)));
         assert_eq!(turn(&mut rig, &run, read), GateStep::Running);
@@ -3459,6 +3465,33 @@ mod a_receipt_that_names_none_of_the_criteria {
         assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
         let events = rig.events(&run);
         assert_eq!(Log::read(&events).tally(2).review_rounds, 0);
+    }
+
+    #[test]
+    fn a_receipt_that_names_neither_of_two_criteria_is_retried_with_nothing_sent() {
+        read_retried_against(TWO, receipt(UNPREFIXED));
+    }
+
+    #[test]
+    fn a_receipt_that_names_none_of_a_criterion_listed_twice_is_retried_with_nothing_sent() {
+        read_retried_against(
+            "## Acceptance criteria\n\n- [ ] It works.\n- [ ] It works.\n",
+            receipt(UNPREFIXED),
+        );
+    }
+
+    #[test]
+    fn a_receipt_that_names_one_of_two_criteria_is_sent_back() {
+        let (mut rig, run, _hub) = on();
+        rig.sim.set_body(TWO);
+        placed(&mut rig, &run, 1);
+        let step = turn(&mut rig, &run, receipt(PASSING));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+        assert_eq!(sends(&rig).len(), 1, "{:?}", calls(&rig));
+        let events = rig.events(&run);
+        assert_eq!(Log::read(&events).tally(2).review_rounds, 1);
     }
 
     #[test]
