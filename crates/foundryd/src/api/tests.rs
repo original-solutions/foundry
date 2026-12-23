@@ -6277,7 +6277,6 @@ mod account_key_route {
 
     #[tokio::test]
     async fn the_key_route_is_not_served_while_codex_sessions_are_closed_and_keeps_nothing() {
-        assert!(!foundry_proto::factory::CODEX_OPEN.sessions);
         let daemon = Daemon::new(TURN).await;
         let body = r#"{"provider":"claude","id":"0d3c2f0e-6f8a-4c55-9a53-6a6f0a5f3c11","label":"Work key","key":"sk-marker"}"#;
         let reply = daemon

@@ -1644,10 +1644,10 @@ impl Held {
             let owed: Vec<AccountRecord> = [Provider::Claude, Provider::Codex]
                 .into_iter()
                 .flat_map(|provider| {
-                    let removed = removed_of(&settings, provider.clone());
+                    let removed = removed_of(&settings, provider);
                     records
                         .iter()
-                        .filter(|record| live_of(me, provider.clone())(record))
+                        .filter(|record| live_of(me, provider)(record))
                         .filter(|record| removed.contains(&record.identity))
                         .cloned()
                         .collect::<Vec<_>>()
