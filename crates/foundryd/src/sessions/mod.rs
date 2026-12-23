@@ -68,6 +68,7 @@ pub mod state;
 mod tests;
 pub mod turns;
 mod unsettle;
+mod whole_suite;
 
 pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
 
