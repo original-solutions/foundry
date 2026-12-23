@@ -62,6 +62,8 @@ export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
 export type DirectorMessageEntry = { stamp: Stamp, at: string, id: DirectorMessageId, text: string, };
 
+export type DirectorProposalSaved = { saved: boolean, };
+
 export type DirectorProposedLearning = { project: ProjectId, project_name: string, text: string, events: Array<string>, saved: boolean, };
 
 export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });

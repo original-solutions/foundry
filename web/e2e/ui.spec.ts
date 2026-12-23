@@ -84,3 +84,46 @@ test("open Settings with the keyboard, change Runs at once, review it, save it, 
   await expect(nav).toContainText("4 runs at once");
   await expect(bar).toHaveCount(0);
 });
+
+test.describe("Settings on a window shorter than the page", () => {
+  test.use({ viewport: { width: 1000, height: 610 } });
+
+  const openFactory = async (page: Page) => {
+    await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/factory`);
+    const runs = page.getByRole("spinbutton", { name: "Runs at once" });
+    await expect(runs).toHaveValue(/^\d+$/);
+    return { runs, found: await runs.inputValue(), bar: page.getByRole("region", { name: "Unsaved changes" }) };
+  };
+
+  const staysPut = async (page: Page, status: string) => {
+    await expect(page.getByRole("region", { name: "Unsaved changes" })).toHaveCount(0);
+    await expect(page.getByRole("status").filter({ hasText: status })).toBeFocused();
+    const topBar = page.getByRole("banner");
+    expect(await topBar.evaluate((bar) => bar.closest(".h-dvh")?.scrollTop)).toBe(0);
+    await expect(topBar).toBeInViewport({ ratio: 1 });
+  };
+
+  test("saving a change leaves the app where it was, with the top bar in view", async ({ page }) => {
+    const { runs, found, bar } = await openFactory(page);
+
+    await runs.fill(String(Number(found) + 1));
+    await bar.getByRole("button", { name: "Save 1 change" }).click();
+    try {
+      await staysPut(page, "Changes saved.");
+    } finally {
+      await runs.fill(found);
+      await bar.getByRole("button", { name: "Save 1 change" }).click();
+      await expect(bar).toHaveCount(0);
+    }
+  });
+
+  test("discarding a change leaves the app where it was, with the top bar in view", async ({ page }) => {
+    const { runs, found, bar } = await openFactory(page);
+
+    await runs.fill(String(Number(found) + 1));
+    await bar.getByRole("button", { name: "Discard" }).click();
+
+    await staysPut(page, "Changes discarded.");
+    await expect(runs).toHaveValue(found);
+  });
+});
