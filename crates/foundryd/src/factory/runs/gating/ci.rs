@@ -953,11 +953,11 @@ impl Gate<'_, '_> {
         if super::session_wrote(&read, req) {
             return self.session_stuck(req, SessionStuck::Wrote).map(Some);
         }
-        if !read.too_large.is_empty() {
-            let text = messages::receipt_failure_text(&[], &read.too_large);
-            return self.reject(req, pull, turn, &text).map(Some);
-        }
         let Some(text) = read.text.as_deref() else {
+            if !read.too_large.is_empty() {
+                let text = messages::receipt_failure_text(&[], &read.too_large);
+                return self.reject(req, pull, turn, &text).map(Some);
+            }
             return self
                 .retry_turn(req, gated, "the gate session wrote no receipt")
                 .map(Some);
@@ -980,6 +980,17 @@ impl Gate<'_, '_> {
             not_executed: &not_executed,
         };
         let verdict = receipt::check(&attempt);
+        if let Verdict::Rejected(rejections) = &verdict
+            && names_none(&body, rejections)
+        {
+            return self
+                .retry_turn(req, gated, "the receipt names none of the issue's criteria")
+                .map(Some);
+        }
+        if !read.too_large.is_empty() {
+            let text = messages::receipt_failure_text(&[], &read.too_large);
+            return self.reject(req, pull, turn, &text).map(Some);
+        }
         match verdict {
             Verdict::Absent => {
                 if let Some(step) = self.drop_session(gated.attempt, &self.fresh()?.1)? {
@@ -987,9 +998,6 @@ impl Gate<'_, '_> {
                 }
                 self.no_criteria().map(Some)
             }
-            Verdict::Rejected(rejections) if names_none(&body, &rejections) => self
-                .retry_turn(req, gated, "the receipt names none of the issue's criteria")
-                .map(Some),
             Verdict::Rejected(rejections) => {
                 let text = messages::receipt_failure_text(&rejections, &[]);
                 self.reject(req, pull, turn, &text).map(Some)
