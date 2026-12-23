@@ -2,7 +2,6 @@ import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef } fr
 import { matches, useWidth } from "../media";
 import { aimAt, aimedAt, inView, keepPlace, lookAtColumn, placeIn, settleColumn, useColumnInView } from "./columnInView";
 import type { Column } from "./place";
-import { useFirstPrReads } from "./useFlowBoard";
 
 const SETTLE_BY = 2000;
 
@@ -33,13 +32,12 @@ export function bringCard(root: ParentNode | null, column: Column, key: string, 
   return card !== undefined;
 }
 
-export function PhoneColumns({ shown, whole, remembering, full, room, page }: { shown: Column[]; whole: boolean; remembering: boolean; full: boolean; room: boolean; page: (id: Column) => ReactNode }) {
+export function PhoneColumns({ shown, whole, reading, remembering, full, room, page }: { shown: Column[]; whole: boolean; reading: boolean; remembering: boolean; full: boolean; room: boolean; page: (id: Column) => ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const width = useWidth(box);
   const { current, settled } = useColumnInView(shown);
   const guessing = !settled && !whole && !remembering && current !== "merge";
   const line = shown.join(" ");
-  const reading = useFirstPrReads() > 0;
   const lefts = useRef<Partial<Record<Column, number>>>({});
   const at = useRef(0);
   const settle = useEffectEvent(() => {

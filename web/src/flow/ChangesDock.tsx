@@ -15,7 +15,6 @@ import { LucideChevronDown } from "./icons";
 import { BAR_BUTTON, barLook } from "./look";
 import { ageText, COLUMNS, type FlowBoard } from "./place";
 import { reachIn } from "./reach";
-import { useFirstPrReads } from "./useFlowBoard";
 
 const SETTLE = 2000;
 const CLOCK = 30_000;
@@ -95,9 +94,8 @@ const KEY = "font-flow-mono text-[10px] font-normal opacity-70 max-md:hidden";
 
 export function ChangesDock({ board, settle = SETTLE }: { board: FlowBoard; settle?: number }) {
   const { state, stale, machines, contact = IN_CONTACT } = useFleetView();
-  const reading = useFirstPrReads();
   const attention = useFlowAttention().items;
-  useWatch(board, state.settings, state.factory, machines, state.synced && !stale && !waitsForAny(contact.awaited) && attention !== undefined && reading === 0, settle);
+  useWatch(board, state.settings, state.factory, machines, state.synced && !stale && !waitsForAny(contact.awaited) && attention !== undefined && board.reading !== true, settle);
   const { since, changes: all } = useChanges();
   const filter = useFlowFilter();
   const changes = shownIn(all, board, filter);

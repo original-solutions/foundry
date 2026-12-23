@@ -62,6 +62,16 @@ describe("what to know before a merge", () => {
     expect(said({ shipping: shipping({ pr: pr(extra) }) })).toContainEqual([tone, text]);
   });
 
+  it.each([
+    [{ state: "closed" }, "err", "The pull request is closed"],
+    [{ state: "merged" }, "warn", "The pull request is merged already"],
+    [{ draft: true }, "warn", "The pull request is a draft"],
+  ] as [Partial<PullRequest>, "err" | "warn", string][])("never calls a pull request that is not open for review clear to merge: %o", (extra, tone, text) => {
+    const all = facts({ shipping: shipping({ pr: pr(extra) }) });
+    expect(all[0]).toEqual({ tone, text });
+    expect(verdictOf(all)).toEqual({ tone, text: "1 thing to look at first" });
+  });
+
   it("says which files the merge leaves out because they are not committed", () => {
     expect(said({ changes: changes([file("a.test.ts", 1, 0, { uncommitted: true })]) })).toContainEqual(["warn", "1 file in the workspace has changes that are not committed, so the merge leaves them out"]);
   });

@@ -77,6 +77,7 @@ export const stoppable = (card: FlowCard): boolean =>
 export interface FlowBoard {
   columns: Record<Column, FlowCard[]>;
   offBoard: string[];
+  reading?: true;
 }
 
 export interface Header {

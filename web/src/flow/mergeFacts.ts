@@ -59,6 +59,9 @@ function pullFacts(shipping: Read<Shipping>): Fact[] {
   const facts: Fact[] = [];
   if (pr === null) facts.push({ tone: "unknown", text: unreachable ? "GitHub could not be reached for the checks" : "GitHub shows no pull request for this branch" });
   else {
+    if (pr.state === "closed") facts.push({ tone: "err", text: "The pull request is closed" });
+    if (pr.state === "merged") facts.push({ tone: "warn", text: "The pull request is merged already" });
+    if (pr.state === "open" && pr.draft) facts.push({ tone: "warn", text: "The pull request is a draft" });
     if (pr.checks === "failing") facts.push({ tone: "err", text: "GitHub's checks are failing" });
     if (pr.checks === "pending") facts.push({ tone: "warn", text: "GitHub's checks are still running" });
     if (pr.checks === "passing") facts.push({ tone: "ok", text: "GitHub's checks pass" });

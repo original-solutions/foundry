@@ -176,6 +176,14 @@ describe("the gate in the peek", () => {
     expect(reads).toBe(1);
   });
 
+  it("still shows the gate in CI that passed once a feedback round has the run in Building again", async () => {
+    const events = [`ci-waiting 1 ${HEAD} 3 99 ${BASE}`, `gate-passed ${HEAD} 1`, "gate-ready-marked 1"].map((text, i) => step(i, text));
+    fakeDaemon({ "/api/factory/runs/:id": () => json(200, { run: "o__r__1__1", events }) });
+    await renderApp(peek(card(1, "building", { gate_at: undefined, built_at: start, gate_attempt: 1 })));
+    const shown = await screen.findByRole("region", { name: "Last time at the gate" });
+    expect(within(shown).getByRole("status").textContent).toBe("The gate passed");
+  });
+
   it("shows a run the gate in CI sent back what it was sent back for", async () => {
     const at = (event: string, data: Record<string, unknown>, ms: number) => ({ event, data, generation: 1, ms });
     const events = [

@@ -34,7 +34,7 @@ export function FlowBody({
   column: (id: Column, cards: FlowCard[]) => ReactNode;
   drawn: (id: Column) => FlowCard[];
   notices: Partial<Record<Column, boolean>>;
-  opens: { whole: boolean; remembering: boolean; full: boolean; room: boolean };
+  opens: { whole: boolean; reading: boolean; remembering: boolean; full: boolean; room: boolean };
   counts: Record<Column, number>;
   blockedList: ReactNode;
 }) {

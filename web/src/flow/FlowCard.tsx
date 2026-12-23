@@ -67,7 +67,7 @@ function Activity({ card, machines, now, reach }: { card: Placed; machines: Mach
   const parts = (
     <>
       {checks && <GithubMark className="size-3 shrink-0" />}
-      <LucideLoader className={`${reach ? "opacity-50" : "flow-activity-spin"} size-3 shrink-0`} />
+      <LucideLoader className={`${reach ? "flow-muted-icon" : "flow-activity-spin"} size-3 shrink-0`} />
       <span className="min-w-0 truncate text-(--flow-muted)">{text}</span>
     </>
   );

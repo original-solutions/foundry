@@ -2166,7 +2166,7 @@ describe("flow board on a phone", () => {
       expect(viewed()).toEqual(["Building"]);
     });
 
-    it("keeps the column in view, and how far it is scrolled across, when a column to its left goes and when the width changes", async () => {
+    async function laidOut(steps: (at: { pager: () => HTMLElement; spot: (id: string) => number; slide: (to: number) => void; resize: (to: number) => void }) => Promise<void>) {
       let wide = 390;
       let resized = () => {};
       const pages = () => [...document.querySelectorAll<HTMLElement>("[data-column]")];
@@ -2195,25 +2195,61 @@ describe("flow board on a phone", () => {
         vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => wide),
         vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, wide, 700)),
       ];
+      const slide = (to: number) => {
+        pager().scrollLeft = to;
+        fireEvent.scroll(pager());
+      };
+      const resize = (to: number) => {
+        wide = to;
+        act(() => resized());
+      };
       try {
         await live(withGate);
         await read();
-        pager().scrollLeft = spot("building") + 10;
-        fireEvent.scroll(pager());
+        await steps({ pager, spot, slide, resize });
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    }
+
+    it("keeps the column in view, and how far it is scrolled across, when a column to its left goes and when the width changes", () =>
+      laidOut(async ({ pager, spot, slide, resize }) => {
+        slide(spot("building") + 10);
         expect(viewed()).toEqual(["Building"]);
         const was = spot("building");
         act(() => turn(fleet({ factory: without(5) })));
         await waitFor(() => expect(columns()).not.toContain("Need you"));
         expect(spot("building")).toBe(was - 358);
         expect(pager().scrollLeft).toBe(spot("building") + 10);
-        wide = 700;
-        act(() => resized());
+        resize(700);
         expect(spot("building")).toBe(1336);
         expect(pager().scrollLeft).toBe(1346);
         expect(viewed()).toEqual(["Building"]);
-      } finally {
-        for (const spy of spies) spy.mockRestore();
-      }
+      }));
+
+    it("stays on the stage pressed while the columns slide past others, and follows a scroll again once there", () =>
+      laidOut(async ({ spot, slide }) => {
+        fireEvent.click(within(stages()).getByRole("button", { name: "Gate, 1" }));
+        slide(spot("building"));
+        expect(viewed()).toEqual(["Gate"]);
+        slide(spot("gate"));
+        expect(viewed()).toEqual(["Gate"]);
+        slide(spot("building"));
+        expect(viewed()).toEqual(["Building"]);
+      }));
+
+    it("waits for the first read of a hand-made workspace's pull request before it settles", async () => {
+      let answer: (response: Response) => void = () => {};
+      const held = new Promise<Response>((done) => (answer = done));
+      phone();
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()), "POST /api/workspaces/:id/pr": () => held });
+      const machines = [machine(ME, "studio", { workspaces: [manualView("w1", "first")] })];
+      const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "idle")];
+      await renderApp(<Turning first={fleet({ factory: without(6), records }, { machines })} />);
+      await read();
+      expect(viewed()).toEqual(["Need you"]);
+      await act(async () => answer(json(200, shipping())));
+      await waitFor(() => expect(viewed()).toEqual(["Merge"]));
     });
 
     it.each([

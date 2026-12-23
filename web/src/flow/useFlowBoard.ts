@@ -1,4 +1,4 @@
-import { useIsFetching, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
@@ -14,8 +14,6 @@ import { labelled, settleLabels, useLabels } from "./labels";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
 
 const PR_RETRY = 60_000;
-
-export const useFirstPrReads = (): number => useIsFetching({ queryKey: ["pr"], predicate: (query) => query.state.data === undefined && query.state.errorUpdateCount === 0 });
 
 function recordVersions(records: AnyRecord[]): { ids: Map<string, number>; byWorkspace: Map<string, number> } {
   const ids = new Map<string, number>();
@@ -76,7 +74,7 @@ export function useFlowBoard(): FlowBoard {
   }, [client, versions]);
   return useMemo(() => {
     const onHost = Object.fromEntries(settings.projects.map((p) => [p.id, hostOn(settings, p.id)]));
-    return flowBoard({
+    const board = flowBoard({
       machines: known,
       statuses,
       attention,
@@ -90,6 +88,7 @@ export function useFlowBoard(): FlowBoard {
       synced,
       onHost,
     });
+    return Object.values(prs).includes("pending") ? { ...board, reading: true } : board;
   }, [known, statuses, attention, hostSessions, hostWorkspaces, prs, settings, ids, records, synced]);
 }
 

@@ -240,6 +240,21 @@ describe("changes since you looked", () => {
     expect(within(await dock()).getByRole("button", { name: "1 change since you looked: 1 up next" })).toBeDefined();
   });
 
+  it("counts a card that left the board only under its own project's filter", async () => {
+    const both = (...runs: LiveRun[][]) => ({ ...status({ runs: runs[0] }), p2: { ...factoryStatus("p2", {}).p2, runs: runs[1] } });
+    const theirs = liveRun({ run: "o__s__9__1", title: "issue 9", machine: ME, step: "pr-open", pr_url: "https://github.com/o/s/pull/9" });
+    await show(both([merging(1)], [theirs]));
+    act(() => setFlowFilter({ project: "p1" }));
+    send(both([], []));
+    expect(within(await dock()).getByRole("button", { name: /^1 change since/ })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Mark all seen" }));
+    await waitFor(noDock);
+    act(() => setFlowFilter({}));
+    const bar = await dock();
+    fireEvent.click(within(bar).getByRole("button", { name: /^1 change since/ }));
+    expect(within(bar).getByText("issue 9")).toBeDefined();
+  });
+
   it("does not take a board it cannot trust for a change", async () => {
     await show(status({ runs: [run(1)] }));
     vi.useFakeTimers();
