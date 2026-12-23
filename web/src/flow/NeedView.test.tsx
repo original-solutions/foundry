@@ -67,7 +67,7 @@ function Host({ first, start }: { first: FlowBoard; start: string }) {
     closed();
     setOpen(false);
   };
-  return <NeedView board={board} next={board.columns.next} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={setAt} onClose={close} />;
+  return <NeedView board={board} next={board.columns.next} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={(card) => setAt(card.key)} onClose={close} />;
 }
 
 async function show(board: FlowBoard, start = board.columns.need[0].key, routes: Parameters<typeof fakeDaemon>[0] = {}) {
@@ -190,6 +190,22 @@ describe("a card dealt with", () => {
     expect(within(view()).queryByRole("link", { name: "Answer on #7" })).toBeNull();
     key("j");
     expect(title()).toBe("Retry webhooks");
+  });
+
+  it("follows an issue the factory took up again to its new card, and shows the new run once it needs you", async () => {
+    const [card, other] = [stuck(), asks()];
+    const run = heldUp({ run: "o__r__9__2", kind: "stuck", reason: "The build ran out of time", title: "Retry webhooks" });
+    const again: FlowCard = { ...card, key: run.run, run: { item: run, held: "stuck" } };
+    await show(boardOf([card, other]));
+    act(() => setBoard(boardOf([other], { next: [base({ key: "p0#9", kind: "ready", column: "next", issue: 9, title: "Retry webhooks", ready: waitingIssue({ issue: 9, title: "Retry webhooks" }) })] })));
+    expect(within(view()).getByText("It no longer needs you. It is in Up next now.")).toBeDefined();
+    act(() => setBoard(boardOf([other], { building: [{ ...again, column: "building" }] })));
+    expect(within(view()).getByText("It no longer needs you. It is in Building now.")).toBeDefined();
+    expect(title()).toBe("Retry webhooks");
+    act(() => setBoard(boardOf([other, again])));
+    expect(within(view()).getByText("2 of 2")).toBeDefined();
+    expect(within(view()).getByText("The build ran out of time")).toBeDefined();
+    expect(within(view()).queryByText(/no longer needs you/)).toBeNull();
   });
 
   it("says when it left the board, and when nothing is left", async () => {

@@ -65,6 +65,11 @@ const IN_PLACE: Record<Place, string> = {
 
 export const idOf = (card: FlowCard): string => (card.issue !== undefined && card.project !== undefined ? `${card.project}#${card.issue}` : card.key);
 
+export function followed(board: FlowBoard, key: string, id: string | undefined): FlowCard | undefined {
+  const cards = COLUMNS.flatMap((column) => board.columns[column]);
+  return cards.find((card) => card.key === key) ?? (id === undefined ? undefined : cards.find((card) => idOf(card) === id));
+}
+
 function placeOf(card: FlowCard): Place {
   if (card.column === "next" && card.blocked) return "blocked";
   if (card.column === "building" && card.dead) return "dead";

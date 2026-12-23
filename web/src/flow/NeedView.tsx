@@ -1,5 +1,5 @@
 import { Dialog } from "radix-ui";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project } from "../api";
 import { useReplyDraft } from "../composerDraft";
 import type { MachineView } from "../fleet";
@@ -7,13 +7,14 @@ import { unreached, useReply } from "../Said";
 import { typing } from "../shortcut";
 import { answerAt, askWord, isQuiet, stepFrom, todosOf } from "./asks";
 import { CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
+import { followed, idOf } from "./changes";
 import { Head, liveOf, projectChip, rowLook, titleOf } from "./FlowCard";
 import { holdsOf } from "./holds";
 import { LucideChevronLeft, LucideChevronRight, LucideExternalLink, LucideX } from "./icons";
 import { barLook, look } from "./look";
 import { decidable, DirectorBlock, NeedActions, needOf, TONE, useShownDraft } from "./NeedYou";
 import { onThis, PeekTerminal } from "./PeekTerminal";
-import { ageText, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, issueOf, upNextGroups, waitedSince } from "./place";
+import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard as Placed, issueOf, upNextGroups, waitedSince } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
 
 const HEAD = "font-flow-mono text-[10px] leading-[normal] tracking-[1.5px] text-(--flow-muted)";
@@ -39,7 +40,7 @@ export function WalkButton({ onWalk }: { onWalk: () => void }) {
   );
 }
 
-function Rail({ need, at, back, projects, now, onGo }: { need: Placed[]; at: string; back: Map<string, Placed[]>; projects: Project[]; now: number; onGo: (key: string) => void }) {
+function Rail({ need, at, back, projects, now, onGo }: { need: Placed[]; at: string; back: Map<string, Placed[]>; projects: Project[]; now: number; onGo: (card: Placed) => void }) {
   const current = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     current.current?.scrollIntoView?.({ block: "nearest" });
@@ -59,7 +60,7 @@ function Rail({ need, at, back, projects, now, onGo }: { need: Placed[]; at: str
               ref={on ? current : undefined}
               type="button"
               aria-current={on ? "true" : undefined}
-              onClick={() => onGo(card.key)}
+              onClick={() => onGo(card)}
               className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-md px-2.5 py-2 text-left leading-[normal] ${on ? "bg-(--flow-raised) outline-1 outline-offset-[-0.5px] outline-(--flow-accent) outline-solid" : "hover:bg-(--flow-raised)"}`}
             >
               <span className="flex w-full items-center gap-1.5 text-[11px]">
@@ -250,7 +251,7 @@ export function NeedView({
   machines: MachineView[];
   here: string | undefined;
   now: number;
-  onGo: (key: string) => void;
+  onGo: (card: Placed) => void;
   onClose: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -260,10 +261,15 @@ export function NeedView({
     const { holds } = holdsOf(upNextGroups(next).waiting, { ...board, columns: { ...board.columns, next } }, projects);
     return new Map(holds.flatMap(({ card, behind }): [string, Placed[]][] => (card ? [[card.key, behind.map((one) => one.card)]] : [])));
   }, [board, next, projects]);
-  const found = COLUMNS.flatMap((id) => board.columns[id]).find((card) => card.key === at);
-  const [held, setHeld] = useState(found);
-  if (found !== undefined && found !== held) setHeld(found);
-  const card = found ?? (held?.key === at ? held : undefined);
+  const [held, setHeld] = useState<Placed>();
+  const kept = held?.key === at ? held : undefined;
+  const found = followed(board, at, kept && idOf(kept));
+  if (found?.key === at && found !== held) setHeld(found);
+  const card = found?.key === at ? found : kept;
+  const again = found !== undefined && found.key !== at && found.column === "need" ? found : undefined;
+  useLayoutEffect(() => {
+    if (again) onGo(again);
+  }, [again, onGo]);
   const place = need.findIndex((one) => one.key === at);
   const [spot, setSpot] = useState(Math.max(place, 0));
   if (place >= 0 && place !== spot) setSpot(place);
@@ -276,7 +282,7 @@ export function NeedView({
   }, [at]);
   const step = (to: Placed | undefined) => {
     if (!to) return;
-    onGo(to.key);
+    onGo(to);
     panel.current?.focus();
   };
   const onKeyDown = (event: KeyboardEvent) => {

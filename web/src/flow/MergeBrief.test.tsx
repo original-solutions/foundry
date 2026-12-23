@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Changes, FileChange, PullRequest, Shipping } from "../api";
@@ -230,6 +231,35 @@ describe("a read that is still out, runs again or fails", () => {
     await within(dialog).findByText(said);
     expect(within(dialog).getByText("Not everything could be checked")).toBeDefined();
     expect(within(dialog).queryByText("GitHub's checks pass") === null).toBe(key === "/pr");
+  });
+
+  it("reads answers more than 30 s old again when the window regains focus, and not newer ones", async () => {
+    const { out, wait } = held();
+    let later = false;
+    const daemon = fakeDaemon({ ...reads({ w1: [file("a.test.ts")] }), "/api/workspaces/:id/pr": () => (later ? wait(shipping()) : json(200, shipping())) });
+    const back = () =>
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+    try {
+      await show(ready(1), [ready(2)]);
+      await within(brief()).findByText(clear);
+      later = true;
+      back();
+      await flush(500);
+      expect([count(daemon, "/pr"), count(daemon, "/w2/changes")]).toEqual([1, 1]);
+      await flush(SHIPPING_STALE);
+      expect(within(brief()).getByText(clear)).toBeDefined();
+      back();
+      await within(brief()).findByText("Reading GitHub's checks…");
+      expect(within(brief()).queryByText(clear)).toBeNull();
+      expect([count(daemon, "/pr"), count(daemon, "/w2/changes")]).toEqual([2, 2]);
+      out[0]();
+      await within(brief()).findByText(clear);
+    } finally {
+      focusManager.setFocused(undefined);
+    }
   });
 
   it("reads the other pull requests three at a time, and drops the rest when the peek closes", async () => {

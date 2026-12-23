@@ -243,6 +243,18 @@ describe("changes since you looked", () => {
       expect((await dock()).textContent).toContain("1 change");
     });
 
+    it.each([
+      ["cannot read the lease", { not_holding: null, idle: "the lease ref could not be read" }],
+      ["has no token", { not_holding: { kind: "no_token", login: "me" } as const }],
+    ])("keeps the last look while the machine that answers %s", async (_, why) => {
+      await show({}, { over: on({ factory: status({ holds: false, ...why }) }), looks: false });
+      await act(() => new Promise((go) => setTimeout(go, 200)));
+      noDock();
+      placesKept();
+      send({}, on({ factory: status({ runs: [] }) }));
+      expect((await dock()).textContent).toContain("1 change");
+    });
+
     it("waits for what needs you", async () => {
       const attention = held();
       await show({}, { routes: { "/api/attention": attention.reply }, over: on({ factory: status({ runs: [merging(1)] }) }), looks: false });

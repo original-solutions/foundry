@@ -36,7 +36,7 @@ const OUTCOME: Record<Outcome, { heading: string; words: string; dot: string; te
 
 const wordsOf = (to: Outcome, count: number) => (to === "need" && count === 1 ? "1 needs you" : `${count} ${OUTCOME[to].words}`);
 
-const unheardIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.flatMap(({ id }) => (settings.project_factory?.[id]?.on === true && factory?.[id]?.not_holding?.kind === "held_by" ? [id] : []));
+const unheardIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.flatMap(({ id }) => (settings.project_factory?.[id]?.on === true && factory?.[id]?.holds === false ? [id] : []));
 
 function useWatch(board: FlowBoard, settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined, machines: MachineView[], ready: boolean, settle: number) {
   const now = useNow(CLOCK);

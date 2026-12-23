@@ -20,7 +20,7 @@ import { waitsFor } from "./holds";
 import { HoldsButton, HoldsList, HoldsView } from "./HoldsView";
 import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, setFlowFilter, useFlowFilter } from "./filter";
 import { LucideChevronDown } from "./icons";
-import { idOf, lookAt, useChanges } from "./changes";
+import { followed, idOf, lookAt, useChanges } from "./changes";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
 import { bringCard, pageInView } from "./PhoneColumns";
@@ -185,7 +185,7 @@ export function FlowPage({
   const [chosen, setChosen] = useState<string>();
   const [stepped, setStepped] = useState<{ key: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
-  const [facing, setFacing] = useState<string>();
+  const [facing, setFacing] = useState<{ key: string; id: string }>();
   const phone = !useMediaQuery(MD, true);
   const [slotsOpen, setSlotsOpen] = useSlotsView();
   const slotsToggle = useRef<HTMLButtonElement>(null);
@@ -270,7 +270,8 @@ export function FlowPage({
     setChosen(undefined);
     setPeekOpen(false);
   }
-  const faced = facing === undefined ? undefined : COLUMNS.flatMap((id) => board.columns[id]).find((c) => c.key === facing);
+  const faced = facing && followed(board, facing.key, facing.id);
+  const face = (card: Placed) => setFacing({ key: card.key, id: idOf(card) });
   const peeked = faced ? idOf(faced) : peekOpen && selected !== undefined && hasPeek(selected) ? idOf(selected) : undefined;
   const { changes } = useChanges();
   useEffect(() => {
@@ -302,7 +303,7 @@ export function FlowPage({
     const need = board.columns.need;
     if (need.length === 0) return;
     setPeekOpen(false);
-    setFacing(selected?.column === "need" ? selected.key : need[0].key);
+    face(selected?.column === "need" ? selected : need[0]);
   };
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (!boardKey(event) || blockedOpen) return;
@@ -549,17 +550,17 @@ export function FlowPage({
         <NeedView
           board={board}
           next={all.columns.next}
-          at={facing}
+          at={facing.key}
           projects={settings.projects}
           machines={machines}
           here={here}
           now={now}
-          onGo={setFacing}
+          onGo={face}
           onClose={() => {
             setFacing(undefined);
             if (faced !== undefined) {
-              setChosen(facing);
-              setStepped({ key: facing });
+              setChosen(faced.key);
+              setStepped({ key: faced.key });
             } else focusFirst();
           }}
         />

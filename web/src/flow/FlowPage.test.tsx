@@ -361,6 +361,33 @@ describe("going through what needs you", () => {
     expect(screen.queryByRole("complementary", { name: "Peek" })).toBeNull();
   });
 
+  it("goes back to the board on the new card of an issue the factory took up again", async () => {
+    let setView: (view: Partial<FleetViewValue>) => void = () => {};
+    function Live() {
+      const [over, set] = useState(two());
+      useEffect(() => {
+        setView = set;
+      }, []);
+      return withFleet(
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
+        over,
+      );
+    }
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+    await renderApp(<Live />);
+    fireEvent.click(card("run 2"));
+    fireEvent.keyDown(document.body, { key: "a" });
+    act(() => setView(fleet({ factory: { p1: status("p1", { runs: [holding(5), holding(2, ME, { run: "o__r__2__2", title: "run 2" })], held_up: [held(1)] }) } })));
+    expect(within(view()!).getByText("It no longer needs you. It is in Building now.")).toBeDefined();
+    fireEvent.keyDown(view()!, { key: "Escape" });
+    expect(card("run 2").getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(card("run 2"));
+  });
+
   it("opens with A on the selected card, closing its peek, and not while typing", async () => {
     await showFlow(two());
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Filter by project" }), { key: "a" });
@@ -2247,6 +2274,14 @@ describe("flow board on a phone", () => {
         fireEvent.click(blockedRow());
         await waitFor(() => expect(router.state.location.href).toBe("/?blocked=1"));
         expect(router.history.length).toBe(before + 1);
+        expect(heading()).not.toBeNull();
+      });
+
+      it("opens with W", async () => {
+        phone();
+        const { router } = await showFlow(fleet({ factory, settings: shared }));
+        fireEvent.keyDown(document.body, { key: "w" });
+        await waitFor(() => expect(router.state.location.href).toBe("/?blocked=1"));
         expect(heading()).not.toBeNull();
       });
 

@@ -1,7 +1,9 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mark, SessionState } from "../api";
 import { fakeDaemon, json, renderApp, type Routes } from "../test-utils";
+import { STEPS_EVERY } from "../trailRead";
 import { StepsPart } from "./StepsPart";
 
 const MIN = 60_000;
@@ -106,6 +108,38 @@ describe("the peek's steps", () => {
     await part("working", { "POST /api/sessions/:id/trail": () => new Promise<Response>(() => {}) });
     expect((await region()).getAttribute("aria-busy")).toBe("true");
     expect(screen.queryByRole("slider")).toBeNull();
+  });
+
+  it("reads again on a timer only while the session works, and once more when it stops", async () => {
+    let turn: (state: SessionState) => void = () => {};
+    function Host() {
+      const [state, setState] = useState<SessionState>("working");
+      useEffect(() => {
+        turn = setState;
+      }, []);
+      return <StepsPart session="s1" state={state} />;
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+    try {
+      const daemon = fakeDaemon(answers(trail));
+      const reads = () => daemon.reads.filter((r) => r.url.endsWith("/trail")).length;
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await renderApp(<Host />);
+      await slider();
+      expect(reads()).toBe(1);
+      daemon.answer("POST /api/sessions/:id/trail", () => json(200, { steps: [...trail, tool("Read", "Read b.ts", 29)] }));
+      await pass(STEPS_EVERY);
+      expect(reads()).toBe(2);
+      expect(readout()).toContain("b.ts");
+      const working = reads();
+      act(() => turn("idle"));
+      await pass(STEPS_EVERY / 2);
+      expect(reads()).toBe(working + 1);
+      await pass(STEPS_EVERY * 5);
+      expect(reads()).toBe(working + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the steps it has when a later read fails, and says they are not the newest", async () => {

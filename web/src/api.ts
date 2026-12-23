@@ -556,24 +556,20 @@ export async function directorThread(): Promise<DirectorThreadEntry[]> {
   return entries as DirectorThreadEntry[];
 }
 
-async function within<T>(ms: number, signal: AbortSignal | undefined, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function within<T>(ms: number, signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   signal?.throwIfAborted();
-  const stop = new AbortController();
-  let late = false;
-  const timer = setTimeout(() => {
-    late = true;
-    stop.abort();
-  }, ms);
-  const follow = () => stop.abort(signal?.reason);
-  signal?.addEventListener("abort", follow, { once: true });
+  const limit = new AbortController();
+  const stop = () => limit.abort(signal?.reason);
+  signal?.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(() => limit.abort(new Error(`no answer in ${ms / 1000} s`)), ms);
   try {
-    return await ask(stop.signal);
-  } catch (error) {
-    if (late && !signal?.aborted) throw new Error(`no answer in ${ms / 1000} s`, { cause: error });
-    throw error;
+    return await new Promise<T>((resolve, reject) => {
+      limit.signal.addEventListener("abort", () => reject(limit.signal.reason), { once: true });
+      work(limit.signal).then(resolve, reject);
+    });
   } finally {
     clearTimeout(timer);
-    signal?.removeEventListener("abort", follow);
+    signal?.removeEventListener("abort", stop);
   }
 }
 

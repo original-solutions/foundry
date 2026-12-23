@@ -1,6 +1,6 @@
 import { useQueryClient, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { ApiError } from "./api";
+import { ApiError, within } from "./api";
 import { trailQuery } from "./trailRead";
 
 export const RETRY_EVERY = 10_000;
@@ -71,20 +71,6 @@ export function pollEvery(every: number, live: boolean) {
   };
 }
 
-function within<T>(ms: number, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const limit = new AbortController();
-  const stop = () => limit.abort(signal.reason);
-  signal.addEventListener("abort", stop, { once: true });
-  const timer = setTimeout(() => limit.abort(new Error(`no answer in ${ms / 1000} s`)), ms);
-  return new Promise<T>((resolve, reject) => {
-    limit.signal.addEventListener("abort", () => reject(limit.signal.reason), { once: true });
-    work(limit.signal).then(resolve, reject);
-  }).finally(() => {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", stop);
-  });
-}
-
 export function fewAtOnce(most: number, ms: number) {
   let running = 0;
   const waiting: (() => void)[] = [];
@@ -92,7 +78,6 @@ export function fewAtOnce(most: number, ms: number) {
     if (running < most) running++;
     else await new Promise<void>((go) => waiting.push(go));
     try {
-      signal.throwIfAborted();
       return await within(ms, signal, work);
     } finally {
       const next = waiting.shift();
