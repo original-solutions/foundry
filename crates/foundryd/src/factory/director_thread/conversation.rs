@@ -2597,10 +2597,10 @@ mod tests {
         fn the_newest_record_is_kept_though_its_machine_counts_lower_versions() {
             let mut rig = two_projects();
             for (owner, version, issue, after_ms) in [
-                (OTHER, 900, 1, 0),
-                (OTHER, 901, 2, 1_000),
-                (ME, 1, 3, 2_000),
-                (ME, 2, 4, 60_000),
+                (OTHER, 900, 3, 0),
+                (OTHER, 901, 4, 1_000),
+                (ME, 1, 1, 2_000),
+                (ME, 2, 2, 60_000),
             ] {
                 let record = FactoryRecord {
                     owner: machine(owner),
@@ -2614,7 +2614,7 @@ mod tests {
             let files = given(&mut rig);
 
             let records = text(&files, "director-records.jsonl");
-            assert_eq!(issues(records, ACME), [3, 4]);
+            assert_eq!(issues(records, ACME), [1, 2]);
             assert_eq!(left_out(records), Some(2));
         }
 
