@@ -37,8 +37,8 @@ pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, ChecksRule, Comment, DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind,
     Hidden, InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview,
-    Listing, Mergeable, OpenPullRequest, PrFeedback, PullHead, PullRequest, PullToMerge,
-    ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
+    Listing, Mergeable, OpenPullRequest, PrFeedback, PullFile, PullHead, PullRequest, PullSummary,
+    PullToMerge, ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
@@ -296,7 +296,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -374,6 +374,11 @@ macro_rules! forward_tracker {
     (@ $to:ident pull_request_text) => {
         fn pull_request_text(&self, repo: &str, number: u64) -> ::std::result::Result<(String, String), $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::pull_request_text(self.$to(), repo, number)
+        }
+    };
+    (@ $to:ident pull_request_summary) => {
+        fn pull_request_summary(&self, repo: &str, number: u64) -> ::std::result::Result<$crate::factory::github::PullSummary, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::pull_request_summary(self.$to(), repo, number)
         }
     };
     (@ $to:ident open_pull_requests_on_head) => {
@@ -714,6 +719,8 @@ pub trait Tracker: Send + Sync {
 
     fn pull_request_text(&self, repo: &str, number: u64) -> Result<(String, String), TrackerError>;
 
+    fn pull_request_summary(&self, repo: &str, number: u64) -> Result<PullSummary, TrackerError>;
+
     /// The open pull requests from the branch `head`, forks included.
     fn open_pull_requests_on_head(
         &self,
@@ -981,6 +988,10 @@ impl<T: Gh> Tracker for T {
 
     fn pull_request_text(&self, repo: &str, number: u64) -> Result<(String, String), TrackerError> {
         read::pull_request_text(self, repo, number)
+    }
+
+    fn pull_request_summary(&self, repo: &str, number: u64) -> Result<PullSummary, TrackerError> {
+        read::pull_request_summary(self, repo, number)
     }
 
     fn open_pull_requests_on_head(

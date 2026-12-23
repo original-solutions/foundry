@@ -6,7 +6,7 @@ use foundry_proto::messages::{
     LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE,
     SKILLS_SINCE, STORAGE_SINCE,
 };
-use foundry_proto::settings::{DirectorSettings, EFFORTS, KNOWN_MODELS, Limits};
+use foundry_proto::settings::{CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits};
 use serde_json::{Value, json};
 
 use crate::api::files::MAX_FILE;
@@ -65,6 +65,7 @@ fn build() -> String {
         ),
         ("AWAY_SINCE", None, json!(AWAY_SINCE)),
         ("STORAGE_SINCE", None, json!(STORAGE_SINCE)),
+        ("COUNCIL_LENSES", None, json!(CouncilLens::ALL.len())),
         ("EFFORTS", None, json!(EFFORTS)),
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
         ("DIRECTOR_MODEL", None, json!(ARBITER_MODEL)),

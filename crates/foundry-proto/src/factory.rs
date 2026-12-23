@@ -1326,6 +1326,12 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub typical_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub typical_build_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub typical_ready_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<RunId>>"))]
     pub unreadable: Vec<RunId>,
@@ -1548,6 +1554,9 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub merge_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub gate_attempt: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2747,6 +2756,7 @@ pub(crate) mod tests {
                 gate_machine: None,
                 conflict: false,
                 merge_note: None,
+                gate_attempt: Some(2),
             }],
             held_up: vec![
                 HeldUp {
@@ -2827,6 +2837,8 @@ pub(crate) mod tests {
             credential: None,
             pool: None,
             typical_minutes: None,
+            typical_build_minutes: None,
+            typical_ready_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
@@ -3626,7 +3638,11 @@ pub(crate) mod tests {
 
         const RUN_KEYS: &[&str] = &["claimed_at", "built_at", "gate_at"];
         const HELD_KEYS: &[&str] = &["held_since", "title", "code"];
-        const STATUS_KEYS: &[&str] = &["typical_minutes"];
+        const STATUS_KEYS: &[&str] = &[
+            "typical_minutes",
+            "typical_build_minutes",
+            "typical_ready_minutes",
+        ];
 
         fn has_none_of(value: &serde_json::Value, keys: &[&str]) -> bool {
             let fields = value.as_object().unwrap();
@@ -3654,6 +3670,8 @@ pub(crate) mod tests {
         fn bare_status() -> FactoryStatus {
             FactoryStatus {
                 typical_minutes: None,
+                typical_build_minutes: None,
+                typical_ready_minutes: None,
                 runs: vec![bare_run()],
                 held_up: vec![bare_held()],
                 ..status()
@@ -3748,11 +3766,15 @@ pub(crate) mod tests {
         fn a_status_with_its_typical_minutes_set_round_trips() {
             let status = FactoryStatus {
                 typical_minutes: Some(53),
+                typical_build_minutes: Some(31),
+                typical_ready_minutes: Some(44),
                 ..bare_status()
             };
             assert_round_trip(&status);
             let json = serde_json::to_value(&status).unwrap();
             assert_eq!(json["typical_minutes"], 53, "{json}");
+            assert_eq!(json["typical_build_minutes"], 31, "{json}");
+            assert_eq!(json["typical_ready_minutes"], 44, "{json}");
         }
 
         const TODAYS_RUN: &str = r#"{"run":"original-solutions__foundry__129__1","title":"feat: the shared types","step":"building","machine":"2adbf5e7-c151-48fb-a4c4-476578179f16","gate_retries_used":1,"minutes_used":42,"workspaces":[],"sessions":[],"holds_slot":true,"holds_gate":false,"relaunching":false}"#;
@@ -3781,6 +3803,8 @@ pub(crate) mod tests {
 
             let read: FactoryStatus = serde_json::from_str(&todays_status()).unwrap();
             assert_eq!(read.typical_minutes, None);
+            assert_eq!(read.typical_build_minutes, None);
+            assert_eq!(read.typical_ready_minutes, None);
             assert_eq!(read.runs[0].claimed_at, None);
             assert_eq!(read.held_up[0].held_since, None);
             assert_eq!(read.held_up[0].code, None);
@@ -4296,6 +4320,8 @@ pub(crate) mod tests {
                         credential: None,
                         pool: None,
                         typical_minutes: None,
+                        typical_build_minutes: None,
+                        typical_ready_minutes: None,
                         unreadable: vec![],
                         gate_infra_detail: vec![],
                         director_token_missing: vec![],
@@ -6491,6 +6517,7 @@ pub(crate) mod tests {
             assert_eq!(read.gate_machine, None);
             assert!(!read.conflict);
             assert_eq!(read.merge_note, None);
+            assert_eq!(read.gate_attempt, None);
             assert!(read.gating);
             assert_eq!(read.claimed_at, Some(1000));
         }
@@ -6515,6 +6542,7 @@ pub(crate) mod tests {
                 "gate_machine",
                 "conflict",
                 "merge_note",
+                "gate_attempt",
             ] {
                 assert!(run.get(key).is_none(), "{key}: {run}");
             }
@@ -6535,11 +6563,13 @@ pub(crate) mod tests {
                 gate_machine: Some(machine),
                 conflict: true,
                 merge_note: Some("Not merged by the factory: a seat rated the risk medium.".into()),
+                gate_attempt: Some(3),
                 ..bare_run()
             };
             assert_round_trip(&run);
             let json = serde_json::to_value(&run).unwrap();
             assert_eq!(json["note"], "the gate waits: no machine is free", "{json}");
+            assert_eq!(json["gate_attempt"], 3, "{json}");
             assert_eq!(json["limits_minutes"], 180, "{json}");
             assert_eq!(json["stop_requested"], true, "{json}");
             assert_eq!(json["gate_machine"], machine.to_string(), "{json}");

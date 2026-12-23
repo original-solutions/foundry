@@ -69,6 +69,7 @@ function createTelemetryStore() {
 
 export function useFleet() {
   const [state, setState] = useState(emptyState);
+  const [sentAt, setSentAt] = useState(0);
   const [connected, setConnected] = useState(false);
   const [link, setLink] = useState<Omit<Link, "retry">>({ tries: 0 });
   const retryNow = useRef(() => {});
@@ -165,6 +166,7 @@ export function useFleet() {
                 knownMeta.set(r.owner, { version: r.version, facts: sampleFacts(r.body) });
               }
             }
+            setSentAt(Date.now());
             commit([message], sampleRecords, true);
             return;
           }
@@ -217,5 +219,5 @@ export function useFleet() {
   }, [telemetry]);
 
   const linkValue = useMemo<Link>(() => ({ ...link, retry }), [link, retry]);
-  return { state, connected, link: linkValue, telemetry: telemetry.store };
+  return { state, sentAt, connected, link: linkValue, telemetry: telemetry.store };
 }

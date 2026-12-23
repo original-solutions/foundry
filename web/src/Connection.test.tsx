@@ -91,4 +91,43 @@ describe("LinkBanner", () => {
     act(() => vi.advanceTimersByTime(4_000));
     expect(screen.queryByRole("status")).toBeNull();
   });
+
+  it("after a restart, names who it still waits to hear from instead of saying all is live", () => {
+    const back = { after: 2_000, at: T0 };
+    const { rerender } = render(<LinkBanner link={link({ back })} awaited={{ machines: ["rack-1", "rack-2", "rack-3", "air"], projects: ["demo"] }} />);
+    const said = () => screen.getByRole("status").textContent;
+    expect(said()).toBe("Back after 2 s. Waiting to hear from rack-1, rack-2 and 2 more again. Until then the page shows what they last said.");
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(said()).toContain("Waiting to hear");
+
+    rerender(<LinkBanner link={link({ back })} awaited={{ machines: [], projects: ["demo"] }} />);
+    expect(said()).toBe("Back after 2 s. Waiting to hear from the factory of demo. Until then the page shows what it last said.");
+  });
+
+  it("says all is live once the last one answers, however long that took, then goes", () => {
+    const back = { after: 2_000, at: T0 };
+    const { rerender } = render(<LinkBanner link={link({ back })} awaited={{ machines: ["rack-1"], projects: [] }} />);
+    act(() => vi.advanceTimersByTime(6_000));
+    rerender(<LinkBanner link={link({ back })} awaited={{ machines: [], projects: [] }} />);
+    expect(screen.getByRole("status").textContent).toBe("Back after 2 s. Everything is live again.");
+    act(() => vi.advanceTimersByTime(3_999));
+    expect(screen.queryByRole("status")).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    [[], ["demo"], "The factory of demo did not report. Everything else is live again."],
+    [["rack-1"], ["demo", "tools"], "rack-1 did not come back, and the factory of demo and tools did not report. Everything else is live again."],
+  ])("names a factory that did not report: %o %o", (machines, projects, said) => {
+    render(<LinkBanner link={link({ back: { after: 2_000, at: T0 - 20_000 } })} missed={{ at: T0, machines, projects }} />);
+    expect(screen.getByRole("status").textContent).toBe(said);
+  });
+
+  it("says which machine did not come back, then goes", () => {
+    render(<LinkBanner link={link({ back: { after: 2_000, at: T0 - 20_000 } })} missed={{ at: T0, machines: ["rack-1", "air"], projects: [] }} />);
+    expect(screen.getByRole("status").textContent).toBe("rack-1 and air did not come back. Everything else is live again.");
+    act(() => vi.advanceTimersByTime(4_000));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
 });

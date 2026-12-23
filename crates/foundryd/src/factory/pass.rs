@@ -507,6 +507,8 @@ struct Done {
     /// Why a run that finished `stuck` or `needs-info` waits for a person.
     reason: Option<String>,
     total_ms: Option<u64>,
+    build_ms: Option<u64>,
+    ready_ms: Option<u64>,
 }
 
 /// What one pass did.
@@ -2791,6 +2793,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         limits_minutes: Some(self.config.limits.minutes).filter(|m| *m > 0),
                         stop_requested: k.seen.stop_requested,
                         gate_machine: gate_work.machine,
+                        gate_attempt: gating::gate_attempt(&k.events, &k.seen),
                         conflict: state == Some(State::PrOpen)
                             && self
                                 .memo
@@ -3089,7 +3092,9 @@ impl<'a, 'w> Pass<'a, 'w> {
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));
-        self.results.typical_minutes = typical_minutes(done.iter().copied());
+        self.results.typical_minutes = typical_minutes(&done, |done| done.total_ms);
+        self.results.typical_build_minutes = typical_minutes(&done, |done| done.build_ms);
+        self.results.typical_ready_minutes = typical_minutes(&done, |done| done.ready_ms);
         self.results.finished = done.into_iter().map(|done| done.run.clone()).collect();
         Ok(known)
     }
@@ -3137,6 +3142,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let id = summary.id.clone();
             let reason = summary.reason.clone();
             let total_ms = summary.total_ms;
+            let (build_ms, ready_ms) = (summary.build_ms, summary.ready_ms);
             let run = summary.state.map(|state| FinishedRun {
                 title: summary.title.clone().unwrap_or_default(),
                 outcome: match state {
@@ -3156,6 +3162,8 @@ impl<'a, 'w> Pass<'a, 'w> {
                     run,
                     reason,
                     total_ms,
+                    build_ms,
+                    ready_ms,
                 }),
             );
         }
@@ -4010,12 +4018,13 @@ fn held_code(kind: HeldUpKind, seen: &Seen) -> Option<StuckCode> {
 const TYPICAL_OF: usize = 20;
 const TYPICAL_FROM: usize = 3;
 
-fn typical_minutes<'a>(newest_first: impl Iterator<Item = &'a Done>) -> Option<u32> {
+fn typical_minutes(newest_first: &[&Done], took: impl Fn(&Done) -> Option<u64>) -> Option<u32> {
     let mut minutes: Vec<u64> = newest_first
+        .iter()
         .filter(|done| done.run.outcome == RunOutcome::PrOpen)
-        .filter_map(|done| done.total_ms)
+        .filter_map(|done| took(done))
         .take(TYPICAL_OF)
-        .map(|total_ms| total_ms.saturating_add(30_000) / 60_000)
+        .map(|ms| ms.saturating_add(30_000) / 60_000)
         .collect();
     if minutes.len() < TYPICAL_FROM {
         return None;

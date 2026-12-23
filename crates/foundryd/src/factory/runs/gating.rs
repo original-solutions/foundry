@@ -750,6 +750,19 @@ pub fn gate_retries_used(events: &[RunEvent], attempt: u32) -> u32 {
     u32::try_from(Log::read(events).tally(attempt).gate_retries).unwrap_or(u32::MAX)
 }
 
+pub fn gate_attempt(events: &[RunEvent], seen: &Seen) -> Option<u32> {
+    let log = Log::read(events);
+    let (latest, next) = Gate::next_attempt(seen, &log);
+    let stands = seen.pass.as_ref().map(|pass| pass.attempt) == Some(latest);
+    let passed = stands && !log.moved.contains(&latest);
+    let shown = if passed || seen.state == Some(State::PrOpen) {
+        latest
+    } else {
+        next
+    };
+    Some(shown).filter(|attempt| *attempt > 0)
+}
+
 /// Why a gate at a host that waited is not made yet: no gate slot is free for it.
 pub const NO_GATE_SLOT: &str = "no gate slot is free, so the gate waits for one";
 

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
 import type { HeldLesson } from "./generated/rest";
-import { plural } from "./labels";
+import { listed, plural } from "./labels";
 import { listLessons, removeLesson } from "./lessonsApi";
 import { button, dangerButton } from "./Modal";
 import { actingCoordinator, settingAccess } from "./settingAccess";
@@ -26,11 +26,6 @@ interface HubRow {
 
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-function joinNames(names: string[]): string {
-  if (names.length <= 1) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
-
 function hubRows(held: Record<string, MachineHeld>, nameOf: (id: string) => string): { rows: HubRow[]; aliases: Map<string, string> } {
   const rows = new Map<string, HubRow>();
   const aliases = new Map<string, string>();
@@ -49,8 +44,8 @@ function hubRows(held: Record<string, MachineHeld>, nameOf: (id: string) => stri
 function writerLine(writers: string[]): string {
   if (writers.length === 0) return NO_WRITER;
   if (writers.length === 1) return `${writers[0]} writes them to its skills folders.`;
-  if (writers.length === 2) return `${joinNames(writers)} both write lessons. Turn it off on one.`;
-  return `${joinNames(writers)} all write lessons. Leave it on for one.`;
+  if (writers.length === 2) return `${listed(writers)} both write lessons. Turn it off on one.`;
+  return `${listed(writers)} all write lessons. Leave it on for one.`;
 }
 
 export function SettingsSkills({ state, machines, here }: PageProps) {

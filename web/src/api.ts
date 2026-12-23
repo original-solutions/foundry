@@ -75,6 +75,8 @@ import type {
   RunFinding,
   RunFindings,
   SessionStartAsk,
+  PullFile,
+  ReadyPull,
   Shipping,
   SkippedProject,
   Step,
@@ -143,6 +145,8 @@ export type {
   Room,
   RunFinding,
   RunFindings,
+  PullFile,
+  ReadyPull,
   Shipping,
   SkippedProject,
   Step,
@@ -473,6 +477,7 @@ export async function factoryOverview(): Promise<FactoryOverview> {
 export interface RunEvent {
   event: string;
   generation: number;
+  ms: number;
   data: Record<string, unknown>;
 }
 
@@ -500,6 +505,12 @@ export async function settleFindings(run: string, ids: string[], reason: string)
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/settle`, { ids, reason });
   if (status !== 200) throw refused(status, json);
   return unreadable(json) ? runFindings(run) : findingsOf(json);
+}
+
+export async function runPull(run: string): Promise<ReadyPull> {
+  const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/pull`);
+  if (status !== 200) throw refused(status, json);
+  return json as unknown as ReadyPull;
 }
 
 export async function mergeRun(run: string): Promise<void> {

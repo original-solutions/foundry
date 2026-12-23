@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { machineQuery, type UiMessage } from "./api";
 import { routeTree } from "./App";
-import { COLUMN_NAMES } from "./flow/FlowPage";
+import { COLUMN_NAMES } from "./flow/place";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import type { FactoryOverview, MachineList } from "./generated/rest";
 import { fakeDaemon, FakeSocket, json } from "./test-utils";
