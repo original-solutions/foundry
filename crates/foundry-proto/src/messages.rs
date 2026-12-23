@@ -94,7 +94,8 @@ pub const DIRECTOR_THREAD_SINCE: u16 = 45;
 pub const RESUME_COMMENTS_SINCE: u16 = 46;
 pub const STORAGE_SINCE: u16 = 47;
 pub const SANDBOX_SINCE: u16 = 48;
-pub const AGENT_PROVIDERS_SINCE: u16 = 49;
+pub const SCHEDULED_STARTS_SINCE: u16 = 49;
+pub const AGENT_PROVIDERS_SINCE: u16 = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -889,6 +890,16 @@ mod tests {
         fn a_factory_session_needs_the_protocol_after_the_storage_calls_and_this_build_speaks_it() {
             assert_eq!(SANDBOX_SINCE, STORAGE_SINCE + 1);
             const { assert!(PROTOCOL >= SANDBOX_SINCE) };
+        }
+    }
+
+    mod scheduled_starts {
+        use super::super::*;
+
+        #[test]
+        fn a_scheduled_start_needs_the_protocol_after_the_sandbox_and_this_build_speaks_it() {
+            assert_eq!(SCHEDULED_STARTS_SINCE, SANDBOX_SINCE + 1);
+            const { assert!(PROTOCOL >= SCHEDULED_STARTS_SINCE) };
         }
     }
 
@@ -1919,7 +1930,7 @@ mod agent_providers_tests {
 
     #[test]
     fn agent_providers_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(AGENT_PROVIDERS_SINCE, SANDBOX_SINCE + 1);
+        assert_eq!(AGENT_PROVIDERS_SINCE, SCHEDULED_STARTS_SINCE + 1);
         const { assert!(PROTOCOL >= AGENT_PROVIDERS_SINCE) };
     }
 }

@@ -1192,9 +1192,12 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .to_owned()
 }
 
+const TASK_NOTICE: &str = "<task-notification>";
+
 struct Prompted {
     conversation: String,
     transcript: Option<String>,
+    notice: bool,
 }
 
 struct Said {
@@ -1222,6 +1225,10 @@ fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
     Some(Prompted {
         conversation: conversation.to_owned(),
         transcript: transcript_of(payload).map(str::to_owned),
+        notice: payload
+            .get("prompt")
+            .and_then(|prompt| prompt.as_str())
+            .is_some_and(|prompt| prompt.starts_with(TASK_NOTICE)),
     })
 }
 
@@ -1320,6 +1327,7 @@ async fn apply(
     }
     let mut backoff = Backoff::new();
     let mut prepared = false;
+    let at = super::now();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
     let captured = match &said.prompted {
         Some(prompted) if factory && live.body.lock().await.run.is_some() => Some((
@@ -1344,14 +1352,21 @@ async fn apply(
                     said.api_error.as_deref(),
                     captured,
                     &mut prepared,
+                    at,
                 )
                 .await
         } else if let Some(prompted) = &said.prompted {
             inner
-                .prompted(live, &prompted.conversation, prompted.transcript.as_deref())
+                .prompted(
+                    live,
+                    &prompted.conversation,
+                    prompted.transcript.as_deref(),
+                    prompted.notice,
+                    at,
+                )
                 .await
         } else {
-            inner.event(live, Event::Hook(hook)).await
+            inner.event_at(live, Event::Hook(hook), at).await
         };
         let error = match tried {
             Ok(_) => return StatusCode::NO_CONTENT,

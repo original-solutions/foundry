@@ -62,8 +62,10 @@ use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use foundry_proto::away::{ScheduleEvent, TrailEvent};
 use foundry_proto::factory::{HubSkill, MachineHeld};
 use foundry_proto::ids::{MachineId, ScheduleId};
+use foundry_proto::record::Origin;
 use foundry_proto::settings::{Day, Edit, Schedule, SharedSettings, Stamp, When};
 use foundry_proto::units::EpochMs;
 use futures::future::BoxFuture;
@@ -198,6 +200,7 @@ pub(crate) trait Here: Send + Sync + 'static {
     fn change(&self, edit: Edit) -> impl Future<Output = Result<(), NotFired>> + Send;
     /// Puts a run in this machine's placement queue.
     fn place(&self, want: Want);
+    fn trail(&self, event: ScheduleEvent) -> impl Future<Output = ()> + Send;
 }
 
 pub trait Fires: Send + Sync {
@@ -249,6 +252,15 @@ impl Here for Live {
 
     fn place(&self, want: Want) {
         self.placements.wait(want, Vec::new());
+    }
+
+    async fn trail(&self, event: ScheduleEvent) {
+        let me = self.me;
+        let _ = on_store(&self.store, move |store| {
+            store.note_trail(me, event);
+            Ok::<_, crate::store::StoreError>(())
+        })
+        .await;
     }
 }
 
@@ -440,7 +452,17 @@ async fn fire_due(
             continue;
         };
         match here.fired(s.id, slot).await {
-            Ok(_) => {}
+            Ok(_) => {
+                here.trail(ScheduleEvent {
+                    schedule: s.id,
+                    slot: EpochMs(slot),
+                    at: EpochMs(now),
+                    event: TrailEvent::Fired {
+                        name: s.name.clone(),
+                    },
+                })
+                .await;
+            }
             // The edit may have been numbered all the same: the next tick then finds the slot
             // spent, and the run is lost, the at-most-once side of the trade.
             Err(error @ NotFired::Unanswered(_)) => {
@@ -479,6 +501,12 @@ async fn fire_due(
             model: s.model.clone(),
             prompt: Some(s.prompt.clone()),
             effort: s.effort.clone(),
+            origin: Some(Origin::Scheduled {
+                schedule: s.id,
+                slot: EpochMs(slot),
+            }),
+            limit_minutes: Some(s.limit_minutes()),
+            on_limit: Some(s.on_limit()),
         });
     }
 }
@@ -1044,6 +1072,10 @@ mod firing {
         fn place(&self, want: Want) {
             self.prompts.lock().unwrap().push(want.prompt.clone());
             self.live.place(want);
+        }
+
+        async fn trail(&self, event: ScheduleEvent) {
+            self.live.trail(event).await;
         }
     }
 
@@ -1626,6 +1658,9 @@ mod firing {
             fn place(&self, want: Want) {
                 self.placed.lock().unwrap().push(want);
             }
+            async fn trail(&self, event: ScheduleEvent) {
+                self.inner.trail(event).await;
+            }
         }
         let mut s = daily(1, 2, "nightly-deps");
         s.base = Some("develop".into());
@@ -2021,6 +2056,9 @@ mod firing {
             fn place(&self, want: Want) {
                 self.placed.lock().unwrap().push(want);
             }
+            async fn trail(&self, event: ScheduleEvent) {
+                self.inner.trail(event).await;
+            }
         }
 
         async fn placed_effort(effort: Option<&str>) -> Option<String> {
@@ -2080,6 +2118,193 @@ mod firing {
             };
             assert_eq!(prompt, "/weekly-deps now");
             assert_eq!(*effort, None);
+        }
+    }
+
+    mod scheduled {
+        use foundry_proto::away::{ScheduleEvent, TrailEvent};
+        use foundry_proto::factory::MachineHeld;
+        use foundry_proto::record::Origin;
+        use foundry_proto::settings::{Edit, OnLimit};
+
+        use super::*;
+
+        struct Recording {
+            inner: Arc<Switched>,
+            placed: Arc<Mutex<Vec<Want>>>,
+        }
+
+        impl Here for Recording {
+            fn me(&self) -> MachineId {
+                self.inner.me()
+            }
+            async fn acting(&self) -> Result<MachineId, StoreError> {
+                self.inner.acting().await
+            }
+            async fn settings(&self) -> Result<SharedSettings, StoreError> {
+                self.inner.settings().await
+            }
+            async fn helds(&self) -> Result<BTreeMap<MachineId, MachineHeld>, StoreError> {
+                self.inner.helds().await
+            }
+            async fn change(&self, edit: Edit) -> Result<(), NotFired> {
+                self.inner.change(edit).await
+            }
+            async fn fired(&self, id: ScheduleId, slot: u64) -> Result<Stamp, NotFired> {
+                self.inner.fired(id, slot).await
+            }
+            fn place(&self, want: Want) {
+                self.placed.lock().unwrap().push(want);
+            }
+            async fn trail(&self, event: ScheduleEvent) {
+                self.inner.trail(event).await;
+            }
+        }
+
+        async fn placed_want(s: Schedule) -> Want {
+            let placed = Arc::new(Mutex::new(Vec::<Want>::new()));
+            let rig = Rig::start(&[s], ms(SLOT) + 30_000);
+            rig.looping.abort();
+            let recording = Recording {
+                inner: Arc::clone(&rig.here),
+                placed: placed.clone(),
+            };
+            let looping = tokio::spawn(run_with(
+                recording,
+                Arc::clone(&rig.wall) as Arc<dyn WallClock>,
+                Arc::clone(&rig.sleep) as Arc<dyn crate::clock::Clock>,
+            ));
+            pass(PAST_THE_HOLD).await;
+            looping.abort();
+            let mut placed = placed.lock().unwrap();
+            assert_eq!(placed.len(), 1);
+            placed.remove(0)
+        }
+
+        fn fired_events(rig: &Rig, n: u128) -> Vec<(MachineId, ScheduleEvent)> {
+            rig.api
+                .store
+                .lock()
+                .unwrap()
+                .schedule_events(ScheduleId(uuid::Uuid::from_u128(n)))
+                .unwrap()
+                .into_iter()
+                .filter(|e| matches!(e.body.event, TrailEvent::Fired { .. }))
+                .map(|e| (e.owner, e.body))
+                .collect()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_fired_schedules_want_carries_its_origin_and_its_limit_and_action() {
+            let mut s = daily(1, 1, "nightly-deps");
+            s.limit_minutes = Some(45);
+            s.on_limit = Some(OnLimit::Notify);
+            let want = placed_want(s).await;
+            assert_eq!(
+                want.origin,
+                Some(Origin::Scheduled {
+                    schedule: ScheduleId(uuid::Uuid::from_u128(1)),
+                    slot: EpochMs(ms(SLOT)),
+                })
+            );
+            assert_eq!(want.limit_minutes, Some(45));
+            assert_eq!(want.on_limit, Some(OnLimit::Notify));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_schedule_with_neither_limit_field_places_120_minutes_and_stop() {
+            let want = placed_want(daily(1, 1, "nightly-deps")).await;
+            assert!(want.origin.is_some());
+            assert_eq!(want.limit_minutes, Some(120));
+            assert_eq!(want.on_limit, Some(OnLimit::Stop));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn fired_is_written_once_with_the_schedules_name_by_the_machine_that_fired() {
+            let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+            pass(PAST_THE_HOLD).await;
+            rig.wall.set(ms(SLOT) + 10 * 60_000);
+            pass(TICK * 8).await;
+            assert_eq!(
+                fired_events(&rig, 1),
+                [(
+                    rig.here.me(),
+                    ScheduleEvent {
+                        schedule: ScheduleId(uuid::Uuid::from_u128(1)),
+                        slot: EpochMs(ms(SLOT)),
+                        at: EpochMs(ms(SLOT) + 30_000),
+                        event: TrailEvent::Fired {
+                            name: "nightly-deps".into(),
+                        },
+                    }
+                )]
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn fired_holds_the_name_and_never_the_prompt() {
+            let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+            pass(PAST_THE_HOLD).await;
+            let held = rig
+                .api
+                .store
+                .lock()
+                .unwrap()
+                .schedule_events(ScheduleId(uuid::Uuid::from_u128(1)))
+                .unwrap();
+            assert!(!held.is_empty());
+            for event in held {
+                let json = serde_json::to_string(&event.body).unwrap();
+                assert!(!json.contains("marmalade"), "{json}");
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_slot_the_coordinator_refused_writes_no_event_and_places_nothing() {
+            let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+            rig.here.refuse.store(true, Ordering::SeqCst);
+            pass(PAST_THE_HOLD).await;
+            assert!(rig.placed().is_empty());
+            assert_eq!(fired_events(&rig, 1), []);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_fired_edit_with_no_answer_writes_no_event_and_places_nothing() {
+            let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+            rig.here.unanswered.store(true, Ordering::SeqCst);
+            pass(PAST_THE_HOLD).await;
+            assert!(rig.placed().is_empty());
+            assert_eq!(fired_events(&rig, 1), []);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_that_is_not_acting_writes_no_fired() {
+            let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+            *rig.here.acting.lock().unwrap() = Some(Ok(MachineId::random()));
+            pass(PAST_THE_HOLD).await;
+            assert!(rig.placed().is_empty());
+            assert_eq!(fired_events(&rig, 1), []);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_fired_that_cannot_be_written_still_places_the_run() {
+            let rig = Rig::start(&[daily(1, 1, "nightly-deps")], ms(SLOT) + 30_000);
+            rig.api
+                .store
+                .lock()
+                .unwrap()
+                .fail(crate::store::Op::ApplyFactory, 1);
+            pass(PAST_THE_HOLD).await;
+            assert_eq!(
+                rig.api
+                    .store
+                    .lock()
+                    .unwrap()
+                    .failing(crate::store::Op::ApplyFactory),
+                0
+            );
+            assert_eq!(rig.placed().len(), 1);
+            assert_eq!(fired_events(&rig, 1), []);
         }
     }
 }
