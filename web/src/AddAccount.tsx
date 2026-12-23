@@ -43,8 +43,10 @@ export function DialogHead({ title, className = "", closable = true }: { title: 
   );
 }
 
-function Footer({ children }: { children: ReactNode }) {
-  return <div className="sticky bottom-0 flex w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) bg-(--set-card) px-5 py-3">{children}</div>;
+const pinnedFooter = "sticky bottom-0 flex-wrap rounded-b-[10px] border-x border-b border-x-transparent border-b-transparent bg-(--set-card) bg-clip-padding";
+
+function Footer({ pinned = false, children }: { pinned?: boolean; children: ReactNode }) {
+  return <div className={`flex w-full shrink-0 items-center justify-end gap-2 border-t border-t-(--set-border) px-5 py-3 ${pinned ? pinnedFooter : ""}`}>{children}</div>;
 }
 
 function Done() {
@@ -118,7 +120,7 @@ const signInWords: Record<AddProvider, string> = {
 
 type OnStarted = (machine: string, started: SignInStarted) => void;
 
-function SignInForm({ provider, open, machines, onStarted }: { provider: AddProvider; open: AddAccountOpen; machines: MachineView[]; onStarted: OnStarted }) {
+function SignInForm({ provider, open, machines, pinned, onStarted }: { provider: AddProvider; open: AddAccountOpen; machines: MachineView[]; pinned?: boolean; onStarted: OnStarted }) {
   const held = new Set(open.held ?? []);
   const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && machines.some((m) => m.id === id && m.status === "online");
   const online = machines.filter((m) => m.status === "online");
@@ -158,7 +160,7 @@ function SignInForm({ provider, open, machines, onStarted }: { provider: AddProv
           </p>
         )}
       </div>
-      <Footer>
+      <Footer pinned={pinned}>
         <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
         {provider === "codex" && (
           <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(true)} className={`${plainButton} disabled:opacity-50`}>
@@ -286,7 +288,7 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
           ))}
         </ul>
       </div>
-      <Footer>
+      <Footer pinned>
         <Dialog.Close className={plainButton}>{machines.some((m) => stored(m.id)) ? "Done" : "Cancel"}</Dialog.Close>
         <button type="submit" disabled={missing !== undefined || sending} title={missing} className={accentButton}>
           {endpoint ? "Add endpoint" : "Add key"}
@@ -347,7 +349,7 @@ function Choose({ open, title, machines, onStarted }: { open: AddAccountOpen; ti
           </div>
         )}
         {method === "sign_in" ? (
-          <SignInForm key={provider} provider={provider} open={open} machines={machines} onStarted={onStarted} />
+          <SignInForm key={provider} provider={provider} open={open} machines={machines} pinned onStarted={onStarted} />
         ) : (
           <KeyForm key={`${provider}-${method}`} provider={provider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />
         )}
