@@ -66,7 +66,7 @@ export type EpochMs = number;
 
 export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, };
 
-export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, };
+export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, };
 
 export type FinishedRun = { run: RunId, title: string, outcome: RunOutcome, pr_end: PrEnd | null, pr_url: string | null, };
 
@@ -128,7 +128,7 @@ export type LessonId = string;
 
 export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: Bytes, };
 
-export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, conflict?: boolean, };
+export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, conflict?: boolean, gate_attempt?: number, };
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
@@ -212,7 +212,7 @@ export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name:
 
 export type ScheduleId = string;
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, director_thread?: boolean, };
 
 export type SessionAccount = { identity: IdentityKey, directory: string, };
 

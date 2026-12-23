@@ -33,6 +33,43 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
     ],
   },
   {
+    where: "A peek's steps, with the keyboard on them",
+    keys: [
+      [["←", "→"], "The step before or after"],
+      [["Home", "End"], "The first step, or the latest"],
+    ],
+  },
+  {
+    where: "The Flow board",
+    keys: [
+      [["A"], "Go through what needs you, one card at a time"],
+      [["S"], "Show or hide what each slot is doing"],
+      [["W"], "What holds work back: the issues others wait on, the most held back first"],
+    ],
+  },
+  {
+    where: "What holds work back",
+    keys: [
+      [["J", "K"], "The next issue others wait on, or the one before"],
+      [["Enter"], "Go to its card"],
+      [["W", "Esc"], "Back to the board"],
+    ],
+  },
+  {
+    where: "Going through what needs you",
+    keys: [
+      [["J", "K"], "The next card, or the one before; → and ← do the same"],
+      [["Esc"], "Back to the board, with that card selected"],
+    ],
+  },
+  {
+    where: "The Flow board, when something changed since you looked",
+    keys: [
+      [["N"], "Go to the next card that changed"],
+      [["C"], "Show or hide the list of changes"],
+    ],
+  },
+  {
     where: "The task box",
     keys: [
       [[mod, "Enter"], "Start the task"],

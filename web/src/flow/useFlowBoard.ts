@@ -1,13 +1,15 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
+import { IN_CONTACT, waitsForAny } from "../contact";
 import { namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { hostOn } from "../factoryReadout";
 import { shippingQuery } from "../shippingRead";
-import { useFlowAttention } from "./attention";
+import { useSteadyAttention } from "./attention";
 import { labelled, settleLabels, useLabels } from "./labels";
 import { type FlowBoard, flowBoard, type FlowInput } from "./place";
 
@@ -42,9 +44,9 @@ function settled(machines: MachineView[], statuses: Record<string, FactoryStatus
 }
 
 export function useFlowBoard(): FlowBoard {
-  const { state, machines } = useFleetView();
+  const { state, machines, link, contact = IN_CONTACT } = useFleetView();
   const client = useQueryClient();
-  const attention = useFlowAttention().items;
+  const attention = useSteadyAttention(link.lostAt === undefined && !waitsForAny(contact.awaited));
   const { records, settings, factory: told, hostSessions, hostWorkspaces, synced } = state;
   const { asks } = useLabels();
   useEffect(() => settleLabels(told), [told]);
@@ -72,7 +74,7 @@ export function useFlowBoard(): FlowBoard {
   }, [client, versions]);
   return useMemo(() => {
     const onHost = Object.fromEntries(settings.projects.map((p) => [p.id, hostOn(settings, p.id)]));
-    return flowBoard({
+    const board = flowBoard({
       machines: known,
       statuses,
       attention,
@@ -86,6 +88,7 @@ export function useFlowBoard(): FlowBoard {
       synced,
       onHost,
     });
+    return Object.values(prs).includes("pending") ? { ...board, reading: true } : board;
   }, [known, statuses, attention, hostSessions, hostWorkspaces, prs, settings, ids, records, synced]);
 }
 
@@ -95,4 +98,9 @@ export function useBoard(): FlowBoard {
   const board = useContext(FlowBoardContext);
   if (board === undefined) throw new Error("useBoard needs a FlowBoardContext provider");
   return board;
+}
+
+export function useShowCard(): (key: string) => void {
+  const navigate = useNavigate();
+  return (key) => void navigate({ to: ".", search: (s) => ({ ...s, card: key }), state: { focusCard: true } });
 }

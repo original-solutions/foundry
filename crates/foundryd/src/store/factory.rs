@@ -5091,6 +5091,8 @@ mod arrived_as_sent {
                 reason: None,
             }),
             typical_minutes: None,
+            typical_build_minutes: None,
+            typical_ready_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],

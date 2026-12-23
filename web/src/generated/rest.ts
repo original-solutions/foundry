@@ -114,6 +114,8 @@ export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
 
 export type Measured = { at: number, size: number, free: number, worktrees: number, build_files: number, clones: number, foundry: number, other: number | null, unread: number, };
 
+export type Mergeable = "mergeable" | "conflicting" | "unknown";
+
 export type NamedSize = { name: string, bytes: number, };
 
 export type Phase = "waiting" | "placing" | "failed";
@@ -132,7 +134,11 @@ export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: str
 
 export type ProjectHostAsk = { kind: string, on: boolean, paused: boolean, template: string, gate_template: string, login?: string, };
 
+export type PullFile = { path: string, added: number, removed: number, };
+
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
+
+export type ReadyPull = { gated: boolean, pr: PullRequest, mergeable: Mergeable, base: string, added: number, removed: number, changed: number, files: Array<PullFile>, };
 
 export type Resumed = { terminal: TerminalId, };
 

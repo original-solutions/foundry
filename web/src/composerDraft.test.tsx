@@ -1,9 +1,11 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createElement, StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
+import type { AnyRecord } from "./api";
 import { withFleet } from "./test-utils";
 import { emptyState } from "./fleet";
-import { ComposerDraftsContext, ComposerDraftsProvider, createComposerDrafts, useComposerDraft, type Draft } from "./composerDraft";
+import { session } from "./test-fixtures";
+import { ComposerDraftsContext, ComposerDraftsProvider, createComposerDrafts, useComposerDraft, useReplyDraft, type Draft } from "./composerDraft";
 
 function boxes(strict = false) {
   const store = createComposerDrafts();
@@ -309,5 +311,61 @@ describe("composerDraft shared default model", () => {
     const wrapper = ({ children }: { children: ReactNode }) => withFleet(createElement(ComposerDraftsProvider, null, children), { state: fleet });
     const box = renderHook(() => useComposerDraft("task"), { wrapper });
     expect(box.result.current[0].model).toBe("sonnet");
+  });
+});
+
+describe("a reply's draft", () => {
+  const replies = (store = createComposerDrafts()) => {
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(ComposerDraftsContext.Provider, { value: store }, children);
+    return { store, box: (terminal: string) => renderHook(() => useReplyDraft(terminal), { wrapper }) };
+  };
+
+  it("belongs to its terminal and outlives its box", () => {
+    const { box } = replies();
+    const first = box("t1");
+    act(() => first.result.current.setDraft("half"));
+    first.unmount();
+    expect(box("t2").result.current.draft).toBe("");
+    expect(box("t1").result.current.draft).toBe("half");
+  });
+
+  it("leaves a project picked for the next task to the task box", () => {
+    const { store, box } = replies();
+    act(() => store.pickProject("p9"));
+    const reply = box("t1");
+    act(() => reply.result.current.setDraft("half"));
+    expect(store.opened("task", {}, true).projectId).toBe("p9");
+  });
+
+  function Box({ terminal }: { terminal: string }) {
+    const { draft, setDraft } = useReplyDraft(terminal);
+    return <input aria-label="reply" value={draft} onChange={(event) => setDraft(event.target.value)} />;
+  }
+  const page = (records: AnyRecord[], box: boolean, synced = true) => withFleet(<ComposerDraftsProvider>{box && <Box terminal="t1" />}</ComposerDraftsProvider>, { sent: { ...emptyState, synced, records } });
+  const box = () => screen.getByRole<HTMLInputElement>("textbox", { name: "reply" });
+  const idle = session("m1", "s1", "w1", "t1");
+
+  it.each([
+    ["ended", [session("m1", "s1", "w1", "t1", "finished", { version: 2 })]],
+    ["was deleted", [session("m1", "s1", "w1", "t1", "idle", { version: 2, deleted: true })]],
+    ["left the fleet", []],
+  ])("is dropped once its session %s", (_, after) => {
+    const shown = render(page([idle], true));
+    fireEvent.change(box(), { target: { value: "half" } });
+    shown.rerender(page([idle], false));
+    shown.rerender(page([idle], true));
+    expect(box().value).toBe("half");
+    shown.rerender(page(after, false));
+    shown.rerender(page([idle], true));
+    expect(box().value).toBe("");
+  });
+
+  it("stays while its session works, and while the fleet is not known", () => {
+    const shown = render(page([idle], true));
+    fireEvent.change(box(), { target: { value: "half" } });
+    shown.rerender(page([session("m1", "s1", "w1", "t1", "working", { version: 2 })], false));
+    shown.rerender(page([], false, false));
+    shown.rerender(page([idle], true));
+    expect(box().value).toBe("half");
   });
 });

@@ -212,6 +212,8 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         credential: None,
         pool: None,
         typical_minutes: None,
+        typical_build_minutes: None,
+        typical_ready_minutes: None,
         unreadable: vec![],
         gate_infra_detail: vec![],
         director_token_missing: vec![],
@@ -445,6 +447,7 @@ fn build_heavy_fleet(
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             }));
         }
@@ -936,6 +939,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             });
             st.apply(&rec, me).expect("apply sentinel");

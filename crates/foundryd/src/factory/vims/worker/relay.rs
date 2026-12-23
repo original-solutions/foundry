@@ -197,6 +197,7 @@ impl VimsView {
                                 account: None,
                                 run: None,
                                 origin: None,
+                                director_thread: false,
                             },
                         },
                     },

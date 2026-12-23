@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use foundry_proto::state::SessionState;
@@ -952,11 +953,11 @@ impl Gate<'_, '_> {
         if super::session_wrote(&read, req) {
             return self.session_stuck(req, SessionStuck::Wrote).map(Some);
         }
-        if !read.too_large.is_empty() {
-            let text = messages::receipt_failure_text(&[], &read.too_large);
-            return self.reject(req, pull, turn, &text).map(Some);
-        }
         let Some(text) = read.text.as_deref() else {
+            if !read.too_large.is_empty() {
+                let text = messages::receipt_failure_text(&[], &read.too_large);
+                return self.reject(req, pull, turn, &text).map(Some);
+            }
             return self
                 .retry_turn(req, gated, "the gate session wrote no receipt")
                 .map(Some);
@@ -979,6 +980,17 @@ impl Gate<'_, '_> {
             not_executed: &not_executed,
         };
         let verdict = receipt::check(&attempt);
+        if let Verdict::Rejected(rejections) = &verdict
+            && names_none(&body, rejections)
+        {
+            return self
+                .retry_turn(req, gated, "the receipt names none of the issue's criteria")
+                .map(Some);
+        }
+        if !read.too_large.is_empty() {
+            let text = messages::receipt_failure_text(&[], &read.too_large);
+            return self.reject(req, pull, turn, &text).map(Some);
+        }
         match verdict {
             Verdict::Absent => {
                 if let Some(step) = self.drop_session(gated.attempt, &self.fresh()?.1)? {
@@ -1147,6 +1159,15 @@ fn checks_pending_after_move(checks: &[CheckStatus]) -> bool {
         })
         .collect();
     !checks.is_empty() && checks_say(&uncancelled) == ChecksSay::Waiting
+}
+
+fn names_none(body: &str, rejections: &[receipt::Rejection]) -> bool {
+    let wanted: BTreeSet<String> = receipt::criteria(body).into_iter().collect();
+    let missing = rejections
+        .iter()
+        .filter(|rejection| rejection.reason == receipt::Reason::Missing)
+        .count();
+    missing == wanted.len()
 }
 
 pub(super) fn held_issue_body(criteria: &[String]) -> String {

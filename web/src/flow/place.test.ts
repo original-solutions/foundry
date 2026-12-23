@@ -357,6 +357,69 @@ describe("joins", () => {
     expect(card(board, "vw1").items).toHaveLength(1);
   });
 
+  describe("a scheduled session over its limit", () => {
+    const stopped = (id: string, ws: string, owner = ME): AnyRecord[] => {
+      const record = session(owner, id, ws, `t-${id}`, "finished", { since: Date.now() - MIN });
+      return [terminal(owner, `t-${id}`, ws, "exited", { deleted: true }), { ...record, body: { ...record.body, conversation: `c-${id}` } } as AnyRecord];
+    };
+    const over = (id: string, extra: Partial<AttentionItem> = {}) => item(`scheduled_over_limit:${id}`, { kind: "scheduled_over_limit", ...extra });
+    const joined = (board: FlowBoard, key: string) => card(board, key).items.map((i) => i.id);
+
+    it("joins a settled session's item, which has no terminal, to its workspace's card in Need you", () => {
+      const board = build({ records: [workspace(ME, "w1", "nightly"), ...stopped("s1", "w1")], attention: [over("s1")] });
+      expect(card(board, "w1")).toMatchObject({ kind: "manual", column: "need" });
+      expect(joined(board, "w1")).toEqual(["scheduled_over_limit:s1"]);
+      expect(all(board)).toHaveLength(1);
+    });
+
+    it("joins it to the card while another session works in the same workspace", () => {
+      const board = build({ records: [...manualWith("working"), ...stopped("s1", "w1")], attention: [over("s1")] });
+      expect(joined(board, "w1")).toEqual(["scheduled_over_limit:s1"]);
+      expect(all(board)).toHaveLength(1);
+    });
+
+    it("joins it when its terminal names none on the board", () => {
+      const board = build({ records: [workspace(ME, "w1", "nightly"), ...stopped("s1", "w1")], attention: [over("s1", { terminal: "t-s1" })] });
+      expect(joined(board, "w1")).toEqual(["scheduled_over_limit:s1"]);
+      expect(all(board)).toHaveLength(1);
+    });
+
+    it("joins two sessions' items to their own cards, one of them on another machine", () => {
+      const records = [workspace(ME, "w1", "nightly"), ...stopped("s1", "w1"), workspace(OTHER, "w2", "weekly"), ...stopped("s2", "w2", OTHER)];
+      const board = build({ records, attention: [over("s2"), over("s1")] });
+      expect(joined(board, "w1")).toEqual(["scheduled_over_limit:s1"]);
+      expect(joined(board, "w2")).toEqual(["scheduled_over_limit:s2"]);
+      expect(all(board)).toHaveLength(2);
+    });
+
+    it("stays an alert when its session is not among the settled ones", () => {
+      const board = build({ records: [...manualWith("working"), ...stopped("s1", "w1")], attention: [over("s9")] });
+      expect(card(board, "scheduled_over_limit:s9")).toMatchObject({ kind: "alert", column: "need" });
+      expect(card(board, "w1").items).toEqual([]);
+    });
+
+    it("stays an alert when no card holds its session's workspace", () => {
+      const board = build({ records: [...manualWith("working"), ...stopped("s1", "w-gone")], attention: [over("s1")] });
+      expect(card(board, "scheduled_over_limit:s1")).toMatchObject({ kind: "alert", column: "need" });
+      expect(card(board, "w1").items).toEqual([]);
+    });
+
+    it("joins through a terminal on the board before the settled session's workspace", () => {
+      const board = build({ records: [...manualWith("working"), workspace(ME, "w2", "nightly"), ...stopped("s1", "w2")], attention: [over("s1", { terminal: "t-w1" })] });
+      expect(joined(board, "w1")).toEqual(["scheduled_over_limit:s1"]);
+      expect(all(board)).toHaveLength(1);
+    });
+
+    it("leaves an item of any other kind that names a settled session an alert", () => {
+      const records = [workspace(ME, "w1", "nightly"), ...stopped("s1", "w1")];
+      for (const kind of ["session_stuck", "session_failed", "session_waiting", "setup_failed", "keyboard_held"]) {
+        const board = build({ records, attention: [item(`${kind}:s1`, { kind })] });
+        expect(card(board, `${kind}:s1`).kind).toBe("alert");
+        expect(all(board)).toHaveLength(1);
+      }
+    });
+  });
+
   describe("a run item of another attempt of the same issue", () => {
     const LATER = "o__r__12__2";
 

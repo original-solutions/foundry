@@ -156,8 +156,8 @@ use serde_json::{Map, Value};
 
 use super::carry::{self, Owner, Worker};
 use super::{
-    Api, ApiError, created, edit_status, error, no_route, on_store, parse_id, unprocessable,
-    unprocessable_field,
+    Api, ApiError, created, director_job, edit_status, error, no_route, on_store, parse_id,
+    unprocessable, unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
@@ -165,14 +165,14 @@ use crate::factory::council;
 use crate::factory::file_read::{Git, ReadError, file_read};
 use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
-use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github::{PullSummary, Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
-use crate::factory::runs::progress::read_progress;
+use crate::factory::runs::progress::{Seen, read_progress};
 use crate::factory::runs::resumed::{self, Asking, NotAsked};
 use crate::factory::runs::stop::{self, StopAnswer};
 use crate::factory::runs::{RunError, council_stopped};
@@ -245,6 +245,10 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::Resume(id) => resume(api, id, &body).await,
         Worker::Resumed(id) => resumed(api, id, &body).await,
         Worker::Tail(id) => tail(api, id).await,
+        Worker::ThreadStart(machine) => director_job::start(api, machine, &body).await,
+        Worker::ThreadSend(machine) => director_job::send(api, machine, &body).await,
+        Worker::ThreadRead(machine) => director_job::read(api, machine, &body).await,
+        Worker::ThreadEnd(machine) => director_job::end(api, machine, &body).await,
     };
     answered.unwrap_or_else(|error| refused(worker, error))
 }
@@ -278,7 +282,7 @@ fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
 /// [`read`] for a route whose answer must not quote the body: serde's text may hold a string
 /// sent in a field of another type or an unknown key, which may be a token pasted in its place.
 /// The status is [`read`]'s; the sentence is fixed and names the `fields` the route takes.
-fn read_fields<T: DeserializeOwned>(body: &Bytes, fields: &str) -> Result<T, ApiError> {
+pub(super) fn read_fields<T: DeserializeOwned>(body: &Bytes, fields: &str) -> Result<T, ApiError> {
     read(body).map_err(|error| match error {
         ApiError::Rejected(status, _) => ApiError::Rejected(
             status,
@@ -449,15 +453,15 @@ pub async fn call(api: &Api, path: &str, body: &[u8]) -> Result<Answer, CallErro
 /// A message as a call carries it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sent {
-    line: String,
+pub(super) struct Sent {
+    pub(super) line: String,
     #[serde(default)]
-    body: Option<String>,
+    pub(super) body: Option<String>,
 }
 
 impl Sent {
     /// The message, when its line is one line and its body fits.
-    fn checked(self) -> Result<Message, ApiError> {
+    pub(super) fn checked(self) -> Result<Message, ApiError> {
         let Sent { line, body } = self;
         if line.trim().is_empty()
             || line.chars().any(char::is_control)
@@ -767,7 +771,7 @@ enum Started {
 }
 
 /// Why a factory start failed, as the caller is told it.
-fn start_refused(e: SessionError) -> ApiError {
+pub(super) fn start_refused(e: SessionError) -> ApiError {
     let status = match &e {
         SessionError::NoToken(NoToken::Unset { .. }) | SessionError::BodyWithoutPath => {
             StatusCode::UNPROCESSABLE_ENTITY
@@ -1448,6 +1452,7 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory/runs/{id}/findings", get(run_findings))
         .route("/api/factory/runs/{id}/settle", post(settle_run))
         .route("/api/factory/runs/{id}/merge", post(merge_run))
+        .route("/api/factory/runs/{id}/pull", post(pull_run))
         .route(
             "/api/factory/runs/{id}/resolve-conflicts",
             post(resolve_conflicts_run),
@@ -2395,6 +2400,36 @@ async fn merge_run(
     .await
 }
 
+async fn pull_run(
+    State(view): State<Arc<View>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let run = run_named(&id)?;
+    let held = view
+        .leases
+        .of_repo(run.repo())
+        .and_then(|(project, leased): (ProjectId, Leased)| leased.holding().map(|_| project));
+    if let Some(project) = held {
+        view.readable().await?;
+        return pull_here(&view, run, project).await;
+    }
+    to_lease_holder(
+        &view,
+        &headers,
+        run.repo(),
+        Carry {
+            path: &format!("/api/factory/runs/{run}/pull"),
+            content_type: None,
+            body: &[],
+            not_done: "the pull request was not read",
+            holder_does: "reads it",
+            project: None,
+        },
+    )
+    .await
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum LabelPriority {
@@ -2605,7 +2640,7 @@ async fn on_tracker<T: Send + 'static>(
     }
 }
 
-async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Response, ApiError> {
+async fn ready_pull(view: &View, run: &RunId) -> Result<(SharedSettings, u64, Seen), ApiError> {
     let read = run.clone();
     let (events, settings) = on_store(&view.store, move |store| {
         Ok((
@@ -2615,10 +2650,39 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
     })
     .await?;
     let seen = read_progress(&events);
-    let pr = match &seen.last_pr {
-        Some(pull) if !seen.finished && seen.state == Some(LifecycleState::PrOpen) => pull.pr,
-        _ => return Err(conflict("this run is not ready for merge".to_owned())),
-    };
+    match &seen.last_pr {
+        Some(pull) if !seen.finished && seen.state == Some(LifecycleState::PrOpen) => {
+            Ok((settings, pull.pr, seen))
+        }
+        _ => Err(conflict("this run is not ready for merge".to_owned())),
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ReadyPull {
+    gated: bool,
+    #[serde(flatten)]
+    pull: PullSummary,
+}
+
+async fn pull_here(view: &View, run: RunId, project: ProjectId) -> Result<Response, ApiError> {
+    let (settings, pr, seen) = ready_pull(view, &run).await?;
+    let pull = on_tracker(
+        view,
+        &settings,
+        project,
+        run.repo(),
+        "the pull request was not read",
+        move |tracker, repo| Ok(tracker.pull_request_summary(repo, pr)?),
+    )
+    .await?;
+    let gated = seen.pass.is_some_and(|pass| pass.sha == pull.pr.head);
+    view.answer(to_json(&ReadyPull { gated, pull })?).await
+}
+
+async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Response, ApiError> {
+    let (settings, pr, seen) = ready_pull(view, &run).await?;
     let Some(pass) = seen.pass else {
         return Err(conflict(
             "the gate has not passed on this pull request's head".to_owned(),
@@ -3798,7 +3862,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod review_session {
+pub(super) mod review_session {
     use axum::http::StatusCode;
     use futures::future::BoxFuture;
 
@@ -3822,7 +3886,7 @@ mod review_session {
         }
     }
 
-    pub(super) fn api(dir: &std::path::Path) -> Api {
+    pub(in crate::api) fn api(dir: &std::path::Path) -> Api {
         let me = MachineId::random();
         let store = Arc::new(Mutex::new(
             Store::open(dir.join("foundry.db")).expect("a store opens"),
@@ -5880,6 +5944,8 @@ mod view_tests {
             credential: None,
             pool: None,
             typical_minutes: None,
+            typical_build_minutes: None,
+            typical_ready_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
@@ -9147,6 +9213,7 @@ mod view_tests {
                 account: None,
                 run: Some(run_id()),
                 origin: None,
+                director_thread: false,
             }
         }
 
@@ -9358,7 +9425,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merge_pull_request);
 
             fn issue_labels(
                 &self,
@@ -9549,7 +9616,8 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn a_machine_paused_or_at_its_session_limit_is_refused_and_takes_no_slot() {
+        async fn a_paused_machine_is_refused_and_one_over_its_session_load_and_disk_limits_is_asked()
+         {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
             let holder = &fleet[0];
             ready(holder);
@@ -9559,14 +9627,15 @@ mod view_tests {
                 settings.paused.insert(me);
             });
             refused(holder, "paused").await;
+            assert_eq!(free_slots(holder, 2), 2, "a refusal takes no slot");
             configure(holder, |settings| {
                 settings.paused.remove(&me);
                 settings.limits.insert(
                     me,
                     Limits {
                         max_sessions: 1,
-                        max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
-                        min_free_disk: Limits::NO_MIN_FREE_DISK,
+                        max_load_per_core: 1.0,
+                        min_free_disk: foundry_proto::units::Bytes(10 * 1024 * 1024 * 1024),
                     },
                 );
             });
@@ -9579,12 +9648,81 @@ mod view_tests {
                     deleted: false,
                     body: MachineSample {
                         sessions: 1,
+                        load_per_core: 1.5,
+                        free_data_volume: foundry_proto::units::Bytes(5 * 1024 * 1024 * 1024),
                         ..MachineSample::fixture()
                     },
                 });
                 store.apply(&record, me).unwrap();
             }
-            refused(holder, "sessions").await;
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["asked"], json!(true), "{answer}");
+            let ask = ask_of(holder).expect("the ask is written");
+            assert_eq!(ask.state, ResumeState::Starting);
+            assert_eq!(free_slots(holder, 2), 1, "the ask holds one slot");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_paused_by_max_sessions_0_is_refused_and_takes_no_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            let me = holder.me;
+            configure(holder, |settings| {
+                settings.limits.insert(
+                    me,
+                    Limits {
+                        max_sessions: 0,
+                        max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                        min_free_disk: Limits::NO_MIN_FREE_DISK,
+                    },
+                );
+            });
+            {
+                let mut store = holder.store.lock().unwrap();
+                let version = store.own_next_version().unwrap();
+                let record = AnyRecord::MachineSample(Record {
+                    owner: me,
+                    version,
+                    deleted: false,
+                    body: MachineSample::fixture(),
+                });
+                store.apply(&record, me).unwrap();
+            }
+            refused(holder, "paused").await;
+            assert_eq!(free_slots(holder, 2), 2, "a refusal takes no slot");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_offline_machine_is_refused_and_takes_no_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            stuck_events(holder, &run_id(), 3, "machine-0", "gate-retries-used-up");
+            the_issue(holder, &["factory:stuck"], &[]);
+            runs_allowed(holder, 2);
+            let other = MachineId::random();
+            configure(holder, |settings| {
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: other,
+                    name: "machine-away".into(),
+                    address: "100.64.0.9".into(),
+                    key: Default::default(),
+                });
+            });
+            {
+                let mut store = holder.store.lock().unwrap();
+                let record = AnyRecord::Session(Record {
+                    owner: other,
+                    version: 1,
+                    deleted: false,
+                    body: a_session(None, Some("conversation-1")),
+                });
+                store.apply(&record, other).unwrap();
+            }
+            refused(holder, "machine-away: offline").await;
             assert_eq!(free_slots(holder, 2), 2, "a refusal takes no slot");
         }
 
@@ -10063,7 +10201,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -10307,6 +10445,127 @@ mod view_tests {
                 [(Op::MergePullRequest, format!("{PR} {HEAD}"))]
             );
             assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+        }
+
+        mod reading_the_pull_request {
+            use super::*;
+
+            fn path() -> String {
+                format!("/api/factory/runs/{}/pull", run_id())
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn the_holder_reads_it_for_every_machine_with_no_workspace_and_writes_nothing() {
+                let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+                let (holder, other) = (&fleet[0], &fleet[1]);
+                held(holder, 3);
+                holder.write_status(holding(3, 4));
+                ready_run(holder, 3, Some(HEAD));
+                let mut pull = FakePull::new(PR, "fac/8-1", HEAD);
+                pull.files = vec![crate::factory::github::ChangedFile {
+                    filename: "src/a.rs".into(),
+                    previous_filename: None,
+                }];
+                holder.hub.put_pull(REPO, pull);
+                pull_at(other, HEAD);
+                until(|| other.statuses().len() == 1).await;
+                let before = lines(holder);
+                for asked in [holder, other] {
+                    let (status, answer) = asked.post(&path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["pr"]["state"], json!("open"), "{answer}");
+                    assert_eq!(answer["pr"]["draft"], json!(true), "{answer}");
+                    assert_eq!(answer["gated"], json!(true), "{answer}");
+                    assert_eq!(answer["mergeable"], json!("mergeable"), "{answer}");
+                    assert_eq!(answer["base"], json!("main"), "{answer}");
+                    assert_eq!(answer["changed"], json!(1), "{answer}");
+                    assert_eq!(answer["files"][0]["path"], json!("src/a.rs"), "{answer}");
+                }
+                let read = (Op::PullRequestSummary, PR.to_string());
+                assert_eq!(holder.hub.calls(), [read.clone(), read]);
+                assert_eq!(holder.hub.writes(), []);
+                assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+                assert_eq!(lines(holder), before, "the read writes no ledger record");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_run_that_is_not_ready_is_refused_without_calling_github() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                pull_at(holder, HEAD);
+                building_run(holder, 3);
+                pr_opened(holder, 3);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), "this run is not ready for merge");
+                assert_eq!(holder.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_head_the_gate_did_not_pass_is_not_gated() {
+                for pass in [Some(HEAD), None] {
+                    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                    let holder = &fleet[0];
+                    held(holder, 3);
+                    ready_run(holder, 3, pass);
+                    pull_at(holder, &HEAD.chars().rev().collect::<String>());
+                    let (status, answer) = holder.post(&path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["gated"], json!(false), "{pass:?}: {answer}");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_known_secret_in_the_title_or_a_path_is_hidden() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                let mut pull = FakePull::new(PR, "fac/8-1", HEAD);
+                pull.title = format!("Use {TOKEN}");
+                pull.files = vec![crate::factory::github::ChangedFile {
+                    filename: format!("src/{TOKEN}.rs"),
+                    previous_filename: None,
+                }];
+                holder.hub.put_pull(REPO, pull);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 200, "{answer}");
+                assert!(!answer.to_string().contains(TOKEN), "{answer}");
+                assert_eq!(answer["pr"]["title"], json!("Use ***"), "{answer}");
+                assert_eq!(answer["files"][0]["path"], json!("src/***.rs"), "{answer}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn nothing_is_read_while_the_secret_store_cannot_be_read() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                holder.secrets.readable(false);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 503, "{answer}");
+                assert_eq!(holder.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_pull_request_github_does_not_give_is_an_error_and_not_an_empty_answer() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 502, "{answer}");
+                assert!(error_of(&answer).contains("Not Found"), "{answer}");
+                *holder.tracker.lock().unwrap() = None;
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert!(
+                    error_of(&answer).ends_with("so the pull request was not read"),
+                    "{answer}"
+                );
+            }
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -11251,7 +11510,7 @@ mod view_tests {
         }
 
         impl Tracker for Refusing {
-            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+            crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
 
             fn retry_stuck(
                 &self,
@@ -11915,6 +12174,7 @@ mod the_owner_of_a_deleted_session {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         });
         api.store.lock().unwrap().apply(&deleted, owner).unwrap();
@@ -12074,6 +12334,7 @@ mod refusal_log {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         });
         store.apply(&record, me).unwrap();

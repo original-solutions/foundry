@@ -1,47 +1,29 @@
 import { type Mutation, useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useRef, useState } from "react";
-import { type LiveRun, mergeRun, type Project, resolveConflictsRun, type SessionState, type TerminalState } from "../api";
-import type { IssueRef, RunActivity } from "../generated/wire";
-import { letters } from "../face";
-import { gateWorkspace, inReview, prNumber } from "../factory";
+import { mergeRun, type Project, resolveConflictsRun } from "../api";
+import type { IssueRef } from "../generated/wire";
+import { inReview, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
-import { type MachineView, stuckBuildText } from "../fleet";
+import type { MachineView } from "../fleet";
 import { PointMenuTrigger } from "../TerminalMenu";
 import { CardMenu, CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
+import { ChangeFlag } from "./ChangeFlag";
 import { CopyLink } from "./CopyLink";
 import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { BUTTON, look } from "./look";
-import { AlertHead, DirectorBlock, NeedActions, needOf, needTitle, TONE } from "./NeedYou";
+import { AlertHead, DirectorBlock, NeedActions } from "./NeedYou";
 import { useForgetRefused } from "./forgetRefused";
 import { toggleProject, useFlowFilter } from "./filter";
+import { pastUsual } from "./lanes";
+import { MergeCheck, UnlocksLine } from "./MergeBrief";
+import type { Reach } from "./reach";
 import { longerThanClamp, RunMessage } from "./RunMessage";
-import { ageText, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, newestGate } from "./place";
-
-const CHIPS = [
-  "text-(--flow-chip-1) bg-(--flow-chip-1-fill)",
-  "text-(--flow-chip-2) bg-(--flow-chip-2-fill)",
-  "text-(--flow-chip-3) bg-(--flow-chip-3-fill)",
-  "text-(--flow-chip-4) bg-(--flow-chip-4-fill)",
-  "text-(--flow-chip-5) bg-(--flow-chip-5-fill)",
-];
-
-const SESSION: Record<SessionState, { label: string; dot: string; text: string }> = {
-  starting: { label: "Starting", dot: "bg-(--flow-accent)", text: "text-(--flow-accent-text)" },
-  working: { label: "Working", dot: "bg-(--flow-accent)", text: "text-(--flow-accent-text)" },
-  waiting_for_you: { label: "Waiting for you", dot: "bg-(--flow-warn)", text: "text-(--flow-warn)" },
-  failed: { label: "Failed", dot: "bg-(--flow-err)", text: "text-(--flow-err)" },
-  stuck: { label: "Stuck", dot: "bg-(--flow-err)", text: "text-(--flow-err)" },
-  idle: { label: "Idle", dot: "bg-(--flow-dim)", text: "text-(--flow-muted)" },
-  finished: { label: "Ended", dot: "bg-(--flow-dim)", text: "text-(--flow-muted)" },
-  unreachable: { label: "Unreachable", dot: "bg-(--flow-dim)", text: "text-(--flow-muted)" },
-};
-
-const SHELL: Record<TerminalState, string> = { running: "Open", exited: "Ended", unreachable: "Unreachable" };
-
-export const leadOf = (card: Placed) => card.lead?.terminal ?? card.terminals[0]?.terminal;
-
-export const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.run.held === undefined ? card.run.item : undefined);
+import { OfflineLine, Stranded } from "./OfflineLine";
+import { ageText, attemptOf, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, liveOf, newestGate } from "./place";
+import { needOf, TONE } from "./needText";
+import { idOf, lookAt } from "./changes";
+import { activityText, lastKnown, projectChip, rowLook, sessionLook, titleOf } from "./cardText";
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
@@ -57,53 +39,12 @@ function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, mod
   );
 }
 
-export type RowLook = { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string };
-
-function sessionLook(session: { state: SessionState; since?: number; model?: string; workspace: string }, card: Placed, now: number): RowLook {
-  const age = session.since === undefined ? undefined : ageText(now - session.since);
-  const home = card.workspaces.find((w) => w.workspace.id === session.workspace)?.workspace.name;
-  const name = home !== undefined && gateWorkspace(home) ? "gate" : "claude";
-  if (card.column === "merge" && card.kind === "run" && session.state === "idle") return { dot: "bg-(--flow-ok)", name, label: "Done", labelLook: "text-(--flow-ok)", model: session.model, age };
-  const look = SESSION[session.state];
-  return { dot: look.dot, name, label: look.label, labelLook: look.text, model: session.model, age };
-}
-
-export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowLook {
-  if (terminal.kind === "shell") return { dot: "bg-(--flow-dim)", name: "shell", nameLook: "text-(--flow-muted)", label: SHELL[terminal.state], labelLook: "text-(--flow-muted)" };
-  const look = sessionLook(terminal, card, now);
-  return terminal.settled && card.run?.held ? { ...look, label: stuckBuildText(card.run.item) } : look;
-}
-
 function TerminalRow({ terminal, card, now }: { terminal: FlowTerminal; card: Placed; now: number }) {
   return <Row {...rowLook(terminal, card, now)} />;
 }
 
 function EndedRow({ ended, card, now }: { ended: FlowEnded; card: Placed; now: number }) {
   return <Row {...sessionLook(ended, card, now)} />;
-}
-
-const ACTIVITY: Record<RunActivity, string | null> = {
-  setting_up: "Setting up the build",
-  building: null,
-  gate_running: "Running the gate",
-  gate_slot: "Waiting for a gate machine",
-  gate_session: "Gate session checking the receipt",
-  checks: "Waiting for GitHub checks",
-  reviewing: "Reviewing the pull request",
-  ruling: "Director ruling on disputed findings",
-  sending_back: "Sending findings back to the build",
-  finishing: "Marking the pull request ready",
-  backing_off: "Backing off after a gate error",
-  archiving: "Archiving workspace",
-  waiting_on_machine: "Waiting for machine",
-  waiting_for_turn: "Waiting for session turn",
-  waiting_for_director_token: null,
-  unknown: null,
-};
-
-export function directorTokenWait(machines: MachineView[]): string {
-  const acting = machines.find((machine) => machine.acting === true);
-  return `Waiting: the Director's token is not set on ${acting?.name ?? "the acting coordinator"}`;
 }
 
 const KINDS = ["wrong", "stands", "unsure"] as const;
@@ -115,17 +56,18 @@ function ArbiterCount({ card }: { card: Placed }) {
   return <div className="min-w-0 truncate text-xs leading-[normal] text-(--flow-muted)">{`Director: ${parts.map(({ kind, count }) => `${count} ${kind}`).join(" · ")}`}</div>;
 }
 
-function Activity({ card, machines, now }: { card: Placed; machines: MachineView[]; now: number }) {
+function Activity({ card, machines, now, reach }: { card: Placed; machines: MachineView[]; now: number; reach?: Reach }) {
   const live = liveOf(card);
   if (!live || (card.column !== "building" && card.column !== "gate")) return null;
-  const text = live.activity === "waiting_for_director_token" ? directorTokenWait(machines) : live.activity && ACTIVITY[live.activity];
+  const text = activityText(live, machines);
   if (!text) return null;
+  if (reach?.offline) return <p className="min-w-0 truncate text-xs leading-[normal] text-(--flow-dim)">{lastKnown(text, reach)}</p>;
   const age = live.activity_since === undefined ? undefined : ageText(now - live.activity_since);
   const checks = live.activity === "checks";
   const parts = (
     <>
       {checks && <GithubMark className="size-3 shrink-0" />}
-      <LucideLoader className="flow-activity-spin size-3 shrink-0" />
+      <LucideLoader className={`${reach ? "flow-muted-icon" : "flow-activity-spin"} size-3 shrink-0`} />
       <span className="min-w-0 truncate text-(--flow-muted)">{text}</span>
     </>
   );
@@ -145,7 +87,13 @@ function Activity({ card, machines, now }: { card: Placed; machines: MachineView
 
 const blockerText = (b: IssueRef) => (b.repo ? `${b.repo}#${b.number}` : `#${b.number}`);
 
-function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
+function machineText(id: string, machines: MachineView[], reach: Reach | undefined): string {
+  const machine = machines.find((m) => m.id === id);
+  if (machine === undefined) return "";
+  return machine.status === "offline" && reach === undefined ? `${machine.name} (offline)` : machine.name;
+}
+
+function Meta({ card, machines, reach }: { card: Placed; machines: MachineView[]; reach?: Reach }) {
   const failed = card.prReadFailed === true && <span className="shrink-0 text-(--flow-warn)">PR read failed</span>;
   if (card.column === "need")
     return (
@@ -163,13 +111,15 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
     const blockers = card.blocked ? (card.ready.blocked_by ?? []) : [];
     left = blockers.length > 0 ? `after ${blockers.map(blockerText).join(", ")} ${blockers.length === 1 ? "lands" : "land"}` : card.ready.high_priority ? "high priority" : "normal";
   } else if (live) {
-    const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : (machines.find((m) => m.id === live.machine)?.name ?? "");
+    const built = machineText(live.machine, machines, reach);
+    const gate = card.column === "gate" && live.gate_machine !== undefined && live.gate_machine !== live.machine ? machineText(live.gate_machine, machines, reach) : "";
+    const where = live.host?.kind === "vims" ? `${live.host.workspace}${live.host.waits_on ? ` waits on ${live.host.waits_on}` : ""}` : gate || built;
     const wait = card.waitsForGateSlot ? "waiting for a gate slot" : card.feedbackWaiting ? "waiting for a feedback slot" : undefined;
     if (wait) {
       left = [where, wait].filter(Boolean).join(" · ");
     } else {
-      const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
-      const text = [where, step].filter(Boolean).join(" · ");
+      const step = card.column === "gate" ? `attempt ${attemptOf(live)}` : card.column === "merge" ? "gate passed" : "";
+      const text = [where, step, gate !== "" && live.host === undefined && built !== "" && `built on ${built}`].filter(Boolean).join(" · ");
       left =
         card.column === "merge" && live.conflict === true ? (
           <>
@@ -186,7 +136,7 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
   }
   return (
     <div data-meta className="flex items-center gap-2 text-[11px]">
-      {left !== null && left !== "" && <span className={`min-w-0 truncate ${dim}`}>{left}</span>}
+      {left !== null && left !== "" && <span title={typeof left === "string" ? left : undefined} className={`min-w-0 truncate ${dim}`}>{left}</span>}
       {failed}
       {(right !== null || card.dead) && (
         <span className="ml-auto flex items-center gap-1.5">
@@ -198,57 +148,44 @@ function Meta({ card, machines }: { card: Placed; machines: MachineView[] }) {
   );
 }
 
-function Progress({ card, typical }: { card: Placed; typical: number | undefined }) {
+function Progress({ card, typical, still }: { card: Placed; typical: number | undefined; still: boolean }) {
   const live = liveOf(card);
   if (!live || card.waitsForGateSlot || typical === undefined || typical <= 0 || (card.column !== "building" && card.column !== "gate")) return null;
   const share = Math.min(live.minutes_used / typical, 1);
-  const warn = card.column === "gate" || live.minutes_used > typical;
+  const warn = card.column === "gate" || pastUsual(live.minutes_used, typical) !== undefined;
   return (
     <div role="progressbar" aria-label={`${live.minutes_used} of a typical ${typical} minutes`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)} className="h-[3px] overflow-hidden rounded-full bg-(--flow-raised)">
-      <div className={`h-full rounded-full ${warn ? "bg-(--flow-warn)" : "bg-(--flow-accent)"}`} style={{ width: `${Math.round(share * 1000) / 10}%` }} />
+      <div className={`h-full rounded-full ${still ? "bg-(--flow-dim)" : warn ? "bg-(--flow-warn)" : "bg-(--flow-accent)"}`} style={{ width: `${Math.round(share * 1000) / 10}%` }} />
     </div>
   );
 }
 
-export function titleOf(card: Placed): string {
-  if (card.kind === "ready") return card.ready?.title ?? card.title;
-  if (card.kind === "run") return card.title || (card.issue !== undefined ? `#${card.issue}` : "");
-  if (card.kind === "manual") {
-    const lead = card.lead?.kind === "session" ? card.lead.session : undefined;
-    const title = card.workspaces.flatMap((w) => w.workspace.sessions).find((s) => s.id === lead)?.title;
-    return title || card.workspaces[0]?.workspace.name || card.title;
-  }
-  if (card.kind === "alert") return needTitle(card);
-  return card.title;
-}
-
 export function Head({ card, projects, machines, peek = false }: { card: Placed; projects: Project[]; machines: MachineView[]; peek?: boolean }) {
-  const at = projects.findIndex((p) => p.id === card.project);
-  const project = at < 0 ? undefined : projects[at];
+  const face = projectChip(card.project, projects);
   const issue = issueOf(card, projects);
   const pr = card.kind === "run" || card.kind === "manual" ? prNumber(card.prUrl) : undefined;
   const size = peek ? "text-[12px]" : "text-[11px]";
   const link = `font-flow-mono ${size} hover:underline`;
   const gap = peek ? "gap-2" : "gap-1.5";
   const chosen = useFlowFilter().project;
-  const chipLook = `rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`;
   const chip =
-    project &&
+    face &&
     (peek ? (
-      <span className={chipLook}>{letters(project.name)}</span>
+      <span className={face.look}>{face.letters}</span>
     ) : (
       <button
         type="button"
-        aria-label={`Filter by ${project.name}`}
-        aria-pressed={chosen === project.id}
-        onClick={() => toggleProject(project.id)}
-        className={`${chipLook} cursor-pointer`}
+        aria-label={`Filter by ${face.project.name}`}
+        aria-pressed={chosen === face.project.id}
+        onClick={() => toggleProject(face.project.id)}
+        className={`${face.look} cursor-pointer`}
       >
-        {letters(project.name)}
+        {face.letters}
       </button>
     ));
   const alert = card.kind === "alert" ? card.items[0] : undefined;
-  if (alert) return <AlertHead item={alert} projectChip={chip} machines={machines.map((m) => m.name)} />;
+  const looked = () => lookAt([idOf(card)]);
+  if (alert) return <AlertHead item={alert} onIssue={looked} projectChip={chip} machines={machines.map((m) => m.name)} />;
   const gate = card.kind === "run" ? newestGate(card.workspaces)?.workspace.name : undefined;
   return (
     <div className={`group/head flex items-center leading-[normal] pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
@@ -256,7 +193,7 @@ export function Head({ card, projects, machines, peek = false }: { card: Placed;
       {issue &&
         (issue.url ? (
           <span className={`inline-flex items-center pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
-            <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
+            <a href={issue.url} target="_blank" rel="noreferrer" onClick={looked} className={`${link} text-(--flow-muted)`}>
               #{issue.issue}
             </a>
             {!peek && <CopyLink url={issue.url} what={`#${issue.issue}`} />}
@@ -323,7 +260,12 @@ function ResolveConflicts({ run, url }: { run: string; url: string }) {
   );
 }
 
-export function MergeActions({ card }: { card: Placed }) {
+export const mergeable = (card: Placed): boolean => {
+  const live = liveOf(card);
+  return card.kind === "run" && card.column === "merge" && live !== undefined && inReview(live) && prNumber(live.pr_url ?? card.prUrl) !== undefined;
+};
+
+export function MergeActions({ card, projects }: { card: Placed; projects: Project[] }) {
   const [asking, setAsking] = useState(false);
   const client = useQueryClient();
   const live = liveOf(card);
@@ -337,7 +279,7 @@ export function MergeActions({ card }: { card: Placed }) {
   const failed = last?.status === "error" ? last.error : null;
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
-  if (card.kind !== "run" || card.column !== "merge" || !live || !inReview(live) || !url || pr === undefined) return null;
+  if (!mergeable(card) || !live || !url) return null;
   if (live.conflict === true) return <ResolveConflicts run={live.run} url={url} />;
   const title = titleOf(card);
   const confirm = () => {
@@ -370,7 +312,8 @@ export function MergeActions({ card }: { card: Placed }) {
           {failed.message}
         </p>
       )}
-      <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title}>
+      <Modal open={asking} onOpenChange={setAsking} title={`Merge PR #${pr}?`} description={title} wide>
+        <MergeCheck card={card} projects={projects} />
         <div className="mt-3 flex justify-end gap-2">
           <button type="button" onClick={() => setAsking(false)} className={button}>
             Cancel
@@ -388,10 +331,10 @@ const WHOLE_REASON_AFTER = 160;
 
 export const INNER = "a, button, input, textarea, select, label, [role=menu], [role=menuitem], [role=dialog]";
 
-export function focusCard(root: ParentNode | null | undefined, key?: string): boolean {
+export function focusCard(root: ParentNode | null | undefined, key?: string, still = false): boolean {
   const cards = [...(root?.querySelectorAll<HTMLElement>("article[data-card]") ?? [])];
   const card = key === undefined ? cards[0] : cards.find((a) => a.dataset.card === key);
-  card?.focus();
+  card?.focus({ preventScroll: still });
   return card !== undefined;
 }
 
@@ -416,6 +359,8 @@ export function FlowCard({
   typical,
   selected = false,
   onPick,
+  reach,
+  stranded,
 }: {
   card: Placed;
   now: number;
@@ -424,6 +369,8 @@ export function FlowCard({
   typical: number | undefined;
   selected?: boolean;
   onPick?: (event: MouseEvent) => void;
+  reach?: Reach;
+  stranded?: { cards: Placed[]; since: number | undefined; onGo: (card: Placed) => void };
 }) {
   const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
   const [stopping, setStopping] = useState(false);
@@ -452,8 +399,9 @@ export function FlowCard({
           aria-label={title}
           aria-current={selected ? "true" : undefined}
           onClick={onClick}
-          className={`group/card flex cursor-pointer flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] outline-solid ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : "outline-(--flow-border)"}`}`}
+          className={`group/card relative flex cursor-pointer scroll-my-16 flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] ${reach?.offline && !selected ? "outline-dashed" : "outline-solid"} ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : reach?.offline ? "outline-(--flow-dim)" : "outline-(--flow-border)"}`}`}
         >
+          <ChangeFlag card={card} />
           <div className="flex items-center gap-1.5">
             <div className="min-w-0 flex-1">
               <Head card={card} projects={projects} machines={machines} />
@@ -495,13 +443,16 @@ export function FlowCard({
                 ))}
             </ul>
           )}
-          <Activity card={card} machines={machines} now={now} />
+          {reach?.offline && <OfflineLine reach={reach} now={now} />}
+          {stranded && <Stranded {...stranded} now={now} />}
+          <Activity card={card} machines={machines} now={now} reach={reach} />
           <ArbiterCount card={card} />
-          <Meta card={card} machines={machines} />
+          <Meta card={card} machines={machines} reach={reach} />
           <DirectorLine card={card} />
-          <Progress card={card} typical={typical} />
-          {card.column === "need" && <NeedActions card={card} />}
-          <MergeActions card={card} />
+          <Progress card={card} typical={typical} still={reach !== undefined} />
+          {card.column === "need" && <NeedActions card={card} now={now} />}
+          {mergeable(card) && <UnlocksLine card={card} projects={projects} />}
+          <MergeActions card={card} projects={projects} />
           {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
           <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
         </article>
