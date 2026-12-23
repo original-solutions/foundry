@@ -138,7 +138,7 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 
 You do not have to watch the board. Foundry tells you once when a session finishes its turn, and once when one needs you. A session needs you when it is waiting for you, stuck after ten minutes with no output, or failed. A session in a live factory run never needs you, since the factory tends it. It raises no toast or alert when it waits, is stuck or failed, the tab does not count it, and the **While you were away** card shows it as the board does. You are still told when it finishes its turn. If its run is then held up, a session in it that already waits, is stuck or failed needs you, and you are told then. You get no toast for a terminal that is on screen.
 
-[**Settings → Notifications**](settings.md) is where you choose how the news reaches you. Open it from Settings' own list, or pick **Settings: Notifications** in the jump palette. A change there takes effect at once.
+[**Settings → Notifications**](settings.md) is where you choose how the news reaches you. Open it from Settings' own list, or pick **Settings: Notifications** in the jump palette. **Cards in the page**, **Desktop alerts** and **Catch-up when you come back** take effect at once. **When nobody is watching** waits in the bar until you save it.
 
 ![Settings → Notifications with Cards in the page and Catch-up when you come back on, Desktop alerts off, and the browser's permission not asked yet](images/settings-notifications.png)
 
@@ -174,7 +174,7 @@ Above the sessions, **Fleet** lists what the whole fleet did while you were away
 - **Ended without a merge**: runs whose pull request was closed unmerged, or whose issue was closed.
 - **Scheduled sessions**: each scheduled run and how it ended, and any that did not start.
 
-A line links to its card, session, pull request or issue while there is one to open. If the fleet's part cannot be read, the card says "Could not read the fleet's digest" with the reason, and the sessions still show.
+A factory run that has since finished is listed only where it finished. If it got stuck first, its **Wedged since** line opens its pull request, or its issue when it has none. A line links to its card, session, pull request or issue while there is one to open. If the fleet's part cannot be read, the card says "Could not read the fleet's digest" with the reason, even when no session moved, and any sessions still show.
 
 ## When something needs you
 

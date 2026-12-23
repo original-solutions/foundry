@@ -1,6 +1,6 @@
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, Briefs, FactoryStatus, Mark, SessionState } from "./api";
@@ -374,7 +374,44 @@ describe("unattended work", () => {
     answers({ merged: [run(7)] });
     away(20, 40);
     await part("Ready for review");
-    expect(digests()).toHaveLength(2);
+    expect(digests()).toEqual([`/api/digest?since=${at(0)}`, `/api/digest?since=${at(20)}`]);
+  });
+
+  it("reads from the first absence again while its card is still open, or its digest unread", async () => {
+    answers({ merged: [run(7)] });
+    view(fleetAt());
+    away(0, 12);
+    await fleetSection();
+    away(20, 40);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    expect(digests()[1]).toBe(`/api/digest?since=${at(0)}`);
+    cleanup();
+
+    reads = [];
+    digest = () => new Promise(() => {});
+    view(fleetAt());
+    away(60, 72);
+    away(80, 100);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    expect(digests()[1]).toBe(`/api/digest?since=${at(60)}`);
+  });
+
+  it("keeps the card open for a digest still being read when the last session line is opened", async () => {
+    let answer: (res: Response) => void = () => {};
+    digest = () => new Promise((done) => (answer = done));
+    const { onOpen, move } = view(fleetAt());
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    move(fleetAt({}, { s1: 3 }));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+    fireEvent.click(within(panel()).getByRole("button", { name: /^Open opus in fix login/ }));
+    expect(onOpen).toHaveBeenCalledWith("t1");
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    await act(async () => answer(json(200, { ...NOTHING, merged: [run(7)] })));
+    await fleetSection();
+    expect(within(panel()).queryByRole("button", { name: /^Open / })).toBeNull();
   });
 
   it("lists the five sections in order above the session lines, each in the route's order", async () => {
@@ -437,13 +474,14 @@ describe("unattended work", () => {
 
   it("links a needs-you item to its session's open terminal, else to its issue, else to nothing", async () => {
     answers({
-      needs_you: [{ item: item("open") }, { item: item("closed", { terminal: "t-closed" }) }, { item: item("run", { kind: "run_stuck", terminal: null, issue_url: issue(9) }) }, { item: item("bare", { terminal: null }) }],
+      needs_you: [{ item: item("open") }, { item: item("both", { issue_url: issue(8) }) }, { item: item("closed", { terminal: "t-closed" }) }, { item: item("run", { kind: "run_stuck", terminal: null, issue_url: issue(9) }) }, { item: item("bare", { terminal: null }) }],
     });
     view(fleetAt());
     away(0, 12);
     const section = within(await part("Needs you now"));
     expect(section.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target")])).toEqual([
       ["Title of open", "/terminals/t1", null],
+      ["Title of both", "/terminals/t1", null],
       ["Title of run", issue(9), "_blank"],
     ]);
     expect(section.getByText("Title of closed")).toBeDefined();
@@ -472,6 +510,30 @@ describe("unattended work", () => {
     expect(links.map((a) => a.getAttribute("href"))).toEqual([pull(210), issue(22), pull(410), issue(42)]);
     expect(links.every((a) => a.getAttribute("target") === "_blank" && a.getAttribute("rel") === "noreferrer")).toBe(true);
     expect(within(await part("Ready for review")).getByText("abcdef1")).toBeDefined();
+  });
+
+  it("lists a run that was ready and then finished only where it finished", async () => {
+    answers({ ready: [run(12), run(21), run(22), run(41)], merged: [run(21)], merged_by_factory: [run(22)], ended: [run(41)] });
+    view(fleetAt());
+    away(0, 12);
+    const names = async (of: string) => within(await part(of)).getAllByRole("link").map((a) => a.textContent);
+    expect(await names("Ready for review")).toEqual(["demo #12 Issue 12", "demo #21 Issue 21", "demo #22 Issue 22"]);
+    expect(await names("Ended without a merge")).toEqual(["demo #41 Issue 41"]);
+  });
+
+  it("leaves Ready for review out when its only run ended without a merge", async () => {
+    answers({ ready: [run(41)], ended: [run(41)] });
+    view(fleetAt());
+    away(0, 12);
+    expect(within(await fleetSection()).getAllByRole("heading").map((h) => h.textContent)).toEqual(["Ended without a merge"]);
+  });
+
+  it("links a wedged run that has finished since to its pull request, else its issue, as its card is gone", async () => {
+    answers({ wedged_runs: [run(9), run(21, { pr_url: pull(210) }), run(22), run(41)], merged: [run(21, { pr_url: pull(210) })], merged_by_factory: [run(22)], ended: [run(41)] });
+    view(fleetAt());
+    away(0, 12);
+    const links = within(await part("Wedged since")).getAllByRole("link");
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/?card=original-solutions__foundry__9__1", pull(210), issue(22), issue(41)]);
   });
 
   it("says why a held issue waits, and links it to its issue where its project's repo is known", async () => {
@@ -583,12 +645,13 @@ describe("unattended work", () => {
     expect(digests()).toHaveLength(1);
   });
 
-  it("shows nothing when the digest cannot be read and no session moved", async () => {
+  it("says alone that the digest cannot be read when no session moved", async () => {
     digest = () => json(500, { error: "the store is locked" });
     view(fleetAt());
     away(0, 12);
-    await waitFor(() => expect(digests()).toHaveLength(1));
-    await settle();
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the fleet's digest: the store is locked");
+    expect(within(panel()).queryByText(/session/)).toBeNull();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("complementary")).toBeNull();
   });
 });
