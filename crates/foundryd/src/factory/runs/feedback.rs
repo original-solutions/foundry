@@ -1352,16 +1352,14 @@ fn read_and_decide(
     }
     converted.extend(items.iter().map(to_message));
     ids.extend(items.iter().map(|item| item.id.clone()));
-    let first = messages::reviewed(
-        messages::feedback(
-            ctx.repo(),
-            issue,
-            ctx.acting_login(seen),
-            &pull.head_ref,
-            &last.url,
-            &converted,
-            BODY_PATH,
-        ),
+    let first = messages::reviewed_feedback(
+        ctx.repo(),
+        issue,
+        ctx.acting_login(seen),
+        &pull.head_ref,
+        &last.url,
+        &converted,
+        BODY_PATH,
         ctx.config.review_gate,
     );
     let round = Round {
