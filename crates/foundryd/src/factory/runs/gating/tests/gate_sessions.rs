@@ -3364,10 +3364,14 @@ mod a_receipt_that_names_none_of_the_criteria {
     }
 
     fn retried_in_its_workspace(text: &str) {
+        read_retried_in_its_workspace(receipt(text));
+    }
+
+    fn read_retried_in_its_workspace(read: FileRead) {
         let (mut rig, run, _hub) = on();
         placed(&mut rig, &run, 1);
         rig.worker.on_start_session(Ok(gsession(1)));
-        assert_eq!(turn(&mut rig, &run, receipt(text)), GateStep::Running);
+        assert_eq!(turn(&mut rig, &run, read), GateStep::Running);
         assert_eq!(step_count(&rig, &run, RETRIED), 1, "{:?}", rig.steps(&run));
         assert!(!has_step(&rig, &run, "gate-failing"));
         assert!(!has_step(&rig, &run, "gate-receipt-failed"));
@@ -3396,6 +3400,33 @@ mod a_receipt_that_names_none_of_the_criteria {
     #[test]
     fn an_empty_receipt_is_retried_with_nothing_sent() {
         retried_in_its_workspace("");
+    }
+
+    #[test]
+    fn a_receipt_that_names_none_and_cites_a_test_too_large_to_read_is_retried_with_nothing_sent() {
+        read_retried_in_its_workspace(FileRead {
+            too_large: vec!["src/it.rs".into()],
+            texts: Default::default(),
+            ..receipt(UNPREFIXED)
+        });
+    }
+
+    #[test]
+    fn a_receipt_too_large_to_read_itself_is_still_sent_back() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        let read = FileRead {
+            text: None,
+            too_large: vec![".factory/ac-receipt.txt".into()],
+            ..receipt("")
+        };
+        assert_eq!(
+            turn(&mut rig, &run, read),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+        assert_eq!(sends(&rig).len(), 1, "{:?}", calls(&rig));
     }
 
     #[test]
