@@ -10072,7 +10072,10 @@ exec "$agent" "$@""#;
         #[test]
         fn an_agent_socket_the_daemon_holds_does_not_reach_the_command() {
             let show = "echo \"[${SSH_AUTH_SOCK-unset}][${GPG_AGENT_INFO-unset}][$KEPT]\"";
-            let argv = claude::without_agents(["sh", "-c", show].map(str::to_owned).to_vec());
+            let argv = claude::without(
+                &claude::AGENTS,
+                ["sh", "-c", show].map(str::to_owned).to_vec(),
+            );
             let out = Command::new(&argv[0])
                 .args(&argv[1..])
                 .env("SSH_AUTH_SOCK", "/run/ssh")

@@ -6044,14 +6044,14 @@ mod resume_on_its_account {
         .unwrap()
     }
 
-    fn bound(identity: &IdentityKey, directory: &str) -> Option<SessionAccount> {
+    pub(super) fn bound(identity: &IdentityKey, directory: &str) -> Option<SessionAccount> {
         Some(SessionAccount {
             identity: identity.clone(),
             directory: directory.to_owned(),
         })
     }
 
-    fn settled(f: &Fixture, account: Option<SessionAccount>) -> SessionId {
+    pub(super) fn settled(f: &Fixture, account: Option<SessionAccount>) -> SessionId {
         let transcript = f.data.path().join("conv-a.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let body = Session {
@@ -6084,7 +6084,7 @@ mod resume_on_its_account {
         id
     }
 
-    async fn resumed(f: &Fixture, old: SessionId) -> Result<Unsettled, SessionError> {
+    pub(super) async fn resumed(f: &Fixture, old: SessionId) -> Result<Unsettled, SessionError> {
         let worktree = f.worktree.path().to_path_buf();
         f.sessions
             .unsettle(old, no_restore, |resume| async move {
@@ -6100,7 +6100,7 @@ mod resume_on_its_account {
         panic!("nothing is restored");
     }
 
-    fn replacement(f: &Fixture, old: SessionId) -> Option<Record<Session>> {
+    pub(super) fn replacement(f: &Fixture, old: SessionId) -> Option<Record<Session>> {
         f.store
             .lock()
             .unwrap()
@@ -6123,7 +6123,7 @@ mod resume_on_its_account {
         store.apply_settings(settings).unwrap();
     }
 
-    fn asked(held: &Held) -> String {
+    pub(super) fn asked(held: &Held) -> String {
         std::fs::read_to_string(&held.asked).unwrap_or_default()
     }
 
@@ -6372,7 +6372,7 @@ mod resume_on_its_account {
         assert!(!asked(&held).contains(&other.directory));
     }
 
-    fn bar(f: &Fixture, identity: &IdentityKey, removed: bool) {
+    pub(super) fn bar(f: &Fixture, identity: &IdentityKey, removed: bool) {
         let mut store = f.store.lock().unwrap();
         let mut settings = store.settings().unwrap();
         settings.seq += 1;
@@ -6400,7 +6400,7 @@ mod resume_on_its_account {
             .unwrap()
     }
 
-    async fn refused(f: &Fixture, old: SessionId) -> (&'static str, String) {
+    pub(super) async fn refused(f: &Fixture, old: SessionId) -> (&'static str, String) {
         let error = resumed(f, old).await.unwrap_err();
         let SessionError::Account { reason, said } = error else {
             panic!("{error:?}");
@@ -6533,6 +6533,221 @@ mod resume_on_its_account {
 
         assert!(matches!(error, SessionError::Refused(_)), "{error:?}");
         assert_eq!(replacement(&f, old), None);
+    }
+}
+
+mod key_accounts {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey,
+    };
+
+    use super::resume_on_its_account::{asked, bar, bound, refused, replacement, resumed, settled};
+    use super::start_on_an_account::{SCRIPT, account, chosen, held_login, seen};
+    use super::*;
+    use crate::secrets::hide_known;
+
+    const MARKER: &str = "sk-marker-1c9e77d04ab25f38";
+    const KEYED: &str = "
+- hook: {event: SessionStart}
+- print_env: CLAUDE_CONFIG_DIR
+- print_env: ANTHROPIC_API_KEY
+- print_env: ANTHROPIC_AUTH_TOKEN
+- print_env: ANTHROPIC_BASE_URL
+- print_args
+- print_env: DONE_PRINTING
+- wait_input
+";
+    const INHERITED: [(&str, &str); 3] = [
+        ("ANTHROPIC_API_KEY", "daemon-api-key-value"),
+        ("ANTHROPIC_AUTH_TOKEN", "daemon-auth-token-value"),
+        ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/inherited"),
+    ];
+
+    fn secret(record: &AccountRecord) -> String {
+        format!("provider-key:{}", record.id)
+    }
+
+    fn keyed(f: &Fixture) -> AccountRecord {
+        let subscription = account(f, "gone@example.com", AccountStatus::Failed);
+        std::fs::remove_file(Path::new(&subscription.directory).join("status.json")).unwrap();
+        let record = AccountRecord {
+            kind: AccountKind::ApiKey,
+            identity: IdentityKey::new("key", "0b6f1a52-7c1d-4b7e-9a3c-2f1f9f0f6a11"),
+            email: "Work key".into(),
+            ..subscription
+        };
+        f.store
+            .lock()
+            .unwrap()
+            .write_own_factory(f.me, FactoryBody::Account(record.clone()))
+            .unwrap();
+        f.secrets.set(&secret(&record), MARKER).unwrap();
+        record
+    }
+
+    async fn on_the_key(f: &Fixture, record: &AccountRecord) -> SessionId {
+        let old = settled(f, bound(&record.identity, &record.directory));
+        resumed(f, old).await.unwrap();
+        replacement(f, old).unwrap().body.id
+    }
+
+    fn command(f: &Fixture, id: SessionId) -> String {
+        let terminal = f.record(id).unwrap().body.terminal.to_string();
+        let out = std::process::Command::new("ps")
+            .args(["-ax", "-ww", "-o", "args="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find(|line| line.contains("foundry-holder") && line.contains(&terminal))
+            .unwrap()
+            .split_once(" -- ")
+            .unwrap()
+            .1
+            .to_owned()
+    }
+
+    fn claude(f: &Fixture) -> String {
+        f.data.path().join("claude.sh").display().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_session_on_a_key_gets_its_key_and_folder_and_no_inherited_credential() {
+        let mut f = Fixture::new(KEYED).await;
+        let held = held_login(&mut f, None);
+        f.sessions.set_inherited(&INHERITED);
+        let record = keyed(&f);
+
+        let id = on_the_key(&f, &record).await;
+
+        let shown = seen(&f, id).await;
+        for line in [
+            format!("CLAUDE_CONFIG_DIR={}", record.directory),
+            format!("ANTHROPIC_API_KEY={MARKER}"),
+            "ANTHROPIC_AUTH_TOKEN unset".to_owned(),
+            "ANTHROPIC_BASE_URL unset".to_owned(),
+        ] {
+            assert!(shown.contains(&line), "{line} {shown}");
+        }
+        assert_eq!(
+            f.record(id).unwrap().body.account,
+            bound(&record.identity, &record.directory)
+        );
+        assert_eq!(asked(&held), "");
+    }
+
+    #[tokio::test]
+    async fn the_command_drops_both_rivals_and_never_holds_the_key() {
+        let mut f = Fixture::new(KEYED).await;
+        held_login(&mut f, None);
+        let record = keyed(&f);
+
+        let id = on_the_key(&f, &record).await;
+
+        let run = command(&f, id);
+        let start = format!(
+            "/usr/bin/env -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_BASE_URL {} ",
+            claude(&f)
+        );
+        assert!(run.starts_with(&start), "{run}");
+        assert!(!run.contains(MARKER), "{run}");
+        let args: Vec<String> = seen(&f, id)
+            .await
+            .lines()
+            .filter(|line| line.contains("ARG="))
+            .map(str::to_owned)
+            .collect();
+        assert!(!args.is_empty());
+        assert!(!args.iter().any(|arg| arg.contains(MARKER)), "{args:?}");
+    }
+
+    #[tokio::test]
+    async fn the_key_stays_hidden_from_its_given_file_after_it_is_deleted() {
+        let mut f = Fixture::new(KEYED).await;
+        held_login(&mut f, None);
+        f.sessions.set_inherited(&INHERITED);
+        let record = keyed(&f);
+        let id = on_the_key(&f, &record).await;
+
+        let given: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(f.given_file(id)).unwrap()).unwrap();
+        assert!(given.to_string().contains(MARKER), "a key given");
+        for (_, value) in INHERITED {
+            assert!(!given.to_string().contains(value), "{value}");
+        }
+        f.inner.remove(&secret(&record)).unwrap();
+
+        assert_eq!(
+            hide_known(&format!("said {MARKER} here"), &*f.secrets),
+            "said *** here"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_running_session_keeps_its_key_when_the_account_is_removed() {
+        let mut f = Fixture::new(KEYED).await;
+        held_login(&mut f, None);
+        let record = keyed(&f);
+        let id = on_the_key(&f, &record).await;
+
+        bar(&f, &record.identity, true);
+        f.sessions.login().removals().await;
+        f.inner.remove(&secret(&record)).unwrap();
+
+        let shown = seen(&f, id).await;
+        assert!(
+            shown.contains(&format!("ANTHROPIC_API_KEY={MARKER}")),
+            "{shown}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_that_is_gone_disabled_or_removed_starts_no_session() {
+        for (what, reason) in [
+            ("deleted", "account_removed"),
+            ("disabled", "account_disabled"),
+            ("removed", "account_removed"),
+        ] {
+            let mut f = Fixture::new(KEYED).await;
+            held_login(&mut f, None);
+            f.sessions.set_inherited(&INHERITED);
+            let record = keyed(&f);
+            let old = settled(&f, bound(&record.identity, &record.directory));
+            match what {
+                "deleted" => {
+                    f.inner.remove(&secret(&record)).unwrap();
+                }
+                _ => bar(&f, &record.identity, what == "removed"),
+            }
+
+            let (said_reason, said) = refused(&f, old).await;
+
+            assert_eq!(said_reason, reason, "{what}");
+            assert!(said.contains("Work key"), "{what} {said}");
+            assert!(!said.contains(MARKER), "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscription_and_a_gateway_session_run_claude_with_no_prefix_and_no_key() {
+        for gateway in [None, Some("http://127.0.0.1:9/gateway")] {
+            let mut f = Fixture::new(SCRIPT).await;
+            held_login(&mut f, gateway);
+            let key = keyed(&f);
+            account(&f, "a@example.com", AccountStatus::Ready);
+
+            let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+            let run = command(&f, id);
+            assert!(run.starts_with(&claude(&f)), "{gateway:?} {run}");
+            assert!(!seen(&f, id).await.contains(MARKER), "{gateway:?}");
+            let given = std::fs::read_to_string(f.given_file(id)).unwrap_or_default();
+            assert!(!given.contains(MARKER), "{gateway:?}");
+            assert_ne!(
+                f.record(id).unwrap().body.account.map(|held| held.identity),
+                Some(key.identity)
+            );
+        }
     }
 }
 

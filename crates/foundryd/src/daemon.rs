@@ -48,7 +48,7 @@ use crate::terminals::{TerminalError, Terminals};
 use crate::update;
 use crate::usage;
 use crate::workspaces::{WorkspaceError, Workspaces};
-use foundry_proto::factory::KeysMode;
+use foundry_proto::factory::{CODEX_OPEN, KeysMode};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 
 mod listen;
@@ -600,6 +600,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     sessions
         .login()
         .hold(me, store.clone(), default_claude.clone());
+    let provider_keys = api::accounts::provider_keys(me, &home, store.clone(), secrets.clone());
+    sessions.login().set_keys(provider_keys.clone());
 
     let dialer = seams
         .dialer
@@ -789,8 +791,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             Arc::new(move |owner: &str| trackers.bot(owner))
         }),
     });
-    let sign_in_routes =
-        api::accounts::sign_in_bare(sign_ins).merge(api::github_sign_in::bare(github_sign_ins));
+    let sign_in_routes = api::accounts::sign_in_bare(sign_ins)
+        .merge(api::accounts::key_bare(provider_keys, CODEX_OPEN.sessions))
+        .merge(api::github_sign_in::bare(github_sign_ins));
     let ui = api::app(
         api,
         api::AppParts {
