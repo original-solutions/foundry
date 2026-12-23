@@ -1,10 +1,20 @@
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::Path;
+use std::process::Command;
 
 use foundry_proto::factory::AgentHeldModel;
+use foundry_proto::settings::is_effort;
+use serde::Deserialize;
 
 use crate::clock::Clock;
+use crate::process::{PROBE_LIMIT, Ran, ran, run_bounded};
+use crate::sessions::claude::ClaudeVersion;
 
 pub(crate) const CODEX_READ_HOME: &str = "codex-models";
+
+const MODELS_OUTPUT: usize = 8 * 1024 * 1024;
+const LINE_SHOWN: usize = 100;
+const REASON_SHOWN: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CodexRead {
@@ -12,13 +22,122 @@ pub(crate) struct CodexRead {
     pub(crate) models: Result<Vec<AgentHeldModel>, String>,
 }
 
-pub(crate) fn read(_: &[String], _: &Path, _: &dyn Clock) -> Result<CodexRead, String> {
-    Err("not read yet".to_owned())
+#[derive(Deserialize)]
+struct Printed {
+    models: Vec<PrintedModel>,
+}
+
+#[derive(Deserialize)]
+struct PrintedModel {
+    slug: String,
+    visibility: String,
+    supported_reasoning_levels: Vec<PrintedLevel>,
+}
+
+#[derive(Deserialize)]
+struct PrintedLevel {
+    effort: String,
+}
+
+pub(crate) fn read(codex: &[String], home: &Path, clock: &dyn Clock) -> Result<CodexRead, String> {
+    let (program, args) = codex
+        .split_first()
+        .ok_or_else(|| "no codex command is set".to_owned())?;
+    private(home).map_err(|error| format!("cannot make {}: {error}", home.display()))?;
+    let command = |last: &[&str]| {
+        let mut command = Command::new(program);
+        command.args(args).args(last).env("CODEX_HOME", home);
+        command
+    };
+    let printed = ran("codex --version", &mut command(&["--version"]), clock)?;
+    Ok(CodexRead {
+        version: version_in(&printed)?,
+        models: listed(&mut command(&["debug", "models"]), clock)
+            .map_err(|why| cut(&why, REASON_SHOWN)),
+    })
+}
+
+fn private(folder: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+}
+
+fn version_in(printed: &str) -> Result<String, String> {
+    let line = printed.lines().next().unwrap_or_default().trim();
+    line.split_whitespace()
+        .find(|word| is_version(word))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            format!(
+                "codex --version printed {:?}, which names no version",
+                cut(line, LINE_SHOWN)
+            )
+        })
+}
+
+fn is_version(word: &str) -> bool {
+    let numbers = word.split(['-', '+']).next().unwrap_or_default();
+    ClaudeVersion::parse(numbers).is_some()
+        && word.len() <= LINE_SHOWN
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+}
+
+fn listed(command: &mut Command, clock: &dyn Clock) -> Result<Vec<AgentHeldModel>, String> {
+    const WHAT: &str = "codex debug models";
+    let stdout = match run_bounded(command, PROBE_LIMIT, MODELS_OUTPUT, clock, None) {
+        Ran::Exit {
+            code: Some(0),
+            stdout,
+            ..
+        } => stdout,
+        Ran::Exit { code, stderr, .. } => {
+            let code = code.map_or_else(
+                || "was killed by a signal".to_owned(),
+                |code| format!("exited with code {code}"),
+            );
+            let stderr = String::from_utf8_lossy(&stderr);
+            return Err(match stderr.lines().rfind(|line| !line.trim().is_empty()) {
+                Some(line) => format!("{WHAT} {code}: {}", line.trim()),
+                None => format!("{WHAT} {code}"),
+            });
+        }
+        Ran::TimedOut => {
+            return Err(format!(
+                "{WHAT} did not finish in {} s",
+                PROBE_LIMIT.as_secs()
+            ));
+        }
+        Ran::NotStarted(error) => return Err(format!("{WHAT} did not start: {error}")),
+    };
+    let printed: Printed = serde_json::from_slice(&stdout)
+        .map_err(|error| format!("{WHAT} printed no list of models: {error}"))?;
+    Ok(printed
+        .models
+        .into_iter()
+        .filter(|model| model.visibility == "list")
+        .map(|model| AgentHeldModel {
+            model: model.slug,
+            efforts: model
+                .supported_reasoning_levels
+                .into_iter()
+                .map(|level| level.effort)
+                .filter(|effort| is_effort(effort))
+                .collect(),
+        })
+        .collect())
+}
+
+fn cut(text: &str, chars: usize) -> String {
+    text.chars().take(chars).collect()
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
     use super::*;
