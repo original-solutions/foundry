@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useContext, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FactoryStatus, LiveRun } from "../api";
+import type { FactoryStatus, LiveRun, Project } from "../api";
 import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import { FleetViewContext, type FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
@@ -44,6 +44,12 @@ function Page() {
 const view = (factory: Record<string, FactoryStatus>, over: Partial<FleetViewValue> = {}): Partial<FleetViewValue> => {
   const state: FleetState = { ...emptyState, synced: true, settings: settings(), factory };
   return { state, sent: state, machines: [{ id: ME, name: "studio", listed: true, status: "online", sample: null, workspaces: [] }], here: ME, ...over };
+};
+
+const GITHUB: Project[] = [{ id: "p1", name: "demo", repo: "https://github.com/o/r.git" }];
+const among = (projects: Project[], factory: Record<string, FactoryStatus>): Partial<FleetViewValue> => {
+  const state: FleetState = { ...emptyState, synced: true, settings: settings({ projects }), factory };
+  return { state, sent: state };
 };
 
 let shownView: Partial<FleetViewValue> = {};
@@ -114,14 +120,16 @@ describe("changes since you looked", () => {
     expect(article("issue 3").querySelector("[data-change]")).toBeNull();
   });
 
-  it("lists each change under what became of it, and links only what is still on the board", async () => {
+  it("lists each change under what became of it, with a button for what is on the board and a GitHub link for what left it", async () => {
     await show(status({ runs: [run(1), merging(2)] }));
-    send(status({ runs: [merging(1)] }));
+    const after = status({ runs: [merging(1)] });
+    send(after, among(GITHUB, after));
     const bar = await dock();
     fireEvent.click(within(bar).getByRole("button", { name: /^2 changes/ }));
     expect(within(bar).getAllByRole("heading").map((h) => h.textContent)).toEqual(["READY FOR MERGE1", "LEFT THE BOARD1"]);
     expect(within(bar).getByRole("button", { name: /^DE.*issue 1/ })).toBeDefined();
     expect(within(bar).getByText("issue 2").closest("button")).toBeNull();
+    expect(within(bar).getByRole("link", { name: /^DE.*issue 2/ }).getAttribute("href")).toBe("https://github.com/o/r/issues/2");
     fireEvent.keyDown(within(bar).getByText("issue 2"), { key: "Escape" });
     expect(within(bar).queryByRole("heading")).toBeNull();
     expect(document.activeElement).toBe(within(bar).getByRole("button", { name: /^2 changes/ }));
@@ -285,6 +293,114 @@ describe("changes since you looked", () => {
     send({}, seen("working", "online"));
     await dock();
     expect(within(article("issue 1")).getByText("running again")).toBeDefined();
+  });
+
+  describe("a line for an issue that left the board", () => {
+    const line = (bar: HTMLElement, title: string) => within(bar).getByText(title).closest("li")!.firstElementChild!;
+    const openList = async () => {
+      const bar = await dock();
+      fireEvent.click(within(bar).getByRole("button", { name: /since you looked/ }));
+      return bar;
+    };
+    const leaves = async (before: Record<string, FactoryStatus>, after: Record<string, FactoryStatus>, projects = GITHUB) => {
+      const shown = await show(before, { over: among(projects, before) });
+      send(after, among(projects, after));
+      return { ...shown, bar: await openList() };
+    };
+    const ended = (issue: number, pr_end: "merged" | "closed") => ({ run: `o__r__${issue}__1`, title: `issue ${issue}`, outcome: "pr-open", pr_end, pr_url: PR }) as const;
+
+    it.each([
+      ["LEFT THE BOARD1", []],
+      ["MERGED1", [ended(2, "merged")]],
+      ["PULL REQUEST CLOSED1", [ended(2, "closed")]],
+    ])("links its whole line to the issue on GitHub under %s", async (heading, finished) => {
+      const { bar } = await leaves(status({ runs: [merging(2)] }), status({ runs: [], finished }));
+      expect(within(bar).getByRole("heading").textContent).toBe(heading);
+      const link = line(bar, "issue 2");
+      expect(link.tagName).toBe("A");
+      expect(link.getAttribute("href")).toBe("https://github.com/o/r/issues/2");
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noreferrer");
+      expect(link.textContent).toMatch(/^DE#2issue 2\S/);
+    });
+
+    it("links each line to its own project's repo, and looks like the lines that are buttons", async () => {
+      const both = (mine: LiveRun[], theirs: LiveRun[]) => ({ ...status({ runs: mine }), p2: { ...factoryStatus("p2", {}).p2, runs: theirs } });
+      const nine = liveRun({ run: "o__s__9__1", title: "issue 9", machine: ME, step: "pr-open", pr_url: "https://github.com/o/s/pull/9" });
+      const { bar } = await leaves(both([run(1), merging(2)], [nine]), both([merging(1)], []), [...GITHUB, { id: "p2", name: "shop", repo: "git@github.com:o/s.git" }]);
+      expect(line(bar, "issue 2").getAttribute("href")).toBe("https://github.com/o/r/issues/2");
+      expect(line(bar, "issue 9").getAttribute("href")).toBe("https://github.com/o/s/issues/9");
+      expect(line(bar, "issue 1").tagName).toBe("BUTTON");
+      expect(line(bar, "issue 2").className).toBe(line(bar, "issue 1").className);
+      expect(line(bar, "issue 2").className).toContain("cursor-pointer hover:bg-(--flow-raised)");
+    });
+
+    it.each([
+      ["a click", (link: Element) => fireEvent.click(link)],
+      ["a middle click", (link: Element) => fireEvent(link, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }))],
+    ])("marks only its own change seen on %s, and leaves the list open and the board as it was", async (_, press) => {
+      const { bar, router } = await leaves(status({ runs: [run(1), merging(2), merging(3), run(4)] }), status({ runs: [merging(1), run(4)] }));
+      fireEvent.click(article("issue 4"));
+      await waitFor(() => expect(screen.getByRole("complementary", { name: "Peek" }).textContent).toBe("o__r__4__1"));
+      const at = router.state.location.href;
+      press(line(bar, "issue 2"));
+      expect(within(bar).getByRole("button", { name: "2 changes since you looked: 1 ready for merge, 1 left the board" })).toBeDefined();
+      expect(within(bar).queryByText("issue 2")).toBeNull();
+      expect(line(bar, "issue 3").tagName).toBe("A");
+      expect(line(bar, "issue 1").tagName).toBe("BUTTON");
+      expect(router.state.location.href).toBe(at);
+      expect(screen.getByRole("complementary", { name: "Peek" }).textContent).toBe("o__r__4__1");
+      expect(article("issue 4").getAttribute("aria-current")).toBe("true");
+      press(line(bar, "issue 3"));
+      expect(within(bar).getByRole("button", { name: /^1 change since/ })).toBeDefined();
+    });
+
+    it("keeps the change when the right button is pressed on it", async () => {
+      const { bar } = await leaves(status({ runs: [merging(2)] }), status({ runs: [] }));
+      fireEvent(line(bar, "issue 2"), new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 2 }));
+      expect(line(bar, "issue 2").tagName).toBe("A");
+    });
+
+    it("selects the card and opens its peek from a line still on the board", async () => {
+      const { bar } = await leaves(status({ runs: [run(1), merging(2)] }), status({ runs: [merging(1)] }));
+      fireEvent.click(line(bar, "issue 1"));
+      await waitFor(() => expect(screen.getByRole("complementary", { name: "Peek" }).textContent).toBe("o__r__1__1"));
+      expect(within(bar).getByRole("button", { name: /^1 change since/ })).toBeDefined();
+    });
+
+    it.each([
+      ["whose project has no GitHub repo", [{ id: "p1", name: "demo", repo: "/tmp/demo.git" }]],
+      ["whose project is gone", []],
+    ])("stays plain text for one %s", async (_, projects: Project[]) => {
+      await show(status({ runs: [merging(2)] }), { over: among(GITHUB, status({ runs: [merging(2)] })) });
+      send(status({ runs: [] }), among(projects, status({ runs: [] })));
+      const plain = line(await openList(), "issue 2");
+      expect(plain.tagName).toBe("DIV");
+      expect(plain.className).not.toMatch(/cursor-pointer|hover:/);
+    });
+
+    it("stays plain text for a card with no issue number", async () => {
+      const mine: WorkspaceView = { id: "w9", name: "mine", branch: "mine", base: "main", project: "demo", projectId: "p1", sessions: [{ id: "s9", model: "opus", name: "claude", state: "working", terminal: "t9" }], shells: [] };
+      const machines: MachineView[] = [{ id: ME, name: "studio", listed: true, status: "online", sample: null, workspaces: [mine] }];
+      const factory = status({ runs: [] });
+      await show(factory, { over: { ...among(GITHUB, factory), machines } });
+      send(factory, among(GITHUB, factory));
+      const plain = line(await openList(), "mine");
+      expect(plain.tagName).toBe("DIV");
+      expect(plain.className).not.toMatch(/cursor-pointer|hover:/);
+    });
+
+    it("is passed over by Next and N, which are for cards on the board", async () => {
+      const { bar } = await leaves(status({ runs: [run(1), merging(2)] }), status({ runs: [merging(1)], finished: [ended(2, "merged")] }));
+      expect(within(bar).getByRole("button", { name: "Next change: issue 1" })).toBeDefined();
+      fireEvent.keyDown(document.body, { key: "n" });
+      await waitFor(() => expect(screen.getByRole("complementary", { name: "Peek" }).textContent).toBe("o__r__1__1"));
+      expect(within(bar).getByRole("button", { name: "1 change since you looked: 1 merged" })).toBeDefined();
+      expect(within(bar).queryByRole("button", { name: /^Next change/ })).toBeNull();
+      fireEvent.keyDown(document.body, { key: "n" });
+      expect(within(bar).getByRole("button", { name: "1 change since you looked: 1 merged" })).toBeDefined();
+      expect(line(bar, "issue 2").tagName).toBe("A");
+    });
   });
 
   describe("on a cold load", () => {
