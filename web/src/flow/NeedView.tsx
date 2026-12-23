@@ -89,6 +89,7 @@ function ReplyForm({ terminal, name }: { terminal: string; name: string }) {
       className="flex flex-col gap-1.5"
       onSubmit={(event) => {
         event.preventDefault();
+        event.currentTarget.closest<HTMLElement>("[role=dialog]")?.focus();
         void answer.send();
       }}
     >
@@ -98,7 +99,8 @@ function ReplyForm({ terminal, name }: { terminal: string; name: string }) {
           placeholder="Tell it what to do next…"
           rows={2}
           value={answer.draft}
-          disabled={answer.sending}
+          readOnly={answer.sending}
+          aria-busy={answer.sending || undefined}
           onChange={(event) => {
             setSent(false);
             answer.setDraft(event.target.value);

@@ -44,13 +44,18 @@ function pullFacts(pull: Read): Fact[] {
   return facts;
 }
 
+export const mergeUnknown = (pull: ReadyPull | undefined): boolean => pull?.pr.state === "open" && pull.mergeable === "unknown";
+
 export function factsOf({ card, pull }: Facts): Fact[] {
   const live = liveOf(card);
-  const base = readOf(pull)?.base ?? "its base branch";
+  const read = readOf(pull);
+  const base = read?.base ?? "its base branch";
+  const conflict = live?.conflict === true || read?.mergeable === "conflicting";
   const facts: Fact[] = [
-    ...(live?.conflict === true ? [{ tone: "err" as const, text: `It conflicts with ${base}` }] : []),
+    ...(conflict ? [{ tone: "err" as const, text: `It conflicts with ${base}` }] : []),
+    ...(!conflict && mergeUnknown(read) ? [{ tone: "unknown" as const, text: `GitHub is still working out whether it conflicts with ${base}` }] : []),
     ...(card.feedbackWaiting ? [{ tone: "warn" as const, text: "Comments on the pull request still wait for a feedback round" }] : []),
-    ...(readOf(pull)?.gated === false ? [{ tone: "err" as const, text: "The gate has not passed on the newest commit" }] : live ? [{ tone: "ok" as const, text: attemptOf(live) > 1 ? `The gate passed on attempt ${attemptOf(live)}` : "The gate passed" }] : []),
+    ...(read?.gated === false ? [{ tone: "err" as const, text: "The gate has not passed on the newest commit" }] : live ? [{ tone: "ok" as const, text: attemptOf(live) > 1 ? `The gate passed on attempt ${attemptOf(live)}` : "The gate passed" }] : []),
     ...pullFacts(pull),
   ];
   return ORDER.flatMap((tone) => facts.filter((fact) => fact.tone === tone));

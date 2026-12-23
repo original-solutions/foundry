@@ -17,7 +17,7 @@ const file = (path: string, added = 1, removed = 0): PullFile => ({ path, added,
 const pr = (extra: Partial<PullRequest> = {}): PullRequest => ({ number: 7, title: "", url: "https://github.com/o/r/pull/7", state: "open", draft: false, checks: "passing", review: "none", ...extra });
 const pull = (extra: Partial<ReadyPull> = {}): ReadyPull => {
   const files = extra.files ?? [file("src/a.ts"), file("src/a.test.ts")];
-  return { gated: true, pr: pr(), base: "main", added: 2, removed: 0, changed: files.length, files, ...extra };
+  return { gated: true, mergeable: "mergeable", pr: pr(), base: "main", added: 2, removed: 0, changed: files.length, files, ...extra };
 };
 
 const facts = (extra: Partial<Facts> = {}) => factsOf({ card: base({}), pull: pull(), ...extra });
@@ -43,6 +43,19 @@ describe("what to know before a merge", () => {
       ["ok", "The gate passed on attempt 2"],
     ]);
     expect(verdictOf(all)).toEqual({ tone: "err", text: "4 things to look at first" });
+  });
+
+  it("takes a conflict from the read as well as from the board, and says it once", () => {
+    const board = base({ run: { item: liveRun({ step: "pr-open", conflict: true }) } });
+    for (const extra of [{ pull: pull({ mergeable: "conflicting" }) }, { card: board }, { card: board, pull: pull({ mergeable: "unknown" }) }, { card: board, pull: pull({ mergeable: "conflicting" }) }] as Partial<Facts>[]) {
+      const all = facts(extra);
+      expect(all.filter((f) => f.text.includes("conflicts")).map((f) => [f.tone, f.text])).toEqual([["err", "It conflicts with main"]]);
+      expect(verdictOf(all)).toEqual({ tone: "err", text: "1 thing to look at first" });
+    }
+  });
+
+  it("does not wait for GitHub to work out a conflict on a pull request that is merged or closed", () => {
+    for (const state of ["merged", "closed"] as const) expect(said({ pull: pull({ mergeable: "unknown", pr: pr({ state }) }) }).flat().join()).not.toContain("working out");
   });
 
   it("puts a newest commit the gate did not pass first, in place of the pass", () => {

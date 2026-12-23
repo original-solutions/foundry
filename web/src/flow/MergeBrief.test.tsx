@@ -26,6 +26,7 @@ const queued = (issue: number, by: number[]): Placed => base({ key: `p0#${issue}
 const file = (path: string, added = 1, removed = 0): PullFile => ({ path, added, removed });
 const summary = (files: PullFile[] = [file("a.test.ts")], pr: Partial<PullRequest> = {}, extra: Partial<ReadyPull> = {}): ReadyPull => ({
   gated: true,
+  mergeable: "mergeable",
   pr: { number: 101, title: "", url: "https://github.com/o/r/pull/101", state: "open", draft: false, checks: "passing", review: "none", ...pr },
   base: "main",
   added: files.reduce((sum, one) => sum + one.added, 0),
@@ -152,6 +153,20 @@ describe("a read that is still out, runs again or fails", () => {
     checks = "failing";
     await flush(CHECKS_EVERY);
     await within(dialog).findByText("GitHub's checks are failing");
+    expect(pulls(daemon)).toHaveLength(2);
+    await flush(CHECKS_EVERY * 4);
+    expect(pulls(daemon)).toHaveLength(2);
+  });
+
+  it("asks again every minute until GitHub knows whether it conflicts, and never calls it clear before", async () => {
+    let mergeable: ReadyPull["mergeable"] = "unknown";
+    const daemon = fakeDaemon({ [PULL]: () => json(200, summary(undefined, {}, { mergeable })) });
+    await show(ready(1));
+    await within(brief()).findByText("GitHub is still working out whether it conflicts with main");
+    expect(within(brief()).getByText("Not everything could be checked")).toBeDefined();
+    mergeable = "conflicting";
+    await flush(CHECKS_EVERY);
+    await within(brief()).findByText("It conflicts with main");
     expect(pulls(daemon)).toHaveLength(2);
     await flush(CHECKS_EVERY * 4);
     expect(pulls(daemon)).toHaveLength(2);

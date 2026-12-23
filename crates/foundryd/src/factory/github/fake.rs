@@ -1502,6 +1502,7 @@ impl Tracker for FakeGitHub {
                     review: Review::None,
                     head: fake.pull.head_sha.clone(),
                 },
+                mergeable: fake.pull.mergeable,
                 base: fake.pull.base_ref.clone(),
                 added: 0,
                 removed: 0,

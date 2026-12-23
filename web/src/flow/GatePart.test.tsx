@@ -165,6 +165,19 @@ describe("the gate in the peek", () => {
     expect(rows(await region())).toHaveLength(2);
   });
 
+  it("claims no state for a run in Building when its record could not be read, and keeps the card's words at the gate", async () => {
+    fakeDaemon({ "/api/factory/runs/:id": () => json(500, { error: "the store is busy" }) });
+    await renderApp(peek(card(1, "building", { activity: "building" })));
+    const building = await region("Last time at the gate");
+    await within(building).findByText("Could not read the gate's record: the store is busy.");
+    expect(within(building).queryByRole("status")).toBeNull();
+    cleanup();
+    await renderApp(peek(card(2, "gate", { activity: "gate_running" })));
+    const gate = await region();
+    await within(gate).findByText("Could not read the gate's record: the store is busy.");
+    expect(within(gate).getByRole("status").textContent).toBe("Running the test suite");
+  });
+
   it("shows nothing for a run whose record names no gate step, nor for one that never reached the gate", async () => {
     let reads = 0;
     fakeDaemon({ "/api/factory/runs/:id": () => ((reads += 1), json(200, { run: "o__r__1__1", events: [claimed] })) });

@@ -382,6 +382,17 @@ describe("going through what needs you", () => {
     expect(screen.queryByRole("complementary", { name: "Peek" })).toBeNull();
   });
 
+  it("keeps the board still while the view is open, even when the keyboard is on the page behind it", async () => {
+    await showFlow(two());
+    fireEvent.click(card("run 1"));
+    fireEvent.click(screen.getByRole("button", { name: "Close peek" }));
+    fireEvent.keyDown(document.body, { key: "a" });
+    for (const key of ["j", " "]) fireEvent.keyDown(document.body, { key });
+    expect(view()).not.toBeNull();
+    expect(screen.getAllByRole("article", { hidden: true }).filter((one) => one.getAttribute("aria-current") === "true").map((one) => one.getAttribute("aria-label"))).toEqual(["run 1"]);
+    expect(screen.queryByRole("complementary", { name: "Peek", hidden: true })).toBeNull();
+  });
+
   it("goes back to the board on the new card of an issue the factory took up again", async () => {
     const setView = await showLive(two());
     fireEvent.click(card("run 2"));
@@ -1003,6 +1014,16 @@ describe("flow cards", () => {
     expect(cards("Building")).toHaveLength(6);
     fireEvent.click(within(column("Building")).getByRole("button", { name: "2 more building" }));
     expect(cards("Building")).toHaveLength(8);
+  });
+
+  it("goes to a run on an offline machine that is behind the More row", async () => {
+    const runs = Array.from({ length: 8 }, (_, i) => holding(i + 1, i === 7 ? OTHER : ME, { title: `run ${i + 1}` }));
+    await showFlow(fleet({ factory: { p1: status("p1", { runs }) } }, { machines: [machine(ME, "studio"), machine(OTHER, "rack-1", { status: "offline" })] }));
+    expect(screen.queryByRole("article", { name: "run 8" })).toBeNull();
+    fireEvent.click(within(column("Building")).getByRole("button", { name: "1 on an offline machine: go to the next" }));
+    const far = screen.getByRole("article", { name: "run 8" });
+    expect(far.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(far);
   });
 
   it("shows exactly fifteen Up next and six Building cards with no More row", async () => {
@@ -1684,6 +1705,26 @@ describe("selecting a card and the peek", () => {
     expect(peeked()).toBeNull();
     press(" ");
     expect(peeked()).toBeNull();
+  });
+});
+
+describe("likely times in the peek", () => {
+  beforeEach(() => {
+    peekMode.real = true;
+  });
+  afterEach(() => {
+    peekMode.real = false;
+  });
+
+  it("says when the stages ahead are likely, and what that rests on", async () => {
+    const runs = [holding(1, ME, { title: "one", claimed_at: Date.now() - 10 * 60_000 })];
+    await showFlow(fleet({ factory: { p1: { ...status("p1", { runs }), typical_build_minutes: 30, typical_ready_minutes: 50 } } }));
+    fireEvent.click(screen.getByRole("article", { name: "one" }));
+    const peek = await screen.findByRole("complementary", { name: "Peek at one" });
+    const stages = within(within(peek).getByRole("list", { name: "Stages" })).getAllByRole("listitem").map((li) => li.textContent);
+    expect(stages[2]).toContain("in ~20m");
+    expect(stages[3]).toContain("in ~40m");
+    expect(within(peek).getByText("demo usually takes 30m to a pull request and 50m to ready for merge")).toBeDefined();
   });
 });
 

@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
 import type { SessionState } from "../api";
 import { addsSteps, sessionGlyph } from "../labels";
-import { pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "../poll";
+import { gone, pollEvery, readAgainOnlyOnChange, useRereadTrailsOnChange } from "../poll";
 import { useNow } from "../StepsPanel";
 import { agoText, clock, took } from "../trail";
 import { STEPS_EVERY, trailQuery } from "../trailRead";
@@ -156,11 +156,14 @@ export function StepsPart({ session, state }: { session: string; state: SessionS
   useRereadTrailsOnChange(`${session}=${glyph}`);
   const now = useNow();
   const rhythm = data && rhythmOf(data, busy, now);
-  if (!isPending && !rhythm) return null;
+  const failed = data === undefined && error !== null && !gone(error);
+  if (!isPending && !rhythm && !failed) return null;
   return (
     <section aria-label="What it has done" aria-busy={isPending || undefined} className="flex flex-col gap-2.5 border-b border-(--flow-border) px-3 py-2.5">
       {rhythm ? (
         <Scrubber rhythm={rhythm} busy={busy} stale={error !== null} now={now} />
+      ) : failed ? (
+        <p className="text-xs leading-4 text-(--flow-warn)">Could not read its steps</p>
       ) : (
         <div aria-hidden className="flex flex-col gap-2.5">
           <span className="h-[33px]" />

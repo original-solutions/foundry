@@ -6,7 +6,7 @@ import { couldNot, plural } from "../labels";
 import { pollEvery } from "../poll";
 import { CHECKS_EVERY, checksPending, SHIPPING_STALE } from "../shippingRead";
 import { titleOf } from "./cardText";
-import { type Fact, type FactTone, factsOf, filesOf, readOf, type Unlocked, unlockedBy, verdictOf } from "./mergeFacts";
+import { type Fact, type FactTone, factsOf, filesOf, mergeUnknown, readOf, type Unlocked, unlockedBy, verdictOf } from "./mergeFacts";
 import { type FlowCard, liveOf } from "./place";
 import { CROSS, StatusMark, TICK } from "./StatusMark";
 import { FlowBoardContext } from "./useFlowBoard";
@@ -23,6 +23,8 @@ const TONES: Record<FactTone, { text: string; mark: string; path: string }> = {
   quiet: { text: "text-(--flow-muted)", mark: "text-(--flow-dim)", path: "M5 8h6" },
 };
 
+const unsettled = (pull: ReadyPull | undefined) => checksPending(pull) || mergeUnknown(pull);
+
 function usePull(card: FlowCard): { facts: Fact[]; pull?: ReadyPull; size?: string } {
   const run = liveOf(card)?.run;
   const on = run !== undefined;
@@ -32,9 +34,9 @@ function usePull(card: FlowCard): { facts: Fact[]; pull?: ReadyPull; size?: stri
     enabled: on,
     staleTime: SHIPPING_STALE,
     retry: false,
-    refetchInterval: (query) => pollEvery(CHECKS_EVERY, on && checksPending(query.state.data))(query),
+    refetchInterval: (query) => pollEvery(CHECKS_EVERY, on && unsettled(query.state.data))(query),
   });
-  const again = isStale && fetchStatus !== "idle" && !checksPending(data);
+  const again = isStale && fetchStatus !== "idle" && !unsettled(data);
   const read = isError ? { failed: couldNot("read the pull request", error) } : data === undefined || again ? "reading" : data;
   const pull = readOf(read);
   return { facts: factsOf({ card, pull: read }), ...(pull && { pull, size: `+${pull.added} −${pull.removed} · ${plural(pull.changed, "file")}` }) };

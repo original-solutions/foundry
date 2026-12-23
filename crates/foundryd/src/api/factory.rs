@@ -10405,6 +10405,7 @@ mod view_tests {
                     assert_eq!(answer["pr"]["state"], json!("open"), "{answer}");
                     assert_eq!(answer["pr"]["draft"], json!(true), "{answer}");
                     assert_eq!(answer["gated"], json!(true), "{answer}");
+                    assert_eq!(answer["mergeable"], json!("mergeable"), "{answer}");
                     assert_eq!(answer["base"], json!("main"), "{answer}");
                     assert_eq!(answer["changed"], json!(1), "{answer}");
                     assert_eq!(answer["files"][0]["path"], json!("src/a.rs"), "{answer}");

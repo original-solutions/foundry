@@ -202,11 +202,23 @@ pub struct Blocker {
 
 /// Whether GitHub can merge a pull request into its base. GitHub computes it lazily: the read
 /// that answers `Unknown` starts the computation, and a later read usually has the answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum Mergeable {
     Mergeable,
     Conflicting,
     Unknown,
+}
+
+impl Mergeable {
+    fn named(name: &str) -> Self {
+        match name {
+            "MERGEABLE" => Self::Mergeable,
+            "CONFLICTING" => Self::Conflicting,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// One pull request, as `gh pr view` reads it.
@@ -1018,11 +1030,7 @@ pub fn pull_request<G: Gh + ?Sized>(
         cross_repository: raw.is_cross_repository,
         base_ref: raw.base_ref_name,
         head_sha: raw.head_ref_oid,
-        mergeable: match raw.mergeable.as_str() {
-            "MERGEABLE" => Mergeable::Mergeable,
-            "CONFLICTING" => Mergeable::Conflicting,
-            _ => Mergeable::Unknown,
-        },
+        mergeable: Mergeable::named(&raw.mergeable),
         created_at: raw.created_at,
     }))
 }
@@ -1056,6 +1064,7 @@ pub fn pull_request_text<G: Gh + ?Sized>(
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PullSummary {
     pub pr: crate::workspaces::PullRequest,
+    pub mergeable: Mergeable,
     pub base: String,
     pub added: u64,
     pub removed: u64,
@@ -1076,6 +1085,7 @@ pub struct PullFile {
 struct RawSummary {
     #[serde(flatten)]
     pull: crate::workspaces::ListedPull,
+    mergeable: String,
     base_ref_name: String,
     additions: u64,
     deletions: u64,
@@ -1103,7 +1113,7 @@ pub fn pull_request_summary<G: Gh + ?Sized>(
         repo.into(),
         "--json".into(),
         format!(
-            "{},baseRefName,additions,deletions,changedFiles,files",
+            "{},mergeable,baseRefName,additions,deletions,changedFiles,files",
             crate::workspaces::PULL_FIELDS
         ),
     ];
@@ -1113,6 +1123,7 @@ pub fn pull_request_summary<G: Gh + ?Sized>(
         crate::workspaces::listed_pull(raw.pull).ok_or_else(|| parse_error(&args, expected))?;
     Ok(PullSummary {
         pr,
+        mergeable: Mergeable::named(&raw.mergeable),
         base: raw.base_ref_name,
         added: raw.additions,
         removed: raw.deletions,
@@ -4580,7 +4591,7 @@ mod tests {
     fn pull_request_summary_reads_state_checks_totals_and_files_in_one_call() {
         let answer = |state: &str, files: &str| {
             Answer::ok(format!(
-                r#"{{"number":7,"title":"Ship it","url":"https://github.com/o/r/pull/7","state":"{state}","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[{{"status":"COMPLETED","conclusion":"FAILURE"}}],"headRefOid":"abc","baseRefName":"main","additions":40,"deletions":9,"changedFiles":122,"files":{files}}}"#
+                r#"{{"number":7,"title":"Ship it","url":"https://github.com/o/r/pull/7","state":"{state}","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[{{"status":"COMPLETED","conclusion":"FAILURE"}}],"headRefOid":"abc","mergeable":"CONFLICTING","baseRefName":"main","additions":40,"deletions":9,"changedFiles":122,"files":{files}}}"#
             ))
         };
         let fake = FakeTracker::answering([
@@ -4601,14 +4612,14 @@ mod tests {
                 "--repo",
                 REPO,
                 "--json",
-                "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName,additions,deletions,changedFiles,files",
+                "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,mergeable,baseRefName,additions,deletions,changedFiles,files",
             ])]
         );
         assert_eq!(
             serde_json::to_value(&got).unwrap(),
             serde_json::json!({
                 "pr": {"number": 7, "title": "Ship it", "url": "https://github.com/o/r/pull/7", "state": "open", "draft": false, "checks": "failing", "review": "approved"},
-                "base": "main", "added": 40, "removed": 9, "changed": 122,
+                "mergeable": "conflicting", "base": "main", "added": 40, "removed": 9, "changed": 122,
                 "files": [{"path": "src/a.rs", "added": 4, "removed": 1}],
             })
         );

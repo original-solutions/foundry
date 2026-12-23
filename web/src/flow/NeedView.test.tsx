@@ -329,14 +329,28 @@ describe("a workspace that stopped", () => {
     press("Send");
     press("Next");
     press("Previous");
-    expect(reply("idle-one").disabled).toBe(true);
+    expect(reply("idle-one").readOnly).toBe(true);
     expect(within(view()).getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
     const socket = FakeSocket.last();
     fireEvent.submit(reply("idle-one").closest("form")!);
     expect(FakeSocket.last()).toBe(socket);
     await act(async () => socket.open());
     expect(reply("idle-one").value).toBe("");
-    expect(reply("idle-one").disabled).toBe(false);
+    expect(reply("idle-one").readOnly).toBe(false);
+  });
+
+  it.each(["Enter", "Send"])("keeps the keyboard in the view while a reply sent with %s is on its way, and after", async (how) => {
+    await show(boardOf([manual("idle-one", "idle"), asks()]));
+    type("idle-one", "Open a pull request");
+    const from = how === "Enter" ? reply("idle-one") : within(view()).getByRole("button", { name: "Send" });
+    act(() => from.focus());
+    if (how === "Enter") key("Enter");
+    else press("Send");
+    const at = how === "Enter" ? reply("idle-one") : view();
+    expect(document.activeElement).toBe(at);
+    expect(at).not.toHaveProperty("disabled", true);
+    await act(async () => FakeSocket.last().open());
+    expect(document.activeElement).toBe(at);
   });
 
   it("keeps a reply that could not be sent after you moved on", async () => {
@@ -381,7 +395,7 @@ describe("a workspace that stopped", () => {
     fireEvent.keyDown(reply("idle-one"), { key: "Enter", isComposing: true });
     expect(FakeSocket.all).toHaveLength(0);
     expect(reply("idle-one").value).toBe("half a thought");
-    expect(reply("idle-one").disabled).toBe(false);
+    expect(reply("idle-one").readOnly).toBe(false);
   });
 
   it("takes no reply for a session on another machine", async () => {

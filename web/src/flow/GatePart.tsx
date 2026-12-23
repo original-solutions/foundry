@@ -185,6 +185,7 @@ export function GatePart({ card, live, machines }: { card: FlowCard; live: LiveR
   const offline = gating && machines.some(({ id, status }) => id === at && status === "offline");
   const since = waits ? live.activity_since : undefined;
   const left = gating ? leftOf(log) : [];
+  const unread = !last && !waits && (isPending || (error !== null && !activityText(live, machines)));
   return (
     <section aria-labelledby="flow-gate-head" className="flex flex-col gap-2.5 pb-3">
       <div className="flex items-baseline gap-2 leading-[normal]">
@@ -193,8 +194,8 @@ export function GatePart({ card, live, machines }: { card: FlowCard; live: LiveR
         </h3>
         <span className={`min-w-0 truncate text-(--flow-dim) ${MONO}`}>{[last && `attempt ${last.n}`, where, last?.head && short(last.head)].filter(Boolean).join(" · ")}</span>
       </div>
-      {!last && isPending && !waits ? (
-        <p className="text-xs text-(--flow-muted)">Reading the gate's record…</p>
+      {unread ? (
+        isPending && <p className="text-xs text-(--flow-muted)">Reading the gate's record…</p>
       ) : (
         <p role="status" className={answer.inParts && !offline ? "sr-only" : `flex items-baseline gap-2 text-[13px] leading-[18px] font-semibold ${answer.tone}`}>
           <span className="min-w-0">{offline ? `Last known: ${answer.text}` : answer.text}</span>

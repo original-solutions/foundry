@@ -315,7 +315,7 @@ export function FlowPage({
     face(selected?.column === "need" ? selected : need[0]);
   };
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!boardKey(event) || blockedOpen) return;
+    if (!boardKey(event) || blockedOpen || facing !== undefined || holdsOpen) return;
     if (event.key.toLowerCase() === "a" && !launchpad) {
       event.preventDefault();
       walkNeeds();

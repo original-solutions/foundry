@@ -116,6 +116,16 @@ describe("the peek's steps", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "What it has done" })).toBeNull());
   });
 
+  it("says so when the first read failed, and shows the steps once a later one works", async () => {
+    const { daemon, client } = await part("idle", { "POST /api/sessions/:id/trail": () => json(503, { error: "rack-1 is offline" }) });
+    expect(await within(await region()).findByText("Could not read its steps")).toBeDefined();
+    expect(screen.queryByRole("slider")).toBeNull();
+    daemon.answer("POST /api/sessions/:id/trail", () => json(200, { steps: trail }));
+    await act(() => client.invalidateQueries({ queryKey: ["trail", "s1"] }));
+    await slider();
+    expect(screen.queryByText("Could not read its steps")).toBeNull();
+  });
+
   it("holds its place while the first read is on its way", async () => {
     await part("working", { "POST /api/sessions/:id/trail": () => new Promise<Response>(() => {}) });
     expect((await region()).getAttribute("aria-busy")).toBe("true");
