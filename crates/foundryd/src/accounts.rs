@@ -14,9 +14,8 @@ use futures::future::BoxFuture;
 use serde::Serialize;
 
 use crate::claude_auth::{self, LoggedOut};
-use crate::codex_auth;
+use crate::codex_auth::{self, LoginFile};
 use crate::lock::lock;
-use crate::sessions::claude::{codex_answer, settled};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 use crate::terminals::{Output, TerminalError, Terminals};
@@ -198,7 +197,7 @@ struct Inner {
     timing: Timing,
     outcomes: Mutex<HashMap<AccountId, Outcome>>,
     finishing: tokio::sync::Mutex<()>,
-    codex_finishing: tokio::sync::Mutex<()>,
+    codex_finishing: Mutex<HashMap<IdentityKey, Arc<tokio::sync::Mutex<()>>>>,
     re_adding: Mutex<BTreeSet<IdentityKey>>,
     re_removing: tokio::sync::Mutex<()>,
 }
@@ -217,7 +216,7 @@ impl Drop for ReAdding<'_> {
 enum Signing {
     Claude,
     Codex(SignIn),
-    Again(AccountRecord),
+    Again(AccountRecord, Option<LoginFile>),
 }
 
 enum Held {
@@ -259,7 +258,7 @@ impl SignIns {
                 timing,
                 outcomes: Mutex::new(HashMap::new()),
                 finishing: tokio::sync::Mutex::new(()),
-                codex_finishing: tokio::sync::Mutex::new(()),
+                codex_finishing: Mutex::new(HashMap::new()),
                 re_adding: Mutex::new(BTreeSet::new()),
                 re_removing: tokio::sync::Mutex::new(()),
             }),
@@ -309,21 +308,27 @@ impl SignIns {
             plan: Plan::default(),
         };
         let held = inner.standing(Provider::Codex, &sign_in.identity).await?;
-        let (dir, signing) = match held {
-            Held::Here(record) => (PathBuf::from(&record.directory), Signing::Again(record)),
+        let (dir, again) = match held {
+            Held::Here(record) => (PathBuf::from(&record.directory), Some(record)),
             Held::Removed(_) | Held::New { .. } => {
                 let append = inner.ordered(id, appended(Provider::Codex, &sign_in.identity));
                 tokio::time::timeout(APPEND_WITHIN, append)
                     .await
                     .map_err(|_| SignInError::Unreached)??;
-                (inner.dir.join(id.to_string()), Signing::Codex(sign_in))
+                (inner.dir.join(id.to_string()), None)
             }
         };
-        let (made, first) = (dir.clone(), matches!(signing, Signing::Codex(_)));
-        tokio::task::spawn_blocking(move || codex_folder(&made, first))
-            .await
-            .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
-            .map_err(|error| SignInError::Folder(error.kind()))?;
+        let (made, first) = (dir.clone(), again.is_none());
+        let before = tokio::task::spawn_blocking(move || {
+            codex_folder(&made, first).map(|()| codex_auth::login_file(&made))
+        })
+        .await
+        .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+        .map_err(|error| SignInError::Folder(error.kind()))?;
+        let signing = match again {
+            Some(record) => Signing::Again(record, before),
+            None => Signing::Codex(sign_in),
+        };
         let argv = codex_auth::login_argv(inner.codex(), device_auth);
         self.open(id, dir, &argv, codex_auth::HOME_VAR, signing)
             .await
@@ -338,7 +343,7 @@ impl SignIns {
         signing: Signing,
     ) -> Result<(AccountId, TerminalId), SignInError> {
         let env = [(home_var.to_owned(), dir.display().to_string())];
-        let made_here = !matches!(signing, Signing::Again(_));
+        let made_here = !matches!(signing, Signing::Again(..));
         let terminal = match self.inner.terminals.hold(argv, &env).await {
             Ok(terminal) => terminal,
             Err(error) => {
@@ -443,12 +448,12 @@ impl Inner {
         match signing {
             Signing::Claude => self.finish_claude(id, dir).await,
             Signing::Codex(sign_in) => self.finish_codex(id, dir, sign_in).await,
-            Signing::Again(record) => self.finish_again(id, &dir, record).await,
+            Signing::Again(record, before) => self.finish_again(id, dir, record, before).await,
         }
     }
 
     async fn finish_codex(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
-        if let Err(logged_out) = codex_auth::logged_in(self.codex(), &dir).await {
+        if let Err(logged_out) = codex_auth::signed_in(self.codex(), &dir).await {
             remove(dir).await;
             return Outcome::Failed {
                 reason: match logged_out {
@@ -458,12 +463,34 @@ impl Inner {
                 .to_owned(),
             };
         }
-        let _one = self.codex_finishing.lock().await;
+        let one = self.finishing_codex(&sign_in.identity);
+        let _one = one.lock().await;
         self.signed_in(id, dir, Provider::Codex, sign_in).await
     }
 
-    async fn finish_again(&self, id: AccountId, dir: &Path, record: AccountRecord) -> Outcome {
-        match codex_auth::logged_in(self.codex(), dir).await {
+    fn finishing_codex(&self, identity: &IdentityKey) -> Arc<tokio::sync::Mutex<()>> {
+        let mut labels = lock(&self.codex_finishing);
+        labels.retain(|_, one| Arc::strong_count(one) > 1);
+        Arc::clone(labels.entry(identity.clone()).or_default())
+    }
+
+    async fn finish_again(
+        &self,
+        id: AccountId,
+        dir: PathBuf,
+        record: AccountRecord,
+        before: Option<LoginFile>,
+    ) -> Outcome {
+        let home = dir.clone();
+        let after = tokio::task::spawn_blocking(move || codex_auth::login_file(&home))
+            .await
+            .unwrap_or_default();
+        if before.is_some() && before == after {
+            return Outcome::Failed {
+                reason: AGAIN_NOT_SIGNED_IN.to_owned(),
+            };
+        }
+        match codex_auth::signed_in(self.codex(), &dir).await {
             Ok(()) => self.signed_in_again(id, record).await,
             Err(logged_out) => Outcome::Failed {
                 reason: match logged_out {
@@ -477,11 +504,7 @@ impl Inner {
 
     async fn signed_in_again(&self, id: AccountId, record: AccountRecord) -> Outcome {
         let (me, account) = (self.me, record.id);
-        let answer = codex_answer(&record.identity, Ok(()));
-        let still_here = on_store(&self.store, move |store| {
-            settled(store, me, account, &answer)
-        })
-        .await;
+        let still_here = on_store(&self.store, move |store| works_again(store, me, account)).await;
         match still_here {
             Ok(true) => {}
             Ok(false) => {
@@ -504,7 +527,7 @@ impl Inner {
         let (from, into) = (dir.clone(), PathBuf::from(&record.directory));
         let adopted = tokio::task::spawn_blocking(move || {
             std::fs::remove_file(from.join(SIGNING_IN))?;
-            adopt(&from, &into)
+            adopt_codex(&from, &into)
         })
         .await
         .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
@@ -641,9 +664,12 @@ impl Inner {
                 home.clone_from(&into);
                 let directory = into.display().to_string();
                 let from = dir.clone();
-                let adopted = tokio::task::spawn_blocking(move || adopt(&from, &into))
-                    .await
-                    .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
+                let adopted = tokio::task::spawn_blocking(move || match provider {
+                    Provider::Codex => adopt_codex(&from, &into),
+                    _ => adopt(&from, &into),
+                })
+                .await
+                .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
                 if let Err(error) = adopted {
                     tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the kept folder");
                     remove(dir).await;
@@ -1067,6 +1093,34 @@ fn adopt(from: &Path, into: &Path) -> io::Result<()> {
         std::fs::rename(&source, &target)?;
     }
     std::fs::remove_dir(from)
+}
+
+fn works_again(store: &mut Store, me: MachineId, id: AccountId) -> Result<bool, StoreError> {
+    let held = store
+        .accounts()?
+        .into_iter()
+        .find(|record| record.id == id && live_of(me, Provider::Codex)(record));
+    let Some(record) = held else {
+        return Ok(false);
+    };
+    if matches!(
+        record.status,
+        AccountStatus::SignedOut | AccountStatus::Unknown
+    ) {
+        let record = AccountRecord {
+            status: AccountStatus::Ready,
+            ..record
+        };
+        store.write_own_factory(me, FactoryBody::Account(record))?;
+    }
+    Ok(true)
+}
+
+fn adopt_codex(from: &Path, into: &Path) -> io::Result<()> {
+    if from != into && into.join(codex_auth::CONFIG_FILE).exists() {
+        std::fs::remove_file(from.join(codex_auth::CONFIG_FILE))?;
+    }
+    adopt(from, into)
 }
 
 pub fn sweep(accounts: &Path, store: &Arc<Mutex<Store>>) {

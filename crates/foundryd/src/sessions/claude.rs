@@ -1290,7 +1290,7 @@ pub(super) fn read_given(path: &Path) -> Result<Vec<String>, GivenError> {
 
 pub const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
-pub(crate) type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
+type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
 
 fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus> {
     if matches!(
@@ -1441,7 +1441,7 @@ fn seen(answer: &Answer, identity: &IdentityKey, another: Refusal) -> Result<(),
     }
 }
 
-pub(crate) fn codex_answer(identity: &IdentityKey, login: Result<(), LoggedOut>) -> Answer {
+fn codex_answer(identity: &IdentityKey, login: Result<(), LoggedOut>) -> Answer {
     login.map(|()| {
         Ok(SignIn {
             identity: identity.clone(),
@@ -1449,27 +1449,6 @@ pub(crate) fn codex_answer(identity: &IdentityKey, login: Result<(), LoggedOut>)
             plan: Plan::default(),
         })
     })
-}
-
-pub(crate) fn settled(
-    store: &mut Store,
-    me: MachineId,
-    id: AccountId,
-    answer: &Answer,
-) -> Result<bool, StoreError> {
-    let held = store.accounts()?.into_iter().find(|record| {
-        record.id == id
-            && PROVIDERS
-                .iter()
-                .any(|provider| live_of(me, *provider)(record))
-    });
-    let Some(record) = held else {
-        return Ok(false);
-    };
-    if let Some(status) = status_after(&record, answer) {
-        store.write_own_factory(me, FactoryBody::Account(AccountRecord { status, ..record }))?;
-    }
-    Ok(true)
 }
 
 fn barred(
@@ -1555,7 +1534,24 @@ impl Held {
 
     async fn settle(&self, id: AccountId, answer: Answer) {
         let me = self.me;
-        let written = on_store(&self.store, move |store| settled(store, me, id, &answer)).await;
+        let written = on_store(&self.store, move |store| -> Result<(), StoreError> {
+            let held = store.accounts()?.into_iter().find(|record| {
+                record.id == id
+                    && PROVIDERS
+                        .iter()
+                        .any(|provider| live_of(me, *provider)(record))
+            });
+            if let Some(record) = held
+                && let Some(status) = status_after(&record, &answer)
+            {
+                store.write_own_factory(
+                    me,
+                    FactoryBody::Account(AccountRecord { status, ..record }),
+                )?;
+            }
+            Ok(())
+        })
+        .await;
         if let Err(error) = written {
             tracing::warn!(%error, "an account's login status could not be written");
         }
@@ -1749,7 +1745,7 @@ impl Login {
 
     async fn check_codex(&self, held: &Held, record: &AccountRecord) -> Answer {
         let codex = self.codex.get().map(Vec::as_slice).unwrap_or_default();
-        let login = codex_auth::logged_in(codex, Path::new(&record.directory)).await;
+        let login = codex_auth::signed_in(codex, Path::new(&record.directory)).await;
         let answer = codex_answer(&record.identity, login);
         held.settle(record.id, answer.clone()).await;
         answer
@@ -6173,6 +6169,7 @@ mod account_checks {
                     "#!/bin/sh\n\
                      here=$(dirname \"$0\")\n\
                      echo \"$* $CODEX_HOME\" >> \"$here/codex-asked\"\n\
+                     until [ -s \"$CODEX_HOME/exit\" ]; do sleep 0.02; done\n\
                      exit \"$(cat \"$CODEX_HOME/exit\")\"\n",
                 )
                 .unwrap();
@@ -6359,6 +6356,28 @@ mod account_checks {
                 assert_eq!(codex.status(&record), AccountStatus::Ready);
                 assert!(codex.asked().is_empty());
             }
+        }
+
+        #[tokio::test]
+        async fn an_account_removed_during_a_check_keeps_its_removal_and_its_status() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 1);
+            let exit = Path::new(&record.directory).join("exit");
+            std::fs::remove_file(&exit).unwrap();
+            let removed = AccountRecord {
+                removed: true,
+                ..record.clone()
+            };
+
+            tokio::join!(codex.rig.login.round(), async {
+                while codex.asked().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                codex.rig.write(&removed);
+                codex.exits(&record, 1);
+            });
+
+            assert_eq!(codex.rig.record(record.id), removed);
         }
 
         #[tokio::test]

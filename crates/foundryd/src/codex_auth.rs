@@ -1,3 +1,4 @@
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -14,6 +15,8 @@ pub(crate) const CONFIG_FILE: &str = "config.toml";
 pub(crate) const CONFIG: &str =
     "cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\n";
 
+const LOGIN_FILE: &str = "auth.json";
+
 const STATUS_WITHIN: Duration = Duration::from_secs(10);
 
 pub(crate) fn login_argv(codex: &[String], device_auth: bool) -> Vec<String> {
@@ -25,11 +28,25 @@ pub(crate) fn login_argv(codex: &[String], device_auth: bool) -> Vec<String> {
     argv
 }
 
-pub(crate) async fn logged_in(codex: &[String], home: &Path) -> Result<(), LoggedOut> {
-    logged_in_within(codex, home, STATUS_WITHIN).await
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoginFile {
+    inode: u64,
+    changed: (i64, i64),
 }
 
-async fn logged_in_within(
+pub(crate) fn login_file(home: &Path) -> Option<LoginFile> {
+    let file = std::fs::metadata(home.join(LOGIN_FILE)).ok()?;
+    Some(LoginFile {
+        inode: file.ino(),
+        changed: (file.mtime(), file.mtime_nsec()),
+    })
+}
+
+pub(crate) async fn signed_in(codex: &[String], home: &Path) -> Result<(), LoggedOut> {
+    signed_in_within(codex, home, STATUS_WITHIN).await
+}
+
+async fn signed_in_within(
     codex: &[String],
     home: &Path,
     within: Duration,
@@ -99,7 +116,7 @@ mod login_status {
     async fn answered(then: &str) -> Result<(), LoggedOut> {
         let bin = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let answer = logged_in(&fake(bin.path(), then), home.path()).await;
+        let answer = signed_in(&fake(bin.path(), then), home.path()).await;
         assert_eq!(
             std::fs::read_to_string(bin.path().join("seen")).unwrap(),
             home.path().to_string_lossy(),
@@ -139,10 +156,10 @@ mod login_status {
         let absent = home.path().join("absent").display().to_string();
 
         assert_eq!(
-            logged_in(&[absent], home.path()).await,
+            signed_in(&[absent], home.path()).await,
             Err(LoggedOut::Unchecked)
         );
-        assert_eq!(logged_in(&[], home.path()).await, Err(LoggedOut::Unchecked));
+        assert_eq!(signed_in(&[], home.path()).await, Err(LoggedOut::Unchecked));
     }
 
     #[tokio::test]
@@ -157,7 +174,7 @@ mod login_status {
             );
             let started = Instant::now();
 
-            let answer = logged_in_within(&codex, home.path(), limit).await;
+            let answer = signed_in_within(&codex, home.path(), limit).await;
 
             let child = std::fs::read_to_string(bin.path().join("child"))
                 .ok()
@@ -175,6 +192,33 @@ mod login_status {
             return;
         }
         panic!("the stand-in codex never started its child");
+    }
+
+    #[test]
+    fn a_login_written_again_is_told_from_the_one_before_without_opening_it() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("auth.json");
+        let written = |name: &str| {
+            let path = home.path().join(name);
+            std::fs::write(&path, TEXT).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            path
+        };
+        assert_eq!(login_file(home.path()), None);
+
+        written("auth.json");
+        let before = login_file(home.path());
+        assert!(before.is_some());
+        assert_eq!(login_file(home.path()), before);
+
+        std::fs::rename(written("fresh"), &file).unwrap();
+        let replaced = login_file(home.path());
+        assert_ne!(replaced, before);
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&file, TEXT).unwrap();
+        assert_ne!(login_file(home.path()), replaced);
     }
 
     #[test]
