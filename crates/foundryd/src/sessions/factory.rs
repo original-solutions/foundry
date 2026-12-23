@@ -8756,6 +8756,53 @@ exec "$agent" "$@""#;
             assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/a.jsonl"));
         }
 
+        const OPENED: &str = "
+- hook: {event: SessionStart, session_id: conv-a, transcript_path: /t/-x-director-conversation/a.jsonl}
+- wait_input
+";
+        const CLEARED: &str = "
+- hook: {event: SessionStart, session_id: conv-a, transcript_path: /t/-x-director-conversation/a.jsonl}
+- hook: {event: SessionStart, source: clear, session_id: conv-b, transcript_path: /t/-x-director-conversation/b.jsonl}
+- wait_input
+";
+
+        #[tokio::test]
+        async fn its_record_names_the_newest_transcript_and_nothing_a_person_could_resume() {
+            for (script, newest) in [
+                (OPENED, "/t/-x-director-conversation/a.jsonl"),
+                (CLEARED, "/t/-x-director-conversation/b.jsonl"),
+            ] {
+                for kind in [ThreadSessionKind::Conversation, ThreadSessionKind::HandOff] {
+                    let f = Fx::new(script).await;
+                    let id = start(&f, WorkspaceId::random(), kind).await;
+                    let record = || f.store.lock().unwrap().session(id).unwrap().unwrap().body;
+
+                    until("the newest transcript", || {
+                        record().transcript.as_deref() == Some(newest)
+                    })
+                    .await;
+
+                    let kept = record();
+                    assert!(kept.director_thread, "{kind:?}");
+                    assert_eq!((kept.conversation, kept.folder), (None, None), "{kind:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn the_page_finds_a_started_conversation_by_its_record() {
+            use crate::factory::director_thread::conversation::running;
+            let f = Fx::new(OPENED).await;
+
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+
+            until("the conversation to be found", || {
+                let found = running(&f.store.lock().unwrap(), &[]).unwrap();
+                found.is_some_and(|record| record.body.id == id)
+            })
+            .await;
+        }
+
         #[tokio::test]
         async fn a_newer_transcript_is_the_one_a_restart_finds() {
             let mut f = Fx::new(TURN).await;
