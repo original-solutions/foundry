@@ -894,6 +894,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                     statuses: crate::api::factory::believed_statuses,
                     failing: webhook,
                 })
+                .with_digest(crate::digest::since)
                 .run(),
             ),
         ),
