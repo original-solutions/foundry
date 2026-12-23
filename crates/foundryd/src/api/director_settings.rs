@@ -185,10 +185,15 @@ fn checked_text(text: &str) -> Result<(), ApiError> {
         .map_err(|rule| unprocessable_field(rule.to_owned(), "text"))
 }
 
-fn learning_refusal(error: CoordinatorError) -> ApiError {
+pub(super) fn learning_refusal(error: CoordinatorError) -> ApiError {
     if let CoordinatorError::Refused {
         reason,
         field: Some(field),
+    }
+    | CoordinatorError::Conflict {
+        reason,
+        field: Some(field),
+        ..
     } = &error
     {
         match field.as_str() {
@@ -1460,6 +1465,25 @@ mod tests {
             })
             .into_response();
             assert_eq!(response.status(), 404);
+        }
+
+        #[test]
+        fn a_conflict_answers_as_a_refusal_naming_the_same_field_does() {
+            for (field, status) in [("text", 422), ("project", 404), ("number", 404)] {
+                let refused = CoordinatorError::Refused {
+                    reason: "it is gone".into(),
+                    field: Some(field.into()),
+                };
+                let conflict = CoordinatorError::Conflict {
+                    reason: "it is gone".into(),
+                    field: Some(field.into()),
+                    runs: vec![],
+                };
+                for error in [refused, conflict] {
+                    let response = learning_refusal(error).into_response();
+                    assert_eq!(response.status(), status, "{field}");
+                }
+            }
         }
 
         #[tokio::test]
