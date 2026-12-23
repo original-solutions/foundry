@@ -1336,6 +1336,13 @@ describe("unattended work", () => {
     expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · archived · 1m 0s");
   });
 
+  it("names the machine a run was placed on last when it was placed twice", async () => {
+    const moved = by("hub", MON_9AM + 2000, { event: "placed", machine: "w2", workspace: "ws2" });
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, events: [fired, placed, moved] }] }), { machines: [w1, { ...w1, id: "w2", name: "worker-two" }] });
+    expect((await shown())[0]!.slice(2)).toEqual(["Mon 30 Nov, 09:00 placed on worker-one", "Mon 30 Nov, 09:00 placed on worker-two"]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toMatch(/^Mon 30 Nov, 09:00 · worker-two · /);
+  });
+
   it("says why a run could not be placed, and names no machine for it", async () => {
     await openHistory(json(200, { slots: [{ slot: MON_9AM, events: [fired, by("hub", MON_9AM, { event: "place_failed", reason: "no room" })] }] }));
     expect(await shown()).toEqual([["Mon 30 Nov, 09:00", "Mon 30 Nov, 09:00 fired", "Mon 30 Nov, 09:00 could not place: no room"]]);
