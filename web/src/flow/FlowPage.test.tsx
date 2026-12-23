@@ -388,6 +388,34 @@ describe("going through what needs you", () => {
     expect(document.activeElement).toBe(card("run 2"));
   });
 
+  it("finds the issue's new card behind a machine filter, and lifts the filter to go back to it", async () => {
+    let setView: (view: Partial<FleetViewValue>) => void = () => {};
+    const [first, second] = [{ runs: [holding(5)], held_up: [{ ...held(1), machine: ME }] }, { runs: [holding(5)], ready: [ready(1)] }].map((parts) => fleet({ factory: { p1: status("p1", parts) } }));
+    function Live() {
+      const [over, set] = useState(first);
+      useEffect(() => {
+        setView = set;
+      }, []);
+      return withFleet(
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
+        over,
+      );
+    }
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+    await renderApp(<Live />);
+    act(() => setFlowFilter({ machine: ME }));
+    fireEvent.keyDown(document.body, { key: "a" });
+    act(() => setView(second));
+    expect(within(view()!).getByText("It no longer needs you. It is in Up next now.")).toBeDefined();
+    fireEvent.keyDown(view()!, { key: "Escape" });
+    const back = await screen.findByRole("article", { name: "issue 1" });
+    await waitFor(() => expect(back.getAttribute("aria-current")).toBe("true"));
+  });
+
   it("opens with A on the selected card, closing its peek, and not while typing", async () => {
     await showFlow(two());
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Filter by project" }), { key: "a" });

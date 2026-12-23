@@ -14,6 +14,8 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a wo
 
 `Before you merge`, in the Flow board's peek and merge confirm, reads one run's shipping and changes when it opens, and the changes of the project's other runs that are ready to merge, to find files they share. Each stays fresh for `SHIPPING_STALE`. On a timer, only the shipping read repeats, every `CHECKS_EVERY` while its checks are pending. When the window regains focus or the network returns, each answer older than `SHIPPING_STALE` is read again, so that someone who comes back to an open peek or confirm does not merge on an old answer. A card on the board makes none of these reads.
 
+`At the gate`, in the same peek, reads one run's record when it opens and again when the run's activity changes, through `useRereadOnChange`, with no timer. It too is read again when the window regains focus or the network returns.
+
 `ChangesButton` reads nothing until the changes have been opened once.
 
 ## Code
@@ -30,3 +32,4 @@ A shipping read stays fresh for `SHIPPING_STALE`, 30 s, so `ShipLine` reads a wo
 - `web/src/ShipLine.tsx`: `ShipChip`
 - `web/src/TerminalHeader.tsx`: `ChangesButton`
 - `web/src/flow/MergeBrief.tsx`: `MergeBrief`
+- `web/src/flow/GatePart.tsx`: `useGateLog`

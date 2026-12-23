@@ -2,7 +2,7 @@ import { sessionDefaults } from "./accounts";
 import type { AnyRecord } from "./api";
 import { FleetViewContext } from "./FleetView";
 import { sessionEnded } from "./labels";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 export interface Draft {
   task: string;
@@ -37,6 +37,8 @@ export interface ComposerDrafts {
   clear(id: string): void;
   forgetSent(id: string, sent: Draft): void;
   dropReplies(records: AnyRecord[]): void;
+  sending(id: string): boolean;
+  setSending(id: string, on: boolean): void;
   setDefaultModel(model: string): void;
 }
 
@@ -44,6 +46,7 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
   let shared = initialModel;
   const drafts = new Map<string, Draft>();
   const chosen = new Set<string>();
+  const sending = new Set<string>();
   const frozen = new Map<string, Draft>();
   const fresh = () => freshOn(shared);
   const defaults = () => {
@@ -98,6 +101,12 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
       const live = new Set(records.flatMap((r) => (r.kind === "session" && !r.deleted && !sessionEnded(r.body.state) ? [replyTo(r.body.terminal)] : [])));
       for (const id of replies) if (!live.has(id)) store.clear(id);
     },
+    sending: (id) => sending.has(id),
+    setSending(id, on) {
+      if (on) sending.add(id);
+      else sending.delete(id);
+      notify();
+    },
     setDefaultModel(model) {
       if (model === shared) return;
       shared = model;
@@ -140,14 +149,20 @@ export function useComposerDraft(id: string, initial: Partial<Draft> = {}, keep 
   return [draft, (part) => store.change(id, part)];
 }
 
-export function useReplyDraft(terminal: string): [string, Dispatch<SetStateAction<string>>] {
+export interface KeptReply {
+  draft: string;
+  setDraft: (task: string) => void;
+  sending: boolean;
+  setSending: (on: boolean) => void;
+}
+
+export function useReplyDraft(terminal: string): KeptReply {
   const store = useComposerDrafts();
   const id = replyTo(terminal);
-  const text = useSyncExternalStore(store.subscribe, () => store.read(id).task);
-  const setText = (to: SetStateAction<string>) => {
-    const task = typeof to === "function" ? to(store.read(id).task) : to;
-    if (task === "") store.clear(id);
-    else store.change(id, { task });
+  return {
+    draft: useSyncExternalStore(store.subscribe, () => store.read(id).task),
+    setDraft: (task) => (task === "" ? store.clear(id) : store.change(id, { task })),
+    sending: useSyncExternalStore(store.subscribe, () => store.sending(id)),
+    setSending: (on) => store.setSending(id, on),
   };
-  return [text, setText];
 }

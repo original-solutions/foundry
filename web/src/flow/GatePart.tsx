@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { useContext, useEffect, useRef } from "react";
+import { useContext } from "react";
 import { factoryOverview, type LiveRun, runEvents } from "../api";
 import { factoryKey } from "../factory";
 import type { MachineView } from "../fleet";
 import { couldNot, listed, plural } from "../labels";
+import { useRereadOnChange } from "../poll";
 import { useNow } from "../StepsPanel";
 import { activityText, attemptOf, liveOf, titleOf } from "./FlowCard";
 import { type GateAttempt, gateLog, type GatePart as Part, type GatePartKey, type GatePartState, leftOf } from "./gateLog";
@@ -161,13 +162,9 @@ function Earlier({ attempts }: { attempts: GateAttempt[] }) {
 
 function useGateLog(live: LiveRun) {
   const signal = [live.activity, live.activity_since, live.gating, live.gate_at, attemptOf(live)].join(" ");
-  const { data, error, isPending, refetch } = useQuery({ queryKey: ["run-events", live.run], queryFn: () => runEvents(live.run), retry: false });
-  const seen = useRef(signal);
-  useEffect(() => {
-    if (seen.current === signal) return;
-    seen.current = signal;
-    void refetch();
-  }, [signal, refetch]);
+  const queryKey = ["run-events", live.run];
+  const { data, error, isPending } = useQuery({ queryKey, queryFn: () => runEvents(live.run), retry: false });
+  useRereadOnChange(queryKey, signal);
   return { log: data && gateLog(data, live.pr_url), error, isPending };
 }
 
@@ -183,8 +180,9 @@ export function GatePart({ card, live, machines }: { card: FlowCard; live: LiveR
   const waits = live.activity === "gate_slot";
   if (!last && !waits && !error && !(isPending && gating)) return null;
   const answer = answerOf(last, live, gating, machines);
-  const where = machineName(live.gate_machine ?? last?.machine, machines);
-  const offline = where?.endsWith("(offline)") === true && gating;
+  const at = live.gate_machine ?? last?.machine;
+  const where = machineName(at, machines);
+  const offline = gating && machines.some(({ id, status }) => id === at && status === "offline");
   const since = waits ? live.activity_since : undefined;
   const left = gating ? leftOf(log) : [];
   return (

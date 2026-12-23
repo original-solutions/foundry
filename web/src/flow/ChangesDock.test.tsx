@@ -5,7 +5,7 @@ import type { FactoryStatus, LiveRun } from "../api";
 import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import { FleetViewContext, type FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
-import { factoryStatus, liveRun, ME, settings, waitingIssue } from "../test-fixtures";
+import { factoryStatus, heldUp, liveRun, ME, settings, waitingIssue } from "../test-fixtures";
 import { FakeSocket, fakeDaemon, json, renderApp, type Routes, withFleet } from "../test-utils";
 import { lookAtAll, LOOK_KEY } from "./changes";
 import { ChangesDock } from "./ChangesDock";
@@ -152,6 +152,26 @@ describe("changes since you looked", () => {
     expect(document.querySelector("[data-change]")).toBeNull();
   });
 
+  it("clears a card's change when One by one shows it, its terminal opens or its issue does", async () => {
+    vi.stubGlobal("open", vi.fn());
+    const mine: WorkspaceView = { id: "w9", name: "mine", branch: "mine", base: "main", project: "demo", projectId: "p1", sessions: [{ id: "s9", model: "opus", name: "claude", state: "working", terminal: "t9" }], shells: [] };
+    const machines: MachineView[] = [{ id: ME, name: "studio", listed: true, status: "online", sample: null, workspaces: [mine] }];
+    const ready = [waitingIssue({ issue: 3, title: "issue 3" })];
+    await show(status({ runs: [run(1)] }));
+    send(status({ held_up: [heldUp({ run: "o__r__1__1", title: "issue 1" })], ready }), { machines });
+    const left = (label: RegExp) => waitFor(() => expect(screen.getByRole("button", { name: label })).toBeDefined());
+    await dock();
+    await left(/^3 changes since/);
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(screen.getByRole("dialog", { name: "NEED YOU" })).toBeDefined();
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "NEED YOU" }), { key: "Escape" });
+    await left(/^2 changes since you looked: 1 building, 1 up next/);
+    fireEvent.click(article("issue 3"));
+    await left(/^1 change since you looked: 1 building/);
+    fireEvent.click(article("mine"), { metaKey: true });
+    await waitFor(noDock);
+  });
+
   it("opens and closes the list with C, and leaves C alone with a modifier or in a field", async () => {
     await show(status({ runs: [run(1)] }));
     send(status({ runs: [merging(1)] }));
@@ -195,7 +215,7 @@ describe("changes since you looked", () => {
   });
 
   describe("on a cold load", () => {
-    const LOOK = JSON.stringify({ at: 1, cards: { "p1#1": { place: "building", title: "issue 1", issue: 1, project: "p1", key: "o__r__1__1" } } });
+    const LOOK = JSON.stringify({ at: 1, cards: { "p1#1": { place: "building", title: "issue 1", issue: 1, project: "p1", key: "o__r__1__1", factory: true } } });
     const on = (over: Partial<FleetState> = {}): Partial<FleetViewValue> => {
       const state: FleetState = { ...emptyState, synced: true, settings: settings({ project_factory: { p1: { on: true } } as never }), factory: {}, ...over };
       return { state, sent: state };
@@ -253,6 +273,16 @@ describe("changes since you looked", () => {
       placesKept();
       send({}, on({ factory: status({ runs: [] }) }));
       expect((await dock()).textContent).toContain("1 change");
+    });
+
+    it("keeps the last look of a project whose only switch is its Vims one", async () => {
+      const vims = settings({ project_host: { p1: { on: true, paused: false, login: "bot", kind: "vims", template: "t", gate_template: "g" } } });
+      await show({}, { over: on({ settings: vims }), looks: false });
+      await quiet();
+      send({}, on({ settings: vims, factory: standIn() }));
+      await act(() => new Promise((go) => setTimeout(go, 200)));
+      noDock();
+      placesKept();
     });
 
     it("waits for what needs you", async () => {

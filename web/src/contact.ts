@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AnyRecord } from "./api";
+import { factoryWatched } from "./factoryReadout";
 import { type FleetState, recordKey } from "./fleet";
 import { EVENTS_SILENT_SECONDS } from "./generated/limits";
 import type { Link } from "./useFleet";
@@ -30,7 +31,7 @@ export function awaitedBy(before: FleetState, now: FleetState): Awaited {
   const machines = now.online === undefined ? [] : (before.online ?? []).filter((id) => listed.has(id) && !now.online?.includes(id));
   const projects = Object.entries(before.factory ?? {}).flatMap(([id, { holds }]) => {
     const word = now.factory?.[id];
-    return now.settings.project_factory?.[id]?.on === true && (word === undefined || (holds && !word.holds)) ? [id] : [];
+    return factoryWatched(now.settings, id) && (word === undefined || (holds && !word.holds)) ? [id] : [];
   });
   return { machines, projects };
 }

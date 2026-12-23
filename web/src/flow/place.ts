@@ -81,7 +81,7 @@ export interface Header {
 }
 
 const NEEDING: SessionState[] = ["waiting_for_you", "stuck", "failed"];
-const QUIET: SessionState[] = ["idle", "finished", "unreachable"];
+export const QUIET: SessionState[] = ["idle", "finished", "unreachable"];
 const ACTIVE: SessionState[] = ["starting", "working"];
 const COLUMN_OF: Record<StepStage, Column> = { triage: "building", building: "building", gate: "gate", review: "merge" };
 const WEIGHT: Record<Priority, number> = { high: 4, normal: 2, low: 1 };
@@ -300,6 +300,8 @@ export function topBlocker(waiting: FlowCard[]): { blocker: string; count: numbe
 }
 
 const RUN_ITEMS = ["run_stuck", "run_needs_info", "gate_infra", "director_token_missing"];
+
+export const fromFactory = (card: FlowCard): boolean => card.kind === "run" || card.kind === "ready" || card.workspaces.some(({ workspace }) => workspace.factory !== undefined) || (card.kind === "alert" && card.items.some((item) => RUN_ITEMS.includes(item.kind)));
 
 function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSession[]): Draft[] {
   const byTerminal = new Map(cards.flatMap((c) => c.terminals.map((t): [string, Draft] => [t.terminal, c])));

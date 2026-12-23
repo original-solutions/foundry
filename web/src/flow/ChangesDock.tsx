@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Project, SharedSettings } from "../api";
 import { IN_CONTACT, waitsForAny } from "../contact";
+import { factoryWatched } from "../factoryReadout";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { useNow } from "../StepsPanel";
@@ -36,7 +37,7 @@ const OUTCOME: Record<Outcome, { heading: string; words: string; dot: string; te
 
 const wordsOf = (to: Outcome, count: number) => (to === "need" && count === 1 ? "1 needs you" : `${count} ${OUTCOME[to].words}`);
 
-const unheardIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.flatMap(({ id }) => (settings.project_factory?.[id]?.on === true && factory?.[id]?.holds === false ? [id] : []));
+const unheardIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.flatMap(({ id }) => (factoryWatched(settings, id) && factory?.[id]?.holds === false ? [id] : []));
 
 function useWatch(board: FlowBoard, settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined, machines: MachineView[], ready: boolean, settle: number) {
   const now = useNow(CLOCK);

@@ -1,11 +1,12 @@
-import { type Dispatch, type SetStateAction, useState } from "react";
+import { useState } from "react";
+import type { KeptReply } from "./composerDraft";
 import { fieldLook } from "./Modal";
 import { reply } from "./reply";
 
-export function useReply(terminal: string, onSent: () => void, kept?: [string, Dispatch<SetStateAction<string>>]) {
-  const own = useState("");
-  const [draft, setDraft] = kept ?? own;
-  const [sending, setSending] = useState(false);
+export function useReply(terminal: string, onSent: () => void, kept?: KeptReply) {
+  const [ownDraft, setOwnDraft] = useState("");
+  const [ownSending, setOwnSending] = useState(false);
+  const { draft, setDraft, sending, setSending } = kept ?? { draft: ownDraft, setDraft: setOwnDraft, sending: ownSending, setSending: setOwnSending };
   const [trouble, setTrouble] = useState(false);
   const send = async () => {
     const text = draft.trim();
@@ -14,7 +15,7 @@ export function useReply(terminal: string, onSent: () => void, kept?: [string, D
     setTrouble(false);
     try {
       await reply(terminal, text);
-      setDraft((now) => (now === draft ? "" : now));
+      setDraft("");
       onSent();
     } catch {
       setTrouble(true);

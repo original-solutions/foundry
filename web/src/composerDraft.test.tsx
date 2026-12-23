@@ -323,23 +323,23 @@ describe("a reply's draft", () => {
   it("belongs to its terminal and outlives its box", () => {
     const { box } = replies();
     const first = box("t1");
-    act(() => first.result.current[1]("half"));
+    act(() => first.result.current.setDraft("half"));
     first.unmount();
-    expect(box("t2").result.current[0]).toBe("");
-    expect(box("t1").result.current[0]).toBe("half");
+    expect(box("t2").result.current.draft).toBe("");
+    expect(box("t1").result.current.draft).toBe("half");
   });
 
   it("leaves a project picked for the next task to the task box", () => {
     const { store, box } = replies();
     act(() => store.pickProject("p9"));
     const reply = box("t1");
-    act(() => reply.result.current[1]("half"));
+    act(() => reply.result.current.setDraft("half"));
     expect(store.opened("task", {}, true).projectId).toBe("p9");
   });
 
   function Box({ terminal }: { terminal: string }) {
-    const [text, setText] = useReplyDraft(terminal);
-    return <input aria-label="reply" value={text} onChange={(event) => setText(event.target.value)} />;
+    const { draft, setDraft } = useReplyDraft(terminal);
+    return <input aria-label="reply" value={draft} onChange={(event) => setDraft(event.target.value)} />;
   }
   const page = (records: AnyRecord[], box: boolean, synced = true) => withFleet(<ComposerDraftsProvider>{box && <Box terminal="t1" />}</ComposerDraftsProvider>, { sent: { ...emptyState, synced, records } });
   const box = () => screen.getByRole<HTMLInputElement>("textbox", { name: "reply" });

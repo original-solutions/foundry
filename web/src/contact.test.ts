@@ -44,6 +44,12 @@ describe("bridged", () => {
     expect(awaitedBy(at(), thin({ settings: settings() }))).toEqual({ machines: [], projects: [] });
   });
 
+  it("waits for a project whose only switch is its Vims one", () => {
+    const vims = settings({ projects: [{ id: "p1", name: "demo", repo: "r" }], project_host: { p1: { on: true, paused: false, login: "bot", kind: "vims", template: "t", gate_template: "g" } } });
+    const before = { ...emptyState, synced: true, settings: vims, factory: factoryStatus("p1", {}) };
+    expect(awaitedBy(before, { ...before, factory: {} }).projects).toEqual(["p1"]);
+  });
+
   it("does not take a status from a machine that does not run the factory for the word of the one that does", () => {
     const standIn = { p1: { ...factoryStatus("p1", {}).p1, holds: false } };
     const before = at({ factory: factoryStatus("p1", { "o__r__1__1": [] }) });

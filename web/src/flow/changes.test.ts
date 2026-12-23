@@ -82,6 +82,8 @@ describe("compare", () => {
   });
 });
 
+const ids = () => changesNow().changes.map((c) => c.id);
+
 describe("the last look", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -89,8 +91,6 @@ describe("the last look", () => {
     lookAtAll(0);
     localStorage.clear();
   });
-
-  const ids = () => changesNow().changes.map((c) => c.id);
 
   it("takes the first board it sees as looked at", () => {
     observe(scene([run(1, "building")]), 1000);
@@ -197,11 +197,26 @@ describe("the last look", () => {
       expect(changesNow().changes.map(({ id, tag }) => [id, tag])).toEqual([["p1#1", "from Building"]]);
     });
 
-    it("remembers nothing on a first visit until it is heard from", () => {
-      observe(unheard(other("gate")), 1000);
-      expect(localStorage.getItem(LOOK_KEY)).toBeNull();
-      observe(scene([run(1, "building"), other("gate")]), 2000);
-      expect(changesNow().changes).toEqual([]);
+    it("holds no other project up on a first visit, and takes its runs as looked at when they come", () => {
+      observe(unheard(other("building")), 1000);
+      observe(unheard(other("gate")), 2000);
+      expect(ids()).toEqual(["p2#9"]);
+      lookAtAll(3000);
+      observe(unheard(other("gate")), 90_000);
+      observe(scene([run(1, "building"), other("gate")]), 91_000);
+      expect(ids()).toEqual([]);
+      observe(scene([run(1, "merge"), run(2, "building"), other("gate")]), 92_000);
+      expect(ids()).toEqual(["p1#1", "p1#2"]);
+    });
+
+    it("compares its hand-made workspaces as always, but not one a run made", () => {
+      const made = (key: string, column: Column, factory?: { run: string }) => card(key, column, { kind: "manual", workspaces: [{ workspace: { id: key, name: key, branch: key, base: "main", project: "demo", projectId: "p1", sessions: [], shells: [], ...(factory && { factory }) }, machine: {} }] as never });
+      observe(scene([made("mine", "building"), made("old", "building"), run(1, "building")]), 1000);
+      observe(unheard(made("mine", "need"), made("w1", "building", { run: "o__r__1__1" })), 2000);
+      expect(changesNow().changes.map(({ id, tag }) => [id, tag])).toEqual([
+        ["mine", "from Building"],
+        ["old", "from Building"],
+      ]);
     });
   });
 });

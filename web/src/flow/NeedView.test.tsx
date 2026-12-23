@@ -67,7 +67,7 @@ function Host({ first, start }: { first: FlowBoard; start: string }) {
     closed();
     setOpen(false);
   };
-  return <NeedView board={board} next={board.columns.next} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={(card) => setAt(card.key)} onClose={close} />;
+  return <NeedView board={board} all={board} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={(card) => setAt(card.key)} onClose={close} />;
 }
 
 async function show(board: FlowBoard, start = board.columns.need[0].key, routes: Parameters<typeof fakeDaemon>[0] = {}) {
@@ -292,6 +292,22 @@ describe("a workspace that stopped", () => {
     expect(socket.sent).toHaveLength(2);
     press("Previous");
     expect(reply("idle-one").value).toBe("");
+  });
+
+  it("does not send a reply again, nor let it be edited, while it is on its way", async () => {
+    await show(boardOf([manual("idle-one", "idle"), asks()]));
+    type("idle-one", "Open a pull request");
+    press("Send");
+    press("Next");
+    press("Previous");
+    expect(reply("idle-one").disabled).toBe(true);
+    expect(within(view()).getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
+    const socket = FakeSocket.last();
+    fireEvent.submit(reply("idle-one").closest("form")!);
+    expect(FakeSocket.last()).toBe(socket);
+    await act(async () => socket.open());
+    expect(reply("idle-one").value).toBe("");
+    expect(reply("idle-one").disabled).toBe(false);
   });
 
   it("keeps a reply that could not be sent after you moved on", async () => {

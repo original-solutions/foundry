@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { FactoryStatus } from "../api";
 import { runParts } from "../factory";
 import { readStoredJson, storeJson } from "../storage";
-import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard } from "./place";
+import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard, fromFactory } from "./place";
 
 export const LOOK_KEY = "foundry.flow.look";
 const KEEP_EVERY = 30_000;
@@ -16,6 +16,7 @@ interface Spot {
   title: string;
   project?: string;
   issue?: number;
+  factory?: true;
 }
 
 type Spots = Record<string, Spot>;
@@ -30,6 +31,7 @@ export interface Scene {
 interface Look {
   at: number;
   cards: Spots;
+  unheard?: string[];
 }
 
 export interface Change {
@@ -81,7 +83,7 @@ export function sceneOf(board: FlowBoard, statuses: Record<string, FactoryStatus
   const cards: Spots = {};
   const all = COLUMNS.flatMap((id) => board.columns[id]);
   for (const card of all) {
-    cards[idOf(card)] ??= { key: card.key, place: placeOf(card), title: titleOf(card), ...(card.project !== undefined && { project: card.project }), ...(card.issue !== undefined && { issue: card.issue }) };
+    cards[idOf(card)] ??= { key: card.key, place: placeOf(card), title: titleOf(card), ...(card.project !== undefined && { project: card.project }), ...(card.issue !== undefined && { issue: card.issue }), ...(fromFactory(card) && { factory: true as const }) };
   }
   const ended: Scene["ended"] = {};
   for (const status of Object.values(statuses ?? {})) {
@@ -129,9 +131,9 @@ const listeners = new Set<() => void>();
 
 function parse(value: unknown): Look | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { at, cards } = value as Partial<Look>;
+  const { at, cards, unheard } = value as Partial<Look>;
   if (typeof at !== "number" || typeof cards !== "object" || cards === null) return undefined;
-  return Object.values(cards).every((spot) => typeof spot === "object" && spot !== null && spot.place in COLUMN && typeof spot.title === "string") ? { at, cards } : undefined;
+  return Object.values(cards).every((spot) => typeof spot === "object" && spot !== null && spot.place in COLUMN && typeof spot.title === "string") ? { at, cards, ...(Array.isArray(unheard) && { unheard }) } : undefined;
 }
 
 const kept = (): Look | undefined => unkept ?? parse(readStoredJson(LOOK_KEY));
@@ -151,12 +153,21 @@ function tell(look: Look, now: Scene) {
   publish(changes.length === 0 ? NONE : { since: look.at, changes });
 }
 
+const ofFactory = (spots: Spots, projects: string[], inside: boolean): Spots => Object.fromEntries(Object.entries(spots).filter(([, { factory, project }]) => (factory === true && project !== undefined && projects.includes(project)) === inside));
+
 function lastHeard(now: Scene, was: Spots): Scene {
-  const { unheard } = now;
-  if (unheard === undefined) return now;
-  const of = (spots: Spots, kept: boolean) => Object.entries(spots).filter(([, { project }]) => (project !== undefined && unheard.includes(project)) === kept);
-  const cards = Object.fromEntries([...of(now.cards, false), ...of(was, true)]);
+  if (now.unheard === undefined) return now;
+  const cards = { ...ofFactory(now.cards, now.unheard, false), ...ofFactory(was, now.unheard, true) };
   return { ...now, cards, quiet: now.quiet.filter((id) => Object.hasOwn(cards, id)) };
+}
+
+function firstHeard(look: Look, now: Scene): Look {
+  const { unheard = [], ...rest } = look;
+  const still = unheard.filter((project) => now.unheard?.includes(project));
+  if (still.length === unheard.length) return look;
+  const next = { ...rest, cards: { ...look.cards, ...ofFactory(now.cards, unheard.filter((project) => !still.includes(project)), true) }, ...(still.length > 0 && { unheard: still }) };
+  keep(next);
+  return next;
 }
 
 function lastPlaces(next: Scene, was: Spots): Scene {
@@ -165,12 +176,12 @@ function lastPlaces(next: Scene, was: Spots): Scene {
 }
 
 export function observe(now: Scene, at: number) {
-  const look = kept();
-  if (look === undefined && now.unheard !== undefined) return;
-  const next = look === undefined ? now : lastPlaces(lastHeard(now, look.cards), look.cards);
+  const was = kept();
+  const look = was && firstHeard(was, now);
+  const next = look === undefined ? lastHeard(now, {}) : lastPlaces(lastHeard(now, look.cards), look.cards);
   scene = next;
-  if (look === undefined) keep({ at, cards: next.cards });
-  else if (compare(look.cards, next).length === 0 && at - look.at >= KEEP_EVERY) keep({ at, cards: next.cards });
+  if (look === undefined) keep({ at, cards: next.cards, ...(now.unheard && { unheard: now.unheard }) });
+  else if (compare(look.cards, next).length === 0 && at - look.at >= KEEP_EVERY) keep({ ...look, at, cards: next.cards });
   tell(kept() ?? { at, cards: next.cards }, next);
 }
 
@@ -183,7 +194,7 @@ export function lookAt(ids: string[], at = Date.now(), all = false) {
     if (Object.hasOwn(scene.cards, id)) cards[id] = scene.cards[id];
     else delete cards[id];
   }
-  const next = { at: compare(cards, scene).length === 0 ? at : look.at, cards };
+  const next = { ...look, at: compare(cards, scene).length === 0 ? at : look.at, cards };
   keep(next);
   tell(next, scene);
 }

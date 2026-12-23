@@ -20,6 +20,7 @@ import { waitsFor } from "./holds";
 import { HoldsButton, HoldsList, HoldsView } from "./HoldsView";
 import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, setFlowFilter, useFlowFilter } from "./filter";
 import { LucideChevronDown } from "./icons";
+import { factoryWatched } from "../factoryReadout";
 import { followed, idOf, lookAt, useChanges } from "./changes";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
@@ -52,7 +53,7 @@ const LOOK: Record<Column, { label: string; dot: string; tone?: string; shown?: 
   merge: { label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
 };
 
-export const factoryIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.every((p) => settings.project_factory?.[p.id]?.on !== true || factory?.[p.id] !== undefined);
+export const factoryIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.every((p) => !factoryWatched(settings, p.id) || factory?.[p.id] !== undefined);
 
 function poolMode(overview: FactoryOverview | undefined, settings: SharedSettings): PoolMode | undefined {
   const factory = overview?.settings ?? settings.factory;
@@ -270,7 +271,7 @@ export function FlowPage({
     setChosen(undefined);
     setPeekOpen(false);
   }
-  const faced = facing && followed(board, facing.key, facing.id);
+  const faced = facing && followed(all, facing.key, facing.id);
   const face = (card: Placed) => setFacing({ key: card.key, id: idOf(card) });
   const peeked = faced ? idOf(faced) : peekOpen && selected !== undefined && hasPeek(selected) ? idOf(selected) : undefined;
   const { changes } = useChanges();
@@ -549,7 +550,7 @@ export function FlowPage({
       {facing !== undefined && (
         <NeedView
           board={board}
-          next={all.columns.next}
+          all={all}
           at={facing.key}
           projects={settings.projects}
           machines={machines}
@@ -558,10 +559,12 @@ export function FlowPage({
           onGo={face}
           onClose={() => {
             setFacing(undefined);
-            if (faced !== undefined) {
+            if (faced === undefined) focusFirst();
+            else if (!board.columns[faced.column].includes(faced)) showCard(faced.key);
+            else {
               setChosen(faced.key);
               setStepped({ key: faced.key });
-            } else focusFirst();
+            }
           }}
         />
       )}

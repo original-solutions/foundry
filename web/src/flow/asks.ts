@@ -2,7 +2,7 @@ import type { Project } from "../api";
 import { retryable } from "../attention/attention";
 import { rowLook } from "./FlowCard";
 import { kindWord, rowOf, type Tone } from "./NeedYou";
-import { blockersOf, type FlowCard } from "./place";
+import { blockersOf, type FlowCard, QUIET } from "./place";
 
 export function heldBackBy(card: FlowCard, next: FlowCard[], projects: Project[]): FlowCard[] {
   if (card.issue === undefined || card.project === undefined) return [];
@@ -25,9 +25,7 @@ export function askWord(card: FlowCard): { text: string; tone: Tone | undefined 
   return { text: word.charAt(0).toUpperCase() + word.slice(1), tone: rowOf(item.kind).tone };
 }
 
-const QUIET = ["idle", "finished", "unreachable"];
-
-export const isQuiet = (card: FlowCard): boolean => card.kind === "manual" && card.items.length === 0 && card.lead !== undefined && QUIET.includes(card.lead.state);
+export const isQuiet = (card: FlowCard): boolean => card.kind === "manual" && card.items.length === 0 && card.lead?.kind === "session" && QUIET.includes(card.lead.state);
 
 export function todosOf(card: FlowCard): string[] {
   if (isQuiet(card)) return ["Nothing runs here, and no pull request is ready for review."];

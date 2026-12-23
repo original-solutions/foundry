@@ -235,7 +235,7 @@ function Detail({ card, left, back, projects, machines, here, now }: { card: Pla
 
 export function NeedView({
   board,
-  next,
+  all,
   at,
   projects,
   machines,
@@ -245,7 +245,7 @@ export function NeedView({
   onClose,
 }: {
   board: FlowBoard;
-  next: Placed[];
+  all: FlowBoard;
   at: string;
   projects: Project[];
   machines: MachineView[];
@@ -258,12 +258,12 @@ export function NeedView({
   const body = useRef<HTMLDivElement>(null);
   const need = board.columns.need;
   const back = useMemo(() => {
-    const { holds } = holdsOf(upNextGroups(next).waiting, { ...board, columns: { ...board.columns, next } }, projects);
+    const { holds } = holdsOf(upNextGroups(all.columns.next).waiting, { ...board, columns: { ...board.columns, next: all.columns.next } }, projects);
     return new Map(holds.flatMap(({ card, behind }): [string, Placed[]][] => (card ? [[card.key, behind.map((one) => one.card)]] : [])));
-  }, [board, next, projects]);
+  }, [board, all, projects]);
   const [held, setHeld] = useState<Placed>();
   const kept = held?.key === at ? held : undefined;
-  const found = followed(board, at, kept && idOf(kept));
+  const found = followed(all, at, kept && idOf(kept));
   if (found?.key === at && found !== held) setHeld(found);
   const card = found?.key === at ? found : kept;
   const again = found !== undefined && found.key !== at && found.column === "need" ? found : undefined;
@@ -273,7 +273,7 @@ export function NeedView({
   const place = need.findIndex((one) => one.key === at);
   const [spot, setSpot] = useState(Math.max(place, 0));
   if (place >= 0 && place !== spot) setSpot(place);
-  const left = place >= 0 ? undefined : found ? `It no longer needs you. It is in ${COLUMN_NAMES[found.column]} now.` : "It no longer needs you, and it has left the board.";
+  const left = place >= 0 || found?.column === "need" ? undefined : found ? `It no longer needs you. It is in ${COLUMN_NAMES[found.column]} now.` : "It no longer needs you, and it has left the board.";
   const before = stepFrom(need, at, spot, -1);
   const after = stepFrom(need, at, spot, 1);
   const count = need.length === 0 ? "Nothing needs you" : place >= 0 ? `${place + 1} of ${need.length}` : `${need.length} left`;
