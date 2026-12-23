@@ -41,7 +41,7 @@ use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, SharedSettings,
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
-use super::actions::check_effort;
+use super::actions::{check_effort, check_limit, read_on_limit};
 use super::digest::{blocking, hidden};
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
@@ -252,6 +252,12 @@ pub(crate) struct Create {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     effort: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    limit_minutes: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    on_limit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -292,6 +298,8 @@ async fn create(
             create.zone
         )));
     }
+    check_limit(create.limit_minutes)?;
+    let on_limit = read_on_limit(create.on_limit.as_deref())?;
     let when = checked_when(create.when)?;
     let settings = on_store(&schedules.store, |store| store.settings()).await?;
     if !settings.projects.iter().any(|p| p.id == create.project) {
@@ -324,8 +332,8 @@ async fn create(
         armed: EpochMs(SystemWall.now()),
         fired: None,
         effort,
-        limit_minutes: None,
-        on_limit: None,
+        limit_minutes: create.limit_minutes,
+        on_limit,
         limit_stamp: foundry_proto::settings::Stamp::NONE,
     };
     let id = asked.id;
@@ -385,6 +393,12 @@ pub(crate) struct Change {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     effort: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    limit_minutes: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    on_limit: Option<String>,
 }
 
 async fn change(
@@ -394,6 +408,8 @@ async fn change(
 ) -> Result<Response, ApiError> {
     let id = known(&schedules, &id).await?;
     task(&change.model, &change.prompt)?;
+    check_limit(change.limit_minutes)?;
+    let on_limit = read_on_limit(change.on_limit.as_deref())?;
     if let Some(asked) = change.effort.as_deref().filter(|asked| !asked.is_empty()) {
         let settings = on_store(&schedules.store, |store| store.settings()).await?;
         let stored = settings
@@ -413,8 +429,8 @@ async fn change(
             prompt: change.prompt,
             when,
             effort: change.effort,
-            limit_minutes: None,
-            on_limit: None,
+            limit_minutes: change.limit_minutes,
+            on_limit,
         },
     )
     .await?;
@@ -1400,6 +1416,161 @@ mod tests {
             let stored = served.settings().schedules[&id].clone();
             assert_eq!(stored.effort.as_deref(), Some("hihg"));
             assert_eq!(stored.prompt, "bump the lockfile");
+        }
+    }
+
+    mod scheduled {
+        use foundry_proto::settings::OnLimit;
+
+        use super::*;
+
+        fn field_of(body: &str) -> Value {
+            let json: Value = serde_json::from_str(body).unwrap();
+            json["field"].clone()
+        }
+
+        async fn holding(
+            limit_minutes: Option<u32>,
+            on_limit: Option<OnLimit>,
+        ) -> (Served, ScheduleId) {
+            let p = project("foundry");
+            let mut mine = held(p.id, "nightly", false);
+            mine.limit_minutes = limit_minutes;
+            mine.on_limit = on_limit;
+            let id = mine.id;
+            let served = Served::new(move |_, s| {
+                s.projects = vec![p];
+                s.schedules.insert(mine.id, mine);
+            })
+            .await;
+            (served, id)
+        }
+
+        fn change_with(limit_minutes: Option<Value>, on_limit: Option<Value>) -> Value {
+            let mut body = json!({
+                "model": "sonnet",
+                "prompt": "bump the lockfile",
+                "when": { "every": "day", "hour": 9, "minute": 0 },
+            });
+            if let Some(limit_minutes) = limit_minutes {
+                body["limit_minutes"] = limit_minutes;
+            }
+            if let Some(on_limit) = on_limit {
+                body["on_limit"] = on_limit;
+            }
+            body
+        }
+
+        #[tokio::test]
+        async fn a_create_with_a_limit_and_an_action_stores_both() {
+            let p = project("foundry");
+            let id = p.id;
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let mut body = request(id);
+            body["limit_minutes"] = json!(45);
+            body["on_limit"] = json!("notify");
+            let (status, text) = served.post("/api/schedules", Some(body)).await;
+            assert_eq!(status, 201, "{text}");
+            let stored = served.settings().schedules[&id_of(&text)].clone();
+            assert_eq!(stored.limit_minutes, Some(45));
+            assert_eq!(stored.on_limit, Some(OnLimit::Notify));
+        }
+
+        #[tokio::test]
+        async fn a_create_with_neither_stores_none_and_reads_120_minutes_and_stop() {
+            let p = project("foundry");
+            let id = p.id;
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let (status, text) = served.post("/api/schedules", Some(request(id))).await;
+            assert_eq!(status, 201, "{text}");
+            let stored = served.settings().schedules[&id_of(&text)].clone();
+            assert_eq!((stored.limit_minutes, stored.on_limit), (None, None));
+            assert_eq!(stored.limit_minutes(), 120);
+            assert_eq!(stored.on_limit(), OnLimit::Stop);
+        }
+
+        #[tokio::test]
+        async fn a_create_with_a_limit_or_an_action_it_cannot_hold_is_422_naming_the_field() {
+            let p = project("foundry");
+            let id = p.id;
+            let served = Served::new(move |_, s| s.projects = vec![p]).await;
+            let cases = [
+                ("limit_minutes", "limit_minutes", json!(0)),
+                ("limit_minutes", "limit_minutes", json!(1441)),
+                ("on_limit", "on_limit", json!("bogus")),
+                ("on_limit", "on_limit", json!("Stop")),
+            ];
+            for (key, field, value) in cases {
+                let mut body = request(id);
+                body[key] = value.clone();
+                let (status, text) = served.post("/api/schedules", Some(body)).await;
+                assert_eq!(status, 422, "{value}: {text}");
+                assert_eq!(field_of(&text), field, "{value}: {text}");
+                if field == "limit_minutes" {
+                    assert_eq!(error_of(&text), "a schedule's limit is 1 to 1440 minutes");
+                }
+            }
+            assert!(served.settings().schedules.is_empty());
+            for minutes in [1, 1440] {
+                let mut body = request(id);
+                body["name"] = json!(format!("edge {minutes}"));
+                body["limit_minutes"] = json!(minutes);
+                body["on_limit"] = json!("stop");
+                let (status, text) = served.post("/api/schedules", Some(body)).await;
+                assert_eq!(status, 201, "{minutes}: {text}");
+                let stored = served.settings().schedules[&id_of(&text)].clone();
+                assert_eq!(stored.limit_minutes, Some(minutes));
+                assert_eq!(stored.on_limit, Some(OnLimit::Stop));
+            }
+        }
+
+        #[tokio::test]
+        async fn a_change_passes_the_limit_and_the_action() {
+            let (served, id) = holding(None, None).await;
+            let path = format!("/api/schedules/{id}/change");
+            let body = change_with(Some(json!(30)), Some(json!("notify")));
+            let (status, text) = served.post(&path, Some(body)).await;
+            assert_eq!(status, 204, "{text}");
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.limit_minutes, Some(30));
+            assert_eq!(stored.on_limit, Some(OnLimit::Notify));
+            assert_eq!(stored.prompt, "bump the lockfile");
+        }
+
+        #[tokio::test]
+        async fn a_change_with_neither_keeps_the_stored_ones() {
+            let (served, id) = holding(Some(90), Some(OnLimit::Notify)).await;
+            let path = format!("/api/schedules/{id}/change");
+            let (status, text) = served.post(&path, Some(change_with(None, None))).await;
+            assert_eq!(status, 204, "{text}");
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.prompt, "bump the lockfile");
+            assert_eq!(stored.limit_minutes, Some(90));
+            assert_eq!(stored.on_limit, Some(OnLimit::Notify));
+        }
+
+        #[tokio::test]
+        async fn a_change_with_a_limit_or_an_action_it_cannot_hold_is_422_and_keeps_the_stored_ones()
+         {
+            let (served, id) = holding(Some(90), Some(OnLimit::Notify)).await;
+            let path = format!("/api/schedules/{id}/change");
+            let cases = [
+                ("limit_minutes", change_with(Some(json!(0)), None)),
+                (
+                    "limit_minutes",
+                    change_with(Some(json!(1441)), Some(json!("stop"))),
+                ),
+                ("on_limit", change_with(None, Some(json!("bogus")))),
+            ];
+            for (field, body) in cases {
+                let (status, text) = served.post(&path, Some(body)).await;
+                assert_eq!(status, 422, "{field}: {text}");
+                assert_eq!(field_of(&text), field, "{field}: {text}");
+            }
+            let stored = served.settings().schedules[&id].clone();
+            assert_eq!(stored.prompt, "update the dependencies");
+            assert_eq!(stored.limit_minutes, Some(90));
+            assert_eq!(stored.on_limit, Some(OnLimit::Notify));
         }
     }
 

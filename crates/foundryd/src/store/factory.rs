@@ -24,6 +24,7 @@ use foundry_proto::factory::{
     SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
+use foundry_proto::record::AnyRecord;
 use foundry_proto::settings::Stamp;
 use foundry_proto::units::EpochMs;
 use rusqlite::types::Type;
@@ -666,6 +667,48 @@ impl Store {
             .write(touched, |tx| write_own_in_tx(tx, owner, body))
     }
 
+    pub fn write_trail(
+        &mut self,
+        owner: MachineId,
+        event: ScheduleEvent,
+    ) -> Result<(), StoreError> {
+        self.write_own_factory(owner, FactoryBody::ScheduleEvent(event))
+            .map(|_| ())
+    }
+
+    pub fn note_trail(&mut self, owner: MachineId, event: ScheduleEvent) -> bool {
+        let (schedule, slot) = (event.schedule, event.slot);
+        match self.write_trail(owner, event) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%schedule, slot = slot.0, "the trail of a scheduled run was not written: {error}");
+                false
+            }
+        }
+    }
+
+    pub fn write_own_with_trail(
+        &mut self,
+        make: impl FnOnce(u64) -> AnyRecord,
+        trail: Option<ScheduleEvent>,
+    ) -> Result<(u64, Applied), StoreError> {
+        #[cfg(test)]
+        let faults = &self.faults;
+        self.db.write(Touched::Fleet, |tx| {
+            let version = super::next_own_version(tx)?;
+            let record = make(version);
+            #[cfg(test)]
+            super::fault_on(faults, super::Op::Apply(super::key(&record).0))?;
+            let applied = super::apply_in_tx(tx, &record, record.owner())?;
+            if let Some(event) = trail {
+                #[cfg(test)]
+                super::fault_on(faults, super::Op::ApplyFactory)?;
+                write_own_in_tx(tx, record.owner(), FactoryBody::ScheduleEvent(event))?;
+            }
+            Ok((version, applied))
+        })
+    }
+
     pub fn write_own_run_events(
         &mut self,
         owner: MachineId,
@@ -749,6 +792,34 @@ impl Store {
         }
         thread.sort_by(|(a, _), (b, _)| in_thread_order(a, b));
         Ok(thread.into_iter().map(|(_, body)| body).collect())
+    }
+
+    pub fn director_saved(&self) -> Result<Vec<DirectorSaved>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT id, version, record FROM factory_records WHERE kind = 'director_saved'",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut all = Vec::new();
+        for (id, version, json) in rows {
+            match decode_row("director_saved", &id, &json) {
+                Ok(FactoryBody::DirectorSaved(saved)) => all.push(saved),
+                Ok(other) => return Err(wrong_kind_of("director_saved", &id, &other)),
+                Err(error) => {
+                    if first_warning(&self.db, "director_saved", &id, version) {
+                        tracing::warn!(%id, %error, "a saved Director learning this build cannot read is left out");
+                    }
+                }
+            }
+        }
+        Ok(all)
     }
 
     pub fn write_own_council_settles(
@@ -1421,6 +1492,8 @@ impl Store {
         schedule: ScheduleId,
         slot: EpochMs,
     ) -> Result<Vec<StoredScheduleEvent>, StoreError> {
+        #[cfg(test)]
+        self.fault(super::Op::SlotEvents)?;
         let (from, to) = range(&format!("{schedule}/{}", slot.0));
         let mut held = self.schedule_events_in(&from, &to, Unreadable::Skip)?;
         held.sort_by_key(|e| (e.owner, e.version));
@@ -4849,6 +4922,7 @@ mod arrived_as_sent {
                     answer: DirectorAnswer::Answered {
                         text: "It cannot be clicked twice.".into(),
                     },
+                    work: None,
                 }),
                 "/body/later",
                 json!("kept"),
@@ -5316,6 +5390,51 @@ mod director_thread {
             .conn()
             .query_row("SELECT COUNT(*) FROM factory_records", [], |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn the_learnings_saved_are_read_apart_from_the_thread() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (machine(1), machine(2));
+        let summary = Stamp { seq: 4, by: peer };
+        let saved = |proposal| DirectorSaved { summary, proposal };
+        assert_eq!(store.director_saved().unwrap(), []);
+        store
+            .write_thread_entry(me, |place| event(place, "one"))
+            .unwrap();
+        store
+            .write_own_factory(me, FactoryBody::DirectorSaved(saved(1)))
+            .unwrap();
+        store
+            .apply_factory(&record(peer, 1, FactoryBody::DirectorSaved(saved(0))), peer)
+            .unwrap();
+        let mut held = store.director_saved().unwrap();
+        held.sort_by_key(|saved| saved.proposal);
+        assert_eq!(held, [saved(0), saved(1)]);
+        assert_eq!(places(&store).len(), 1);
+    }
+
+    #[test]
+    fn a_saved_learning_this_build_cannot_read_is_left_out() {
+        let (_dir, mut store) = open();
+        let me = machine(1);
+        let saved = DirectorSaved {
+            summary: Stamp { seq: 4, by: me },
+            proposal: 0,
+        };
+        store
+            .write_own_factory(me, FactoryBody::DirectorSaved(saved))
+            .unwrap();
+        store
+            .db
+            .conn()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('director_saved', 'x', ?1, 9, '{\"kind\":\"director_saved\"}')",
+                [me.to_string()],
+            )
+            .unwrap();
+        assert_eq!(store.director_saved().unwrap(), [saved]);
     }
 
     #[test]

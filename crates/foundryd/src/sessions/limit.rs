@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::away::{ScheduleEvent, TrailEvent};
-use foundry_proto::factory::FactoryBody;
 use foundry_proto::ids::{ScheduleId, SessionId, TerminalId};
 use foundry_proto::record::{Origin, Session};
 use foundry_proto::settings::{OnLimit, SharedSettings};
@@ -208,7 +207,7 @@ impl Inner {
                 && !holds(&one.trail, |e| matches!(e, TrailEvent::Archived))
                 && archived.insert((one.schedule, one.slot))
             {
-                self.note(one.schedule, one.slot, TrailEvent::Archived)
+                self.note_limit(one.schedule, one.slot, TrailEvent::Archived)
                     .await;
             }
             if one.deleted {
@@ -218,7 +217,7 @@ impl Inner {
                 Some(live) => self.limit_live(live, &one, &settings).await,
                 None => {
                     if let Some(action) = owed(&one.trail, one.body.state.is_ended()) {
-                        self.note(one.schedule, one.slot, TrailEvent::LimitDone { action })
+                        self.note_limit(one.schedule, one.slot, TrailEvent::LimitDone { action })
                             .await;
                     }
                 }
@@ -231,7 +230,7 @@ impl Inner {
         match over_limit(trail) {
             Some(OnLimit::Notify) => {
                 if !limit_done(trail) {
-                    self.note(
+                    self.note_limit(
                         one.schedule,
                         one.slot,
                         TrailEvent::LimitDone {
@@ -268,14 +267,14 @@ impl Inner {
                     action,
                     limit_minutes,
                 };
-                let noted = self.note(one.schedule, one.slot, over).await;
+                let noted = self.note_limit(one.schedule, one.slot, over).await;
                 drop(body);
                 if !noted {
                     return;
                 }
                 match action {
                     OnLimit::Notify => {
-                        self.note(
+                        self.note_limit(
                             one.schedule,
                             one.slot,
                             TrailEvent::LimitDone {
@@ -330,7 +329,7 @@ impl Inner {
         if tries >= STOP_TRIES {
             let failed = holds(&trail, |e| matches!(e, TrailEvent::StopFailed))
                 || self
-                    .note(one.schedule, one.slot, TrailEvent::StopFailed)
+                    .note_limit(one.schedule, one.slot, TrailEvent::StopFailed)
                     .await;
             if failed {
                 lock(&self.limit.given_up).insert(id);
@@ -394,28 +393,13 @@ impl Inner {
             }
         };
         if let Some(action) = owed(&trail, true) {
-            self.note(schedule, slot, TrailEvent::LimitDone { action })
+            self.note_limit(schedule, slot, TrailEvent::LimitDone { action })
                 .await;
         }
     }
 
-    async fn note(&self, schedule: ScheduleId, slot: EpochMs, event: TrailEvent) -> bool {
-        let body = FactoryBody::ScheduleEvent(ScheduleEvent {
-            schedule,
-            slot,
-            at: EpochMs(self.wall_now()),
-            event,
-        });
-        let me = self.me;
-        match self
-            .on_store(move |store| store.write_own_factory(me, body))
-            .await
-        {
-            Ok(_) => true,
-            Err(error) => {
-                tracing::warn!(%error, "a time limit event was not written");
-                false
-            }
-        }
+    async fn note_limit(&self, schedule: ScheduleId, slot: EpochMs, event: TrailEvent) -> bool {
+        let origin = Some(Origin::Scheduled { schedule, slot });
+        self.note(origin, EpochMs(self.wall_now()), event).await
     }
 }

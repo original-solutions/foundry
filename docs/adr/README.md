@@ -143,3 +143,5 @@
 - [141. Unattended work is owned by the reader of the digest](0141-unattended-work-is-owned-by-the-digest-reader.md)
 - [142. Why a workspace is still here is what the last tidy decided, and the storage answer reads nothing new](0142-why-a-workspace-is-still-here-is-what-the-last-tidy-decided.md)
 - [143. A factory session's tool calls are checked against roots kept in its folder, and an unknown tool is refused](0143-a-factory-sessions-tool-calls-are-checked-against-roots-kept-in-its-folder.md)
+- [144. The Director's work is served only from this machine's own Director workspaces](0144-directors-work-is-served-only-from-its-own-workspaces.md)
+- [145. The Storage page holds the log it has shown, and orders it by row number](0145-the-storage-page-holds-the-log-it-has-shown.md)

@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { machineQuery, placementPreview, type FactoryStatus, type HostSession, type ManualWorkspace, type Room, type SharedSettings } from "./api";
 import { Link } from "@tanstack/react-router";
+import { DiskBar } from "./DiskBar";
+import { fetchStorage, measuredAgo, NOT_MEASURED, olderStorage, STORAGE_EVERY, storageKey } from "./diskStorage";
 import { rankedMachines, rows, type LiveMachine } from "./fleet";
 import { couldNot, plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
@@ -39,6 +41,7 @@ interface Props {
   settings?: SharedSettings;
   hostWorkspaces?: ManualWorkspace[];
   hostSessions?: HostSession[];
+  protocols?: Record<string, number>;
 }
 
 export function MachinesPage(props: Props) {
@@ -52,7 +55,7 @@ export function MachinesPage(props: Props) {
   );
 }
 
-export function Machines({ machines, history, here, connected, onCreate, factory, settings, hostWorkspaces, hostSessions }: Props) {
+export function Machines({ machines, history, here, connected, onCreate, factory, settings, hostWorkspaces, hostSessions, protocols }: Props) {
   const now = useNow(1000);
   const ranked = rankedMachines(machines);
   const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
@@ -104,6 +107,7 @@ export function Machines({ machines, history, here, connected, onCreate, factory
             now={now}
             room={roomOf(machine.id)}
             several={several}
+            olderDisk={olderStorage(machine.id, protocols)}
             onCreate={createOn(machine)}
           />
         ))}
@@ -123,6 +127,7 @@ function MachineCard({
   now,
   room,
   several,
+  olderDisk,
   onCreate,
 }: {
   machine: LiveMachine;
@@ -133,6 +138,7 @@ function MachineCard({
   now: number;
   room: Room;
   several: boolean;
+  olderDisk: boolean;
   onCreate?: () => void;
 }) {
   const { sample, status } = machine;
@@ -240,6 +246,8 @@ function MachineCard({
         <p className="mx-4 mt-4 mb-1 rounded-lg border border-dashed border-neutral-800 px-3 py-4 text-center text-xs text-neutral-500">No sample yet</p>
       )}
 
+      <CardStorage machine={machine.id} online={machine.status === "online"} older={olderDisk} now={now} />
+
       {away && (
         <div className="mx-4 mt-3 flex flex-col gap-1.5 rounded-lg bg-red-400/10 px-3 py-2 text-xs text-red-300">
           <p>{plural(all.length, "terminal")} unreachable until it is heard from. Its numbers are the last known.</p>
@@ -254,6 +262,43 @@ function MachineCard({
         Open the Flow board
       </Link>
     </article>
+  );
+}
+
+function CardStorage({ machine, online, older, now }: { machine: string; online: boolean; older: boolean; now: number }) {
+  const asks = online && !older;
+  const { data, error, isPending } = useQuery({
+    queryKey: storageKey(machine),
+    queryFn: ({ signal }) => fetchStorage(machine, signal),
+    enabled: asks,
+    refetchInterval: pollEvery(STORAGE_EVERY, true),
+    refetchOnWindowFocus: false,
+  });
+  const measured = asks ? data?.measured : undefined;
+  return (
+    <div className="mx-4 mt-3 flex flex-col items-start gap-2 text-xs">
+      {measured && (
+        <div className="w-full">
+          <DiskBar measured={measured} />
+        </div>
+      )}
+      {measured && <p className="text-neutral-500">{measuredAgo(measured.at, now)}</p>}
+      {measured === null && <p className="text-neutral-500">{NOT_MEASURED}</p>}
+      {online && older && <p className="text-neutral-500">Update this machine to see its storage.</p>}
+      {asks && isPending && (
+        <p role="status" className="text-neutral-500">
+          Loading storage…
+        </p>
+      )}
+      {asks && error && (
+        <p role="alert" className="text-red-300">
+          {couldNot("read the storage", error)}
+        </p>
+      )}
+      <Link to="/machines/$machine/storage" params={{ machine }} className="text-sky-300 hover:underline">
+        Storage
+      </Link>
+    </div>
   );
 }
 
