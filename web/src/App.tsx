@@ -57,7 +57,7 @@ function Layout() {
   const [sessionIn, setSessionIn] = useState<{ id: string; name: string }>();
   const [taskWarning, setTaskWarning] = useState<string>();
   const navigate = useNavigate();
-  const located = terminalId ? locate(machines, terminalId, state.hostSessions, state.hostWorkspaces) : undefined;
+  const located = terminalId ? locate(machines, terminalId, state.hostSessions, state.hostWorkspaces, state.records) : undefined;
   const stepsOf: StepsOf | undefined = !located
     ? undefined
     : located.session
@@ -168,7 +168,7 @@ function Layout() {
                         <div key={id} className="contents" onPointerDown={focusPane(id)}>
                           <TerminalHeader
                             id={id}
-                            located={id === terminalId ? located : locate(machines, id, state.hostSessions, state.hostWorkspaces)}
+                            located={id === terminalId ? located : locate(machines, id, state.hostSessions, state.hostWorkspaces, state.records)}
                             onJump={openJump}
                             onChanges={openChanges}
                             onSteps={
@@ -196,7 +196,7 @@ function Layout() {
                       const side = pair && (id === pair.left ? "left" : id === pair.right ? "right" : undefined);
                       const place = side === "left" ? "inset-y-0 left-0 right-0 md:right-1/2" : side === "right" ? "inset-y-0 right-0 left-0 md:left-1/2 md:border-l md:border-neutral-800" : "inset-0";
                       const seen = id === terminalId ? "" : side ? "invisible md:visible" : "invisible";
-                      const where = locate(machines, id, state.hostSessions, state.hostWorkspaces);
+                      const where = locate(machines, id, state.hostSessions, state.hostWorkspaces, state.records);
                       return (
                         <div key={id} data-testid={`pane-${id}`} onPointerDownCapture={side && focusPane(id)} onFocusCapture={side && focusPane(id)} className={`absolute ${place} ${seen}`}>
                           <TerminalPane

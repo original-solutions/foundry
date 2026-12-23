@@ -1,13 +1,19 @@
-import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
-import { directorThread, directorWork, isNotCarried, isOffline, type DirectorThreadEntry } from "./api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useId, useState, type ReactNode } from "react";
+import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
+import { DirectorProposals } from "./DirectorProposals";
 import { parseRun } from "./factory";
-import type { DirectorEventEntry, DirectorReplyEntry } from "./generated/rest";
+import type { DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
 import type { RulingEnd } from "./generated/wire";
 import { couldNot } from "./labels";
-import { button } from "./Modal";
+import { button, field, primaryButton } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
 
+const WAITING_EVERY = 3000;
+const MESSAGE_LIMIT = 8000;
+const threadKey = ["director-thread"];
+const count = new Intl.NumberFormat("en-GB");
 const REASONING = "Claude Code does not record the model's hidden reasoning, so nothing is shown as thinking.";
 const alertLook = "rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-300";
 const prose = "text-sm whitespace-pre-line break-words text-neutral-200";
@@ -21,13 +27,29 @@ interface Props {
 }
 
 export function DirectorPage({ machines, connected }: Props) {
-  const thread = useQuery({ queryKey: ["director-thread"], queryFn: directorThread, retry: false, refetchInterval: pollEvery(BOARD_BUSY_EVERY, connected) });
+  const thread = useQuery({
+    queryKey: threadKey,
+    queryFn: directorThread,
+    retry: false,
+    refetchInterval: (query) => pollEvery(waitingIn(query.state.data?.entries).size > 0 ? WAITING_EVERY : BOARD_BUSY_EVERY, connected)(query),
+  });
   const [open, setOpen] = useState<string>();
-  const entries = thread.data;
+  const entries = thread.data?.entries;
+  const conversation = thread.data?.conversation;
+  const waiting = waitingIn(entries);
+  const newest = entries?.filter((entry) => entry.kind === "summary").at(-1);
   return (
     <div className="absolute inset-0 overflow-y-auto">
       <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 pt-4 pb-16 md:px-6 md:pt-6">
-        <h1 className="text-lg font-semibold text-neutral-100">Director</h1>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h1 className="text-lg font-semibold text-neutral-100">Director</h1>
+          {conversation && (
+            <Link to="/terminals/$terminalId" params={{ terminalId: conversation.terminal }} className="text-xs text-sky-300 hover:underline">
+              Open the conversation's terminal
+            </Link>
+          )}
+        </div>
+        {thread.data?.paused && <p className={alertLook}>The Director is paused. It still answers here. The hand-off waits until Pause Director is off.</p>}
         {thread.isError && (
           <p role="alert" className={alertLook}>
             {couldNot("read the Director's thread", thread.error)}
@@ -41,20 +63,121 @@ export function DirectorPage({ machines, connected }: Props) {
               const key = keyOf(entry);
               return (
                 <li key={key} className="py-4 first:pt-0">
-                  <ThreadEntry entry={entry} machines={machines} open={open === key} onToggle={() => setOpen(open === key ? undefined : key)} />
+                  <ThreadEntry entry={entry} machines={machines} open={open === key} onToggle={() => setOpen(open === key ? undefined : key)}>
+                    {entry.kind === "message" && waiting.has(entry.id) && <Waiting list={thread.data} id={entry.id} />}
+                    {entry === newest && <DirectorProposals summary={newest} />}
+                  </ThreadEntry>
                 </li>
               );
             })}
           </ol>
         )}
+        <MessageBox />
       </div>
     </div>
   );
 }
 
+function waitingIn(entries: Entry[] | undefined): Set<string> {
+  const waiting = new Set<string>();
+  for (const entry of entries ?? []) if (entry.kind === "message") waiting.add(entry.id);
+  for (const entry of entries ?? []) if (entry.kind === "reply") waiting.delete(entry.message);
+  return waiting;
+}
+
+function Waiting({ list, id }: { list: DirectorThreadList | undefined; id: string }) {
+  const says = list?.replying === id ? "The Director is replying" : list?.held ? `Waiting for a reply: ${list.held}` : "Waiting for a reply";
+  return (
+    <p role="status" className="text-xs text-neutral-400">
+      {says}
+    </p>
+  );
+}
+
+function useSend(onSent?: (text: string) => void) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: sendDirectorMessage,
+    onSuccess: (_, text) => {
+      onSent?.(text);
+      return client.invalidateQueries({ queryKey: threadKey });
+    },
+  });
+}
+
+function NotSent({ error }: { error: Error }) {
+  return (
+    <p role="alert" className={alertLook}>
+      {error instanceof ApiError ? error.message : couldNot("send the message", error)}
+    </p>
+  );
+}
+
+function MessageBox() {
+  const id = useId();
+  const [text, setText] = useState("");
+  const send = useSend((sent) => setText((now) => (now === sent ? "" : now)));
+  const length = [...text].length;
+  const long = length > MESSAGE_LIMIT;
+  const ready = text.trim() !== "" && !long && !send.isPending;
+  return (
+    <form
+      className="flex flex-col gap-2 border-t border-neutral-800 pt-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (ready) send.mutate(text);
+      }}
+    >
+      <label htmlFor={id} className="text-xs font-medium text-neutral-300">
+        Message to the Director
+      </label>
+      <textarea
+        id={id}
+        rows={4}
+        value={text}
+        aria-invalid={long}
+        aria-describedby={long ? `${id}-line ${id}-long` : `${id}-line`}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          event.preventDefault();
+          event.currentTarget.form?.requestSubmit();
+        }}
+        className={`${field} resize-y`}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <p id={`${id}-line`} className="text-xs text-neutral-400">
+          The Director answers here. To act, use the card.
+        </p>
+        <button type="submit" disabled={!ready} className={primaryButton}>
+          Send
+        </button>
+      </div>
+      {long && (
+        <p id={`${id}-long`} role="status" className="text-xs text-amber-300">
+          {`A message is at most ${count.format(MESSAGE_LIMIT)} characters. This one has ${count.format(length)}.`}
+        </p>
+      )}
+      {send.isError && <NotSent error={send.error} />}
+    </form>
+  );
+}
+
+function SendAgain({ text }: { text: string }) {
+  const send = useSend();
+  return (
+    <>
+      <button type="button" disabled={send.isPending} className={`${button} self-start text-neutral-300`} onClick={() => send.mutate(text)}>
+        Send again
+      </button>
+      {send.isError && <NotSent error={send.error} />}
+    </>
+  );
+}
+
 const keyOf = ({ stamp }: Entry) => `${stamp.seq}:${stamp.by}`;
 
-function ThreadEntry({ entry, machines, open, onToggle }: { entry: Entry; machines: Props["machines"]; open: boolean; onToggle: () => void }) {
+function ThreadEntry({ entry, machines, open, onToggle, children }: { entry: Entry; machines: Props["machines"]; open: boolean; onToggle: () => void; children?: ReactNode }) {
   const title = useId();
   return (
     <article aria-labelledby={title} className="flex flex-col gap-2">
@@ -68,6 +191,7 @@ function ThreadEntry({ entry, machines, open, onToggle }: { entry: Entry; machin
         </time>
       </header>
       {entry.kind === "reply" ? <Reply entry={entry} /> : entry.text && <p className={prose}>{entry.text}</p>}
+      {children}
       {(entry.kind === "event" || entry.kind === "reply") && entry.work !== undefined && <Work entry={entry} machine={entry.work} machines={machines} open={open} onToggle={onToggle} />}
     </article>
   );
@@ -88,7 +212,12 @@ function Reply({ entry }: { entry: DirectorReplyEntry }) {
     <>
       <blockquote className="line-clamp-3 border-l-2 border-neutral-700 pl-3 text-xs whitespace-pre-line break-words text-neutral-400">{entry.asked}</blockquote>
       {entry.state === "answered" && <p className={prose}>{entry.text}</p>}
-      {entry.state === "failed" && <p className={prose}>{`The reply failed: ${entry.reason}`}</p>}
+      {entry.state === "failed" && (
+        <>
+          <p className={prose}>{`The reply failed: ${entry.reason}`}</p>
+          <SendAgain text={entry.asked} />
+        </>
+      )}
       {entry.state === "unknown" && <p className={prose}>A newer Foundry wrote this reply, and this one cannot read it.</p>}
     </>
   );

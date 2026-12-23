@@ -381,7 +381,7 @@ describe("DirectorPage conversation", () => {
   });
 
   it("keeps what a person types while the message before it is on its way, and sends that one once", async () => {
-    let done = (_: Response) => {};
+    let done: (answer: Response) => void = () => {};
     const { reads } = await openPage({ ...threadOf(), "POST /api/director/messages": () => new Promise<Response>((resolve) => (done = resolve)) });
     type("First");
     fireEvent.click(send());

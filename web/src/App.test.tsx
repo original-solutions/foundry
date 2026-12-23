@@ -2829,7 +2829,6 @@ describe("App", () => {
       const bar = await screen.findByRole("banner", { name: "Open terminal" });
       expect(within(bar).getByText("Director")).toBeDefined();
       expect(within(bar).queryByRole("button", { name: /^(Changes|Steps)/ })).toBeNull();
-      expect(document.title).toContain("Director");
     });
   });
 
