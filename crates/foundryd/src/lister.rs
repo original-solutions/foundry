@@ -20,6 +20,13 @@ pub trait Listing: Send + Sync + 'static {
         name: &str,
         protocol: Option<u16>,
     ) -> Result<Option<String>, StoreError>;
+    fn codex_refusal(
+        &self,
+        store: &Store,
+        held: &SharedSettings,
+        name: &str,
+        protocol: Option<u16>,
+    ) -> Result<Option<String>, StoreError>;
     fn set_machine(
         &self,
         machine: Machine,
@@ -41,9 +48,9 @@ impl Lister {
 
     /// Lists `machine`, which used a code, and says once the edit is numbered. A list holding it
     /// is left as it is, so a join sent again after a lost answer finds it there. An unreadable
-    /// list or factory records, a `protocol` below `RELAY_TURNS_SINCE` (or none) while relay is
-    /// on or a relay run has not ended, another machine with its name or address, or a failed
-    /// edit gives why, which is warned. The code is never logged.
+    /// list or factory records, a `protocol` that relay turns or the fleet's Codex accounts and
+    /// keys rule out, another machine with its name or address, or a failed edit gives why,
+    /// which is warned. The code is never logged.
     pub async fn list(&self, machine: Machine, protocol: Option<u16>) -> Result<(), String> {
         let id = machine.id;
         let held = on_store(&self.store, |store| store.settings())
@@ -56,7 +63,10 @@ impl Lister {
             let (held, coordinator, name) =
                 (held.clone(), self.coordinator.clone(), machine.name.clone());
             on_store(&self.store, move |store| {
-                coordinator.relay_refusal(store, &held, &name, protocol)
+                match coordinator.relay_refusal(store, &held, &name, protocol)? {
+                    Some(why) => Ok(Some(why)),
+                    None => coordinator.codex_refusal(store, &held, &name, protocol),
+                }
             })
             .await
             .map_err(|error| format!("the factory records could not be read: {error}"))?
@@ -518,7 +528,7 @@ mod tests {
             let joining = joining();
             listed
                 .lister
-                .list(joining.clone(), Some(RELAY_TURNS_SINCE))
+                .list(joining.clone(), Some(foundry_proto::messages::PROTOCOL))
                 .await
                 .unwrap();
             assert!(listed.held(joining.id).is_some());
@@ -531,5 +541,76 @@ mod tests {
         assert!(has_address("fd7a:115c:a1e0:0::2", ip("fd7a:115c:a1e0::2")));
         assert!(!has_address("100.64.0.3", ip("100.64.0.2")));
         assert!(!has_address("trilogy-mac", ip("100.64.0.2")));
+    }
+
+    mod agent_providers {
+        use foundry_proto::factory::{IdentityKey, Provider};
+        use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
+
+        use super::*;
+
+        fn with_codex(held: &mut SharedSettings) {
+            held.accounts
+                .providers
+                .entry(Provider::Codex)
+                .or_default()
+                .removed
+                .insert(IdentityKey::new("chatgpt", "tom"));
+        }
+
+        #[tokio::test]
+        async fn a_join_by_code_of_a_machine_below_is_answered_with_the_sentence_and_nothing_else()
+        {
+            for protocol in [Some(AGENT_PROVIDERS_SINCE - 1), None] {
+                let listed = Listed::with(&[], with_codex);
+                let joining = machine(MachineId::random(), "studio-mac", "100.64.0.7");
+                let seq = listed.settings().seq;
+                let why = listed
+                    .lister
+                    .list(joining.clone(), protocol)
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    why,
+                    "studio-mac runs an older Foundry. Update it, then add it again."
+                );
+                assert_eq!(listed.held(joining.id), None);
+                assert_eq!(listed.settings().seq, seq);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_join_by_code_of_a_machine_below_is_refused_before_its_name_is_compared() {
+            let there = machine(MachineId::random(), "studio-mac", "100.64.0.3");
+            let listed = Listed::with(&[there], with_codex);
+            let why = listed
+                .lister
+                .list(
+                    machine(MachineId::random(), "studio-mac", "100.64.0.7"),
+                    Some(AGENT_PROVIDERS_SINCE - 1),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                why,
+                "studio-mac runs an older Foundry. Update it, then add it again."
+            );
+        }
+
+        #[tokio::test]
+        async fn a_join_by_code_is_listed_at_the_constant_or_while_the_fleet_holds_no_codex() {
+            for (listed, protocol) in [
+                (Listed::with(&[], with_codex), AGENT_PROVIDERS_SINCE),
+                (Listed::new(&[]), AGENT_PROVIDERS_SINCE - 1),
+            ] {
+                let joining = machine(MachineId::random(), "studio-mac", "100.64.0.7");
+                listed
+                    .lister
+                    .list(joining.clone(), Some(protocol))
+                    .await
+                    .unwrap();
+                assert!(listed.held(joining.id).is_some());
+            }
+        }
     }
 }

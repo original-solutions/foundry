@@ -2428,6 +2428,7 @@ exec "$agent" "$@""#;
             let port = listener.local_addr().unwrap().port();
             let home = tempfile::tempdir().unwrap();
             let config = Config {
+                codex: vec!["codex".into()],
                 claude: [
                     "sh",
                     "-c",
@@ -6826,6 +6827,7 @@ exec "$agent" "$@""#;
             )
             .unwrap();
             let record = AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id,
                 owner: f.me,
                 provider: Provider::Claude,
@@ -10889,6 +10891,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.shipping_risk = CouncilSeat {
+                codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
             };
@@ -10910,6 +10913,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.intent = CouncilSeat {
+                codex: None,
                 model: Some("sonnet".into()),
                 effort: None,
             };
@@ -10930,6 +10934,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.shipping_risk = CouncilSeat {
+                codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
             };

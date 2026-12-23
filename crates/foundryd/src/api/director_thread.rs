@@ -1290,6 +1290,7 @@ mod tests {
             ) -> PathBuf {
                 let directory = served.dir.path().join(format!("accounts/{id}"));
                 let body = FactoryBody::Account(AccountRecord {
+                    kind: foundry_proto::factory::AccountKind::Subscription,
                     id: AccountId(Uuid::from_u128(id)),
                     owner,
                     provider,

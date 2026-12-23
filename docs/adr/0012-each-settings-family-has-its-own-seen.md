@@ -12,6 +12,8 @@ Each family is a `Family` variant (factory, host, schedule, skill, lesson and ac
 
 The account family comes under `ACCOUNTS_SINCE`, the protocol of the account record (`docs/specs/ai-accounts.md`, A19), and takes no number of its own: v0.50.0 speaks `SETTLE_SINCE`, and the first release that speaks `ACCOUNTS_SINCE` carries the record and the family together.
 
+Codex's account order, Disabled set and Removed set are a family of their own, `Family::Codex`, under `AGENT_PROVIDERS_SINCE`, and `codex_seen` counts them. A copy sent to a machine below that protocol leaves them out (`docs/specs/agent-providers.md`, AP4), so that machine can pass on `account_seen` but not a Codex edit. With one map for both, the next machine would count a Codex edit it never received as seen, and its own later edit would undo a Disable without an overwritten entry.
+
 ## Code
 
 - `crates/foundry-proto/src/settings.rs`: `SharedSettings::factory_seen`
@@ -20,4 +22,5 @@ The account family comes under `ACCOUNTS_SINCE`, the protocol of the account rec
 - `crates/foundry-proto/src/settings.rs`: `SharedSettings::skill_seen`
 - `crates/foundry-proto/src/settings.rs`: `SharedSettings::lesson_seen`
 - `crates/foundry-proto/src/settings.rs`: `SharedSettings::account_seen`
+- `crates/foundry-proto/src/settings.rs`: `SharedSettings::codex_seen`
 - `crates/foundry-proto/src/settings.rs`: `Family`

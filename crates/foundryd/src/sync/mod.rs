@@ -711,6 +711,7 @@ mod tests {
             version: 3,
             deleted: false,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId(uuid::Uuid::from_u128(1)),
                 workspace: WorkspaceId(uuid::Uuid::from_u128(2)),
                 terminal: TerminalId(uuid::Uuid::from_u128(3)),

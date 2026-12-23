@@ -3611,6 +3611,7 @@ mod tests {
                     terminals.clone(),
                     data,
                     Config {
+                        codex: vec!["codex".into()],
                         claude: Vec::new(),
                         claude_json: data.join(".claude.json"),
                         hook_port: 0,

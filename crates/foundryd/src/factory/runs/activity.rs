@@ -175,6 +175,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::WorkspaceCreated { .. }
         | Step::LaunchBase { .. }
         | Step::LaunchModel { .. }
+        | Step::LaunchProvider { .. }
         | Step::LaunchSending
         | Step::LaunchSendingResumed { .. }
         | Step::LaunchResuming { .. }

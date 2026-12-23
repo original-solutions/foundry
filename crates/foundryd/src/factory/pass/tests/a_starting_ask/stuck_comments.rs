@@ -157,6 +157,7 @@ mod an_instructors_comment {
             id: build_session(),
             workspace: WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)),
             terminal: TerminalId::random(),
+            provider: foundry_proto::factory::Provider::Claude,
             model: "sonnet".into(),
             state: SessionState::Idle,
             name: None,
