@@ -1962,7 +1962,7 @@ mod tests {
     use crate::factory::github::read::{
         Activity, Comment, Feedback as Item, FeedbackKind as ItemKind, InlineComment as ItemInline,
     };
-    use crate::factory::github::{FakeIssue, Mergeable, PullRequest};
+    use crate::factory::github::{FakeIssue, MergeState, Mergeable, PullRequest};
     use crate::factory::ledger::events::{Cause, CauseStep, Event, ResumedFrom};
     use crate::factory::lifecycle::State;
     use crate::factory::messages::{self, LAUNCH_FAILED};
@@ -2133,6 +2133,7 @@ mod tests {
             base_ref: base.into(),
             head_sha: SHA.into(),
             mergeable: Mergeable::Mergeable,
+            merge_state: MergeState::Clean,
             created_at: LABELED_AT.into(),
         }
     }

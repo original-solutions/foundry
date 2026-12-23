@@ -7060,6 +7060,23 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     pub(super) fn reviewed_pr_open(rig: &mut Rig, issue: u64) -> RunId {
+        let run = gate_results_posted(rig, issue);
+        rig.ledger
+            .write(
+                &run,
+                &Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        rig.hub.issue(issue, &["factory:pr-open"]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        run
+    }
+
+    fn gate_results_posted(rig: &mut Rig, issue: u64) -> RunId {
         let run = RunId::new(REPO, issue, 1).unwrap();
         let write = |event: Event| {
             rig.ledger
@@ -7110,8 +7127,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         ] {
             note(text);
         }
-        moved(State::Building, State::PrOpen);
-        rig.hub.issue(issue, &["factory:pr-open"]);
+        rig.hub.issue(issue, &["factory:building"]);
         rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
         rig.hub.lock().pulls.insert(12, format!("fac/{issue}-1"));
         run
@@ -7239,6 +7255,8 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             .filter(|call| call.get(1).map(String::as_str) == Some("view"))
             .count()
     }
+
+    mod merge_blocked;
 
     #[test]
     fn a_request_to_resolve_conflicts_starts_a_round_through_the_pass_with_only_the_merge_item() {
@@ -17621,6 +17639,7 @@ mod feedback_and_the_fleets_slots {
                 base_ref: "main".into(),
                 head_sha: SHA.into(),
                 mergeable: crate::factory::github::Mergeable::Mergeable,
+                merge_state: crate::factory::github::MergeState::Clean,
                 created_at: "2026-10-29T05:50:00Z".into(),
             }))
         }
