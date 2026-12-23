@@ -21,11 +21,13 @@ const locked = "A notification setting can be edited once the acting coordinator
 
 function edit(over: Partial<Schedule> = {}, limitLocked?: string) {
   const onSave = vi.fn();
-  render(<ScheduleEdit schedule={{ ...nightly, ...over }} pending={false} limitLocked={limitLocked} defaultEffort="high" onSave={onSave} onCancel={() => {}} />);
+  const form = (limit: Partial<Schedule> = {}) => <ScheduleEdit schedule={{ ...nightly, ...over, ...limit }} pending={false} limitLocked={limitLocked} defaultEffort="high" onSave={onSave} onCancel={() => {}} />;
+  const { rerender } = render(form());
+  const again = (limit: Partial<Schedule>) => rerender(form(limit));
   const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
   const change = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
   const save = () => screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
-  return { onSave, field, change, save };
+  return { onSave, field, change, save, again };
 }
 
 describe("unattended work", () => {
@@ -40,6 +42,16 @@ describe("unattended work", () => {
 
   it("sends no limit fields when they are left alone", () => {
     const { onSave, change, save } = edit({ limit_minutes: 45, on_limit: "notify" });
+    expect(save().disabled).toBe(true);
+    change("Task", "Bump every dep");
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[{ ...same, prompt: "Bump every dep" }]]);
+  });
+
+  it("sends no limit fields when they are left alone and the limit changes elsewhere meanwhile", () => {
+    const { onSave, field, change, save, again } = edit({ limit_minutes: 45, on_limit: "notify" });
+    again({ limit_minutes: 600, on_limit: "stop" });
+    expect(field("Stop after").value).toBe("45");
     expect(save().disabled).toBe(true);
     change("Task", "Bump every dep");
     fireEvent.click(save());

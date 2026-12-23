@@ -38,9 +38,10 @@ export function ScheduleEdit({
   const [model, setModel] = useState(s.model);
   const [startedAt] = useState(s.effort ?? defaultEffort);
   const [effort, setEffort] = useState(startedAt);
-  const [typed, setTyped] = useState(() => typedLimit(limitOf(s)));
+  const [limitAt] = useState(() => limitOf(s));
+  const [typed, setTyped] = useState(() => typedLimit(limitAt));
   const limit = limitTyped(typed);
-  const limits = limitChange(limitOf(s), limit);
+  const limits = limitChange(limitAt, limit);
   const when = whenOf(repeat, time, day);
   const trimmed = model.trim();
   const changed = when !== undefined && (prompt !== s.prompt || trimmed !== s.model || effort !== startedAt || !sameWhen(when, s.when) || Object.keys(limits).length > 0);
