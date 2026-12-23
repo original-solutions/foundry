@@ -6,7 +6,7 @@ use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
     DirectorWork, in_thread_order,
 };
-use foundry_proto::factory::{DirectorRecord, DirectorState, FactoryBody, RunEvent, RunId};
+use foundry_proto::factory::{DirectorState, FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::{CompactAt, SharedSettings};
@@ -583,7 +583,7 @@ impl Conversation {
         for project in &settings.projects {
             let mut open = Open::default();
             if let Some(repo) = github_repo(&project.repo) {
-                let mut held = self.lock().director_records(&repo)?;
+                let held = self.lock().director_records(&repo)?;
                 let ruled = unfinished_events(&self.store, &repo)?;
                 open.rulings = ruled
                     .into_iter()
@@ -603,13 +603,6 @@ impl Conversation {
                         _ => {}
                     }
                 }
-                held.sort_by_cached_key(|held| {
-                    let DirectorRecord {
-                        run, approved_at, ..
-                    } = &held.record;
-                    let approved = approved_at.parse::<jiff::Timestamp>().ok();
-                    (approved, run.issue(), run.attempt())
-                });
                 records.push(held.iter().filter_map(|held| json(&held.record)).collect());
             }
             all.push(open);
@@ -2582,30 +2575,31 @@ mod tests {
             assert_eq!(left_out(records), Some(first - 1));
         }
 
-        fn approved(issue: u64, after_ms: u64) -> DirectorRecord {
+        fn long(generation: u64, issue: u64, approved_at: String) -> DirectorRecord {
             let body = stopped(ACME, issue, DirectorState::Posted, &"x".repeat(100_000));
             let FactoryBody::Director(record) = body else {
                 panic!("not a Director record");
             };
             DirectorRecord {
-                approved_at: format_ts(T0 + after_ms),
+                generation,
+                approved_at,
                 ..record
             }
         }
 
         #[test]
-        fn the_newest_record_is_kept_though_its_machine_counts_lower_versions() {
+        fn the_newest_record_is_kept_though_it_has_no_approval_and_a_lower_version() {
             let mut rig = two_projects();
-            for (owner, version, issue, after_ms) in [
-                (OTHER, 900, 3, 0),
-                (OTHER, 901, 4, 1_000),
-                (ME, 1, 1, 2_000),
-                (ME, 2, 2, 60_000),
+            for (owner, version, record) in [
+                (OTHER, 900, long(1, 3, format_ts(T0 + 60_000))),
+                (OTHER, 901, long(1, 4, format_ts(T0 + 61_000))),
+                (ME, 1, long(2, 1, format_ts(T0))),
+                (ME, 2, long(2, 2, String::new())),
             ] {
                 let record = FactoryRecord {
                     owner: machine(owner),
                     version,
-                    body: FactoryBody::Director(approved(issue, after_ms)),
+                    body: FactoryBody::Director(record),
                 };
                 let mut store = rig.store.lock().unwrap();
                 let applied = store.apply_factory(&record, machine(owner)).unwrap();
