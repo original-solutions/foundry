@@ -3061,7 +3061,7 @@ mod tests {
         async fn a_codex_whose_models_cannot_be_read_has_its_version_and_no_models() {
             let logged = crate::test_log::Logged::everywhere();
             let dir = tempfile::tempdir().unwrap();
-            stand_in(dir.path(), VERSION, "exit 2");
+            stand_in(dir.path(), VERSION, "exit 41");
             let rig = rig_running(dir);
             agents_become(&rig, &[codex("0.179.0", Vec::new())]).await;
             checks(&rig, 1).await;
@@ -3075,7 +3075,9 @@ mod tests {
             let warnings: Vec<String> = logged
                 .warnings()
                 .into_iter()
-                .filter(|line| line.contains("codex debug models") && !line.contains(&home))
+                .filter(|line| {
+                    line.contains("codex debug models exited with code 41") && !line.contains(&home)
+                })
                 .collect();
             assert_eq!(warnings.len(), 1, "{warnings:?}");
         }
