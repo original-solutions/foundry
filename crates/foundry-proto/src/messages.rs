@@ -98,7 +98,8 @@ pub const SCHEDULED_STARTS_SINCE: u16 = 49;
 pub const DIRECTOR_SAVE_SINCE: u16 = 50;
 pub const DIRECTOR_CALLS_SINCE: u16 = 51;
 pub const PULL_READ_SINCE: u16 = 52;
-pub const COUNCIL_MERGE_SINCE: u16 = 53;
+pub const AGENT_PROVIDERS_SINCE: u16 = 53;
+pub const COUNCIL_MERGE_SINCE: u16 = 54;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -108,6 +109,7 @@ pub struct TerminalSize {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum PeerMessageOf<R> {
     Hello {
         protocol: u16,
@@ -941,8 +943,8 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn the_council_merge_needs_the_protocol_after_the_pull_read_and_this_build_speaks_it() {
-            assert_eq!(COUNCIL_MERGE_SINCE, PULL_READ_SINCE + 1);
+        fn the_council_merge_needs_the_protocol_after_agent_providers_and_this_build_speaks_it() {
+            assert_eq!(COUNCIL_MERGE_SINCE, AGENT_PROVIDERS_SINCE + 1);
             assert_eq!(PROTOCOL, COUNCIL_MERGE_SINCE);
         }
     }
@@ -1437,6 +1439,7 @@ mod tests {
             protocol: 6,
             machine,
             held: MachineHeld {
+                agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
                 vims: None,
@@ -1964,5 +1967,16 @@ mod legacy_login_tests {
         assert_eq!(read(r#"{"on":true,"login":"old","logins":["a"]}"#), ["a"]);
         assert!(read(r#"{"on":true,"login":""}"#).is_empty());
         assert!(read(r#"{"on":true}"#).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod agent_providers_tests {
+    use super::*;
+
+    #[test]
+    fn agent_providers_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(AGENT_PROVIDERS_SINCE, PULL_READ_SINCE + 1);
+        const { assert!(PROTOCOL >= AGENT_PROVIDERS_SINCE) };
     }
 }

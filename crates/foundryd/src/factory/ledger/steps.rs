@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::settings::CouncilLens;
 use uuid::Uuid;
@@ -218,6 +218,12 @@ const NONE_GIVEN: &str = "-";
 fn canonical_machine(text: &str) -> Option<MachineId> {
     let machine = MachineId(Uuid::parse_str(text).ok()?);
     (machine.to_string() == text).then_some(machine)
+}
+
+fn named_provider(text: &str) -> Option<Provider> {
+    [Provider::Claude, Provider::Codex]
+        .into_iter()
+        .find(|provider| provider.as_str() == text)
 }
 
 fn shadow_given(text: &str) -> Option<Vec<String>> {
@@ -730,6 +736,11 @@ pub enum Step {
     LaunchModel {
         model: String,
     },
+    LaunchProvider {
+        provider: Provider,
+        model: String,
+        effort: String,
+    },
     LaunchResuming {
         branch: String,
     },
@@ -992,6 +1003,20 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("launch-model", Some(rest)) => Some(Step::LaunchModel {
             model: rest.to_owned(),
         }),
+        ("launch-provider", Some(rest)) => {
+            let words: Vec<&str> = rest.split(' ').collect();
+            let [provider, model, effort] = words[..] else {
+                return None;
+            };
+            if model.is_empty() || effort.is_empty() {
+                return None;
+            }
+            Some(Step::LaunchProvider {
+                provider: named_provider(provider)?,
+                model: model.to_owned(),
+                effort: effort.to_owned(),
+            })
+        }
         ("launch-resuming", Some(rest)) => Some(Step::LaunchResuming {
             branch: rest.to_owned(),
         }),
@@ -2064,6 +2089,11 @@ impl fmt::Display for Step {
             }
             Step::LaunchBase { branch } => write!(f, "launch-base {branch}"),
             Step::LaunchModel { model } => write!(f, "launch-model {model}"),
+            Step::LaunchProvider {
+                provider,
+                model,
+                effort,
+            } => write!(f, "launch-provider {} {model} {effort}", provider.as_str()),
             Step::LaunchResuming { branch } => write!(f, "launch-resuming {branch}"),
             Step::LaunchResending { count } => write!(f, "launch-resending {count}"),
             Step::LaunchEndingSessions => f.write_str("launch-ending-sessions"),
@@ -2297,6 +2327,7 @@ mod tests {
         };
         use crate::factory::council::Win;
         use crate::factory::receipt::NeedsPerson;
+        use foundry_proto::factory::Provider;
         use foundry_proto::ids::SessionId;
         use foundry_proto::settings::CouncilLens;
 
@@ -2390,6 +2421,7 @@ mod tests {
                 Step::LaunchPullRequest { .. } => "LaunchPullRequest",
                 Step::LaunchBase { .. } => "LaunchBase",
                 Step::LaunchModel { .. } => "LaunchModel",
+                Step::LaunchProvider { .. } => "LaunchProvider",
                 Step::LaunchResuming { .. } => "LaunchResuming",
                 Step::LaunchResending { .. } => "LaunchResending",
                 Step::LaunchEndingSessions => "LaunchEndingSessions",
@@ -2455,7 +2487,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 130);
+            assert_eq!(distinct.len(), 131);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -2696,6 +2728,11 @@ mod tests {
                 },
                 Step::LaunchModel {
                     model: "claude-sonnet-5-5".into(),
+                },
+                Step::LaunchProvider {
+                    provider: Provider::Codex,
+                    model: "gpt-5.5-codex".into(),
+                    effort: "high".into(),
                 },
                 Step::LaunchResuming { branch },
                 Step::LaunchResending { count: 0 },
@@ -3124,7 +3161,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 130);
+            assert_eq!(named.len(), 131);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5399,6 +5436,7 @@ pub(crate) mod launch_forms {
         "LaunchPullRequest",
         "LaunchBase",
         "LaunchModel",
+        "LaunchProvider",
         "LaunchResuming",
         "LaunchResending",
         "LaunchEndingSessions",
@@ -5440,6 +5478,8 @@ pub(crate) mod launch_forms {
         ("LaunchModel", "launch-model claude-sonnet-5-5"),
         ("LaunchModel", "launch-model "),
         ("LaunchModel", "launch-model x"),
+        ("LaunchProvider", "launch-provider codex gpt-5.5-codex high"),
+        ("LaunchProvider", "launch-provider claude opus low"),
         ("LaunchResuming", "launch-resuming fac/853-1"),
         ("LaunchResuming", "launch-resuming "),
         ("LaunchResuming", "launch-resuming a b"),
@@ -5515,6 +5555,25 @@ pub(crate) mod launch_forms {
         ("LaunchModel", "launch-model"),
         ("LaunchModel", "launch-modelx a"),
         ("LaunchModel", "Launch-model a"),
+        ("LaunchProvider", "launch-provider"),
+        ("LaunchProvider", "launch-provider codex"),
+        ("LaunchProvider", "launch-provider codex gpt-5.5-codex"),
+        ("LaunchProvider", "launch-provider codex gpt-5.5-codex "),
+        ("LaunchProvider", "launch-provider codex  high"),
+        (
+            "LaunchProvider",
+            "launch-provider codex gpt-5.5-codex high more",
+        ),
+        (
+            "LaunchProvider",
+            "launch-provider unknown gpt-5.5-codex high",
+        ),
+        ("LaunchProvider", "launch-provider gemini pro high"),
+        ("LaunchProvider", "launch-provider Codex gpt-5.5-codex high"),
+        (
+            "LaunchProvider",
+            "launch-providerx codex gpt-5.5-codex high",
+        ),
         ("LaunchResuming", "launch-resuming"),
         ("LaunchResuming", "launch-resumingx a"),
         ("LaunchResending", "launch-resending"),
@@ -5567,8 +5626,8 @@ pub(crate) mod launch_forms {
     ];
 
     #[test]
-    fn every_form_is_tagged_with_one_of_the_twenty_one_names_and_every_name_has_an_accepted_form() {
-        assert_eq!(NAMES.len(), 21);
+    fn every_form_is_tagged_with_one_of_the_twenty_two_names_and_every_name_has_an_accepted_form() {
+        assert_eq!(NAMES.len(), 22);
         for (tag, text) in ACCEPTED.iter().chain(LENIENT).chain(REJECTED) {
             assert!(NAMES.contains(tag), "{tag}: {text:?}");
         }

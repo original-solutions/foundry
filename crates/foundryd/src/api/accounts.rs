@@ -8,12 +8,12 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use foundry_proto::factory::{IdentityKey, Provider};
+use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
 
-use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id};
+use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id, unprocessable};
 use crate::accounts::SignIns;
 use crate::coordinator::Coordinator;
 use crate::store::Store;
@@ -51,11 +51,22 @@ fn bad(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::BAD_REQUEST, message)
 }
 
+const NO_KNOWN_PROVIDER: &str = "no provider this build knows is named";
+
 fn known(provider: Provider) -> Result<Provider, ApiError> {
     if provider == Provider::Unknown {
-        return Err(bad("no provider this build knows is named".to_owned()));
+        return Err(bad(NO_KNOWN_PROVIDER.to_owned()));
     }
     Ok(provider)
+}
+
+pub(super) fn can_run(provider: Provider, codex_open: bool) -> Result<(), ApiError> {
+    match provider {
+        Provider::Claude => Ok(()),
+        Provider::Codex if codex_open => Ok(()),
+        Provider::Codex => Err(unprocessable("This build cannot run Codex yet.".to_owned())),
+        Provider::Unknown => Err(unprocessable(NO_KNOWN_PROVIDER.to_owned())),
+    }
 }
 
 fn done() -> Response {
@@ -138,7 +149,11 @@ async fn defaults(
     State(accounts): State<Arc<Accounts>>,
     Body(wanted): Body<SessionDefaults>,
 ) -> Result<Response, ApiError> {
-    known(wanted.known_provider().unwrap_or(Provider::Unknown))?;
+    if known(wanted.known_provider().unwrap_or(Provider::Unknown))? == Provider::Codex {
+        return Err(bad(
+            "The defaults are for Claude. Choose Codex when you start a session.".to_owned(),
+        ));
+    }
     if wanted.model.trim().is_empty() {
         return Err(bad("the model is empty".to_owned()));
     }
@@ -175,6 +190,35 @@ pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
 #[serde(deny_unknown_fields)]
 struct Start {
     provider: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    device_auth: bool,
+}
+
+const MOST_LABEL: usize = 64;
+
+fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<(), ApiError> {
+    let start = serde_json::from_slice::<Start>(body).ok();
+    match start {
+        Some(start) if start.provider == Provider::Codex.as_str() => {
+            let label = start.label.as_deref().map(str::trim).unwrap_or_default();
+            if label.is_empty() || label.chars().count() > MOST_LABEL {
+                return Err(bad(format!(
+                    "a Codex sign-in needs a label of 1 to {MOST_LABEL} characters"
+                )));
+            }
+            can_run(Provider::Codex, codex_open)
+        }
+        Some(Start {
+            provider,
+            label: None,
+            device_auth: false,
+        }) if provider == CLAUDE => Ok(()),
+        _ => Err(bad(format!(
+            r#"the body must be exactly {{"provider": "{CLAUDE}"}}"#
+        ))),
+    }
 }
 
 pub(super) fn refused(me: MachineId, id: &str) -> Option<Response> {
@@ -199,12 +243,8 @@ async fn start(
     if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
-    let claude = serde_json::from_slice::<Start>(&body).is_ok_and(|start| start.provider == CLAUDE);
-    if !claude {
-        return error(
-            StatusCode::BAD_REQUEST,
-            format!(r#"the body must be exactly {{"provider": "{CLAUDE}"}}"#),
-        );
+    if let Err(refused) = sign_in_asked(&body, CODEX_OPEN.sessions) {
+        return refused.into_response();
     }
     match sign_ins.start().await {
         Ok((sign_in, terminal)) => Json(serde_json::json!({
@@ -251,7 +291,7 @@ mod tests {
     use foundry_proto::factory::{IdentityKey, Provider};
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
-    use foundry_proto::messages::{ACCOUNTS_SINCE, PROTOCOL, PeerMessage};
+    use foundry_proto::messages::{ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, PROTOCOL, PeerMessage};
     use foundry_proto::settings::{
         Machine, ProviderAccounts, SessionDefaults, SettingKey, SharedSettings, Stamp, StampKey,
     };
@@ -284,6 +324,13 @@ mod tests {
 
     impl Served {
         async fn new(settings: impl FnOnce(MachineId, &mut SharedSettings)) -> Self {
+            Self::linked(settings, &[]).await
+        }
+
+        async fn linked(
+            settings: impl FnOnce(MachineId, &mut SharedSettings),
+            links: &[(MachineId, u16)],
+        ) -> Self {
             let data = tempfile::tempdir().unwrap();
             let me = MachineId::random();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -292,6 +339,9 @@ mod tests {
             held.machines.push(machine(me, "studio", "100.64.0.1"));
             settings(me, &mut held);
             store.apply_settings(held).unwrap();
+            for (peer, protocol) in links {
+                store.note_factory_link(*peer, *protocol).unwrap();
+            }
             let store = Arc::new(Mutex::new(store));
             let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
             let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
@@ -472,7 +522,7 @@ mod tests {
             let (status, body) = served
                 .post(
                     "/api/accounts/order",
-                    &json!({ "provider": "codex", "order": [who(1)] }),
+                    &json!({ "provider": "gemini", "order": [who(1)] }),
                 )
                 .await;
 
@@ -629,7 +679,7 @@ mod tests {
                 "/api/accounts/remove",
             ] {
                 let (status, body) = served
-                    .post(path, &json!({ "provider": "codex", "identity": who(1) }))
+                    .post(path, &json!({ "provider": "gemini", "identity": who(1) }))
                     .await;
                 assert_eq!(status, 400, "{path}: {body}");
             }
@@ -638,11 +688,146 @@ mod tests {
         }
     }
 
+    mod codex {
+        use foundry_proto::factory::{
+            AccountKind, AccountRecord, AccountStatus, FactoryBody, FactoryRecord, Plan,
+        };
+
+        use super::*;
+
+        async fn beside_a_laptop_at(protocol: u16) -> Served {
+            let laptop = MachineId::random();
+            let settings = |_, settings: &mut SharedSettings| {
+                settings
+                    .machines
+                    .push(machine(laptop, "laptop", "100.64.0.2"));
+                settings.accounts.providers.insert(
+                    Provider::Codex,
+                    ProviderAccounts {
+                        order: vec![who(1), who(2)],
+                        disabled: set_of(&[1]),
+                        ..ProviderAccounts::default()
+                    },
+                );
+            };
+            Served::linked(settings, &[(laptop, protocol)]).await
+        }
+
+        fn held(served: &Served) -> ProviderAccounts {
+            served.settings().accounts.providers[&Provider::Codex].clone()
+        }
+
+        fn hold_account(served: &Served, n: u8, provider: Provider) {
+            let mut store = served.store.lock().unwrap();
+            let owner = store.settings().unwrap().machines[0].id;
+            let version = store.own_next_factory_version().unwrap();
+            let body = FactoryBody::Account(AccountRecord {
+                id: AccountId(uuid::Uuid::from_u128(n.into())),
+                owner,
+                provider,
+                kind: AccountKind::Subscription,
+                identity: who(n),
+                email: format!("{n}@example.com"),
+                plan: Plan::default(),
+                directory: format!("/accounts/{n}"),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            });
+            let record = FactoryRecord {
+                owner,
+                version,
+                body,
+            };
+            store.apply_factory(&record, owner).unwrap();
+        }
+
+        fn order() -> Value {
+            json!({ "provider": "codex", "order": [who(2), who(1)] })
+        }
+
+        fn account(n: u8) -> Value {
+            json!({ "provider": "codex", "identity": who(n) })
+        }
+
+        #[tokio::test]
+        async fn an_order_or_enable_is_refused_beside_an_older_machine_and_changes_nothing() {
+            let served = beside_a_laptop_at(AGENT_PROVIDERS_SINCE - 1).await;
+            for (n, provider) in [(1, Provider::Codex), (2, Provider::Claude)] {
+                hold_account(&served, n, provider);
+            }
+            let accounts = || served.store.lock().unwrap().accounts().unwrap();
+            let before = (served.settings(), accounts());
+            assert_eq!(before.1.len(), 2);
+            for (path, wanted) in [
+                ("/api/accounts/order", order()),
+                ("/api/accounts/enable", account(1)),
+            ] {
+                let (status, body) = served.post(path, &wanted).await;
+                assert_eq!(status, 409, "{path}: {body}");
+                assert_eq!(
+                    error_of(&body),
+                    "laptop runs an older Foundry, which cannot run Codex. Update it, or remove \
+                     it from the fleet, then try again.",
+                    "{path}"
+                );
+                assert_eq!((served.settings(), accounts()), before, "{path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_disable_and_a_remove_are_stored_beside_an_older_machine() {
+            let served = beside_a_laptop_at(AGENT_PROVIDERS_SINCE - 1).await;
+
+            let (status, body) = served.post("/api/accounts/disable", &account(2)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(held(&served).disabled, set_of(&[1, 2]));
+
+            let (status, body) = served.post("/api/accounts/remove", &account(1)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(held(&served).removed, set_of(&[1]));
+            assert_eq!(served.claude(), ProviderAccounts::default());
+        }
+
+        #[tokio::test]
+        async fn an_order_and_an_enable_are_stored_when_every_machine_speaks_the_constant() {
+            let served = beside_a_laptop_at(AGENT_PROVIDERS_SINCE).await;
+
+            let (status, body) = served.post("/api/accounts/order", &order()).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(held(&served).order, vec![who(2), who(1)]);
+
+            let (status, body) = served.post("/api/accounts/enable", &account(1)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(held(&served).disabled, set_of(&[]));
+            assert_eq!(served.claude(), ProviderAccounts::default());
+        }
+    }
+
     mod defaults {
         use super::*;
 
         fn wanted(provider: &str, model: &str, effort: &str) -> Value {
             json!({ "provider": provider, "model": model, "effort": effort })
+        }
+
+        #[tokio::test]
+        async fn defaults_on_codex_are_refused_and_the_stored_ones_stay() {
+            let served = Served::new(|_, _| {}).await;
+            let before = served.settings();
+            let (status, body) = served
+                .post(
+                    "/api/accounts/defaults",
+                    &wanted("codex", "gpt-5.5", "high"),
+                )
+                .await;
+            assert_eq!(status, 400, "{body}");
+            assert_eq!(
+                error_of(&body),
+                "The defaults are for Claude. Choose Codex when you start a session."
+            );
+            assert_eq!(served.settings(), before);
         }
 
         #[tokio::test]
@@ -704,7 +889,7 @@ mod tests {
             let before = served.settings();
 
             let (status, body) = served
-                .post("/api/accounts/defaults", &wanted("codex", "opus", "high"))
+                .post("/api/accounts/defaults", &wanted("gemini", "opus", "high"))
                 .await;
 
             assert_eq!(status, 400, "{body}");
@@ -1018,6 +1203,65 @@ mod tests {
             }
 
             assert_eq!(served.settings(), before);
+        }
+    }
+}
+
+#[cfg(test)]
+mod agent_providers {
+    use super::*;
+
+    fn said(refused: Result<(), ApiError>) -> (StatusCode, String) {
+        match refused {
+            Err(ApiError::Rejected(status, message)) => (status, message),
+            Err(_) => panic!("not a refusal with a sentence"),
+            Ok(()) => panic!("it was taken"),
+        }
+    }
+
+    #[test]
+    fn a_codex_sign_in_needs_a_label_of_at_most_64_characters() {
+        let long = "x".repeat(65);
+        for label in [
+            serde_json::Value::Null,
+            "".into(),
+            "  ".into(),
+            long.as_str().into(),
+        ] {
+            let body = serde_json::json!({ "provider": "codex", "label": label }).to_string();
+            for open in [false, true] {
+                assert_eq!(
+                    said(sign_in_asked(body.as_bytes(), open)),
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "a Codex sign-in needs a label of 1 to 64 characters".to_owned()
+                    ),
+                    "{body}"
+                );
+            }
+        }
+        let missing = sign_in_asked(br#"{"provider":"codex"}"#, true);
+        assert_eq!(said(missing).0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn a_codex_sign_in_with_a_label_is_taken_only_once_sessions_are_open() {
+        let label = "é".repeat(64);
+        let body = serde_json::json!({ "provider": "codex", "label": label }).to_string();
+        assert_eq!(
+            said(sign_in_asked(body.as_bytes(), false)),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "This build cannot run Codex yet.".to_owned()
+            )
+        );
+        assert!(sign_in_asked(body.as_bytes(), true).is_ok());
+    }
+
+    #[test]
+    fn a_claude_sign_in_is_taken_open_or_not() {
+        for open in [false, true] {
+            assert!(sign_in_asked(br#"{"provider":"claude"}"#, open).is_ok());
         }
     }
 }

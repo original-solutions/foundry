@@ -1,17 +1,18 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    HostKind, HostOptions, HostSettings, IdentityKey, PoolMode, ProjectFactory, ProjectHost,
-    Provider,
+    AccountKind, HostKind, HostOptions, HostSettings, IdentityKey, PoolMode, ProjectFactory,
+    ProjectHost, Provider,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE,
-    POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
+    AGENT_PROVIDERS_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE,
+    OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
-    Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, Schedule, SettingKey,
-    SharedSettings, StampKey, learning_text, skill_name_ok,
+    CODEX_KEYS, Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts,
+    Schedule, SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
 };
 use foundry_proto::units::EpochMs;
 
@@ -55,6 +56,11 @@ pub(super) fn breaks(
     }
     if let Some(verdict) = learning_verdict(held, edit) {
         return Ok(verdict);
+    }
+    if adds_codex(held, edit)
+        && let Some(why) = codex_behind(held, facts.me, &facts.protocols, AGENT_PROVIDERS_SINCE)
+    {
+        return Ok(Verdict::Breaks(Refusal::in_full(why)));
     }
     if let Some(verdict) = account_verdict(held, edit) {
         return Ok(verdict);
@@ -128,7 +134,110 @@ fn listing_refusal(
     if held.machines.iter().any(|m| m.id == machine.id) || held.is_removed(machine.id) {
         return Ok(None);
     }
-    Ok(relay_refusal(store, held, &machine.name, *protocol)?.map(|why| Refusal::of(why, None)))
+    if let Some(why) = relay_refusal(store, held, &machine.name, *protocol)? {
+        return Ok(Some(Refusal::of(why, None)));
+    }
+    Ok(codex_listing_refusal(store, held, &machine.name, *protocol)?.map(Refusal::in_full))
+}
+
+pub(super) fn codex_listing_refusal(
+    store: &Store,
+    held: &SharedSettings,
+    name: &str,
+    protocol: Option<u16>,
+) -> Result<Option<String>, StoreError> {
+    if protocol.is_some_and(|speaks| speaks >= AGENT_PROVIDERS_SINCE) || !holds_codex(store, held)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{name} runs an older Foundry. Update it, then add it again."
+    )))
+}
+
+fn holds_codex(store: &Store, held: &SharedSettings) -> Result<bool, StoreError> {
+    let in_settings = held.accounts.providers.iter().any(|(provider, accounts)| {
+        accounts
+            .order
+            .iter()
+            .chain(&accounts.disabled)
+            .chain(&accounts.removed)
+            .any(|identity| is_codex(*provider, identity))
+    });
+    Ok(in_settings
+        || store.accounts()?.iter().any(|account| {
+            !account.removed && matches!(account.kind, AccountKind::ApiKey | AccountKind::Endpoint)
+        }))
+}
+
+fn is_codex(provider: Provider, identity: &IdentityKey) -> bool {
+    match provider {
+        Provider::Codex => true,
+        Provider::Claude => identity.is_key(),
+        Provider::Unknown => false,
+    }
+}
+
+pub(super) fn adds_codex(held: &SharedSettings, edit: &Edit) -> bool {
+    let takes_out = |provider: &Provider,
+                     set: fn(&ProviderAccounts) -> &BTreeSet<IdentityKey>,
+                     kept: &BTreeSet<IdentityKey>| {
+        held.accounts
+            .providers
+            .get(provider)
+            .is_some_and(|accounts| {
+                set(accounts)
+                    .difference(kept)
+                    .any(|identity| is_codex(*provider, identity))
+            })
+    };
+    match edit {
+        Edit::AppendAccount { provider, .. } | Edit::SetAccountOrder { provider, .. } => {
+            *provider == Provider::Codex
+        }
+        Edit::DisableAccount {
+            provider,
+            identity,
+            disabled: false,
+        }
+        | Edit::RemoveAccount {
+            provider,
+            identity,
+            removed: false,
+            ..
+        } => is_codex(*provider, identity),
+        Edit::SetDisabledAccounts { provider, disabled } => {
+            takes_out(provider, |accounts| &accounts.disabled, disabled)
+        }
+        Edit::SetRemovedAccounts { provider, removed } => {
+            takes_out(provider, |accounts| &accounts.removed, removed)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn codex_behind(
+    held: &SharedSettings,
+    me: MachineId,
+    protocols: &BTreeMap<MachineId, u16>,
+    needs: u16,
+) -> Option<String> {
+    let (machine, speaks) = held.behind(me, protocols, needs)?;
+    let name = held.machine_name(machine);
+    Some(match speaks {
+        Some(_) => cannot_run_codex(&name),
+        None => format!(
+            "Foundry cannot tell yet whether {name} can run Codex. Bring it online, or remove it \
+             from the fleet, then try again."
+        ),
+    })
+}
+
+fn cannot_run_codex(name: &str) -> String {
+    format!(
+        "{name} runs an older Foundry, which cannot run Codex. Update it, or remove it from the \
+         fleet, then try again."
+    )
 }
 
 pub(super) fn relay_refusal(
@@ -197,11 +306,12 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
         .map_or(PoolMode::Ignore, |factory| factory.pool)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Held<'a> {
     pub pool: PoolMode,
     pub director: &'a str,
     pub schedule_effort: Option<&'a str>,
+    pub codex: Option<&'a SharedSettings>,
 }
 
 impl<'a> Held<'a> {
@@ -221,8 +331,14 @@ impl<'a> Held<'a> {
             pool: held_pool(settings),
             director,
             schedule_effort,
+            codex: (adds_codex(settings, edit) || CODEX_KEYS.contains(edit.key().setting()))
+                .then_some(settings),
         }
     }
+}
+
+pub(super) fn held_back_for_codex(speaks: u16, held: Held) -> bool {
+    held.codex.is_some() && speaks < AGENT_PROVIDERS_SINCE
 }
 
 #[cfg(test)]
@@ -343,6 +459,11 @@ pub(super) fn passed_on_refusal_of(
     held: Held,
 ) -> String {
     let setting = edit.key();
+    if let Some(settings) = held.codex
+        && held_back_for_codex(speaks, held)
+    {
+        return cannot_run_codex(&settings.machine_name(acting));
+    }
     if held_back_for_pool(edit, speaks, held) {
         return format!(
             "cannot pass the pool setting on to {acting}, the acting coordinator, which speaks \

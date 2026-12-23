@@ -66,8 +66,8 @@ use std::time::Duration;
 use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
-    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    AGENT_PROVIDERS_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
+    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -104,10 +104,10 @@ mod merge;
 
 use edit_rules::{
     Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
-    changes_schedule_effort, changes_schedule_limit, held_back_for_director, held_back_for_pool,
-    held_back_for_relay, held_back_for_schedule_change, held_back_for_schedule_effort,
-    held_back_for_schedule_limit, held_pool, keep_director, keep_schedule_effort,
-    passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    changes_schedule_effort, changes_schedule_limit, codex_listing_refusal, held_back_for_codex,
+    held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
+    held_back_for_schedule_effort, held_back_for_schedule_limit, held_pool, keep_director,
+    keep_schedule_effort, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -165,6 +165,8 @@ pub enum CoordinatorError {
         field: Option<String>,
         runs: Vec<UnendedRun>,
     },
+    #[error("{sentence}")]
+    RefusedInFull { sentence: String, conflict: bool },
     #[error(
         "no answer came from {acting}, the acting coordinator, within {KEEP_FORWARDED:?}; the \
          edit may or may not have been numbered"
@@ -225,6 +227,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Pause => "a machine pause",
         Family::Council => "a council setting",
         Family::Away => "a notification setting",
+        Family::Codex => "a Codex account setting",
     }
 }
 
@@ -253,7 +256,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Council
         | Family::Learning
         | Family::Pause
-        | Family::Away => "a",
+        | Family::Away
+        | Family::Codex => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -605,7 +609,9 @@ impl Coordinator {
                     outcome(result)
                 }
             };
-            if let Some(refused @ Outcome::Refused { .. }) = &outcome {
+            if let Some(refused @ (Outcome::Refused { .. } | Outcome::RefusedInFull { .. })) =
+                &outcome
+            {
                 self.remember_refusal(id, refused.clone());
             }
             // Only now may the next edit from `peer` go on: a copy of this id sees the refusal.
@@ -673,6 +679,12 @@ impl Coordinator {
         held: Held,
     ) -> CoordinatorError {
         let said = passed_on_refusal_of(edit, acting, speaks, held);
+        if held_back_for_codex(speaks, held) {
+            return CoordinatorError::RefusedInFull {
+                sentence: said,
+                conflict: false,
+            };
+        }
         if held_back_for_relay(edit, speaks) {
             return CoordinatorError::Refused {
                 reason: format!("{} {said}", self.me),
@@ -691,13 +703,19 @@ impl Coordinator {
         CoordinatorError::Older { acting, speaks }
     }
 
-    /// A refusal from this machine of an edit that breaks a project rule, for `why`: a fixed
-    /// phrase, as [`Coordinator::refused`] builds, naming `field` when it names one.
-    fn conflict(&self, why: &str, field: Option<&str>, runs: Vec<UnendedRun>) -> CoordinatorError {
+    /// A refusal from this machine of an edit that breaks a project rule: a fixed phrase,
+    /// as [`Coordinator::refused`] builds, or the refusal's own sentence alone.
+    fn conflict(&self, refusal: Refusal) -> CoordinatorError {
+        if refusal.in_full {
+            return CoordinatorError::RefusedInFull {
+                sentence: refusal.why,
+                conflict: true,
+            };
+        }
         CoordinatorError::Conflict {
-            reason: format!("{} {why}", self.me),
-            field: field.map(str::to_owned),
-            runs,
+            reason: format!("{} {}", self.me, refusal.why),
+            field: refusal.field.map(str::to_owned),
+            runs: refusal.runs,
         }
     }
 
@@ -710,7 +728,7 @@ impl Coordinator {
         logged: &mut bool,
     ) -> Option<CoordinatorError> {
         if self.may_refuse(id, from, Cause::Here) || (from.is_none() && sent.is_none()) {
-            return Some(self.conflict(&refusal.why, refusal.field, refusal.runs));
+            return Some(self.conflict(refusal));
         }
         if !*logged {
             *logged = true;
@@ -782,23 +800,9 @@ impl Coordinator {
             {
                 return Ok(self.settled(id, *stamp));
             }
-            if let Some(Outcome::Refused {
-                reason,
-                conflict,
-                field,
-                runs,
-            }) = answered
-            {
+            if let Some(refused) = answered.and_then(refused_with) {
                 if self.may_refuse(id, from, Cause::Answered) {
-                    return Err(if conflict {
-                        CoordinatorError::Conflict {
-                            reason,
-                            field,
-                            runs,
-                        }
-                    } else {
-                        CoordinatorError::Refused { reason, field }
-                    });
+                    return Err(refused);
                 }
                 if !ignored {
                     ignored = true;
@@ -1280,6 +1284,11 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if held.codex.is_some() {
+            needs.max(AGENT_PROVIDERS_SINCE)
+        } else {
+            needs
+        };
         lock(&self.speaks)
             .get(&acting)
             .copied()
@@ -1526,7 +1535,30 @@ fn outcome(result: Result<Stamp, CoordinatorError>) -> Option<Outcome> {
             field,
             runs,
         }),
+        Err(CoordinatorError::RefusedInFull { sentence, conflict }) => {
+            Some(Outcome::RefusedInFull { sentence, conflict })
+        }
         Err(_) => None,
+    }
+}
+
+fn refused_with(outcome: Outcome) -> Option<CoordinatorError> {
+    match outcome {
+        Outcome::Numbered { .. } => None,
+        Outcome::Refused {
+            reason,
+            conflict: true,
+            field,
+            runs,
+        } => Some(CoordinatorError::Conflict {
+            reason,
+            field,
+            runs,
+        }),
+        Outcome::Refused { reason, field, .. } => Some(CoordinatorError::Refused { reason, field }),
+        Outcome::RefusedInFull { sentence, conflict } => {
+            Some(CoordinatorError::RefusedInFull { sentence, conflict })
+        }
     }
 }
 
@@ -1690,6 +1722,16 @@ impl crate::lister::Listing for Coordinator {
         relay_refusal(store, held, name, protocol)
     }
 
+    fn codex_refusal(
+        &self,
+        store: &Store,
+        held: &SharedSettings,
+        name: &str,
+        protocol: Option<u16>,
+    ) -> Result<Option<String>, StoreError> {
+        codex_listing_refusal(store, held, name, protocol)
+    }
+
     fn set_machine(
         &self,
         machine: Machine,
@@ -1776,6 +1818,7 @@ impl From<CoordinatorError> for NotOrdered {
             CoordinatorError::Older { .. } => Self::Older(error.to_string()),
             CoordinatorError::Refused { .. }
             | CoordinatorError::Conflict { .. }
+            | CoordinatorError::RefusedInFull { .. }
             | CoordinatorError::Unwritable(_) => Self::Refused(error.to_string()),
         }
     }
@@ -1792,16 +1835,19 @@ impl From<CoordinatorError> for NotAdded {
         match &error {
             CoordinatorError::NoAnswer { .. }
             | CoordinatorError::NotLinked(_)
-            | CoordinatorError::Refused { .. } => Self::Again(error.to_string()),
+            | CoordinatorError::Refused { .. }
+            | CoordinatorError::RefusedInFull {
+                conflict: false, ..
+            } => Self::Again(error.to_string()),
             CoordinatorError::Conflict { reason, .. }
                 if reason.contains(LESSON_ROLLOUT)
                     || reason.contains("holds no skill with that name") =>
             {
                 Self::Again(error.to_string())
             }
-            CoordinatorError::Conflict { .. } | CoordinatorError::Older { .. } => {
-                Self::Refused(error.to_string())
-            }
+            CoordinatorError::Conflict { .. }
+            | CoordinatorError::RefusedInFull { conflict: true, .. }
+            | CoordinatorError::Older { .. } => Self::Refused(error.to_string()),
             CoordinatorError::Unwritable(_)
             | CoordinatorError::Unsettled { .. }
             | CoordinatorError::Store(_) => Self::Failed(error.to_string()),
@@ -2708,133 +2754,158 @@ mod tests {
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::{
-                ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE,
-                LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
+                ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
+                DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
             };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
                     "which does not carry host, schedule, skill, lesson, account, director, \
-                     learning, machine pause, council or away settings, so the edit was not \
-                     sent; a host setting can be edited once the acting coordinator speaks \
-                     protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a \
-                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                     learning, machine pause, council, away or Codex account settings, so the \
+                     edit was not sent; a host setting can be edited once the acting \
+                     coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks \
+                     protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
+                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
+                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill, lesson, account, director, learning, \
-                     machine pause, council or away settings, so the edit was not sent; a \
-                     schedule can be edited once the acting coordinator speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a \
-                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                    "which does not carry schedule, skill, lesson, account, director, \
+                     learning, machine pause, council, away or Codex account settings, so the \
+                     edit was not sent; a schedule can be edited once the acting coordinator \
+                     speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
+                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
+                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
                     "which does not carry skill, lesson, account, director, learning, machine \
-                     pause, council or away settings, so the edit was not sent; a skill can be \
-                     edited once the acting coordinator speaks protocol {SKILLS_SINCE}, a \
-                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                     pause, council, away or Codex account settings, so the edit was not sent; \
+                     a skill can be edited once the acting coordinator speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
+                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
+                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
                     "which does not carry lesson, account, director, learning, machine pause, \
-                     council or away settings, so the edit was not sent; a lesson can be edited \
-                     once the acting coordinator speaks protocol {LESSONS_SINCE}, an account \
-                     setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once \
-                     it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks \
-                     protocol {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     council, away or Codex account settings, so the edit was not sent; a \
+                     lesson can be edited once the acting coordinator speaks protocol \
+                     {LESSONS_SINCE}, an account setting once it speaks protocol \
+                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
                      {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
-                    "which does not carry account, director, learning, machine pause, council \
-                     or away settings, so the edit was not sent; an account setting can be \
-                     edited once the acting coordinator speaks protocol {ACCOUNTS_SINCE}, a \
-                     Director setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
-                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once \
-                     it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE} and a notification setting once it \
-                     speaks protocol {AWAY_SINCE}"
+                    "which does not carry account, director, learning, machine pause, council, \
+                     away or Codex account settings, so the edit was not sent; an account \
+                     setting can be edited once the acting coordinator speaks protocol \
+                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(ACCOUNTS_SINCE),
                 format!(
-                    "which does not carry director, learning, machine pause, council or away \
-                     settings, so the edit was not sent; a Director setting can be edited once \
-                     the acting coordinator speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
-                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once \
-                     it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE} and a notification setting once it \
-                     speaks protocol {AWAY_SINCE}"
+                    "which does not carry director, learning, machine pause, council, away or \
+                     Codex account settings, so the edit was not sent; a Director setting can \
+                     be edited once the acting coordinator speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(DIRECTOR_SETTINGS_SINCE),
                 format!(
-                    "which does not carry learning, machine pause, council or away settings, so \
-                     the edit was not sent; a learning can be edited once the acting \
-                     coordinator speaks protocol {LEARNINGS_SINCE}, a machine pause once it \
-                     speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE} and a notification setting once it \
-                     speaks protocol {AWAY_SINCE}"
+                    "which does not carry learning, machine pause, council, away or Codex \
+                     account settings, so the edit was not sent; a learning can be edited once \
+                     the acting coordinator speaks protocol {LEARNINGS_SINCE}, a machine pause \
+                     once it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it \
+                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
+                     protocol {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LEARNINGS_SINCE),
                 format!(
-                    "which does not carry machine pause, council or away settings, so the edit \
-                     was not sent; a machine pause can be edited once the acting coordinator \
-                     speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE} and a notification setting once it \
-                     speaks protocol {AWAY_SINCE}"
+                    "which does not carry machine pause, council, away or Codex account \
+                     settings, so the edit was not sent; a machine pause can be edited once the \
+                     acting coordinator speaks protocol {MACHINE_PAUSE_SINCE}, a council \
+                     setting once it speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification \
+                     setting once it speaks protocol {AWAY_SINCE} and a Codex account setting \
+                     once it speaks protocol {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(MACHINE_PAUSE_SINCE),
                 format!(
-                    "which does not carry council or away settings, so the edit was not sent; a \
-                     council setting can be edited once the acting coordinator speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                    "which does not carry council, away or Codex account settings, so the edit \
+                     was not sent; a council setting can be edited once the acting coordinator \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it \
+                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
+                     protocol {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(COUNCIL_SETTINGS_SINCE),
                 format!(
-                    "which does not carry away settings, so the edit was not sent; a \
-                     notification setting can be edited once the acting coordinator speaks \
-                     protocol {AWAY_SINCE}"
+                    "which does not carry away or Codex account settings, so the edit was not \
+                     sent; a notification setting can be edited once the acting coordinator \
+                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
+                     protocol {AGENT_PROVIDERS_SINCE}"
                 )
+            );
+            assert_eq!(
+                older(AGENT_PROVIDERS_SINCE - 1),
+                format!(
+                    "which does not carry Codex account settings, so the edit was not sent; a \
+                     Codex account setting can be edited once the acting coordinator speaks \
+                     protocol {AGENT_PROVIDERS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(foundry_proto::messages::PROTOCOL),
+                older(AGENT_PROVIDERS_SINCE - 1)
             );
         }
 
@@ -2868,6 +2939,10 @@ mod tests {
                 (Family::Pause, SettingKey::Paused(id(9))),
                 (Family::Council, SettingKey::Council),
                 (Family::Away, SettingKey::Away),
+                (
+                    Family::Codex,
+                    SettingKey::AccountOrder(foundry_proto::factory::Provider::Codex),
+                ),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -4354,6 +4429,7 @@ mod tests {
                     owner: me,
                     version,
                     body: FactoryBody::Held(MachineHeld {
+                        agents: Vec::new(),
                         writes_lessons: false,
                         sandbox: None,
                         vims: None,
@@ -10532,6 +10608,765 @@ mod tests {
         }
     }
 
+    mod agent_providers {
+        use foundry_proto::factory::{
+            AccountKind, AccountRecord, AccountStatus, AgentModel, FactoryBody, FactoryRecord,
+            FactorySettings, IdentityKey, Plan, Provider,
+        };
+        use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, RELAY_TURNS_SINCE};
+
+        use foundry_holder::protocol::Request;
+        use foundry_proto::ids::{AccountId, SessionId, TerminalId, WorkspaceId};
+        use foundry_proto::settings::{CODEX_KEYS, EditValue, ProviderAccounts};
+        use foundry_proto::state::SessionState;
+
+        use super::*;
+        use crate::secrets::{GATEWAY, MemorySecrets, Secrets as _};
+        use crate::sessions::{Config, Sessions};
+        use crate::terminals::Terminals;
+
+        const BELOW: u16 = AGENT_PROVIDERS_SINCE - 1;
+        const OLDER: &str = "m1 runs an older Foundry, which cannot run Codex. Update it, or \
+                             remove it from the fleet, then try again.";
+        const NOT_KNOWN: &str = "Foundry cannot tell yet whether m1 can run Codex. Bring it \
+                                 online, or remove it from the fleet, then try again.";
+        const ADD_AGAIN: &str = "studio-mac runs an older Foundry. Update it, then add it again.";
+
+        fn chatgpt() -> IdentityKey {
+            IdentityKey::new("chatgpt", "tom")
+        }
+
+        fn key() -> IdentityKey {
+            IdentityKey::new("key", "ak-1")
+        }
+
+        fn claude() -> IdentityKey {
+            IdentityKey::new("acme", "dev1@acme.dev")
+        }
+
+        fn codex_accounts() -> [(Provider, IdentityKey); 3] {
+            [
+                (Provider::Codex, chatgpt()),
+                (Provider::Codex, key()),
+                (Provider::Claude, key()),
+            ]
+        }
+
+        fn disable(provider: Provider, identity: IdentityKey, disabled: bool) -> Edit {
+            Edit::DisableAccount {
+                provider,
+                identity,
+                disabled,
+            }
+        }
+
+        fn remove(provider: Provider, identity: IdentityKey, removed: bool) -> Edit {
+            Edit::RemoveAccount {
+                provider,
+                identity,
+                removed,
+                re_add: None,
+            }
+        }
+
+        fn disabled(provider: Provider, disabled: &[IdentityKey]) -> Edit {
+            Edit::SetDisabledAccounts {
+                provider,
+                disabled: disabled.iter().cloned().collect(),
+            }
+        }
+
+        fn removed(provider: Provider, removed: &[IdentityKey]) -> Edit {
+            Edit::SetRemovedAccounts {
+                provider,
+                removed: removed.iter().cloned().collect(),
+            }
+        }
+
+        fn adding() -> Vec<Edit> {
+            let mut edits = vec![
+                Edit::AppendAccount {
+                    provider: Provider::Codex,
+                    identity: IdentityKey::new("chatgpt", "ana"),
+                },
+                Edit::SetAccountOrder {
+                    provider: Provider::Codex,
+                    order: Vec::new(),
+                },
+            ];
+            for (provider, identity) in codex_accounts() {
+                edits.push(disable(provider, identity.clone(), false));
+                edits.push(remove(provider, identity, false));
+                edits.push(disabled(provider, &[]));
+                edits.push(removed(provider, &[]));
+            }
+            edits
+        }
+
+        fn taking_away() -> Vec<Edit> {
+            let mut edits = vec![Edit::SetFactory {
+                settings: FactorySettings::default(),
+            }];
+            for (provider, identity) in codex_accounts() {
+                edits.push(disable(provider, identity.clone(), true));
+                edits.push(remove(provider, identity, true));
+                edits.push(disabled(provider, &[chatgpt(), key(), claude()]));
+                edits.push(removed(provider, &[chatgpt(), key(), claude()]));
+            }
+            edits
+        }
+
+        fn claudes() -> Vec<Edit> {
+            vec![
+                Edit::AppendAccount {
+                    provider: Provider::Claude,
+                    identity: claude(),
+                },
+                Edit::SetAccountOrder {
+                    provider: Provider::Claude,
+                    order: vec![claude()],
+                },
+                disable(Provider::Claude, claude(), false),
+                remove(Provider::Claude, claude(), false),
+                disabled(Provider::Claude, &[key()]),
+                removed(Provider::Claude, &[key()]),
+            ]
+        }
+
+        fn fleet() -> SharedSettings {
+            let mut settings = base();
+            settings.factory = Some(FactorySettings {
+                codex: Some(AgentModel {
+                    model: "gpt-5.5".into(),
+                    effort: "high".into(),
+                }),
+                ..FactorySettings::default()
+            });
+            for provider in [Provider::Codex, Provider::Claude] {
+                let held = settings.accounts.providers.entry(provider).or_default();
+                held.disabled = [key(), claude()].into();
+                held.removed = [key(), claude()].into();
+            }
+            let codex = settings
+                .accounts
+                .providers
+                .get_mut(&Provider::Codex)
+                .unwrap();
+            codex.order = vec![chatgpt()];
+            codex.disabled.insert(chatgpt());
+            codex.removed.insert(chatgpt());
+            settings
+        }
+
+        fn acting_here(
+            settings: SharedSettings,
+            other: Option<u16>,
+        ) -> (tempfile::TempDir, Arc<Coordinator>) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = Store::open(dir.path().join("foundry.db")).unwrap();
+            store.apply_settings(settings).unwrap();
+            if let Some(protocol) = other {
+                store.note_factory_link(id(B), protocol).unwrap();
+            }
+            let store = Arc::new(Mutex::new(store));
+            let peers = Peers::new(id(A), store.clone(), Arc::new(NoDial));
+            (dir, Arc::new(Coordinator::new(id(A), store, peers)))
+        }
+
+        struct RunningClaude {
+            store: Arc<Mutex<Store>>,
+            terminals: Arc<Terminals>,
+            _sessions: Sessions,
+            data: tempfile::TempDir,
+            _worktree: tempfile::TempDir,
+            server: tokio::task::JoinHandle<()>,
+            id: SessionId,
+            terminal: TerminalId,
+        }
+
+        impl RunningClaude {
+            async fn start(coordinator: &Coordinator) -> Self {
+                let data = tempfile::Builder::new()
+                    .prefix("fc")
+                    .tempdir_in("/tmp")
+                    .unwrap();
+                let script = data.path().join("script.yaml");
+                std::fs::write(
+                    &script,
+                    "- wait_input\n\
+                     - hook: {event: UserPromptSubmit}\n\
+                     - wait_input\n\
+                     - hook: {event: Stop}\n\
+                     - wait_input\n",
+                )
+                .unwrap();
+                let (me, store) = (coordinator.me, coordinator.store.clone());
+                let holder = built("foundry-holder");
+                let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let secrets = Arc::new(MemorySecrets::default());
+                secrets.set(GATEWAY, "gw-key-madeUp0123456789").unwrap();
+                let config = Config {
+                    claude: vec![
+                        built("foundry-fake-agent").to_string_lossy().into_owned(),
+                        "--script".into(),
+                        script.to_string_lossy().into_owned(),
+                    ],
+                    codex: vec!["codex".into()],
+                    claude_json: data.path().join(".claude.json"),
+                    hook_port: listener.local_addr().unwrap().port(),
+                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                    sandbox: None,
+                };
+                let sessions =
+                    Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
+                        .with_secrets(secrets);
+                let hooks = sessions
+                    .router()
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>();
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, hooks).await.unwrap();
+                });
+                let worktree = tempfile::tempdir().unwrap();
+                let id = sessions
+                    .start(WorkspaceId::random(), worktree.path(), "test-model")
+                    .await
+                    .unwrap();
+                let terminal = lock(&store).session(id).unwrap().unwrap().body.terminal;
+                let running = Self {
+                    store,
+                    terminals,
+                    _sessions: sessions,
+                    data,
+                    _worktree: worktree,
+                    server,
+                    id,
+                    terminal,
+                };
+                running.enter().await;
+                running.until(SessionState::Working).await;
+                running
+            }
+
+            async fn enter(&self) {
+                let line = bytes::Bytes::from_static(b"\n");
+                self.terminals.input(self.terminal, line).await.unwrap();
+            }
+
+            async fn until(&self, want: SessionState) {
+                let until = Instant::now() + Duration::from_secs(20);
+                loop {
+                    let held = lock(&self.store).session(self.id).unwrap().unwrap();
+                    if held.body.state == want {
+                        return;
+                    }
+                    assert!(Instant::now() < until, "still {:?}", held.body.state);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
+
+        impl Drop for RunningClaude {
+            fn drop(&mut self) {
+                use std::io::Write as _;
+
+                self.server.abort();
+                let Ok(held) = std::fs::read_dir(self.data.path().join("terminals")) else {
+                    return;
+                };
+                for socket in held.flatten() {
+                    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket.path()) {
+                        let _ = stream.write_all(&Request::Close.encode());
+                    }
+                }
+            }
+        }
+
+        fn built(name: &str) -> std::path::PathBuf {
+            let exe = std::env::current_exe().unwrap();
+            let deps = exe.parent().unwrap();
+            let path = deps.parent().unwrap().join(name);
+            assert!(path.exists(), "{} is not built", path.display());
+            path
+        }
+
+        fn waited_long_enough() -> Instant {
+            Instant::now().checked_sub(OFFLINE_AFTER).unwrap()
+        }
+
+        async fn made(
+            coordinator: &Arc<Coordinator>,
+            from: Option<MachineId>,
+            edit: Edit,
+        ) -> Result<Stamp, CoordinatorError> {
+            coordinator
+                .edit_from(from, waited_long_enough(), EditId::random(), edit)
+                .await
+        }
+
+        fn said(made: Result<Stamp, CoordinatorError>) -> String {
+            let error = made.unwrap_err();
+            let shown = error.to_string();
+            match NotOrdered::from(error) {
+                NotOrdered::Refused(why) => assert_eq!(why, shown),
+                other => panic!("not a refusal: {other:?}"),
+            }
+            shown
+        }
+
+        #[tokio::test]
+        async fn while_a_machine_cannot_run_codex_each_edit_that_adds_it_is_refused_in_one_sentence()
+         {
+            for (other, sentence) in [(Some(BELOW), OLDER), (None, NOT_KNOWN)] {
+                let (_dir, coordinator) = acting_here(fleet(), other);
+                let before = coordinator.held().await.unwrap();
+                for edit in adding() {
+                    for from in [None, Some(id(B))] {
+                        let answer = said(made(&coordinator, from, edit.clone()).await);
+                        assert_eq!(answer, sentence, "{edit:?}");
+                    }
+                }
+                assert_eq!(coordinator.held().await.unwrap(), before);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_refused_edit_that_adds_codex_leaves_the_accounts_and_a_running_claude_session() {
+            for (other, sentence) in [(Some(BELOW), OLDER), (None, NOT_KNOWN)] {
+                let (_dir, coordinator) = acting_here(fleet(), other);
+                for (n, provider, kind, identity) in [
+                    (1, Provider::Claude, AccountKind::Subscription, claude()),
+                    (2, Provider::Claude, AccountKind::ApiKey, key()),
+                    (3, Provider::Codex, AccountKind::Subscription, chatgpt()),
+                    (4, Provider::Codex, AccountKind::ApiKey, key()),
+                ] {
+                    let account = account_of(id(A), n, provider, kind, identity);
+                    hold(&coordinator, account);
+                }
+                let claude = RunningClaude::start(&coordinator).await;
+                let now = || {
+                    let store = lock(&coordinator.store);
+                    (
+                        store.settings().unwrap(),
+                        store.accounts().unwrap(),
+                        store.session(claude.id).unwrap().unwrap(),
+                        store.terminal(claude.terminal).unwrap().unwrap(),
+                    )
+                };
+                let before = now();
+                assert_eq!(before.1.len(), 4);
+                assert_eq!(before.2.body.provider, Provider::Claude);
+
+                for edit in adding() {
+                    for from in [None, Some(id(B))] {
+                        let answer = said(made(&coordinator, from, edit.clone()).await);
+                        assert_eq!(answer, sentence, "{edit:?}");
+                        assert_eq!(now(), before, "{edit:?}");
+                    }
+                }
+
+                claude.enter().await;
+                claude.until(SessionState::Idle).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_once_seen_at_the_constant_and_now_offline_refuses_nothing() {
+            for edit in adding() {
+                let (_dir, coordinator) = acting_here(fleet(), Some(AGENT_PROVIDERS_SINCE));
+                let made = made(&coordinator, None, edit.clone()).await;
+                assert!(made.is_ok(), "{edit:?}: {made:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn disable_remove_clearing_codex_and_every_claude_edit_are_taken_in_every_fleet() {
+            for other in [Some(BELOW), None, Some(AGENT_PROVIDERS_SINCE)] {
+                for edit in taking_away().into_iter().chain(claudes()) {
+                    let (_dir, coordinator) = acting_here(fleet(), other);
+                    let made = made(&coordinator, None, edit.clone()).await;
+                    assert!(made.is_ok(), "{edit:?}: {made:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_copy_from_a_machine_below_the_constant_loses_no_codex_account() {
+            for edit in taking_away() {
+                let mut settings = fleet();
+                settings.factory = None;
+                let (_dir, coordinator) = acting_here(settings, Some(BELOW));
+                made(&coordinator, None, edit.clone()).await.unwrap();
+                let held = coordinator.held().await.unwrap();
+                assert!(held.accounts.providers.contains_key(&Provider::Codex));
+
+                let older = held.for_protocol(BELOW);
+                assert!(!older.accounts.providers.contains_key(&Provider::Codex));
+                assert_eq!(with_copy(&held, BELOW, older.clone()), held, "{edit:?}");
+
+                let theirs = numbered(&older, &Edit::Priority { order: vec![id(B)] }, id(B));
+                let merged = with_copy(&held, BELOW, theirs.clone());
+                assert_eq!(merged.accounts, held.accounts, "{edit:?}");
+                assert_eq!(merged.priority, theirs.priority);
+                for key in CODEX_KEYS {
+                    let key = StampKey::Setting(key);
+                    assert_eq!(merged.stamps.get(&key), held.stamps.get(&key), "{edit:?}");
+                }
+                let back = merged.for_protocol(BELOW);
+                assert_eq!(with_copy(&merged, BELOW, back), merged, "{edit:?}");
+            }
+        }
+
+        #[test]
+        fn two_copies_that_have_seen_different_codex_edits_are_not_the_same() {
+            let held = fleet();
+            let mut other_seen = held.clone();
+            other_seen.codex_seen.insert(id(A), 3);
+            assert!(!same_settings(&held, &other_seen));
+            assert!(!same_settings(&other_seen, &held));
+        }
+
+        #[test]
+        fn a_codex_edit_a_machine_below_the_constant_could_not_pass_on_is_not_counted_as_seen() {
+            type Take = fn(&ProviderAccounts, Provider, IdentityKey) -> Edit;
+            let disabling: Take = |held, provider, identity| Edit::SetDisabledAccounts {
+                provider,
+                disabled: held.disabled.iter().cloned().chain([identity]).collect(),
+            };
+            let removing: Take = |held, provider, identity| Edit::SetRemovedAccounts {
+                provider,
+                removed: held.removed.iter().cloned().chain([identity]).collect(),
+            };
+            let c = id(3);
+            let start = fleet();
+            for take in [disabling, removing] {
+                for (provider, reported) in [(Provider::Codex, true), (Provider::Claude, false)] {
+                    let by = |held: &SharedSettings, who: &str, me: MachineId| {
+                        let accounts = &held.accounts.providers[&provider];
+                        let edit = take(accounts, provider, IdentityKey::new("key", who));
+                        (numbered(held, &edit, me), edit)
+                    };
+                    let (at_a, theirs) = by(&start, "ana", id(A));
+                    let at_b = merge(&start.for_protocol(BELOW), &at_a.for_protocol(BELOW));
+                    let at_c = with_copy(&start, BELOW, at_b.for_protocol(BELOW));
+                    let (acted, _) = by(&at_c, "bo", c);
+                    assert!(acted.seq > at_a.seq);
+
+                    for merged in [merge(&at_a, &acted), merge(&acted, &at_a)] {
+                        let item = merged.overwritten.get(theirs.key().setting());
+                        assert_eq!(item.is_some(), reported, "{theirs:?}");
+                        if let Some(item) = item {
+                            let EditValue::Sets(lost) = theirs.value() else {
+                                panic!("{theirs:?}");
+                            };
+                            assert_eq!(item.lost, Some(lost), "{theirs:?}");
+                            assert_eq!(item.lost_stamp.by, id(A), "{theirs:?}");
+                        } else {
+                            let held = serde_json::to_string(&merged.accounts).unwrap();
+                            assert!(held.contains("key/ana") && held.contains("key/bo"));
+                        }
+                    }
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn an_edit_that_adds_codex_is_held_back_from_an_acting_machine_below_the_constant() {
+            let settings = fleet();
+            let (_dir, coordinator) = acting_here(settings.clone(), None);
+            for edit in adding() {
+                let held = Held::of(&settings, &edit);
+                lock(&coordinator.speaks).insert(id(B), BELOW);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, held),
+                    Some(BELOW),
+                    "{edit:?}"
+                );
+                assert_eq!(passed_on_refusal_of(&edit, id(B), BELOW, held), OLDER);
+                for forwarded in [false, true] {
+                    let error = coordinator.held_back(&edit, id(B), BELOW, forwarded, held);
+                    assert_eq!(said(Err(error)), OLDER, "{edit:?}");
+                }
+                lock(&coordinator.speaks).insert(id(B), AGENT_PROVIDERS_SINCE);
+                assert_eq!(coordinator.uncarried(id(B), &edit, held), None);
+            }
+            lock(&coordinator.speaks).insert(id(B), BELOW);
+            for edit in taking_away().into_iter().chain(claudes()) {
+                if CODEX_KEYS.contains(edit.key().setting()) {
+                    continue;
+                }
+                let held = Held::of(&settings, &edit);
+                assert_eq!(coordinator.uncarried(id(B), &edit, held), None, "{edit:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_edit_of_a_codex_setting_is_held_back_from_an_acting_machine_that_cannot_read_it()
+         {
+            let settings = fleet();
+            let (_dir, coordinator) = acting_here(settings.clone(), None);
+            let of_codex: Vec<Edit> = taking_away()
+                .into_iter()
+                .filter(|edit| CODEX_KEYS.contains(edit.key().setting()))
+                .chain(CODEX_KEYS.map(|setting| Edit::Dismiss { setting }))
+                .collect();
+            assert_eq!(of_codex.len(), 11);
+            for edit in of_codex {
+                let held = Held::of(&settings, &edit);
+                lock(&coordinator.speaks).insert(id(B), BELOW);
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, held),
+                    Some(BELOW),
+                    "{edit:?}"
+                );
+                for forwarded in [false, true] {
+                    let error = coordinator.held_back(&edit, id(B), BELOW, forwarded, held);
+                    assert_eq!(said(Err(error)), OLDER, "{edit:?}");
+                }
+                lock(&coordinator.speaks).insert(id(B), AGENT_PROVIDERS_SINCE);
+                assert_eq!(coordinator.uncarried(id(B), &edit, held), None);
+            }
+            lock(&coordinator.speaks).insert(id(B), BELOW);
+            let claudes = Edit::Dismiss {
+                setting: SettingKey::AccountDisabled(Provider::Claude),
+            };
+            let held = Held::of(&settings, &claudes);
+            assert_eq!(coordinator.uncarried(id(B), &claudes, held), None);
+        }
+
+        #[tokio::test]
+        async fn a_sentence_another_acting_machine_refused_with_reaches_the_person_as_it_is() {
+            let (_dir, coordinator) = acting_here(fleet(), Some(BELOW));
+            let refused = coordinator
+                .edit_from(
+                    Some(id(B)),
+                    waited_long_enough(),
+                    EditId::random(),
+                    adding().remove(0),
+                )
+                .await;
+            let told = outcome(refused).unwrap();
+            assert_eq!(
+                told,
+                Outcome::RefusedInFull {
+                    sentence: OLDER.into(),
+                    conflict: true,
+                }
+            );
+            let (_other_dir, asking) = alone();
+            for conflict in [true, false] {
+                let edit = EditId::random();
+                let _waiting = asking.wait_on(edit);
+                asking.sent_to(edit, id(A));
+                asking.take_answer(
+                    edit,
+                    Outcome::RefusedInFull {
+                        sentence: OLDER.into(),
+                        conflict,
+                    },
+                );
+                let made = asking
+                    .run_edit(None, waited_long_enough(), edit, adding().remove(0))
+                    .await;
+                assert!(
+                    matches!(
+                        &made,
+                        Err(CoordinatorError::RefusedInFull { conflict: told, .. })
+                            if *told == conflict
+                    ),
+                    "{made:?}"
+                );
+                assert_eq!(said(made), OLDER);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_edit_refused_once_stays_refused_when_it_is_sent_again() {
+            async fn taken(coordinator: &Arc<Coordinator>, id: EditId) -> Option<Outcome> {
+                let edit = adding().remove(0);
+                Arc::clone(coordinator).take_edit(super::id(B), Some(id), edit);
+                while !lock(&coordinator.queue).edits.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                coordinator.refusal(id)
+            }
+            let (_dir, coordinator) = acting_here(fleet(), Some(BELOW));
+            let refused = Outcome::RefusedInFull {
+                sentence: OLDER.into(),
+                conflict: true,
+            };
+            let again = EditId::random();
+            assert_eq!(taken(&coordinator, again).await, Some(refused.clone()));
+            lock(&coordinator.speaks).insert(id(B), AGENT_PROVIDERS_SINCE);
+            assert_eq!(taken(&coordinator, again).await, Some(refused));
+            let held = || lock(&coordinator.store).settings().unwrap();
+            assert_eq!(held(), fleet());
+            assert_eq!(taken(&coordinator, EditId::random()).await, None);
+            assert_ne!(held(), fleet());
+        }
+
+        #[tokio::test]
+        async fn every_other_refusal_keeps_its_words() {
+            let (_dir, coordinator) = acting_here(fleet(), Some(BELOW));
+            let twice = Edit::SetAccountOrder {
+                provider: Provider::Claude,
+                order: vec![claude(), claude()],
+            };
+            assert_eq!(
+                said(made(&coordinator, None, twice).await),
+                format!(
+                    "the edit breaks a project rule: {} the order lists an account more than once",
+                    id(A)
+                )
+            );
+            assert_eq!(
+                coordinator.refused("could not store it").to_string(),
+                format!("the edit was refused: {} could not store it", id(A))
+            );
+        }
+
+        fn listing(protocol: Option<u16>) -> Edit {
+            Edit::SetMachine {
+                machine: Machine {
+                    id: id(0x77),
+                    name: "studio-mac".into(),
+                    address: "100.64.0.7".into(),
+                    key: Hex::default(),
+                },
+                protocol,
+            }
+        }
+
+        async fn lists(coordinator: &Arc<Coordinator>, protocol: Option<u16>) -> bool {
+            let before = coordinator.held().await.unwrap();
+            match made(coordinator, None, listing(protocol)).await {
+                Ok(_) => true,
+                refused => {
+                    assert_eq!(said(refused), ADD_AGAIN);
+                    assert_eq!(coordinator.held().await.unwrap(), before);
+                    false
+                }
+            }
+        }
+
+        fn holding(
+            provider: Provider,
+            change: impl FnOnce(&mut ProviderAccounts),
+        ) -> SharedSettings {
+            let mut settings = base();
+            change(settings.accounts.providers.entry(provider).or_default());
+            settings
+        }
+
+        fn account(coordinator: &Coordinator, kind: AccountKind, removed: bool) {
+            hold(
+                coordinator,
+                AccountRecord {
+                    removed,
+                    ..account_of(coordinator.me, 9, Provider::Claude, kind, key())
+                },
+            );
+        }
+
+        fn account_of(
+            owner: MachineId,
+            n: u128,
+            provider: Provider,
+            kind: AccountKind,
+            identity: IdentityKey,
+        ) -> AccountRecord {
+            AccountRecord {
+                id: AccountId(uuid::Uuid::from_u128(n)),
+                owner,
+                provider,
+                kind,
+                identity,
+                email: "tom".into(),
+                plan: Plan::default(),
+                directory: format!("/accounts/{n}"),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            }
+        }
+
+        fn hold(coordinator: &Coordinator, account: AccountRecord) {
+            let owner = coordinator.me;
+            let mut store = lock(&coordinator.store);
+            let version = store.own_next_factory_version().unwrap();
+            let body = FactoryBody::Account(account);
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner,
+                        version,
+                        body,
+                    },
+                    owner,
+                )
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_listed_while_the_settings_hold_a_codex_account_or_a_key() {
+            let mut held = Vec::new();
+            for (provider, identity) in codex_accounts() {
+                let one = identity.clone();
+                held.push(holding(provider, |accounts| accounts.order.push(one)));
+                let one = identity.clone();
+                held.push(holding(provider, |accounts| {
+                    accounts.disabled.insert(one);
+                }));
+                held.push(holding(provider, |accounts| {
+                    accounts.removed.insert(identity);
+                }));
+            }
+            for settings in held {
+                for protocol in [Some(BELOW), None] {
+                    let (_dir, coordinator) = acting_here(settings.clone(), Some(BELOW));
+                    assert!(!lists(&coordinator, protocol).await, "{settings:?}");
+                }
+                let (_dir, coordinator) = acting_here(settings, Some(BELOW));
+                assert!(lists(&coordinator, Some(AGENT_PROVIDERS_SINCE)).await);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_not_listed_while_a_key_or_an_endpoint_is_not_removed() {
+            for (kind, removed, listed) in [
+                (AccountKind::ApiKey, false, false),
+                (AccountKind::Endpoint, false, false),
+                (AccountKind::ApiKey, true, true),
+                (AccountKind::Endpoint, true, true),
+                (AccountKind::Subscription, false, true),
+            ] {
+                for protocol in [Some(BELOW), None] {
+                    let (_dir, coordinator) = acting_here(base(), Some(BELOW));
+                    account(&coordinator, kind, removed);
+                    assert_eq!(
+                        lists(&coordinator, protocol).await,
+                        listed,
+                        "{kind:?}, removed {removed}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_machine_below_is_listed_while_the_fleet_holds_only_claude_accounts() {
+            let settings = holding(Provider::Claude, |accounts| {
+                accounts.order.push(claude());
+                accounts.disabled.insert(claude());
+                accounts.removed.insert(claude());
+            });
+            for protocol in [Some(BELOW), Some(RELAY_TURNS_SINCE), None] {
+                let (_dir, coordinator) = acting_here(settings.clone(), Some(BELOW));
+                assert!(lists(&coordinator, protocol).await);
+            }
+        }
+    }
+
     mod relay_listing {
         use foundry_proto::factory::{
             FactoryBody, FactoryRecord, HostKind, HostSettings, RunEvent, RunId, VimsSettings,
@@ -13204,7 +14039,7 @@ mod tests {
                 defaults: defaults("gpt", "low"),
             };
             let mut sent = serde_json::to_value(numbered(&base(), &edit, id(B))).unwrap();
-            sent["accounts"]["defaults"]["provider"] = "codex".into();
+            sent["accounts"]["defaults"]["provider"] = "gemini".into();
             let theirs: SharedSettings = serde_json::from_value(sent.clone()).unwrap();
             let held = merged(&base(), &theirs);
             let back = serde_json::to_value(&held).unwrap();
@@ -14133,6 +14968,7 @@ mod tests {
         fn council(model: &str) -> CouncilSettings {
             CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: Some(model.to_owned()),
                     effort: Some("high".to_owned()),
                 },
@@ -14992,12 +15828,13 @@ mod tests {
             assert_eq!(
                 older(BEFORE_AWAY),
                 format!(
-                    "which does not carry away settings, so the edit was not sent; a \
-                     notification setting can be edited once the acting coordinator speaks \
-                     protocol {AWAY_SINCE}"
+                    "which does not carry away or Codex account settings, so the edit was not \
+                     sent; a notification setting can be edited once the acting coordinator \
+                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
+                     protocol {}",
+                    foundry_proto::messages::AGENT_PROVIDERS_SINCE
                 )
             );
-            assert_eq!(older(foundry_proto::messages::PROTOCOL), older(BEFORE_AWAY));
         }
 
         #[test]

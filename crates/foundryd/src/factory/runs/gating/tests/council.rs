@@ -723,6 +723,7 @@ mod start {
     fn a_seat_runs_on_the_model_its_setting_names() {
         let mut flow = begin(Review::Council);
         flow.settings.council.shipping_risk = CouncilSeat {
+            codex: None,
             model: Some("sonnet".into()),
             effort: Some("low".into()),
         };

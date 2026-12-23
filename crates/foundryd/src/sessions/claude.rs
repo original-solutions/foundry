@@ -1582,6 +1582,7 @@ impl Held {
                     ..kept
                 },
                 None => AccountRecord {
+                    kind: foundry_proto::factory::AccountKind::Subscription,
                     id: AccountId::random(),
                     owner: me,
                     provider: Provider::Claude,
@@ -5489,6 +5490,7 @@ mod account_checks {
             let directory = self.root.path().join("accounts").join(id.to_string());
             std::fs::create_dir_all(&directory).unwrap();
             AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id,
                 owner: self.me,
                 provider: Provider::Claude,
@@ -6381,6 +6383,7 @@ mod account_at_start {
 
     fn record(owner: MachineId, email: &str, status: AccountStatus) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id: AccountId::random(),
             owner,
             provider: Provider::Claude,
@@ -6689,6 +6692,7 @@ mod after_a_turn {
 
     fn record(email: &str, status: AccountStatus) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id: AccountId::random(),
             owner: MachineId::random(),
             provider: Provider::Claude,

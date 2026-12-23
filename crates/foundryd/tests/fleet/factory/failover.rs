@@ -713,6 +713,7 @@ async fn rig_machine(
             terminals.clone(),
             data.path(),
             sessions::Config {
+                codex: vec!["codex".into()],
                 claude,
                 claude_json: home.path().join(".claude.json"),
                 hook_port: hooks.local_addr().unwrap().port(),

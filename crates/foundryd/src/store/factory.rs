@@ -4123,6 +4123,7 @@ mod accounts {
 
     fn account(owner: MachineId, id: AccountId, email: &str) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner,
             provider: Provider::Claude,
@@ -5053,6 +5054,7 @@ mod arrived_as_sent {
 
     fn account(owner: MachineId) -> FactoryBody {
         FactoryBody::Account(AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id: AccountId::random(),
             owner,
             provider: Provider::Claude,

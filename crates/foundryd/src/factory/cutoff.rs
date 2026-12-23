@@ -269,6 +269,7 @@ mod tests {
             let port = listener.local_addr().unwrap().port();
             let home = tempfile::tempdir().unwrap();
             let config = Config {
+                codex: vec!["codex".into()],
                 claude: [
                     &built("foundry-fake-agent").to_string_lossy(),
                     "--script",

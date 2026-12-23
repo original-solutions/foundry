@@ -6709,6 +6709,7 @@ impl Setup {
             version: store.own_next_version().unwrap(),
             deleted: false,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace: id,
                 terminal,
@@ -8155,6 +8156,7 @@ mod tidy_workspaces {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: session,
                     workspace: id,
                     terminal,
@@ -8842,6 +8844,7 @@ mod settled_expiry {
                     setup.terminals.clone(),
                     setup.data.path(),
                     Config {
+                        codex: vec!["codex".into()],
                         claude: vec!["false".into()],
                         claude_json: setup.data.path().join(".claude.json"),
                         hook_port: 9,
@@ -8899,6 +8902,7 @@ mod settled_expiry {
 
         fn settled(&self, id: WorkspaceId, terminal: TerminalId) -> Session {
             Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace: id,
                 terminal,
@@ -9234,6 +9238,7 @@ mod widened_archive {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: session,
                     workspace: id,
                     terminal,
@@ -9824,6 +9829,7 @@ mod widened_archive {
                 version: store.own_next_version().unwrap(),
                 deleted: true,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: session,
                     workspace: id,
                     terminal,

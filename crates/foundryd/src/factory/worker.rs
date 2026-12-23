@@ -11,8 +11,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    HostKind, HostWorkspace, MachineHeld, OnHost, Power, ResumeFailure, RunId, SessionTurn,
-    TurnMode,
+    HostKind, HostWorkspace, MachineHeld, OnHost, Power, Provider, ResumeFailure, RunId,
+    SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
@@ -289,6 +289,8 @@ pub struct RulingStopRead {
 #[serde(deny_unknown_fields)]
 pub struct CouncilSeatStart {
     pub lens: foundry_proto::settings::CouncilLens,
+    #[serde(default, skip_serializing_if = "Provider::is_claude")]
+    pub provider: Provider,
     pub model: String,
     pub effort: String,
 }
@@ -5758,6 +5760,7 @@ mod tests {
                 seats: CouncilLens::ALL
                     .into_iter()
                     .map(|lens| CouncilSeatStart {
+                        provider: foundry_proto::factory::Provider::Claude,
                         lens,
                         model: "opus".to_owned(),
                         effort: "high".to_owned(),
@@ -5982,5 +5985,28 @@ mod tests {
             refused(routed.start_council(WorkspaceId(id(10)), start()));
             assert_eq!(fleet.calls().len(), 3);
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_providers {
+    use foundry_proto::factory::Provider;
+    use foundry_proto::settings::CouncilLens;
+
+    use super::CouncilSeatStart;
+
+    #[test]
+    fn a_seat_start_says_its_provider_only_when_it_is_not_claude() {
+        let plain = serde_json::json!({ "lens": "intent", "model": "opus", "effort": "high" });
+        let seat: CouncilSeatStart = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(seat.provider, Provider::Claude);
+        assert_eq!(serde_json::to_value(&seat).unwrap(), plain);
+
+        let codex = CouncilSeatStart {
+            provider: Provider::Codex,
+            lens: CouncilLens::Intent,
+            ..seat
+        };
+        assert_eq!(serde_json::to_value(&codex).unwrap()["provider"], "codex");
     }
 }
