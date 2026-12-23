@@ -1,7 +1,8 @@
+import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FactoryStatus } from "../api";
 import { factoryStatus } from "../test-fixtures";
-import { changesNow, compare, justSeen, lookAt, lookAtAll, LOOK_KEY, observe, type Scene, sceneOf } from "./changes";
+import { changesNow, compare, justSeen, lookAt, lookAtAll, LOOK_KEY, observe, type Scene, sceneOf, useChanges } from "./changes";
 import type { Column, FlowBoard, FlowCard } from "./place";
 
 const card = (key: string, column: Column, extra: Partial<FlowCard> = {}): FlowCard => ({
@@ -149,6 +150,24 @@ describe("the last look", () => {
     localStorage.setItem(LOOK_KEY, '{"at":"soon"}');
     observe(scene([run(1, "building")]), 1000);
     expect(ids()).toEqual([]);
+  });
+
+  it("takes the look another tab keeps, and leaves every other key alone", () => {
+    observe(scene([run(1, "building")]), 1000);
+    const { result, unmount } = renderHook(() => useChanges());
+    act(() => observe(scene([run(1, "gate")]), 2000));
+    expect(result.current.changes).toHaveLength(1);
+    const here = localStorage.getItem(LOOK_KEY)!;
+    const there = JSON.stringify({ at: 3000, cards: scene([run(1, "gate")]).cards });
+    localStorage.setItem(LOOK_KEY, there);
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: "foundry.other" })));
+    expect(result.current.changes).toHaveLength(1);
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: LOOK_KEY })));
+    expect(result.current).toMatchObject({ changes: [] });
+    unmount();
+    localStorage.setItem(LOOK_KEY, here);
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: LOOK_KEY })));
+    expect(changesNow().changes).toEqual([]);
   });
 
   it("does not take a machine that dropped out of sight for a change in its runs", () => {

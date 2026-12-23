@@ -5,7 +5,7 @@ import { factoryKey } from "../factory";
 import type { MachineView } from "../fleet";
 import { couldNot, listed, plural } from "../labels";
 import { useNow } from "../StepsPanel";
-import { activityText, liveOf, titleOf } from "./FlowCard";
+import { activityText, attemptOf, liveOf, titleOf } from "./FlowCard";
 import { type GateAttempt, gateLog, type GatePart as Part, type GatePartKey, type GatePartState, leftOf } from "./gateLog";
 import { ageText, type FlowCard } from "./place";
 import { CROSS, StatusMark, TICK } from "./StatusMark";
@@ -160,7 +160,7 @@ function Earlier({ attempts }: { attempts: GateAttempt[] }) {
 }
 
 function useGateLog(live: LiveRun) {
-  const signal = [live.activity, live.activity_since, live.gating, live.gate_at, live.gate_retries_used].join(" ");
+  const signal = [live.activity, live.activity_since, live.gating, live.gate_at, attemptOf(live)].join(" ");
   const { data, error, isPending, refetch } = useQuery({ queryKey: ["run-events", live.run], queryFn: () => runEvents(live.run), retry: false });
   const seen = useRef(signal);
   useEffect(() => {
@@ -168,7 +168,7 @@ function useGateLog(live: LiveRun) {
     seen.current = signal;
     void refetch();
   }, [signal, refetch]);
-  return { log: data && gateLog(data), error, isPending };
+  return { log: data && gateLog(data, live.pr_url), error, isPending };
 }
 
 export const showsGate = (card: FlowCard): boolean => card.column === "gate" || (card.column === "building" && liveOf(card)?.gate_at !== undefined);

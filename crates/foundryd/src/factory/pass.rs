@@ -2754,6 +2754,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         limits_minutes: Some(self.config.limits.minutes).filter(|m| *m > 0),
                         stop_requested: k.seen.stop_requested,
                         gate_machine: gate_work.machine,
+                        gate_attempt: gating::gate_attempt(&k.events, &k.seen),
                         conflict: state == Some(State::PrOpen)
                             && self
                                 .memo

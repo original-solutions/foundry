@@ -55,8 +55,8 @@ describe("what is likely next", () => {
     expect([...ahead.slots, ...ahead.ready]).toEqual([]);
   });
 
-  it("says nothing of a run the gate sent back, a dead one, one out of reach, or one with no claim time or no usual time", () => {
-    const cards = [card(1, "building", 5, { built_at: NOW - MIN }), card(2, "building", 5, {}, { dead: true }), card(3, "building", 5), card(4, "building", undefined), card(6, "gate", 5, { gate_retries_used: 1, built_at: NOW - MIN })];
+  it("says nothing of a run past its first gate attempt, also when a review sent it back, a dead one, one out of reach, or one with no claim time or no usual time", () => {
+    const cards = [card(1, "building", 5, { built_at: NOW - MIN }), card(2, "building", 5, {}, { dead: true }), card(3, "building", 5), card(4, "building", undefined), card(6, "gate", 5, { gate_retries_used: 1, built_at: NOW - MIN }), card(7, "gate", 5, { gate_attempt: 2, built_at: NOW - MIN })];
     expect(look(cards, 30, 50, (one) => one.issue === 3).runs.size).toBe(0);
     expect(look([card(5, "building", 5)]).runs.size).toBe(0);
   });

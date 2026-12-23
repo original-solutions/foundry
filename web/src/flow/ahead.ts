@@ -1,6 +1,6 @@
 import type { FactoryStatus } from "../api";
 import { NO_RUN_SLOT } from "../generated/limits";
-import { liveOf } from "./FlowCard";
+import { attemptOf, liveOf } from "./FlowCard";
 import { pastUsual } from "./lanes";
 import { ageText, type FlowBoard, type FlowCard, upNextGroups } from "./place";
 
@@ -35,7 +35,7 @@ export function about(minutes: number): string {
 
 function runAhead(card: FlowCard, status: FactoryStatus | undefined, now: number): RunAhead | undefined {
   const live = liveOf(card);
-  if (live?.claimed_at === undefined || card.dead || live.gate_retries_used > 0) return undefined;
+  if (live?.claimed_at === undefined || card.dead || attemptOf(live) > 1) return undefined;
   const age = Math.max(0, now - live.claimed_at) / MINUTE;
   const building = card.column === "building";
   if (building && live.built_at !== undefined) return undefined;

@@ -43,6 +43,7 @@ const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 function Layout() {
   const { sent, state, link, memory, remembering, stale, here, machines, now, contact = IN_CONTACT } = useFleetView();
   const nameOf = machineName(machines, state.settings);
+  const projectName = (id: string) => state.settings.projects.find((p) => p.id === id)?.name ?? id;
   const { terminalId } = useParams({ strict: false });
   const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
@@ -279,8 +280,8 @@ function Layout() {
                 <LinkBanner
                   link={link}
                   remembered={remembering ? memory?.at : undefined}
-                  awaited={{ machines: contact.awaited.machines.map(nameOf), projects: contact.awaited.projects.map((id) => state.settings.projects.find((p) => p.id === id)?.name ?? id) }}
-                  missed={contact.missed && { at: contact.missed.at, machines: contact.missed.machines.map(nameOf) }}
+                  awaited={{ machines: contact.awaited.machines.map(nameOf), projects: contact.awaited.projects.map(projectName) }}
+                  missed={contact.missed && { at: contact.missed.at, machines: contact.missed.machines.map(nameOf), projects: contact.missed.projects.map(projectName) }}
                 />
                 {notify.notify.away && <Away records={sent.records} synced={sent.synced} machines={machines} onOpen={show} onShown={setCaughtUp} />}
                 {taskWarning && (

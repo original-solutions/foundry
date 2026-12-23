@@ -5,10 +5,10 @@ import { splitPath, totals } from "../changes";
 import { changesQuery } from "../changesRead";
 import { couldNot, plural } from "../labels";
 import { useShell } from "../pages";
-import { pollEvery } from "../poll";
+import { fewAtOnce, pollEvery } from "../poll";
 import { CHECKS_EVERY, checksPending, SHIPPING_STALE, shippingQuery } from "../shippingRead";
 import { titleOf } from "./FlowCard";
-import { buildAt, type Fact, type FactTone, factsOf, filesOf, nameOf, type Overlap, overlapsOf, type Read, readOf, type Unlocked, unlockedBy, verdictOf } from "./mergeFacts";
+import { buildAt, type Fact, type FactTone, factsOf, filesOf, nameOf, type Overlap, overlapsOf, type Read, type Unlocked, unlockedBy, verdictOf } from "./mergeFacts";
 import type { FlowCard } from "./place";
 import { CROSS, StatusMark, TICK } from "./StatusMark";
 import { FlowBoardContext, useShowCard } from "./useFlowBoard";
@@ -25,11 +25,17 @@ const TONES: Record<FactTone, { text: string; mark: string; path: string }> = {
   quiet: { text: "text-(--flow-muted)", mark: "text-(--flow-dim)", path: "M5 8h6" },
 };
 
-function read<T extends object>(query: UseQueryResult<T>, on: boolean, what: string): Read<T> {
+const stillReading = (query: UseQueryResult<unknown>) => query.isStale && query.fetchStatus !== "idle";
+
+function read<T extends object>(query: UseQueryResult<T>, on: boolean, what: string, polled = false): Read<T> {
   if (!on) return undefined;
-  if (query.data !== undefined) return query.data;
-  return query.isError ? { failed: couldNot(what, query.error) } : "reading";
+  if (query.isError) return { failed: couldNot(what, query.error) };
+  if (query.data === undefined || (stillReading(query) && !polled)) return "reading";
+  return query.data;
 }
+
+const AT_ONCE = 3;
+const readFew = fewAtOnce(AT_ONCE);
 
 interface Brief {
   workspace?: string;
@@ -48,17 +54,17 @@ function useBrief(card: FlowCard): Brief {
   const changes = useQuery({ ...changesQuery(workspace ?? ""), enabled: on, staleTime: SHIPPING_STALE, retry: false });
   const others = on ? merge.flatMap((one) => (one.key !== card.key && one.project === card.project ? [{ card: one, workspace: buildAt(one).workspace }] : [])) : [];
   const near = others.flatMap((one) => (one.workspace === undefined ? [] : [{ card: one.card, workspace: one.workspace }]));
-  const theirs = useQueries({ queries: near.map((one) => ({ ...changesQuery(one.workspace), staleTime: SHIPPING_STALE, retry: false })) });
+  const theirs = useQueries({ queries: near.map((one) => ({ ...changesQuery(one.workspace), queryFn: ({ signal }: { signal: AbortSignal }) => readFew(signal, changesQuery(one.workspace).queryFn), staleTime: SHIPPING_STALE, retry: false })) });
   const mine = read(changes, on, "read what it changes");
-  const known = readOf(mine);
+  const known = changes.data;
   const files = known?.files ?? [];
   const overlaps = overlapsOf(
     files,
-    near.map((one, i) => ({ card: one.card, files: theirs[i]?.data?.files ?? [] })),
+    near.map((one, i) => ({ card: one.card, files: theirs[i]?.isError ? [] : (theirs[i]?.data?.files ?? []) })),
   );
-  const comparing = files.length > 0 && theirs.some((one) => one.isPending);
+  const comparing = files.length > 0 && theirs.some((one) => !one.isError && stillReading(one));
   const unread = files.length === 0 ? [] : others.filter(({ workspace }) => workspace === undefined || theirs[near.findIndex((one) => one.workspace === workspace)]?.isError).map((one) => one.card);
-  const facts = factsOf({ card, shipping: read(shipping, on, "read GitHub's checks"), changes: mine, overlaps, comparing, unread, away: at.away });
+  const facts = factsOf({ card, shipping: read(shipping, on, "read GitHub's checks", checksPending(shipping.data)), changes: mine, overlaps, comparing, unread, away: at.away });
   const sum = known && totals(known);
   return { workspace, facts, files, overlaps, ...(sum && { size: `+${sum.added} −${sum.removed} · ${plural(sum.files, "file")}` }) };
 }

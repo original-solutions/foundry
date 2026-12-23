@@ -3507,6 +3507,7 @@ mod what_a_live_run_holds {
             let runs = rig.status().runs;
             let live = runs.iter().find(|r| r.run == run).expect("the run is live");
             assert_eq!(live.gate_retries_used, used, "{kind}");
+            assert_eq!(live.gate_attempt, Some(2), "{kind}");
         }
     }
 

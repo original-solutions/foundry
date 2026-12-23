@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Changes, FileChange, PullRequest, Shipping } from "../api";
 import type { MachineView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
+import { CHECKS_EVERY, SHIPPING_STALE } from "../shippingRead";
 import { liveRun, ME, waitingIssue } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, type Routes, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
@@ -118,6 +119,131 @@ describe("before you merge, in the peek", () => {
     await show(ready(1, { column: "gate", workspaces: [] }));
     expect(screen.queryByRole("region", { name: "Before you merge" })).toBeNull();
     expect(daemon.reads.filter((r) => r.url.includes("/workspaces/"))).toEqual([]);
+  });
+});
+
+describe("a read that is still out, runs again or fails", () => {
+  const clear = "Nothing here stands in the way";
+  const held = () => {
+    const out: (() => void)[] = [];
+    return { out, wait: (body: unknown) => new Promise<Response>((go) => out.push(() => go(json(200, body)))) };
+  };
+  const flush = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const count = (daemon: { reads: { url: string }[] }, end: string) => daemon.reads.filter(({ url }) => url.endsWith(end)).length;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it.each(["peek", "card"] as const)("does not call it clear while another pull request's files are out, in the %s", async (what) => {
+    const { out, wait } = held();
+    fakeDaemon({ ...reads({}), "/api/workspaces/:id/changes": (_, url) => (url.includes("w1") ? json(200, changes(file("src/a.ts"))) : wait(changes(file("src/a.ts")))) });
+    await show(ready(1), [ready(2)], what);
+    if (what === "card") fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+    const shown = () => (what === "card" ? screen.getByRole("dialog") : brief());
+    await within(shown()).findByText("Comparing its files with the other pull requests…");
+    await within(shown()).findByText("GitHub's checks pass");
+    expect(within(shown()).queryByText(clear)).toBeNull();
+    out[0]();
+    await within(shown()).findByText("PR #102 changes a.ts too, so the one that merges second may conflict");
+    expect(within(shown()).queryByText("Comparing its files with the other pull requests…")).toBeNull();
+  });
+
+  it("reads pending checks again every minute until they end, and its files once", async () => {
+    let checks: PullRequest["checks"] = "pending";
+    const daemon = fakeDaemon({ ...reads({ w1: [file("a.test.ts")] }), "/api/workspaces/:id/pr": () => json(200, shipping({ checks })) });
+    await show(ready(1), [], "card");
+    fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+    const dialog = screen.getByRole("dialog");
+    await within(dialog).findByText("GitHub's checks are still running");
+    checks = "failing";
+    await flush(CHECKS_EVERY);
+    await within(dialog).findByText("GitHub's checks are failing");
+    expect(count(daemon, "/pr")).toBe(2);
+    await flush(CHECKS_EVERY * 4);
+    expect(count(daemon, "/pr")).toBe(2);
+    expect(count(daemon, "/changes")).toBe(1);
+  });
+
+  it("keeps saying the checks run while it asks again, with no flicker", async () => {
+    const { wait } = held();
+    let first = true;
+    fakeDaemon({
+      ...reads({ w1: [file("a.test.ts")] }),
+      "/api/workspaces/:id/pr": () => {
+        if (!first) return wait(shipping());
+        first = false;
+        return json(200, shipping({ checks: "pending" }));
+      },
+    });
+    await show(ready(1));
+    await within(brief()).findByText("GitHub's checks are still running");
+    await flush(CHECKS_EVERY + 1000);
+    expect(within(brief()).getByText("GitHub's checks are still running")).toBeDefined();
+    expect(within(brief()).queryByText("Reading GitHub's checks…")).toBeNull();
+  });
+
+  async function reopened(again: Partial<Record<"/pr" | "/changes" | "w2", () => Response | Promise<Response>>>) {
+    let later = false;
+    const answer = (key: "/pr" | "/changes" | "w2", was: unknown) => (later ? (again[key]?.() ?? json(200, was)) : json(200, was));
+    fakeDaemon({
+      ...reads({}),
+      "/api/workspaces/:id/pr": () => answer("/pr", shipping()),
+      "/api/workspaces/:id/changes": (_, url) => (url.includes("w2") ? answer("w2", changes(file("b.ts"))) : answer("/changes", changes(file("a.test.ts")))),
+    });
+    await show(ready(1), [ready(2)], "card");
+    const open = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Merge" }));
+      return screen.findByRole("dialog", { name: "Merge PR #101?" });
+    };
+    const dialog = await open();
+    await within(dialog).findByText(clear);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    later = true;
+    await flush(SHIPPING_STALE + 1000);
+    return open();
+  }
+
+  it.each([
+    ["/pr", "Reading GitHub's checks…"],
+    ["/changes", "Reading what it changes…"],
+    ["w2", "Comparing its files with the other pull requests…"],
+  ] as const)("does not show an old answer as clear while %s is read again", async (key, said) => {
+    const { out, wait } = held();
+    const dialog = await reopened({ [key]: () => wait(key === "/pr" ? shipping() : changes(file("a.test.ts"))) });
+    expect(within(dialog).getByText(said)).toBeDefined();
+    await flush(500);
+    expect(within(dialog).queryByText(clear)).toBeNull();
+    out[0]();
+    await waitFor(() => expect(within(dialog).queryByText(said)).toBeNull());
+  });
+
+  it.each([
+    ["/pr", "Could not read GitHub's checks: gh broke."],
+    ["/changes", "Could not read what it changes: gh broke."],
+    ["w2", "The files of PR #102 could not be read, so they are not compared"],
+  ] as const)("does not show an old answer as clear when reading %s again fails", async (key, said) => {
+    const dialog = await reopened({ [key]: () => json(500, { error: "gh broke" }) });
+    await within(dialog).findByText(said);
+    expect(within(dialog).getByText("Not everything could be checked")).toBeDefined();
+    expect(within(dialog).queryByText("GitHub's checks pass") === null).toBe(key === "/pr");
+  });
+
+  it("reads the other pull requests three at a time, and drops the rest when the peek closes", async () => {
+    const { out, wait } = held();
+    const daemon = fakeDaemon({ ...reads({}), "/api/workspaces/:id/changes": (_, url) => (url.includes("/w1/") ? json(200, changes(file("a.test.ts"))) : wait(changes())) });
+    const shown = await show(ready(1), [2, 3, 4, 5, 6].map((n) => ready(n)));
+    await waitFor(() => expect(count(daemon, "/changes")).toBe(4));
+    await flush(500);
+    expect(count(daemon, "/changes")).toBe(4);
+    out[0]();
+    await waitFor(() => expect(count(daemon, "/changes")).toBe(5));
+    shown.unmount();
+    for (const end of out) end();
+    await flush(500);
+    expect(count(daemon, "/changes")).toBe(5);
   });
 });
 

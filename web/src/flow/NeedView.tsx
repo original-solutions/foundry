@@ -10,7 +10,7 @@ import { CardMenuButton, StopDialog, useCardActs } from "./CardMenu";
 import { Head, liveOf, projectChip, rowLook, titleOf } from "./FlowCard";
 import { holdsOf } from "./holds";
 import { LucideChevronLeft, LucideChevronRight, LucideExternalLink, LucideX } from "./icons";
-import { look } from "./look";
+import { barLook, look } from "./look";
 import { decidable, DirectorBlock, NeedActions, needOf, TONE, useShownDraft } from "./NeedYou";
 import { onThis, PeekTerminal } from "./PeekTerminal";
 import { ageText, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, issueOf, upNextGroups, waitedSince } from "./place";
@@ -232,8 +232,6 @@ function Detail({ card, left, back, projects, machines, here, now }: { card: Pla
   );
 }
 
-const STEP = "flex h-8 cursor-pointer items-center gap-1 rounded-md px-3 text-xs font-semibold disabled:cursor-default disabled:opacity-40 max-md:h-11 max-md:flex-1 max-md:justify-center max-md:text-sm";
-
 export function NeedView({
   board,
   next,
@@ -331,11 +329,11 @@ export function NeedView({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2 border-t border-(--flow-border) px-5 py-3 max-md:px-4">
-            <button type="button" disabled={!before} onClick={() => step(before)} className={`${STEP} bg-(--flow-raised)`}>
+            <button type="button" disabled={!before} onClick={() => step(before)} className={`${barLook(false)} max-md:flex-1`}>
               <LucideChevronLeft className="size-3.5" />
               Previous
             </button>
-            <button type="button" disabled={!after} onClick={() => step(after)} className={`${STEP} ${left !== undefined && after ? "bg-(--flow-accent) text-(--flow-on-accent) [&_path]:fill-(--flow-on-accent)" : "bg-(--flow-raised)"}`}>
+            <button type="button" disabled={!after} onClick={() => step(after)} className={`${barLook(left !== undefined && after !== undefined)} max-md:flex-1`}>
               Next
               <LucideChevronRight className="size-3.5" />
             </button>

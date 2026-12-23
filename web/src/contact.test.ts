@@ -106,9 +106,16 @@ describe("useContact", () => {
     act(() => vi.advanceTimersByTime(BACK_WITHIN - 1));
     expect(result.current.contact.missed).toBeUndefined();
     act(() => vi.advanceTimersByTime(1));
-    expect(result.current.contact.missed).toEqual({ at: T0 + 1000 + BACK_WITHIN, machines: [OTHER] });
+    expect(result.current.contact.missed).toEqual({ at: T0 + 1000 + BACK_WITHIN, machines: [OTHER], projects: ["p1"] });
     expect(result.current.state).toBe(sent);
     expect(result.current.contact.since).toEqual({ [OTHER]: T0 + 1000 + BACK_WITHIN });
+  });
+
+  it("names a factory that does not report though every machine is back", () => {
+    const { result, rerender } = watch();
+    rerender({ sent: at({ factory: {} }), link: back });
+    act(() => vi.advanceTimersByTime(BACK_WITHIN));
+    expect(result.current.contact.missed).toEqual({ at: T0 + 1000 + BACK_WITHIN, machines: [], projects: ["p1"] });
   });
 
   it("keeps the last whole picture when the daemon goes away again before everyone is back", () => {

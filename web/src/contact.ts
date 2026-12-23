@@ -13,9 +13,11 @@ export interface Awaited {
 
 export interface Contact {
   awaited: Awaited;
-  missed?: { at: number; machines: string[] };
+  missed?: Awaited & { at: number };
   since: Record<string, number>;
 }
+
+const lines = (text: string) => (text === "" ? [] : text.split("\n"));
 
 const NOBODY: Awaited = { machines: [], projects: [] };
 
@@ -79,18 +81,19 @@ export function useContact(sent: FleetState, link: Link, sentAt: number): { stat
   if (!lost && before !== undefined && before !== sent && !waitsForAny(awaited)) setBefore(undefined);
   const waiting = waitsForAny(awaited);
   const machines = awaited.machines.join("\n");
+  const projects = awaited.projects.join("\n");
   const until = waiting && link.back ? link.back.at + BACK_WITHIN : undefined;
   useEffect(() => {
     if (until === undefined) return;
     const timer = setTimeout(
       () => {
         setBefore(undefined);
-        if (machines !== "") setMissed({ at: Date.now(), machines: machines.split("\n") });
+        setMissed({ at: Date.now(), machines: lines(machines), projects: lines(projects) });
       },
       Math.max(0, until - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [until, machines]);
+  }, [until, machines, projects]);
   const [seen, setSeen] = useState<Seen>({ online: [], since: {} });
   if (state.online !== undefined && state.online !== seen.online) setSeen(seenNow(seen, state.online, state.settings.machines.map((m) => m.id), Math.max(sentAt, missed?.at ?? 0)));
   const since = seen.since;

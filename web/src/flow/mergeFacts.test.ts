@@ -48,6 +48,11 @@ describe("what to know before a merge", () => {
     expect(verdictOf(all)).toEqual({ tone: "err", text: "5 things to look at first" });
   });
 
+  it("counts an attempt the review sent back, which spends no gate retry", () => {
+    expect(said({ card: base({ run: { item: liveRun({ step: "pr-open", gate_attempt: 2 }) } }) })).toContainEqual(["ok", "The gate passed on attempt 2"]);
+    expect(said({ card: base({ run: { item: liveRun({ step: "pr-open", gate_attempt: 1 }) } }) })).toContainEqual(["ok", "The gate passed"]);
+  });
+
   it.each([
     [{ checks: "pending" }, "warn", "GitHub's checks are still running"],
     [{ checks: "none" }, "quiet", "The pull request has no GitHub checks"],
@@ -108,6 +113,7 @@ describe("where a run's pull request is read", () => {
   it("says why when there is none, or its machine is offline, or Vims has it", () => {
     expect(buildAt(base({ workspaces: [] }))).toEqual({ away: "Its workspace is gone, so its checks and files show only on GitHub" });
     expect(buildAt(base({ workspaces: [place("w", "fac/1-1", { ...machine, status: "offline" })] }))).toEqual({ away: "rack-1 is offline, so its checks and files cannot be read here" });
+    expect(buildAt(base({ workspaces: [place("w", "fac/1-1", { ...machine, status: "unknown" })] }))).toEqual({ away: "Waiting to hear from rack-1 again, so its checks and files cannot be read yet" });
     const relay = base({ terminals: [{ kind: "session", terminal: "t", session: "s", state: "idle", workspace: "w1", relay: true }] });
     expect(buildAt(relay)).toEqual({ away: "Its workspace is on Vims, so its checks and files show only on GitHub" });
   });

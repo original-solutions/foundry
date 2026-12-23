@@ -71,5 +71,22 @@ export function pollEvery(every: number, live: boolean) {
   };
 }
 
+export function fewAtOnce(most: number) {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> => {
+    if (running < most) running++;
+    else await new Promise<void>((go) => waiting.push(go));
+    try {
+      signal.throwIfAborted();
+      return await work();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  };
+}
+
 export const BOARD_BUSY_EVERY = 30_000;
 export const PREVIEW_EVERY = 15_000;

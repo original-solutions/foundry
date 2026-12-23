@@ -3,6 +3,7 @@ import { splitPath } from "../changes";
 import { gateWorkspace, prNumber } from "../factory";
 import { listed, plural } from "../labels";
 import { heldBackBy } from "./asks";
+import { attemptOf } from "./FlowCard";
 import { blockerKeys, type FlowCard, relayed } from "./place";
 
 export type FactTone = "err" | "warn" | "unknown" | "wait" | "ok" | "quiet";
@@ -46,6 +47,7 @@ export function buildAt(card: FlowCard): { workspace: string; away?: undefined }
   const at = card.workspaces.find(({ workspace }) => gateWorkspace(workspace.name) === undefined);
   if (at === undefined) return { away: "Its workspace is gone, so its checks and files show only on GitHub" };
   if (relayed(card, at.workspace.id)) return { away: "Its workspace is on Vims, so its checks and files show only on GitHub" };
+  if (at.machine?.status === "unknown") return { away: `Waiting to hear from ${at.machine.name} again, so its checks and files cannot be read yet` };
   if (at.machine?.status !== "online") return { away: `${at.machine?.name ?? "Its machine"} is offline, so its checks and files cannot be read here` };
   return { workspace: at.workspace.id };
 }
@@ -102,7 +104,7 @@ export function factsOf({ card, shipping, changes, overlaps, comparing = false, 
   const facts: Fact[] = [
     ...(live?.conflict === true ? [{ tone: "err" as const, text: `It conflicts with ${base}` }] : []),
     ...(card.feedbackWaiting ? [{ tone: "warn" as const, text: "Comments on the pull request still wait for a feedback round" }] : []),
-    ...(live ? [{ tone: "ok" as const, text: live.gate_retries_used > 0 ? `The gate passed on attempt ${live.gate_retries_used + 1}` : "The gate passed" }] : []),
+    ...(live ? [{ tone: "ok" as const, text: attemptOf(live) > 1 ? `The gate passed on attempt ${attemptOf(live)}` : "The gate passed" }] : []),
     ...(away === undefined ? [] : [{ tone: "unknown" as const, text: away }]),
     ...pullFacts(shipping),
     ...changeFacts(changes),

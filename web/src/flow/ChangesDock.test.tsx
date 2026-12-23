@@ -2,11 +2,11 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { useContext, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, LiveRun } from "../api";
-import { emptyState, type FleetState } from "../fleet";
+import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import { FleetViewContext, type FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
 import { factoryStatus, liveRun, ME, settings, waitingIssue } from "../test-fixtures";
-import { FakeSocket, fakeDaemon, json, renderApp, withFleet } from "../test-utils";
+import { FakeSocket, fakeDaemon, json, renderApp, type Routes, withFleet } from "../test-utils";
 import { lookAtAll, LOOK_KEY } from "./changes";
 import { ChangesDock } from "./ChangesDock";
 import { setFlowFilter } from "./filter";
@@ -71,9 +71,9 @@ function Fleet() {
   );
 }
 
-async function show(factory: Record<string, FactoryStatus>) {
-  fakeDaemon({ "GET /api/factory": () => json(200, { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 4, max_gates: 3, model: "opus", effort: "high" }, projects: [] }) });
-  shownView = view(factory);
+async function show(factory: Record<string, FactoryStatus>, { routes = {}, over, looks = true }: { routes?: Routes; over?: Partial<FleetViewValue>; looks?: boolean } = {}) {
+  fakeDaemon({ ...routes, "GET /api/factory": () => json(200, { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 4, max_gates: 3, model: "opus", effort: "high" }, projects: [] }) });
+  shownView = view(factory, over);
   const shown = await renderApp(
     withFleet(
       <Shell.Provider value={shell}>
@@ -82,7 +82,7 @@ async function show(factory: Record<string, FactoryStatus>) {
       {},
     ),
   );
-  await waitFor(() => expect(localStorage.getItem(LOOK_KEY)).not.toBeNull(), { timeout: 5000 });
+  if (looks) await waitFor(() => expect(localStorage.getItem(LOOK_KEY)).not.toBeNull(), { timeout: 5000 });
   return shown;
 }
 
@@ -192,5 +192,54 @@ describe("changes since you looked", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("on a cold load", () => {
+    const LOOK = JSON.stringify({ at: 1, cards: { "p1#1": { place: "building", title: "issue 1", issue: 1, project: "p1", key: "o__r__1__1" } } });
+    const on = (over: Partial<FleetState> = {}): Partial<FleetViewValue> => {
+      const state: FleetState = { ...emptyState, synced: true, settings: settings({ project_factory: { p1: { on: true } } as never }), factory: {}, ...over };
+      return { state, sent: state };
+    };
+    const quiet = async () => {
+      await act(() => new Promise((go) => setTimeout(go, 200)));
+      noDock();
+      expect(localStorage.getItem(LOOK_KEY)).toBe(LOOK);
+    };
+    const held = () => {
+      let answer: (response: Response) => void = () => {};
+      const reply = new Promise<Response>((go) => (answer = go));
+      return { reply: () => reply, answer: (response: Response) => act(async () => answer(response)) };
+    };
+
+    beforeEach(() => localStorage.setItem(LOOK_KEY, LOOK));
+
+    it("waits for a factory that is on, then finds nothing changed", async () => {
+      await show({}, { over: on(), looks: false });
+      await quiet();
+      send({}, on({ factory: status({ runs: [run(1)] }) }));
+      await act(() => new Promise((go) => setTimeout(go, 200)));
+      noDock();
+      expect(JSON.parse(localStorage.getItem(LOOK_KEY)!).cards).toEqual(JSON.parse(LOOK).cards);
+      send({}, on({ factory: status({ runs: [merging(1)] }) }));
+      await dock();
+    });
+
+    it("waits for what needs you", async () => {
+      const attention = held();
+      await show({}, { routes: { "/api/attention": attention.reply }, over: on({ factory: status({ runs: [merging(1)] }) }), looks: false });
+      await quiet();
+      await attention.answer(json(200, { items: [] }));
+      await dock();
+    });
+
+    it("waits for the first read of a hand-made workspace's pull request", async () => {
+      const pr = held();
+      const mine: WorkspaceView = { id: "w9", name: "mine", branch: "mine", base: "main", project: "demo", projectId: "p1", sessions: [], shells: [] };
+      const machines: MachineView[] = [{ id: ME, name: "studio", listed: true, status: "online", sample: null, workspaces: [mine] }];
+      await show({}, { routes: { "/api/workspaces/:id/pr": pr.reply }, over: { ...on({ factory: status({ runs: [merging(1)] }) }), machines }, looks: false });
+      await quiet();
+      await pr.answer(json(200, { branch: "b", pushed: true, unpushed: 0, unreachable: false, pr: null }));
+      await dock();
+    });
   });
 });

@@ -1551,6 +1551,9 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub conflict: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub gate_attempt: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2749,6 +2752,7 @@ pub(crate) mod tests {
                 stop_requested: false,
                 gate_machine: None,
                 conflict: false,
+                gate_attempt: Some(2),
             }],
             held_up: vec![
                 HeldUp {
@@ -6508,6 +6512,7 @@ pub(crate) mod tests {
             assert!(!read.stop_requested);
             assert_eq!(read.gate_machine, None);
             assert!(!read.conflict);
+            assert_eq!(read.gate_attempt, None);
             assert!(read.gating);
             assert_eq!(read.claimed_at, Some(1000));
         }
@@ -6531,6 +6536,7 @@ pub(crate) mod tests {
                 "stop_requested",
                 "gate_machine",
                 "conflict",
+                "gate_attempt",
             ] {
                 assert!(run.get(key).is_none(), "{key}: {run}");
             }
@@ -6550,11 +6556,13 @@ pub(crate) mod tests {
                 stop_requested: true,
                 gate_machine: Some(machine),
                 conflict: true,
+                gate_attempt: Some(3),
                 ..bare_run()
             };
             assert_round_trip(&run);
             let json = serde_json::to_value(&run).unwrap();
             assert_eq!(json["note"], "the gate waits: no machine is free", "{json}");
+            assert_eq!(json["gate_attempt"], 3, "{json}");
             assert_eq!(json["limits_minutes"], 180, "{json}");
             assert_eq!(json["stop_requested"], true, "{json}");
             assert_eq!(json["gate_machine"], machine.to_string(), "{json}");

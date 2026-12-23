@@ -704,6 +704,8 @@ describe("flow card meta", () => {
   });
 
   it("adds the attempt while gating", () => {
+    expect(meta(show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 0, gate_attempt: 2 }), "gate"))).textContent).toContain("attempt 2");
+    cleanup();
     const m = meta(show(runCard(liveRun({ step: "pr-open", gating: true, holds_gate: true, gate_retries_used: 2, minutes_used: 9 }), "gate")));
     expect(within(m).getByText("foundry-studio · attempt 3")).toBeDefined();
   });

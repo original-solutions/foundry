@@ -48,6 +48,8 @@ export const leadOf = (card: Placed) => card.lead?.terminal ?? card.terminals[0]
 
 export const liveOf = (card: Placed): LiveRun | undefined => (card.run && card.run.held === undefined ? card.run.item : undefined);
 
+export const attemptOf = (live: LiveRun): number => live.gate_attempt ?? live.gate_retries_used + 1;
+
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-1.5 py-[3px] text-xs leading-[normal]">
@@ -186,7 +188,7 @@ function Meta({ card, machines, reach }: { card: Placed; machines: MachineView[]
     if (wait) {
       left = [where, wait].filter(Boolean).join(" · ");
     } else {
-      const step = card.column === "gate" ? `attempt ${live.gate_retries_used + 1}` : card.column === "merge" ? "gate passed" : "";
+      const step = card.column === "gate" ? `attempt ${attemptOf(live)}` : card.column === "merge" ? "gate passed" : "";
       const text = [where, step, gate !== "" && live.host === undefined && built !== "" && `built on ${built}`].filter(Boolean).join(" · ");
       left =
         card.column === "merge" && live.conflict === true ? (

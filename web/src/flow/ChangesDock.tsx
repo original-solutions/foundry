@@ -11,6 +11,7 @@ import { filterOn, type FlowFilter, matches, useFlowFilter } from "./filter";
 import { projectChip, titleOf } from "./FlowCard";
 import { boardKey, factoryIn } from "./FlowPage";
 import { LucideChevronDown } from "./icons";
+import { BAR_BUTTON, barLook } from "./look";
 import { ageText, COLUMNS, type FlowBoard } from "./place";
 import { reachIn } from "./reach";
 import { useFirstPrReads } from "./useFlowBoard";
@@ -86,7 +87,6 @@ function Line({ change, projects, onGo }: { change: Change; projects: Project[];
   );
 }
 
-const ACT = "flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold whitespace-nowrap max-md:h-10 max-md:px-3.5";
 const KEY = "font-flow-mono text-[10px] font-normal opacity-70 max-md:hidden";
 
 export function ChangesDock({ board, settle = SETTLE }: { board: FlowBoard; settle?: number }) {
@@ -187,14 +187,14 @@ export function ChangesDock({ board, settle = SETTLE }: { board: FlowBoard; sett
               <LucideChevronDown className={`size-3.5 shrink-0 ${open ? "" : "rotate-180"}`} />
             </button>
             {next && (
-              <button type="button" aria-label={`Next change: ${next.title}`} onClick={() => go(next)} className={`${ACT} bg-(--flow-accent) text-(--flow-on-accent)`}>
+              <button type="button" aria-label={`Next change: ${next.title}`} onClick={() => go(next)} className={barLook(true)}>
                 Next
                 <span aria-hidden className={KEY}>
                   N
                 </span>
               </button>
             )}
-            <button type="button" onClick={() => lookAt(changes.map((one) => one.id), Date.now(), true)} className={`${ACT} text-(--flow-muted) hover:bg-(--flow-raised) ${open ? "" : "max-md:hidden"}`}>
+            <button type="button" onClick={() => lookAt(changes.map((one) => one.id), Date.now(), true)} className={`${BAR_BUTTON} text-(--flow-muted) hover:bg-(--flow-raised) ${open ? "" : "max-md:hidden"}`}>
               Mark all seen
             </button>
           </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { listed } from "./labels";
 import { buttonShape, primaryButton } from "./Modal";
 import { heardAgo } from "./samples";
 import { shapes } from "./StateGlyph";
@@ -123,8 +124,7 @@ const NAMED = 2;
 
 function named(names: string[]): string {
   const some = names.slice(0, names.length > NAMED + 1 ? NAMED : names.length);
-  const last = names.length > some.length ? `${names.length - some.length} more` : some.pop();
-  return some.length === 0 ? `${last}` : `${some.join(", ")} and ${last}`;
+  return listed(names.length > some.length ? [...some, `${names.length - some.length} more`] : some);
 }
 
 function CatchingUp({ after, machines, projects }: { after: number; machines: string[]; projects: string[] }) {
@@ -138,26 +138,32 @@ function CatchingUp({ after, machines, projects }: { after: number; machines: st
   );
 }
 
-export function LinkBanner({ link, remembered, awaited = NONE, missed }: { link: Link; remembered?: number; awaited?: { machines: string[]; projects: string[] }; missed?: { at: number; machines: string[] } }) {
+function absent({ machines, projects }: { machines: string[]; projects: string[] }): string {
+  const gone = machines.length > 0 ? `${named(machines)} did not come back` : "";
+  const silent = projects.length > 0 ? `the factory of ${named(projects)} did not report` : "";
+  const said = [gone, silent].filter(Boolean).join(", and ");
+  return `${gone === "" ? said.replace(/^t/, "T") : said}.`;
+}
+
+export function LinkBanner({ link, remembered, awaited = NONE, missed }: { link: Link; remembered?: number; awaited?: { machines: string[]; projects: string[] }; missed?: { at: number; machines: string[]; projects: string[] } }) {
   const [shown, setShown] = useState<number>();
   const back = link.back;
   const at = missed?.at ?? back?.at;
+  const waiting = awaited.machines.length + awaited.projects.length > 0;
   useEffect(() => {
-    if (at === undefined) return;
+    if (at === undefined || waiting) return;
     const timer = setTimeout(() => setShown(at), BACK_FOR);
     return () => clearTimeout(timer);
-  }, [at]);
+  }, [at, waiting]);
 
   if (link.lostAt !== undefined) return <Lost link={link} remembered={remembered} />;
   if (remembered !== undefined) return <Connecting remembered={remembered} />;
-  if (back && awaited.machines.length + awaited.projects.length > 0) return <CatchingUp after={back.after} {...awaited} />;
+  if (back && waiting) return <CatchingUp after={back.after} {...awaited} />;
   if (!back || at === shown) return null;
   if (missed)
     return (
       <div role="status" className={`${card} border-amber-400/30 text-amber-200`}>
-        <span className="font-medium">
-          {named(missed.machines)} did not come back.
-        </span>{" "}
+        <span className="font-medium">{absent(missed)}</span>{" "}
         <span className="text-amber-200/70">Everything else is live again.</span>
       </div>
     );

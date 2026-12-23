@@ -6,6 +6,7 @@ import { readStored, store } from "../storage";
 import { about, type Ahead, type RunAhead } from "./ahead";
 import { activityText, projectChip, titleOf } from "./FlowCard";
 import { closestToLimit, type Lane, lanesOf } from "./lanes";
+import { BUTTON } from "./look";
 import { TONE } from "./NeedYou";
 import { COLUMN_NAMES, type FlowBoard, type FlowCard, minutesText } from "./place";
 import { machineNote } from "./SlotsStrip";
@@ -183,7 +184,7 @@ export function SlotsView({
             toggle.current?.focus();
             onClose();
           }}
-          className="flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-(--flow-muted) hover:bg-(--flow-raised) md:-mr-2 max-md:hidden"
+          className={`${BUTTON} cursor-pointer gap-1.5 text-(--flow-muted) hover:bg-(--flow-raised) md:-mr-2.5 max-md:hidden`}
         >
           Hide
           <kbd aria-hidden className="font-flow-mono text-[10px] opacity-70">

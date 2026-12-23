@@ -32,6 +32,15 @@ const FAILED_PART: Record<string, GatePartKey[]> = { command: ["suite"], checks:
 
 const page = (url: string | undefined) => (url?.startsWith("https://github.com/") ? url : undefined);
 
+const comment = (prUrl: string | undefined, id: string | undefined) => (counted(id ?? "") === undefined ? undefined : page(prUrl && `${prUrl}#issuecomment-${id}`));
+
+const LENSES = 3;
+
+function allReady(json: string): boolean {
+  const seats = (parsed(json) as { seats?: unknown } | null | undefined)?.seats;
+  return Array.isArray(seats) && new Set(seats.map((seat) => seat?.lens)).size === LENSES && seats.every((seat) => seat?.ready === true);
+}
+
 const counted = (text: string): number | undefined => (/^\d+$/.test(text) ? Number(text) : undefined);
 
 function parsed(text: string): unknown {
@@ -42,9 +51,27 @@ function parsed(text: string): unknown {
   }
 }
 
+interface Council {
+  attempt: GateAttempt;
+  head: string;
+  review: string;
+  ready: boolean;
+}
+
 class Log {
   attempts: GateAttempt[] = [];
+  readonly prUrl: string | undefined;
+  councils: Council[] = [];
+  rulings = new Map<number, GateAttempt>();
   private placed = new Map<number, { attempt: GateAttempt; key?: GatePartKey }>();
+
+  constructor(prUrl: string | undefined) {
+    this.prUrl = prUrl;
+  }
+
+  council(is: (one: Council) => boolean): Council | undefined {
+    return this.councils.filter(is).at(-1);
+  }
 
   attempt(n: number): GateAttempt {
     const known = this.attempts.find((one) => one.n === n);
@@ -171,27 +198,41 @@ const READS: Record<string, Read> = {
   "gate-ready-marked": numbered(1, (log, [n], _words, ms) => log.end(n, "ready", ms)),
   "review-requested": reviewed,
   "review-session-requested": reviewed,
-  "review-saved": numbered(1, (log, [k], [status, , score, , blockers, actions, , comment], ms) => {
+  "review-saved": numbered(1, (log, [k], [status, , score, , blockers, actions, , posted], ms) => {
     const open = [[Number(blockers), "blocker"] as const, [Number(actions), "action"] as const].filter(([n]) => n > 0).map(([n, one]) => plural(n, one));
-    log.settle(log.of(k)?.attempt, "review", status === "done" ? "passed" : "failed", ms, { note: [`${score}/5`, open.join(", ")].filter(Boolean).join(" · "), url: page(comment) });
+    log.settle(log.of(k)?.attempt, "review", status === "done" ? "passed" : "failed", ms, { note: [`${score}/5`, open.join(", ")].filter(Boolean).join(" · "), url: page(posted) });
   }),
   "review-passed": reviewAs("passed"),
   "review-dropped": reviewAs("stopped"),
-  "council-requested": numbered(2, (log, [n, k], [head, machine], ms) => log.place(n, k, "council", head, machine, ms)),
-  "council-ended": numbered(1, (log, [k], json, ms) => {
-    const end = parsed(json.join(" ")) as { clean?: unknown } | undefined;
-    log.settle(log.of(k)?.attempt, "council", end?.clean === true ? "passed" : "failed", ms);
+  "council-requested": numbered(2, (log, [n, k], [head, machine, , review], ms) => {
+    log.place(n, k, "council", head, machine, ms);
+    log.councils.push({ attempt: log.attempt(n), head, review, ready: false });
   }),
-  "council-posted": numbered(1, (log, [k], [comment]) => {
+  "council-ended": numbered(1, (log, [k], json, ms) => {
+    const attempt = log.of(k)?.attempt;
+    const council = log.council((one) => one.attempt === attempt);
+    if (council === undefined) return;
+    council.ready = allReady(json.join(" "));
+    if (!council.ready) log.settle(attempt, "council", "failed", ms);
+  }),
+  "council-saved": (log, [, kind, review, head, , ...json], ms) => {
+    const council = kind === "review" ? log.council((one) => one.review === review && one.head === head) : undefined;
+    const open = (parsed(json.join(" ")) as { open?: unknown } | null | undefined)?.open;
+    if (council === undefined || !Array.isArray(open)) return;
+    log.settle(council.attempt, "council", council.ready && open.length === 0 ? "passed" : "failed", ms, open.length > 0 ? { note: plural(open.length, "finding") } : {});
+  },
+  "council-posted": numbered(1, (log, [k], [id]) => {
     const part = log.of(k)?.attempt.parts.find((one) => one.key === "council");
-    const url = page(comment);
+    const url = comment(log.prUrl, id);
     if (part && url) part.url = url;
   }),
   "ruling-requested": numbered(1, (log, [k], [, , ids], ms) => {
-    const attempt = log.of(k)?.attempt;
-    if (attempt) log.start(attempt, "ruling", ms, { note: ids ? plural(ids.split(",").length, "finding") : undefined });
+    const attempt = log.attempts.at(-1);
+    if (attempt === undefined) return;
+    log.rulings.set(k, attempt);
+    log.start(attempt, "ruling", ms, { note: ids ? plural(ids.split(",").length, "finding") : undefined });
   }),
-  "ruling-saved": numbered(1, (log, [k], _words, ms) => log.settle(log.of(k)?.attempt, "ruling", "passed", ms)),
+  "ruling-saved": numbered(1, (log, [k], _words, ms) => log.settle(log.rulings.get(k), "ruling", "passed", ms)),
 };
 
 export const STEP_NAMES = Object.keys(READS);
@@ -207,8 +248,8 @@ function command(log: Log, data: Record<string, unknown>, ms: number) {
   else if (part.state !== "failed") log.settle(attempt, "checks", "passed", ms, { note: part.state === "passed" && part.note ? `${part.note}, ${name}` : name });
 }
 
-export function gateLog(events: RunEvent[]): GateAttempt[] {
-  const log = new Log();
+export function gateLog(events: RunEvent[], prUrl?: string): GateAttempt[] {
+  const log = new Log(prUrl);
   for (const { event, data, ms } of events) {
     if (event === "gate_command") command(log, data, ms);
     if (event !== "step_changed" || typeof data.step !== "string") continue;

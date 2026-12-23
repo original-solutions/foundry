@@ -7,7 +7,8 @@ import { gateLog, leftOf, STEP_NAMES } from "./gateLog";
 const HEAD = "9f3c1ab000000000000000000000000000000000";
 const NEXT = "77aa2ce000000000000000000000000000000000";
 const BASE = "1111111000000000000000000000000000000000";
-const COMMENT = "https://github.com/o/r/pull/9#issuecomment-1";
+const PR = "https://github.com/o/r/pull/9";
+const COMMENT = `${PR}#issuecomment-1`;
 
 const at = (minute: number, event: string, data: Record<string, unknown>): RunEvent => ({ event, data, generation: 1, ms: minute * 60_000 });
 const step = (minute: number, text: string) => at(minute, "step_changed", { step: text });
@@ -95,18 +96,73 @@ describe("the gate's record", () => {
     expect(gateLog([...queued, ...local])[0].queued).toBeUndefined();
   });
 
+  const seats = (...ready: boolean[]) => JSON.stringify(["correctness", "shipping_risk", "intent"].slice(0, ready.length).map((lens, i) => ({ lens, model: "m", effort: "high", ready: ready[i], win: null, risk: null })));
+  const council = (ended: string, clean: boolean, open: string[], head = HEAD, kind = "review") => [
+    step(0, `council-requested 1 1 ${HEAD} m2 w1 4`),
+    step(5, `council-ended 1 {"seats":${ended},"clean":${clean},"diff_facts":null}`),
+    step(5, `council-saved 9 ${kind} 4 ${head} ${BASE} {"clean":${clean},"open":${JSON.stringify(open)},"closed":[],"settled":[]}`),
+    step(6, "council-posted 1 99"),
+  ];
+
   it("follows the council's review and the Director's ruling", () => {
-    const events = [
-      step(0, `council-requested 1 1 ${HEAD} m2 w1 4`),
-      step(5, `council-ended 1 {"seats":[],"clean":false,"diff_facts":null}`),
-      step(5, `council-posted 1 ${COMMENT}`),
-      step(6, `ruling-requested 1 ${HEAD} m2 c1,c2`),
-    ];
-    expect(gateLog(events)[0].parts).toEqual([
-      { key: "council", state: "failed", from: 0, to: 5 * 60_000, url: COMMENT },
+    const events = [...council(seats(true, false, true), false, ["c1", "c2"]), step(6, `ruling-requested 1 ${HEAD} m2 c1,c2`)];
+    expect(gateLog(events, PR)[0].parts).toEqual([
+      { key: "council", state: "failed", from: 0, to: 5 * 60_000, note: "2 findings", url: `${PR}#issuecomment-99` },
       { key: "ruling", state: "running", from: 6 * 60_000, note: "2 findings" },
     ]);
     expect(parts([...events, step(8, `ruling-saved 1 - [{"id":"c1","ruling":"wrong","reason":"r"}]`)])).toEqual(["council failed", "ruling passed"]);
+  });
+
+  it("takes a council that is ready on its second turn, with nothing open, as passed", () => {
+    expect(parts(council(seats(true, true, true), false, []))).toEqual(["council passed"]);
+    expect(parts(council(seats(true, true, true), true, []))).toEqual(["council passed"]);
+  });
+
+  it.each([
+    ["a seat is not ready", seats(true, true, false), []],
+    ["a finding is open", seats(true, true, true), ["c1"]],
+    ["a lens has no seat", seats(true, true), []],
+  ])("takes a council as failed when %s", (_, ended, open) => {
+    expect(parts(council(ended, false, open))).toEqual(["council failed"]);
+  });
+
+  it("does not take a shadow council's record, nor one of another commit, for the gate's own", () => {
+    expect(parts(council(seats(true, true, true), true, ["c1"], HEAD, "shadow"))).toEqual(["council running"]);
+    expect(parts(council(seats(true, true, true), true, ["c1"], NEXT))).toEqual(["council running"]);
+  });
+
+  it("links the council's comment only from its id and the run's pull request", () => {
+    const urlOf = (events: RunEvent[], pr?: string) => gateLog(events, pr)[0].parts[0].url;
+    const events = council(seats(true, true, true), true, []);
+    expect(urlOf(events, PR)).toBe(`${PR}#issuecomment-99`);
+    expect(urlOf(events)).toBeUndefined();
+    expect(urlOf(events, "javascript:alert(1)//")).toBeUndefined();
+    expect(urlOf([...events.slice(0, 3), step(6, `council-posted 1 ${COMMENT}`)], PR)).toBeUndefined();
+  });
+
+  it("puts a ruling on the attempt it judges, though it counts its own numbers", () => {
+    const events = [
+      step(0, `gate-requested 1 1 ${HEAD} ${BASE} m2`),
+      step(5, "gate-failing 1 command"),
+      step(9, `gate-requested 2 3 ${NEXT} ${BASE} m2`),
+      step(12, "gate-ended 3 0"),
+      step(12, `review-session-requested 2 4 ${NEXT} m2 w1`),
+      step(20, `review-saved 4 open 1 4 ${NEXT} 0 1 0 ${COMMENT} F1`),
+      step(21, `ruling-requested 1 ${NEXT} m2 F1`),
+    ];
+    const keys = (log: ReturnType<typeof gateLog>) => log.map(({ n, parts: list }) => [n, list.map(({ key, state }) => `${key} ${state}`)]);
+    expect(keys(gateLog(events))).toEqual([
+      [1, ["suite failed"]],
+      [2, ["suite passed", "review failed", "ruling running"]],
+    ]);
+    const later = [...events, step(22, "gate-failing 2 review"), step(30, `ci-waiting 3 ${HEAD} 3 99 ${BASE}`), step(31, `ruling-saved 1 - [{"id":"F1","ruling":"wrong","reason":"r"}]`)];
+    expect(keys(gateLog([...events, later.at(-1)!]))[1][1]).toContain("ruling passed");
+    expect(keys(gateLog(later))[1][1]).toContain("ruling passed");
+    expect(keys(gateLog(later))[2]).toEqual([3, ["checks running"]]);
+  });
+
+  it("shows a ruling when the attempt placed no gate request of its own", () => {
+    expect(parts([step(0, `ci-waiting 1 ${HEAD} 3 99 ${BASE}`), step(3, `ruling-requested 1 ${HEAD} m2 F1`)])).toEqual(["checks running", "ruling running"]);
   });
 
   it("leaves out a link that is not a GitHub page, and a step it cannot read", () => {
