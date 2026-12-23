@@ -4,8 +4,9 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 import { digest, type AnyRecord, type FactoryStatus, type Mark } from "./api";
 import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Moved } from "./absence";
 import { issueUrl } from "./factory";
-import type { FleetState, MachineView } from "./fleet";
-import { useFleetView } from "./FleetView";
+import { IN_CONTACT, waitsForAny } from "./contact";
+import type { MachineView } from "./fleet";
+import { useFleetView, useHeardSince } from "./FleetView";
 import type { Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, SlotWedged } from "./generated/rest";
 import { githubRepo } from "./integrations";
 import { addsSteps, plural } from "./labels";
@@ -31,7 +32,7 @@ export function Away({
   onShown?: (sessions: string[]) => void;
 }) {
   const client = useQueryClient();
-  const { state, stale } = useFleetView();
+  const { stale, contact = IN_CONTACT } = useFleetView();
   const left = useLeft(records, synced);
   const [gone, setGone] = useState<{ of?: number; ids: string[] }>({ ids: [] });
   const dismissed = gone.of === left.since?.at ? gone.ids : [];
@@ -62,10 +63,10 @@ export function Away({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  const entries = fleet.data && withoutGone(fleet.data, state.factory);
-  const listed = entries !== undefined && hasEntries(entries);
+  const listed = fleet.data !== undefined && hasEntries(fleet.data);
+  const heard = useHeardSince(fleet.isSuccess ? fleet.dataUpdatedAt : undefined);
   const quiet = list.length === 0 && !listed && !fleet.isError;
-  const over = left.since !== undefined && quiet && fleet.isSuccess && synced && !stale;
+  const over = left.since !== undefined && quiet && heard && synced && !stale && !waitsForAny(contact.awaited);
   const { close } = left;
   useLayoutEffect(() => {
     if (over) close();
@@ -106,7 +107,7 @@ export function Away({
         </button>
       </header>
       <div className="overflow-y-auto">
-        {listed && <Fleet of={entries} />}
+        {listed && <Fleet of={fleet.data} />}
         {fleet.isError && <p role="alert" className="px-4 py-2.5 text-xs text-red-400">Could not read the fleet's digest: {fleet.error.message}</p>}
         {list.length > 0 && (
           <ul className="flex flex-col gap-0.5 p-1.5">
@@ -131,18 +132,6 @@ function hasEntries({ needs_you, wedged_runs, wedged_slots, ready, merged, merge
 const finishedRuns = ({ merged, merged_by_factory, ended }: Digest): Set<string> => new Set([...merged, ...merged_by_factory, ...ended].map((run) => run.run));
 
 const isCurrent = (run: DigestRun, status: FactoryStatus | undefined): boolean => [...(status?.runs ?? []), ...(status?.held_up ?? [])].some((current) => current.run === run.run);
-
-function withoutGone(of: Digest, factory: FleetState["factory"]): Digest {
-  const finished = finishedRuns(of);
-  const { ready } = of;
-  return {
-    ...of,
-    ready: ready.filter((run) => {
-      const status = factory?.[run.project];
-      return !finished.has(run.run) && (!status?.holds || isCurrent(run, status));
-    }),
-  };
-}
 
 function Fleet({ of }: { of: Digest }) {
   const { factory } = useFleetView().state;

@@ -23,7 +23,7 @@ export interface FleetViewValue {
 }
 
 export const FleetViewContext = createContext<FleetViewValue | undefined>(undefined);
-const TelemetryContext = createContext<TelemetryStore | undefined>(undefined);
+export const TelemetryContext = createContext<TelemetryStore | undefined>(undefined);
 const EMPTY_SNAPSHOT: TelemetrySnapshot = { samples: {}, latest: {} };
 const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY_GET = () => EMPTY_SNAPSHOT;
@@ -50,6 +50,15 @@ export function useTelemetry(): TelemetrySnapshot | undefined {
   const store = useContext(TelemetryContext);
   const snap = useSyncExternalStore(store ? store.subscribe : NOOP_SUBSCRIBE, store ? store.getSnapshot : EMPTY_GET);
   return store ? snap : undefined;
+}
+
+export function useHeardSince(moment: number | undefined): boolean {
+  const store = useContext(TelemetryContext);
+  const [heard, setHeard] = useState<number>();
+  useEffect(() => {
+    if (moment !== undefined) return store?.subscribe(() => setHeard(moment));
+  }, [store, moment]);
+  return moment !== undefined && heard === moment;
 }
 
 export function FleetViewProvider({ children }: { children: ReactNode }) {

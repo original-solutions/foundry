@@ -1087,10 +1087,10 @@ describe("App", () => {
       scheduled: [],
     };
 
-    async function comeBack(away: boolean) {
+    async function comeBack(away: boolean, found = merged) {
       localStorage.setItem(NOTIFY_KEY, JSON.stringify({ cards: true, desktop: false, away }));
       localStorage.setItem(AWAY_KEY, JSON.stringify({ at: Date.now() - 2 * AWAY_MS, versions: { s1: 1 } }));
-      const digest = vi.fn(() => json(200, merged));
+      const digest = vi.fn(() => json(200, found));
       daemonActions({ "/api/digest": digest });
       await open("/", live);
       return digest;
@@ -1101,6 +1101,16 @@ describe("App", () => {
       const fleet = await screen.findByRole("region", { name: "Fleet" });
       expect(within(fleet).getByRole("link", { name: /Fix the login/ })).toBeDefined();
       expect(digest).toHaveBeenCalledTimes(1);
+    });
+
+    it("lists what the daemon says moved once it is heard again, though the digest was empty before that", async () => {
+      const digest = await comeBack(true, { ...merged, merged: [] });
+      await waitFor(() => expect(digest).toHaveBeenCalledTimes(1));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      const moved = session(ME, "s1", "w1", "t1", "stuck", { model: "sonnet", version: 2 });
+      act(() => sockets("/api/events").at(-1)!.deliver(JSON.stringify({ ...live, records: live.records.map((record) => (record.kind === "session" ? moved : record)) })));
+      const card = await screen.findByRole("complementary", { name: "While you were away" });
+      expect(within(card).getByRole("button", { name: "Open sonnet in fix login: Stuck" })).toBeDefined();
     });
 
     it("never shows the Fleet section, nor reads the digest, with the catch-up off", async () => {

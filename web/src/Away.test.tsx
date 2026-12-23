@@ -6,12 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, Briefs, FactoryStatus, Mark, SessionState } from "./api";
 import { AWAY_KEY, AWAY_MS } from "./absence";
 import { Away } from "./Away";
+import type { Contact } from "./contact";
 import { fleet, withFactory } from "./fleet";
+import { TelemetryContext } from "./FleetView";
 import type { AttentionItem, Digest, DigestRun, DigestSlot } from "./generated/rest";
 import type { SharedSettings } from "./generated/wire";
 import { paths, rootSearch } from "./routing";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, withFleet } from "./test-utils";
+import type { TelemetryStore } from "./useFleet";
 
 const MIN = 60_000;
 let clock = 0;
@@ -27,11 +30,24 @@ function routerOf() {
   });
 }
 
-type Link = { synced?: boolean; stale?: boolean };
+type Link = { synced?: boolean; stale?: boolean; contact?: Contact };
 
-function inApp(ui: ReactNode, router: ReturnType<typeof routerOf>, records: AnyRecord[], held: SharedSettings, factory?: Record<string, FactoryStatus>, { synced = true, stale = false }: Link = {}) {
+function inApp(ui: ReactNode, router: ReturnType<typeof routerOf>, records: AnyRecord[], held: SharedSettings, factory?: Record<string, FactoryStatus>, { synced = true, stale = false, contact }: Link = {}) {
   const state = { records, settings: held, factory, synced, held: {}, capabilities: {} };
-  return <RouterContextProvider router={router}>{withFleet(ui, { sent: state, state, stale })}</RouterContextProvider>;
+  return <RouterContextProvider router={router}>{withFleet(ui, { sent: state, state, stale, contact })}</RouterContextProvider>;
+}
+
+function telemetryOf() {
+  const listeners = new Set<() => void>();
+  const snapshot = { samples: {}, latest: {} };
+  const store: TelemetryStore = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getSnapshot: () => snapshot,
+  };
+  return { store, heard: () => listeners.forEach((listener) => listener()) };
 }
 
 function fleetAt(states: { s1?: SessionState; s2?: SessionState; s3?: SessionState } = {}, versions: { s1?: number; s2?: number; s3?: number } = {}, extra: AnyRecord[] = []): AnyRecord[] {
@@ -106,13 +122,16 @@ afterEach(() => {
 function view(records: AnyRecord[], onOpen = vi.fn(), statuses?: Record<string, FactoryStatus>, held: SharedSettings = settings()) {
   const client = new QueryClient();
   const router = routerOf();
+  const { store, heard } = telemetryOf();
   const ui = (r: AnyRecord[], link: Link = {}) => (
     <QueryClientProvider client={client}>
-      {inApp(<Away records={r} synced={link.synced ?? true} machines={withFactory(fleet(r, held, briefs), statuses)} onOpen={onOpen} />, router, r, held, statuses, link)}
+      <TelemetryContext.Provider value={store}>
+        {inApp(<Away records={r} synced={link.synced ?? true} machines={withFactory(fleet(r, held, briefs), statuses)} onOpen={onOpen} />, router, r, held, statuses, link)}
+      </TelemetryContext.Provider>
     </QueryClientProvider>
   );
   const rendered = render(ui(records));
-  return { onOpen, client, router, unmount: rendered.unmount, move: (r: AnyRecord[], link?: Link) => rendered.rerender(ui(r, link)) };
+  return { onOpen, client, router, hear: () => act(heard), unmount: rendered.unmount, move: (r: AnyRecord[], link?: Link) => rendered.rerender(ui(r, link)) };
 }
 
 const panel = () => screen.getByRole("complementary", { name: "While you were away" });
@@ -371,10 +390,11 @@ describe("unattended work", () => {
 
   it("reads again on the next return after a digest that was empty", async () => {
     answers({});
-    view(fleetAt());
+    const { hear } = view(fleetAt());
     away(0, 12);
     await waitFor(() => expect(digests()).toHaveLength(1));
     await settle();
+    hear();
     expect(screen.queryByRole("complementary")).toBeNull();
 
     answers({ merged: [run(7)] });
@@ -404,10 +424,11 @@ describe("unattended work", () => {
 
   it("ends an absence whose digest is empty and that moved no session, so a session that moves later opens no card", async () => {
     answers({});
-    const { move } = view(fleetAt());
+    const { move, hear } = view(fleetAt());
     away(0, 12);
     await waitFor(() => expect(digests()).toHaveLength(1));
     await settle();
+    hear();
 
     move(fleetAt({}, { s1: 3 }));
     await settle();
@@ -422,9 +443,10 @@ describe("unattended work", () => {
   it.each<[string, Link]>([
     ["the daemon is lost", { stale: true }],
     ["the records are not read", { synced: false }],
+    ["a machine is not back since the link was lost", { contact: { awaited: { machines: [OTHER], projects: [] }, since: {} } }],
   ])("does not end an absence while %s, as the sessions it moved are not known yet", async (_, link) => {
     answers({});
-    const { move } = view(fleetAt());
+    const { move, hear } = view(fleetAt());
     vi.spyOn(Date, "now").mockReturnValue(at(0));
     setVisibility("hidden");
     move(fleetAt(), link);
@@ -432,10 +454,41 @@ describe("unattended work", () => {
     setVisibility("visible");
     await waitFor(() => expect(digests()).toHaveLength(1));
     await settle();
+    hear();
     expect(screen.queryByRole("complementary")).toBeNull();
 
     move(fleetAt({}, { s1: 3 }));
     expect(within(panel()).getByRole("button", { name: /^Open opus in fix login/ })).toBeDefined();
+  });
+
+  it("does not end an absence before the daemon is heard again after the digest, as a link that died in the machine's sleep still looks live", async () => {
+    let answer: (response: Response) => void = () => {};
+    digest = () => new Promise((resolve) => (answer = resolve));
+    const { move, hear } = view(fleetAt());
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    hear();
+    await act(async () => answer(json(200, NOTHING)));
+    await settle();
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    move(fleetAt({}, { s1: 3 }));
+    expect(within(panel()).getByRole("button", { name: /^Open opus in fix login/ })).toBeDefined();
+  });
+
+  it("waits to hear the daemon again for each absence", async () => {
+    answers({});
+    const { move, hear } = view(fleetAt());
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    hear();
+
+    away(20, 40);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    await settle();
+    move(fleetAt({}, { s1: 3 }));
+    expect(within(panel()).getByText("20m")).toBeDefined();
   });
 
   it("reads from the first absence again while its card shows only a session", async () => {
@@ -586,22 +639,6 @@ describe("unattended work", () => {
     expect(within(await part("Ready for review")).getByText("abcdef1")).toBeDefined();
   });
 
-  it("lists a run that was ready and then finished only where it finished", async () => {
-    answers({ ready: [run(12), run(21), run(22), run(41)], merged: [run(21)], merged_by_factory: [run(22)], ended: [run(41)] });
-    view(fleetAt(), vi.fn(), live(12, 41));
-    away(0, 12);
-    const names = async (of: string) => within(await part(of)).getAllByRole("link").map((a) => a.textContent);
-    expect(await names("Ready for review")).toEqual(["demo #12 Issue 12", "demo #21 Issue 21", "demo #22 Issue 22"]);
-    expect(await names("Ended without a merge")).toEqual(["demo #41 Issue 41"]);
-  });
-
-  it("leaves Ready for review out when its only run ended without a merge", async () => {
-    answers({ ready: [run(41)], ended: [run(41)] });
-    view(fleetAt());
-    away(0, 12);
-    expect(within(await fleetSection()).getAllByRole("heading").map((h) => h.textContent)).toEqual(["Ended without a merge"]);
-  });
-
   it("links a wedged run that has finished since to its pull request, else its issue, as its card is gone", async () => {
     answers({ wedged_runs: [run(9), run(21, { pr_url: pull(210) }), run(22), run(41)], merged: [run(21, { pr_url: pull(210) })], merged_by_factory: [run(22)], ended: [run(41)] });
     view(fleetAt(), vi.fn(), live(9, 22));
@@ -617,26 +654,13 @@ describe("unattended work", () => {
     expect(await hrefs("Wedged since")).toEqual(["/?card=original-solutions__foundry__9__1", pull(30), issue(4)]);
   });
 
-  it("leaves out a run that was ready and has left the factory since, and lists one it holds up", async () => {
-    answers({ ready: [run(12, { pr_url: pull(120) }), run(13, { pr_url: pull(130) }), run(14)] });
-    view(fleetAt(), vi.fn(), factoryStatus("p1", { [id(12)]: [] }, { [id(14)]: { kind: "stuck" } }));
-    away(0, 12);
-    expect(await hrefs("Ready for review")).toEqual(["/?card=original-solutions__foundry__12__1", "/?card=original-solutions__foundry__14__1"]);
-  });
-
-  it("opens no card for a digest whose only run was ready and has left the factory since", async () => {
-    answers({ ready: [run(13, { pr_url: pull(130) })] });
-    view(fleetAt(), vi.fn(), live(12));
-    away(0, 12);
-    await waitFor(() => expect(digests()).toHaveLength(1));
-    await settle();
-    expect(screen.queryByRole("complementary")).toBeNull();
-  });
-
   it.each([
     ["not been heard", undefined],
     ["been heard for another project only", factoryStatus("p2", {})],
     ["been heard from a machine that does not run it", { p1: { ...factoryStatus("p1", {}).p1, holds: false } }],
+    ["been heard to hold no run, as when it is off", factoryStatus("p1", {})],
+    ["been heard to hold other runs", live(14)],
+    ["been heard with records it cannot read", { p1: { ...factoryStatus("p1", {}).p1, unreadable: [id(12), id(13)] } }],
   ])("lists a ready run with its pull request or issue while its project's factory has %s", async (_, statuses) => {
     answers({ ready: [run(12, { pr_url: pull(120) }), run(13)] });
     view(fleetAt(), vi.fn(), statuses);
