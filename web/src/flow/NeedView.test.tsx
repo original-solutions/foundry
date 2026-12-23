@@ -5,12 +5,12 @@ import type { Project, SessionState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import type { MachineView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
-import { heldUp, ME, OTHER, waitingIssue } from "../test-fixtures";
+import { heldUp, liveRun, ME, OTHER, waitingIssue } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
 import { NeedView } from "./NeedView";
 import type { FlowBoard, FlowCard, FlowTerminal } from "./place";
 
-vi.mock("../TerminalPane", () => ({ TerminalPane: ({ id }: { id: string }) => <div data-testid={`terminal ${id}`} className="xterm" tabIndex={0} /> }));
+vi.mock("../TerminalPane", () => ({ TerminalPane: ({ id, readOnly }: { id: string; readOnly: boolean }) => <div data-testid={`terminal ${id}`} data-readonly={readOnly} className="xterm" tabIndex={0} /> }));
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -208,6 +208,16 @@ describe("a card dealt with", () => {
     expect(within(view()).queryByText(/no longer needs you/)).toBeNull();
   });
 
+  it("lets nobody type into its terminal once its run is at the gate", async () => {
+    const at = (gating: boolean): FlowCard => ({ ...waiting(), kind: "run", issue: 7, column: gating ? "gate" : "need", run: { item: liveRun({ run: "o__r__7__1", gating }) } });
+    await show(boardOf([at(false)]));
+    const terminal = () => within(view()).getByTestId("terminal t-login").dataset.readonly;
+    expect(terminal()).toBe("false");
+    act(() => setBoard(boardOf([], { gate: [at(true)] })));
+    expect(within(view()).getByText("It no longer needs you. It is in Gate now.")).toBeDefined();
+    expect(terminal()).toBe("true");
+  });
+
   it("says when it left the board, and when nothing is left", async () => {
     const card = stuck();
     await show(boardOf([card]));
@@ -316,8 +326,22 @@ describe("a workspace that stopped", () => {
     press("Send");
     press("Next");
     await act(async () => FakeSocket.last().end(1006));
+    expect(within(view()).queryByRole("alert")).toBeNull();
     press("Previous");
     expect(reply("idle-one").value).toBe("Open a pull request");
+    expect(within(view()).getByRole("alert").textContent).toBe("Could not reach idle-one. Open its terminal to reply.");
+    type("idle-one", "Open a pull request now");
+    expect(within(view()).queryByRole("alert")).toBeNull();
+  });
+
+  it("starts a new line on Shift+Enter and takes an input method's Enter, and sends neither", async () => {
+    await show(boardOf([manual("idle-one", "idle")]));
+    type("idle-one", "half a thought");
+    fireEvent.keyDown(reply("idle-one"), { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(reply("idle-one"), { key: "Enter", isComposing: true });
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(reply("idle-one").value).toBe("half a thought");
+    expect(reply("idle-one").disabled).toBe(false);
   });
 
   it("takes no reply for a session on another machine", async () => {

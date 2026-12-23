@@ -184,7 +184,7 @@ export function FlowPage({
   const router = useRouter();
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
-  const [stepped, setStepped] = useState<{ key: string }>();
+  const [stepped, setStepped] = useState<{ key?: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
   const [facing, setFacing] = useState<{ key: string; id: string }>();
   const phone = !useMediaQuery(MD, true);
@@ -360,7 +360,9 @@ export function FlowPage({
   useEffect(() => {
     if (phone && blockedOpen) lookAtColumn("next");
   }, [phone, blockedOpen]);
-  const step = useEffectEvent((key: string) => {
+  const focusFirst = useCallback(() => void focusCard(pageInView(page.current) ?? page.current, undefined, pageInView(page.current) !== undefined), []);
+  const step = useEffectEvent((key: string | undefined) => {
+    if (key === undefined) return focusFirst();
     const at = selected?.key === key ? selected.column : undefined;
     if (phone && at !== undefined) bringCard(page.current, at, key, true);
     focusCard(page.current, key, phone);
@@ -368,7 +370,6 @@ export function FlowPage({
   useEffect(() => {
     if (stepped !== undefined) step(stepped.key);
   }, [stepped]);
-  const focusFirst = useCallback(() => void focusCard(pageInView(page.current) ?? page.current, undefined, pageInView(page.current) !== undefined), []);
   const cardKeys = COLUMNS.flatMap((id) => board.columns[id].map((card) => card.key)).join("\n");
   const shownKeys = useRef(cardKeys);
   const loaded = useRef(false);
@@ -559,7 +560,7 @@ export function FlowPage({
           onGo={face}
           onClose={() => {
             setFacing(undefined);
-            if (faced === undefined) focusFirst();
+            if (faced === undefined) setStepped({});
             else if (!board.columns[faced.column].includes(faced)) showCard(faced.key);
             else {
               setChosen(faced.key);
@@ -573,7 +574,7 @@ export function FlowPage({
           {...holds}
           onClose={() => {
             setHoldsOpen(false);
-            focusCard(page.current, selected?.key);
+            if (selected) setStepped({ key: selected.key });
           }}
         />
       )}

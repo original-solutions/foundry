@@ -27,6 +27,8 @@ function onProject(draft: Draft, projectId: string): Draft {
   return moved;
 }
 
+export type Send = "sending" | "failed" | undefined;
+
 export interface ComposerDrafts {
   subscribe(listener: () => void): () => void;
   read(id: string): Draft;
@@ -37,8 +39,8 @@ export interface ComposerDrafts {
   clear(id: string): void;
   forgetSent(id: string, sent: Draft): void;
   dropReplies(records: AnyRecord[]): void;
-  sending(id: string): boolean;
-  setSending(id: string, on: boolean): void;
+  send(id: string): Send;
+  setSend(id: string, to: Send): void;
   setDefaultModel(model: string): void;
 }
 
@@ -46,7 +48,7 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
   let shared = initialModel;
   const drafts = new Map<string, Draft>();
   const chosen = new Set<string>();
-  const sending = new Set<string>();
+  const sends = new Map<string, Send>();
   const frozen = new Map<string, Draft>();
   const fresh = () => freshOn(shared);
   const defaults = () => {
@@ -90,6 +92,7 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
     clear(id) {
       drafts.delete(id);
       chosen.delete(id);
+      if (sends.get(id) === "failed") sends.delete(id);
       notify();
     },
     forgetSent(id, sent) {
@@ -101,10 +104,10 @@ export function createComposerDrafts(initialModel = "opus"): ComposerDrafts {
       const live = new Set(records.flatMap((r) => (r.kind === "session" && !r.deleted && !sessionEnded(r.body.state) ? [replyTo(r.body.terminal)] : [])));
       for (const id of replies) if (!live.has(id)) store.clear(id);
     },
-    sending: (id) => sending.has(id),
-    setSending(id, on) {
-      if (on) sending.add(id);
-      else sending.delete(id);
+    send: (id) => sends.get(id),
+    setSend(id, to) {
+      if (to === undefined) sends.delete(id);
+      else sends.set(id, to);
       notify();
     },
     setDefaultModel(model) {
@@ -152,8 +155,8 @@ export function useComposerDraft(id: string, initial: Partial<Draft> = {}, keep 
 export interface KeptReply {
   draft: string;
   setDraft: (task: string) => void;
-  sending: boolean;
-  setSending: (on: boolean) => void;
+  send: Send;
+  setSend: (to: Send) => void;
 }
 
 export function useReplyDraft(terminal: string): KeptReply {
@@ -162,7 +165,7 @@ export function useReplyDraft(terminal: string): KeptReply {
   return {
     draft: useSyncExternalStore(store.subscribe, () => store.read(id).task),
     setDraft: (task) => (task === "" ? store.clear(id) : store.change(id, { task })),
-    sending: useSyncExternalStore(store.subscribe, () => store.sending(id)),
-    setSending: (on) => store.setSending(id, on),
+    send: useSyncExternalStore(store.subscribe, () => store.send(id)),
+    setSend: (to) => store.setSend(id, to),
   };
 }

@@ -3,6 +3,7 @@ import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { Project } from "../api";
 import { useReplyDraft } from "../composerDraft";
 import type { MachineView } from "../fleet";
+import { useReturnFocus } from "../Modal";
 import { unreached, useReply } from "../Said";
 import { typing } from "../shortcut";
 import { answerAt, askWord, isQuiet, stepFrom, todosOf } from "./asks";
@@ -255,6 +256,7 @@ export function NeedView({
   onClose: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  const focus = useReturnFocus();
   const body = useRef<HTMLDivElement>(null);
   const need = board.columns.need;
   const back = useMemo(() => {
@@ -306,7 +308,7 @@ export function NeedView({
             event.preventDefault();
             panel.current?.focus();
           }}
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          {...focus}
           onEscapeKeyDown={(event) => {
             event.stopPropagation();
             if (!(event.target instanceof HTMLTextAreaElement) || event.target.closest("form") === null || event.target.value === "") return;

@@ -2,6 +2,7 @@ import { Dialog } from "radix-ui";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import type { FactoryStatus, Project } from "../api";
 import type { MachineView } from "../fleet";
+import { useReturnFocus } from "../Modal";
 import { typing } from "../shortcut";
 import { askWord } from "./asks";
 import { activityText, liveOf, projectChip, titleOf } from "./FlowCard";
@@ -250,6 +251,7 @@ function Summary({ onFind, ...props }: HoldsProps & { onFind: (hold: Hold) => vo
 
 export function HoldsView({ onClose, ...props }: HoldsProps & { onClose: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
+  const focus = useReturnFocus();
   const find = (hold: Hold) => {
     const row = [...(panel.current?.querySelectorAll<HTMLElement>("[data-holder]") ?? [])].find((one) => one.dataset.holder === hold.key);
     row?.scrollIntoView?.({ block: "center" });
@@ -283,7 +285,7 @@ export function HoldsView({ onClose, ...props }: HoldsProps & { onClose: () => v
             event.preventDefault();
             panel.current?.focus();
           }}
-          onCloseAutoFocus={(event) => event.preventDefault()}
+          {...focus}
           onEscapeKeyDown={(event) => event.stopPropagation()}
           className="motion-safe:animate-dock-in fixed inset-0 z-30 m-auto flex h-[min(820px,calc(100dvh-48px))] w-[min(1080px,calc(100vw-48px))] flex-col overflow-hidden rounded-xl bg-(--flow-bg) font-flow leading-[normal] text-(--flow-text) shadow-[0_16px_60px_var(--flow-shadow)] outline-1 outline-(--flow-border) outline-solid"
         >

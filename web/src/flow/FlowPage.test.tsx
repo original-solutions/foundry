@@ -342,6 +342,27 @@ describe("slot by slot", () => {
   });
 });
 
+async function showLive(first: Partial<FleetViewValue>) {
+  let setView: (view: Partial<FleetViewValue>) => void = () => {};
+  function Live() {
+    const [over, set] = useState(first);
+    useEffect(() => {
+      setView = set;
+    }, []);
+    return withFleet(
+      withBoard(
+        <Shell.Provider value={noShell}>
+          <FlowRoute />
+        </Shell.Provider>,
+      ),
+      over,
+    );
+  }
+  fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+  await renderApp(<Live />);
+  return (view: Partial<FleetViewValue>) => setView(view);
+}
+
 describe("going through what needs you", () => {
   const held = (issue: number) => heldUp({ run: `o__r__${issue}__1`, title: `run ${issue}`, reason: `why ${issue}` });
   const two = (held_up = [held(1), held(2)]) => fleet({ factory: { p1: status("p1", { runs: [holding(5)], held_up }) } });
@@ -362,23 +383,7 @@ describe("going through what needs you", () => {
   });
 
   it("goes back to the board on the new card of an issue the factory took up again", async () => {
-    let setView: (view: Partial<FleetViewValue>) => void = () => {};
-    function Live() {
-      const [over, set] = useState(two());
-      useEffect(() => {
-        setView = set;
-      }, []);
-      return withFleet(
-        withBoard(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-          </Shell.Provider>,
-        ),
-        over,
-      );
-    }
-    fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
-    await renderApp(<Live />);
+    const setView = await showLive(two());
     fireEvent.click(card("run 2"));
     fireEvent.keyDown(document.body, { key: "a" });
     act(() => setView(fleet({ factory: { p1: status("p1", { runs: [holding(5), holding(2, ME, { run: "o__r__2__2", title: "run 2" })], held_up: [held(1)] }) } })));
@@ -388,25 +393,21 @@ describe("going through what needs you", () => {
     expect(document.activeElement).toBe(card("run 2"));
   });
 
+  it("gives the keyboard to the first card when the one it was on has left the board", async () => {
+    const [first, second] = [two(), two([held(1)])];
+    const setView = await showLive(first);
+    fireEvent.click(card("run 2"));
+    fireEvent.keyDown(document.body, { key: "a" });
+    act(() => setView(second));
+    expect(within(view()!).getByText("It no longer needs you, and it has left the board.")).toBeDefined();
+    fireEvent.keyDown(view()!, { key: "Escape" });
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    expect(document.activeElement).toBe(card("run 1"));
+  });
+
   it("finds the issue's new card behind a machine filter, and lifts the filter to go back to it", async () => {
-    let setView: (view: Partial<FleetViewValue>) => void = () => {};
     const [first, second] = [{ runs: [holding(5)], held_up: [{ ...held(1), machine: ME }] }, { runs: [holding(5)], ready: [ready(1)] }].map((parts) => fleet({ factory: { p1: status("p1", parts) } }));
-    function Live() {
-      const [over, set] = useState(first);
-      useEffect(() => {
-        setView = set;
-      }, []);
-      return withFleet(
-        withBoard(
-          <Shell.Provider value={noShell}>
-            <FlowRoute />
-          </Shell.Provider>,
-        ),
-        over,
-      );
-    }
-    fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
-    await renderApp(<Live />);
+    const setView = await showLive(first);
     act(() => setFlowFilter({ machine: ME }));
     fireEvent.keyDown(document.body, { key: "a" });
     act(() => setView(second));
@@ -880,6 +881,30 @@ describe("what holds work back", () => {
     expect(view()).not.toBeNull();
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(view()).toBeNull();
+  });
+
+  it.each(["w", "Escape"])("gives the keyboard back to the selected card with %s, or to the button that opened it", async (key) => {
+    await showFlow(chain());
+    const opener = within(next()).getByRole("button", { name: "What holds work back" });
+    act(() => opener.focus());
+    fireEvent.click(opener);
+    fireEvent.keyDown(document.activeElement!, { key });
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    expect(document.activeElement).toBe(opener);
+    act(() => opener.blur());
+    fireEvent.keyDown(document.body, { key: "j" });
+    const card = document.activeElement!;
+    expect(card.getAttribute("aria-current")).toBe("true");
+    fireEvent.keyDown(card, { key: "w" });
+    expect(view()!.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key });
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    expect(document.activeElement).toBe(card);
+    act(() => opener.focus());
+    fireEvent.click(opener);
+    fireEvent.keyDown(document.activeElement!, { key });
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    expect(document.activeElement).toBe(card);
   });
 
   it("goes to the card of the run that holds the work back, with its peek open", async () => {

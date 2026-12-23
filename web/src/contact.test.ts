@@ -35,6 +35,12 @@ describe("bridged", () => {
     expect(Object.keys(shown.factory ?? {})).toEqual(["p1"]);
   });
 
+  it("keeps what a machine it waits for last said of its logins, and takes the daemon's word for the others", () => {
+    const says = (...logins: string[]) => ({ logins }) as never;
+    const shown = bridged(at({ held: { [ME]: says("old"), [OTHER]: says("bot") } }), thin({ held: { [ME]: says("new") } }));
+    expect(shown.held).toEqual({ [ME]: says("new"), [OTHER]: says("bot") });
+  });
+
   it("takes the daemon's word for a machine that is back", () => {
     expect(stateOf(bridged(at(), thin()), "s1")).toBe("idle");
   });
