@@ -224,12 +224,12 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
      | Its head is not the commit the gate passed on | `New commits since the gate passed` |
      | It is a draft | `The pull request is a draft` |
      | `BEHIND` | `Behind its base branch` |
-     | `BLOCKED`, checks pending | `Checks still running` |
+     | `BLOCKED`, a check still running, whether or not another has failed | `Checks still running` |
      | `BLOCKED`, checks failing | `Checks failing` |
      | `BLOCKED`, changes requested | `A reviewer asked for changes` |
      | `BLOCKED`, review required | `Needs a review` |
      | `BLOCKED`, anything else, or its checks and review could not be read | `Blocked by the branch's rules on GitHub` |
-     | GitHub's state is unknown | the last answer, `conflict` included while GitHub does not say whether it conflicts; with no earlier answer, `GitHub is working out whether it can merge` |
+     | GitHub's state is unknown | the last answer, `conflict` included while GitHub does not say whether it conflicts; with no earlier answer, or one the same read shows is over (a conflict, new commits, a draft), `GitHub is working out whether it can merge` |
      | Any other state, `CLEAN` and `UNSTABLE` included | none |
 
      A pull request not read yet has `Reading the pull request…`, and a later read that fails leaves the last answer. The pull request is read again after 60 seconds while the answer is `Checks still running` or GitHub's state is unknown, and after five minutes otherwise. A refused merge's message wraps inside the card.

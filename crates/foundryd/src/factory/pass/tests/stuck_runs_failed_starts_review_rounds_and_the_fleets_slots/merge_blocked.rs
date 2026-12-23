@@ -20,6 +20,7 @@ fn live(rig: &Rig, run: &RunId) -> foundry_proto::factory::LiveRun {
 }
 
 const RUNNING: &str = r#"[{"__typename":"CheckRun","name":"Frontend Tests (unit + e2e)","status":"IN_PROGRESS","conclusion":""}]"#;
+const ONE_FAILED_ONE_RUNNING: &str = r#"[{"__typename":"CheckRun","name":"required","status":"IN_PROGRESS","conclusion":""},{"__typename":"CheckRun","name":"optional","status":"COMPLETED","conclusion":"FAILURE"}]"#;
 const ONE_FAILED: &str = r#"[{"__typename":"CheckRun","name":"required","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"CheckRun","name":"optional","status":"COMPLETED","conclusion":"FAILURE"}]"#;
 
 #[test]
@@ -33,6 +34,20 @@ fn a_mergeable_pull_request_blocked_by_a_running_check_says_so_in_the_status() {
     let json = serde_json::to_value(&live).unwrap();
     assert_eq!(json["merge_blocked"], "Checks still running");
     assert!(json.get("conflict").is_none(), "{json}");
+}
+
+#[test]
+fn a_required_check_still_running_is_named_when_an_optional_one_has_failed() {
+    let (mut rig, run) = gated(ONE_FAILED_ONE_RUNNING, "BLOCKED");
+    rig.pass();
+    assert_eq!(
+        live(&rig, &run).merge_blocked.as_deref(),
+        Some("Checks still running")
+    );
+    rig.hub.lock().merge_state.insert(12, "UNSTABLE".into());
+    rig.clock.advance(Duration::from_secs(60));
+    rig.pass();
+    assert_eq!(live(&rig, &run).merge_blocked, None);
 }
 
 #[test]

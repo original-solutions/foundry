@@ -1095,6 +1095,8 @@ pub fn pull_request_text<G: Gh + ?Sized>(
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PullSummary {
     pub pr: crate::workspaces::PullRequest,
+    #[serde(skip)]
+    pub checks_running: bool,
     pub mergeable: Mergeable,
     pub base: String,
     pub added: u64,
@@ -1150,10 +1152,12 @@ pub fn pull_request_summary<G: Gh + ?Sized>(
     ];
     let expected = "an object with a pull request's state, checks and files";
     let raw: RawSummary = gh_json(gh, &args, expected)?;
+    let checks_running = raw.pull.checks_running();
     let pr =
         crate::workspaces::listed_pull(raw.pull).ok_or_else(|| parse_error(&args, expected))?;
     Ok(PullSummary {
         pr,
+        checks_running,
         mergeable: Mergeable::named(&raw.mergeable),
         base: raw.base_ref_name,
         added: raw.additions,
@@ -4695,6 +4699,32 @@ mod tests {
         );
         assert_eq!(pull_request_summary(&fake, REPO, 7).unwrap().files, []);
         assert!(pull_request_summary(&fake, REPO, 7).is_err());
+    }
+
+    #[test]
+    fn pull_request_summary_says_a_check_still_runs_beside_one_that_failed() {
+        use crate::workspaces::Checks;
+        let failed = r#"{"status":"COMPLETED","conclusion":"FAILURE"}"#;
+        let passed = r#"{"status":"COMPLETED","conclusion":"SUCCESS"}"#;
+        let runs = r#"{"status":"IN_PROGRESS","conclusion":""}"#;
+        let waits = r#"{"state":"PENDING"}"#;
+        for (rollup, checks, running) in [
+            (format!("[{failed},{runs}]"), Checks::Failing, true),
+            (format!("[{waits},{failed}]"), Checks::Failing, true),
+            (format!("[{passed},{runs}]"), Checks::Pending, true),
+            (format!("[{failed},{passed}]"), Checks::Failing, false),
+            ("null".to_string(), Checks::None, false),
+        ] {
+            let fake = FakeTracker::answering([Answer::ok(format!(
+                r#"{{"number":7,"state":"OPEN","statusCheckRollup":{rollup},"mergeable":"MERGEABLE","baseRefName":"main","additions":0,"deletions":0,"changedFiles":0,"files":[]}}"#
+            ))]);
+            let got = pull_request_summary(&fake, REPO, 7).unwrap();
+            assert_eq!(
+                (got.pr.checks, got.checks_running),
+                (checks, running),
+                "{rollup}"
+            );
+        }
     }
 
     fn files_call() -> Vec<String> {

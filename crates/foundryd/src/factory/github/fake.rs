@@ -429,6 +429,7 @@ pub struct FakePull {
     pub files: Vec<ChangedFile>,
     pub feedback: Vec<Feedback>,
     pub checks: Checks,
+    pub checks_running: bool,
     pub review: Review,
 }
 
@@ -454,6 +455,7 @@ impl FakePull {
             files: Vec::new(),
             feedback: Vec::new(),
             checks: Checks::None,
+            checks_running: false,
             review: Review::None,
         }
     }
@@ -1508,6 +1510,7 @@ impl Tracker for FakeGitHub {
                     review: fake.review,
                     head: fake.pull.head_sha.clone(),
                 },
+                checks_running: fake.checks_running || fake.checks == Checks::Pending,
                 mergeable: fake.pull.mergeable,
                 base: fake.pull.base_ref.clone(),
                 added: 0,

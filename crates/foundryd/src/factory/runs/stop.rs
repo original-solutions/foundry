@@ -676,7 +676,7 @@ fn merge_answer(
     match pull.merge_state {
         MergeState::Behind => answer(Some(BEHIND_BASE)),
         MergeState::Blocked => match summary() {
-            Ok(summary) if summary.pr.checks == Checks::Pending => MergeAnswer {
+            Ok(summary) if summary.checks_running => MergeAnswer {
                 again_after: PR_WAITING_EVERY,
                 ..answer(Some(CHECKS_RUNNING))
             },
@@ -691,12 +691,19 @@ fn merge_answer(
                 answer(Some(BRANCH_RULES))
             }
         },
-        MergeState::Unknown => MergeAnswer {
-            conflicting: pull.mergeable == Mergeable::Unknown
-                && before.is_some_and(|before| before.conflicting),
-            blocked: before.map_or(Some(WORKING_OUT), |before| before.blocked),
-            again_after: PR_WAITING_EVERY,
-        },
+        MergeState::Unknown => {
+            let conflicting = pull.mergeable == Mergeable::Unknown
+                && before.is_some_and(|before| before.conflicting);
+            let kept = before.filter(|before| {
+                before.conflicting == conflicting
+                    && !matches!(before.blocked, Some(NEW_COMMITS | IS_DRAFT))
+            });
+            MergeAnswer {
+                conflicting,
+                blocked: kept.map_or(Some(WORKING_OUT), |before| before.blocked),
+                again_after: PR_WAITING_EVERY,
+            }
+        }
         MergeState::Clean
         | MergeState::Dirty
         | MergeState::Draft
@@ -3007,6 +3014,26 @@ mod tests {
             }
 
             #[test]
+            fn a_check_still_running_beside_a_failed_one_is_waited_for() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Blocked;
+                    fake.checks = Checks::Failing;
+                    fake.checks_running = true;
+                });
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run).as_deref(), Some("Checks still running"));
+                github_says(&rig, |fake| fake.pull.merge_state = MergeState::Unstable);
+                rig.clock.advance(SOON - SECOND);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 1);
+                rig.clock.advance(SECOND);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+                assert_eq!(blocked(&rig, &run), None);
+            }
+
+            #[test]
             fn a_review_that_asked_for_changes_blocks_it() {
                 let (rig, run) = gated_run();
                 github_says(&rig, |fake| {
@@ -3164,6 +3191,50 @@ mod tests {
                 assert_eq!(reads(&rig), 3);
                 assert!(!conflicts(&rig, &run));
                 assert_eq!(blocked(&rig, &run), None);
+            }
+
+            #[test]
+            fn an_unknown_state_drops_a_reason_the_same_read_disproved() {
+                let new_commits: fn(&mut FakePull) = |fake| fake.pull.head_sha = "b".repeat(40);
+                let draft: fn(&mut FakePull) = |fake| fake.pull.is_draft = true;
+                for (change, reason) in [
+                    (new_commits, "New commits since the gate passed"),
+                    (draft, "The pull request is a draft"),
+                ] {
+                    let (rig, run) = gated_run();
+                    github_says(&rig, change);
+                    pass(&rig, &run);
+                    assert_eq!(blocked(&rig, &run).as_deref(), Some(reason));
+                    github_says(&rig, |fake| fake.pull.merge_state = MergeState::Unknown);
+                    rig.clock.advance(EVERY);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 2, "{reason}");
+                    assert_eq!(
+                        blocked(&rig, &run).as_deref(),
+                        Some("GitHub is working out whether it can merge"),
+                        "{reason}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_conflict_that_is_gone_offers_no_merge_until_github_has_worked_it_out() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.mergeable = Mergeable::Conflicting;
+                    fake.pull.merge_state = MergeState::Dirty;
+                });
+                pass(&rig, &run);
+                assert!(conflicts(&rig, &run));
+                github_says(&rig, |fake| fake.pull.merge_state = MergeState::Unknown);
+                rig.clock.advance(EVERY);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+                assert!(!conflicts(&rig, &run));
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("GitHub is working out whether it can merge")
+                );
             }
 
             #[test]
