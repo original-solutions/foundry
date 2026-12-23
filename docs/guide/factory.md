@@ -221,7 +221,7 @@ A stuck run can offer either button, both or neither. They sit side by side on i
 
 **Resume** opens a box, **Message for the resumed session**. Use it to answer what the session asked or to say what changed, or leave it empty. **Resume now** sends it and **Cancel** closes the box. The card then says "Resume asked. The factory takes it up on its next pass." While the session starts, the button reads **Resuming…**, and once the session is up the card moves to **Building**.
 
-If the factory refuses, its reason shows under the box and your message stays in it. When the reason is that no slot is free or the machine is busy, try again later. If the resume fails after the factory took it up, the card's reason says why.
+If the factory refuses, its reason shows under the box and your message stays in it. When the reason is that no slot is free or the session's machine is offline or paused, try again later. A machine at its session, load or disk limits does not stop a resume you ask for. If the resume fails after the factory took it up, the card's reason says why.
 
 When a run offers neither button, read the factory's last comment on the issue, fix the cause, then move the issue to `factory:ready`.
 
