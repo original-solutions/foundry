@@ -21,6 +21,7 @@ use super::sessions::{
 };
 use super::{DirectorThread, DirectorThreadError, Happened, settled};
 use crate::clock::Clock;
+use crate::coordinator::Coordinator;
 use crate::factory::github_repo;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::list::runs_in;
@@ -720,7 +721,7 @@ pub(crate) fn running(
                 .as_deref()
                 .map(|path| (record.owner, path));
             let working = record.body.state == SessionState::Working;
-            (working, here == newest, record.body.since, record.body.id)
+            (working, here == newest, record.version, record.body.id)
         }))
 }
 
@@ -807,6 +808,12 @@ fn line(message: DirectorMessageId) -> String {
 
 pub trait Acts: Send + Sync {
     fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>>;
+}
+
+impl Acts for Coordinator {
+    fn acting(&self) -> BoxFuture<'_, Result<MachineId, StoreError>> {
+        Box::pin(Coordinator::acting(self))
+    }
 }
 
 pub trait Part: Send + 'static {

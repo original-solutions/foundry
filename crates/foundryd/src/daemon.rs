@@ -27,6 +27,7 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
+use crate::factory::director_thread::conversation;
 use crate::factory::director_thread::sessions::ThreadSessions;
 use crate::factory::fleet::FleetThreads;
 use crate::factory::ledger::Hide;
@@ -941,6 +942,18 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 factory_lessons,
                 relay.clone(),
             )),
+        ),
+        (
+            "the Director conversation",
+            Box::pin(conversation::run(conversation::Driver {
+                me,
+                store: store.clone(),
+                hide,
+                wall: Arc::new(crate::wall::system_ms),
+                clock: clock.clone(),
+                acts: coordinator.clone(),
+                sessions: director_threads,
+            })),
         ),
         ("the relay", Box::pin(relay.run())),
         (

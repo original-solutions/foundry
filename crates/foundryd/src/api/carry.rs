@@ -360,6 +360,7 @@ fn target(path: &str) -> Option<Target> {
                 .ok()?;
             Some(Target::View)
         }
+        ["director", "messages"] => Some(Target::View),
         ["director", "summaries", seq, by, "learnings", index, "save"] => {
             seq.parse::<u64>().ok()?;
             by.parse::<uuid::Uuid>().ok()?;

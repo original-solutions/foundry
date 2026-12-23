@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{Path as Named, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -17,22 +17,30 @@ use foundry_proto::director_thread::{
 use foundry_proto::factory::{FactoryBody, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::Stamp;
+use foundry_proto::state::SessionState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 use uuid::fmt::Hyphenated;
 
-use super::{ApiError, on_store, parse_id};
+use super::{ApiError, answered, not_carried, on_store, parse_id, untaken};
+use crate::attention::{Acting, acting_for};
 use crate::coordinator::Coordinator;
-use crate::factory::director_thread::DirectorThread;
-use crate::factory::director_thread::sessions::ThreadSessions;
+use crate::factory::director_thread::conversation::{running, waiting};
+use crate::factory::director_thread::sessions::{ThreadKind, ThreadSessions};
+use crate::factory::director_thread::{DirectorThread, DirectorThreadError, settled};
 use crate::factory::gate::is_directors;
 use crate::factory::ledger::Hide;
 use crate::secrets::{Hider, Secrets};
 use crate::store::{Store, StoreError};
 use crate::sync::Peers;
+use crate::sync::call::{CARRIED, CallError};
 
 const REMOVED_PROJECT: &str = "a removed project";
 const PROJECTS: &str = "projects";
+const MESSAGES: &str = "/api/director/messages";
+const MESSAGE_LIMIT: usize = 8_000;
+const NOT_REACHED: &str = "The Director cannot be reached. Your message was not sent";
 
 struct Held {
     store: Arc<Mutex<Store>>,
@@ -79,7 +87,7 @@ pub fn messages(
     let wall = Arc::new(crate::wall::system_ms);
     let thread = Arc::new(DirectorThread::new(store, peers.me(), hide, wall));
     Router::new()
-        .route("/api/director/messages", post(message))
+        .route(MESSAGES, post(message))
         .with_state(Arc::new(Sending {
             coordinator,
             thread,
@@ -93,8 +101,72 @@ pub(crate) struct DirectorMessageSent {
     id: DirectorMessageId,
 }
 
-async fn message(State(_): State<Arc<Sending>>) -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
+#[derive(Deserialize)]
+struct Written {
+    text: String,
+}
+
+async fn message(
+    State(sending): State<Arc<Sending>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let refused = |status, why: &str| ApiError::Rejected(status, why.to_owned());
+    let Ok(Written { text }) = serde_json::from_slice(&body) else {
+        return Err(refused(
+            StatusCode::BAD_REQUEST,
+            "the body must be {\"text\": \"...\"}",
+        ));
+    };
+    if text.trim().is_empty() {
+        return Err(refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the message is empty",
+        ));
+    }
+    if text.chars().count() > MESSAGE_LIMIT {
+        return Err(refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the message is longer than 8,000 characters",
+        ));
+    }
+    let not_reached = || refused(StatusCode::SERVICE_UNAVAILABLE, NOT_REACHED);
+    match acting_for(
+        sending.coordinator.acting().await?,
+        sending.peers.me(),
+        headers.contains_key(CARRIED),
+    ) {
+        Acting::Here => {}
+        Acting::NoLonger => return Err(not_reached()),
+        Acting::Carry(acting) => {
+            return match sending.peers.call(acting, MESSAGES, None, &body).await {
+                Ok(answer) if untaken(&answer) => Err(not_reached()),
+                Ok(answer) => Ok(answered(answer)),
+                Err(
+                    CallError::NotListed(_)
+                    | CallError::Offline(_)
+                    | CallError::Older(_)
+                    | CallError::Down(_),
+                ) => Err(not_reached()),
+                Err(unsure @ (CallError::Lost(_) | CallError::Refused(_))) => {
+                    Ok(not_carried(&unsure))
+                }
+            };
+        }
+    }
+    let id = DirectorMessageId(Uuid::new_v4());
+    let thread = sending.thread.clone();
+    let stored = tokio::task::spawn_blocking(move || thread.message(id, &text))
+        .await
+        .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()))?;
+    match stored {
+        Ok(_) => Ok(Json(DirectorMessageSent { id }).into_response()),
+        Err(DirectorThreadError::Store(error)) => Err(error.into()),
+        Err(error @ DirectorThreadError::NotStored { .. }) => Err(refused(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &error.to_string(),
+        )),
+    }
 }
 
 #[derive(Serialize)]
@@ -199,9 +271,9 @@ struct DirectorProposedLearning {
 }
 
 async fn thread(State(held): State<Arc<Held>>) -> Result<Json<DirectorThreadList>, ApiError> {
-    let entries = on_store(&held.store, |store| {
-        let names = store
-            .settings()?
+    let (mut list, waits) = on_store(&held.store, |store| {
+        let settings = store.settings()?;
+        let names = settings
             .projects
             .into_iter()
             .map(|project| (project.id, project.name))
@@ -211,16 +283,39 @@ async fn thread(State(held): State<Arc<Held>>) -> Result<Json<DirectorThreadList
             .into_iter()
             .map(|saved| (saved.summary, saved.proposal))
             .collect();
-        Ok(entries(store.director_thread()?, &names, &saved))
+        let thread = settled(store.director_thread()?);
+        let session = running(store, &thread)?;
+        let waits = waiting(&thread).map(|message| message.id);
+        let works = session
+            .as_ref()
+            .is_some_and(|session| session.body.state == SessionState::Working);
+        let replying = waits.filter(|_| works);
+        let list = DirectorThreadList {
+            entries: entries(thread, &names, &saved),
+            paused: settings.director.paused,
+            conversation: session.map(|session| DirectorConversation {
+                machine: session.owner,
+                workspace: session.body.workspace,
+                terminal: session.body.terminal,
+                session: session.body.id,
+            }),
+            replying,
+            held: None,
+        };
+        Ok((list, waits.is_some() && !works))
     })
     .await?;
-    Ok(Json(DirectorThreadList {
-        entries,
-        paused: false,
-        conversation: None,
-        replying: None,
-        held: None,
-    }))
+    if waits {
+        let sessions = held.sessions.clone();
+        list.held = tokio::task::spawn_blocking(move || sessions.place(ThreadKind::Conversation))
+            .await
+            .map_err(|error| {
+                ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            })?
+            .err()
+            .map(|refused| refused.reason);
+    }
+    Ok(Json(list))
 }
 
 fn entries(
@@ -347,6 +442,7 @@ async fn work(
             .into_response());
     };
     let me = held.me;
+    let conversation = held.data.join("director").join("conversation");
     let found = on_store(&held.store, move |store| {
         let Some(kept) = store
             .director_thread()?
@@ -357,7 +453,7 @@ async fn work(
         else {
             return Ok(None);
         };
-        let Some(session) = director_folder(store, me, &kept.transcript)? else {
+        let Some(session) = director_folder(store, me, &conversation, &kept.transcript)? else {
             return Ok(None);
         };
         Ok(Some((kept, session, store.accounts()?)))
@@ -383,6 +479,7 @@ async fn work(
 fn director_folder(
     store: &Store,
     me: MachineId,
+    conversation: &Path,
     transcript: &str,
 ) -> Result<Option<String>, StoreError> {
     let Some(folder) = Path::new(transcript)
@@ -392,6 +489,9 @@ fn director_folder(
     else {
         return Ok(None);
     };
+    if folder == encoded(conversation) {
+        return Ok(Some(folder.to_owned()));
+    }
     let Some(id) = folder
         .len()
         .checked_sub(Hyphenated::LENGTH)
@@ -409,6 +509,16 @@ fn director_folder(
             ))
     });
     Ok(its.then(|| folder.to_owned()))
+}
+
+fn encoded(folder: &Path) -> String {
+    folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_owned())
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 fn not_held() -> ApiError {

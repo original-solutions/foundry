@@ -25,7 +25,7 @@ const summary = (seq: number): DirectorThreadEntry => ({
   learnings: [{ project: "p1", project_name: "foundry", text: "Name the port in the answer.", events: ["The port was missing."], saved: false }],
 });
 
-const threadOf = (...entries: DirectorThreadEntry[]): Routes => ({ "GET /api/director/thread": () => json(200, { entries } satisfies DirectorThreadList) });
+const threadOf = (...entries: DirectorThreadEntry[]): Routes => ({ "GET /api/director/thread": () => json(200, { entries, paused: false } satisfies DirectorThreadList) });
 const workIs = (status: number, body: DirectorWorkShown | { error: string; reason?: string }): Routes => ({ "POST /api/machines/:id/director/work": () => json(status, body) });
 
 async function openPage(routes: Routes) {
@@ -136,7 +136,7 @@ describe("DirectorPage thread", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { answer } = await openPage(threadOf(event(1)));
     await screen.findByText("text of 1");
-    answer("GET /api/director/thread", () => json(200, { entries: [event(1), event(2)] } satisfies DirectorThreadList));
+    answer("GET /api/director/thread", () => json(200, { entries: [event(1), event(2)], paused: false } satisfies DirectorThreadList));
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(await screen.findByText("text of 2")).toBeDefined();
     answer("GET /api/director/thread", () => json(500, { error: "the store is locked" }));
