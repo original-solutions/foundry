@@ -206,7 +206,6 @@ struct CodexWatch {
     read: CodexKept,
     running: Option<tokio::task::JoinHandle<Result<CodexRead, String>>>,
     models_unable: Option<String>,
-    models_failing_since: Option<Duration>,
 }
 
 impl CodexWatch {
@@ -217,7 +216,6 @@ impl CodexWatch {
             read: CodexKept::default(),
             running: None,
             models_unable: None,
-            models_failing_since: None,
         }
     }
 
@@ -226,7 +224,6 @@ impl CodexWatch {
             self.read = CodexKept::default();
             self.running = None;
             self.models_unable = None;
-            self.models_failing_since = None;
             return;
         };
         if self.running.is_none() && self.read.due(now, &found) {
@@ -246,33 +243,16 @@ impl CodexWatch {
 
     async fn read_finished(&mut self, now: Duration) {
         if let Some(done) = self.running.take_if(|running| running.is_finished()) {
-            let mut read = joined("the read of codex", done.await);
+            let read = joined("the read of codex", done.await);
             let mut models_failed = false;
-            if let Ok(read) = &mut read {
+            if let Ok(read) = &read {
                 self.note_models(read.models.as_ref().err());
                 models_failed = read.models.is_err();
-                self.keep_known_models(read, now);
             }
             self.read.read(read, now);
             if models_failed {
                 self.read.next_at = Some(now + UNKNOWN_AFTER);
             }
-        }
-    }
-
-    fn keep_known_models(&mut self, read: &mut CodexRead, now: Duration) {
-        if read.models.is_ok() {
-            self.models_failing_since = None;
-            return;
-        }
-        let since = *self.models_failing_since.get_or_insert(now);
-        if now.saturating_sub(since) >= UNKNOWN_AFTER {
-            return;
-        }
-        if let Some(known) = &self.read.known
-            && known.version == read.version
-        {
-            read.models = known.models.clone();
         }
     }
 
