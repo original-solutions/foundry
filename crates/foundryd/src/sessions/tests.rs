@@ -11251,4 +11251,143 @@ mod limit {
         })
         .await;
     }
+
+    mod away {
+        use super::*;
+        use crate::attention::Attention;
+        use crate::coordinator::Coordinator;
+        use crate::raise::{Item, Kind};
+
+        const LIMIT: u32 = 10;
+
+        struct NoDialer;
+
+        impl Dialer for NoDialer {
+            fn dial(&self, _machine: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                Box::pin(async { Err(std::io::Error::other("no machine is dialled")) })
+            }
+        }
+
+        async fn started_with_its_prompt() -> Run {
+            let f = Fixture::new(ALIVE).await;
+            let clock = Arc::new(FakeClock::new());
+            let wall = Arc::new(Wall(AtomicU64::new(T0)));
+            let _ = f.sessions.inner.clock.set(clock.clone());
+            let _ = f.sessions.inner.wall.set(wall.clone());
+            let schedule_id = ScheduleId::random();
+            let slot = EpochMs(T0 - MINUTE_MS);
+            set_schedule(
+                &f,
+                1,
+                Some(schedule(schedule_id, Some(LIMIT), Some(OnLimit::Stop))),
+            );
+            let choice = StartChoice {
+                origin: Some(Origin::Scheduled {
+                    schedule: schedule_id,
+                    slot,
+                }),
+                limit_minutes: Some(LIMIT),
+                on_limit: Some(OnLimit::Stop),
+                ..StartChoice::default()
+            };
+            let id = f
+                .sessions
+                .start_chosen(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    MODEL,
+                    None,
+                    &choice,
+                )
+                .await
+                .unwrap();
+            let run = Run {
+                f,
+                clock,
+                wall,
+                id,
+                schedule: schedule_id,
+                slot,
+            };
+            until("started to be written", || !trail(&run).is_empty()).await;
+            prompt(&run).await;
+            run
+        }
+
+        async fn prompt(run: &Run) {
+            let body = r#"{"hook_event_name":"UserPromptSubmit","session_id":"conv-1","transcript_path":"/t/conv-1.jsonl","prompt":"go"}"#;
+            assert_eq!(
+                loopback_hook(&run.f, run.id, body).await,
+                StatusCode::NO_CONTENT
+            );
+        }
+
+        async fn over_limit_items(run: &Run) -> Vec<Item> {
+            let (me, store) = (run.f.me, run.f.store.clone());
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDialer));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            let attention = Attention::new(me, store, peers, coordinator);
+            let mut items = attention.items().await.unwrap();
+            items.retain(|item| item.kind == Kind::ScheduledOverLimit);
+            items
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_session_past_its_10_minutes_is_ended_and_its_item_says_so() {
+            let run = started_with_its_prompt().await;
+            pass_time(&run, 9 * MINUTE);
+            pass(&run).await;
+            assert!(overs(&run).is_empty());
+            pass_time(&run, MINUTE);
+            pass(&run).await;
+            run.f.until_state(run.id, SessionState::Finished).await;
+            until_done(&run).await;
+
+            let mut held = trail(&run);
+            held.retain(|event| !matches!(event, TrailEvent::State { .. }));
+            assert!(
+                matches!(
+                    held.as_slice(),
+                    [
+                        TrailEvent::Started {
+                            limit_minutes: LIMIT,
+                            on_limit: OnLimit::Stop,
+                            ..
+                        },
+                        TrailEvent::FirstPrompt { .. },
+                        TrailEvent::OverLimit {
+                            action: OnLimit::Stop,
+                            limit_minutes: LIMIT,
+                        },
+                        TrailEvent::Ended { .. },
+                        TrailEvent::LimitDone {
+                            action: OnLimit::Stop,
+                        },
+                    ]
+                ),
+                "{held:?}"
+            );
+
+            let items = over_limit_items(&run).await;
+            assert_eq!(items.len(), 1, "{items:?}");
+            let detail = items[0].detail.as_deref().unwrap();
+            assert!(detail.starts_with("nightly-deps on "), "{detail}");
+            assert!(detail.contains(": stopped after 10 minutes"), "{detail}");
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_session_a_person_prompts_before_its_limit_is_left_running() {
+            let run = started_with_its_prompt().await;
+            pass_time(&run, 5 * MINUTE);
+            prompt(&run).await;
+            assert_eq!(count(&run, |event| *event == TrailEvent::Prompted), 1);
+            pass_time(&run, 500 * MINUTE);
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(overs(&run), []);
+            assert_eq!(done(&run), []);
+            assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+            assert_eq!(over_limit_items(&run).await, []);
+        }
+    }
 }

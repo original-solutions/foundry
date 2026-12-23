@@ -2825,6 +2825,91 @@ mod tests {
                 let saved = node.store.lock().unwrap().settings().unwrap().away;
                 assert_eq!(saved.expect("nothing was saved").digest_at, "07:30");
             }
+
+            #[tokio::test]
+            async fn a_built_node_posts_the_digest_naming_a_schedule_that_ran() {
+                use foundry_proto::away::{ScheduleEvent, TrailEvent};
+                use foundry_proto::factory::FactoryBody;
+                use foundry_proto::ids::ScheduleId;
+                use foundry_proto::settings::{AwaySettings, Machine};
+                use foundry_proto::units::EpochMs;
+
+                let (told, mut posts) = tokio::sync::mpsc::unbounded_channel();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}/hook", listener.local_addr().unwrap());
+                let hook = Router::new().fallback(move |body: String| {
+                    told.send(body).unwrap();
+                    async {}
+                });
+                let hook = tokio::spawn(async move { axum::serve(listener, hook).await });
+
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let config = config(dir.path());
+                config.secrets.set(secrets::NOTIFY_WEBHOOK, &url).unwrap();
+                let mut node = build(config).await.unwrap();
+                {
+                    let mut store = node.store.lock().unwrap();
+                    let mut held = store.settings().unwrap();
+                    held.seq += 1;
+                    held.machines = vec![Machine {
+                        id: node.me,
+                        name: "tower".to_owned(),
+                        address: "100.64.0.7".to_owned(),
+                        key: Default::default(),
+                    }];
+                    held.away = Some(AwaySettings {
+                        digest_at: "07:30".to_owned(),
+                        zone: "UTC".to_owned(),
+                        notify: Default::default(),
+                    });
+                    store.apply_settings(held).unwrap();
+                    let slot = EpochMs(crate::wall::system_ms() - 60_000);
+                    let schedule = ScheduleId::random();
+                    for event in [
+                        TrailEvent::Fired {
+                            name: "nightly-deps".to_owned(),
+                        },
+                        TrailEvent::Placed {
+                            machine: node.me,
+                            workspace: WorkspaceId::random(),
+                        },
+                        TrailEvent::Ended { code: Some(0) },
+                    ] {
+                        let event = ScheduleEvent {
+                            schedule,
+                            slot,
+                            at: slot,
+                            event,
+                        };
+                        store
+                            .write_own_factory(node.me, FactoryBody::ScheduleEvent(event))
+                            .unwrap();
+                    }
+                }
+                let at = node
+                    .services
+                    .iter()
+                    .position(|(name, _)| *name == "the notify webhook")
+                    .unwrap();
+                let (_, poster) = node.services.swap_remove(at);
+
+                tokio::time::pause();
+                let poster = tokio::spawn(poster);
+                let body = tokio::time::timeout(Duration::from_secs(300), posts.recv())
+                    .await
+                    .expect("no digest was posted")
+                    .unwrap();
+                poster.abort();
+                hook.abort();
+
+                let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(body["kind"], "digest");
+                assert_eq!(
+                    body["what"],
+                    "Scheduled sessions\nnightly-deps, tower, ended"
+                );
+            }
         }
     }
 

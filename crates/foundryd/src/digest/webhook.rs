@@ -2588,4 +2588,88 @@ mod webhook {
         assert_eq!(held, 0);
         assert_eq!(world.tries().len(), 1);
     }
+
+    mod away {
+        use foundry_proto::away::{ScheduleEvent, TrailEvent};
+        use foundry_proto::ids::{SessionId, WorkspaceId};
+        use foundry_proto::settings::OnLimit;
+
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn the_digest_itself_is_posted_once_naming_the_schedule_whose_slot_ended() {
+            let stub = Stub::ok().await;
+            let world =
+                World::answered(&stub, FakeWall::at(noon())).digesting(crate::digest::since);
+            let schedule = ScheduleId::random();
+            let slot = ms("2026-07-01T09:00:00Z");
+            for (after, event) in [
+                (
+                    0,
+                    TrailEvent::Fired {
+                        name: "nightly-deps".to_owned(),
+                    },
+                ),
+                (
+                    1,
+                    TrailEvent::Placed {
+                        machine: world.me,
+                        workspace: WorkspaceId::random(),
+                    },
+                ),
+                (
+                    SECOND,
+                    TrailEvent::Started {
+                        session: SessionId::random(),
+                        limit_minutes: 10,
+                        on_limit: OnLimit::Stop,
+                    },
+                ),
+                (MINUTE, TrailEvent::Ended { code: Some(0) }),
+            ] {
+                world
+                    .store
+                    .lock()
+                    .unwrap()
+                    .write_own_factory(
+                        world.me,
+                        FactoryBody::ScheduleEvent(ScheduleEvent {
+                            schedule,
+                            slot: EpochMs(slot),
+                            at: EpochMs(slot + after),
+                            event,
+                        }),
+                    )
+                    .unwrap();
+            }
+
+            world.poster.tick().await;
+            world.poster.tick().await;
+
+            let posted = digests(&stub);
+            assert_eq!(posted.len(), 1, "{posted:?}");
+            assert_eq!(
+                posted[0].1,
+                "Scheduled sessions\nnightly-deps, tower, ended"
+            );
+        }
+
+        #[test]
+        fn every_away_kind_names_a_raise_kind() {
+            for away in AwayKind::ALL {
+                let raised = match away {
+                    AwayKind::SessionWaiting => Kind::SessionWaiting,
+                    AwayKind::SessionStuck => Kind::SessionStuck,
+                    AwayKind::SessionFailed => Kind::SessionFailed,
+                    AwayKind::RunStuck => Kind::RunStuck,
+                    AwayKind::RunNeedsInfo => Kind::RunNeedsInfo,
+                    AwayKind::ScheduledOverLimit => Kind::ScheduledOverLimit,
+                };
+                assert_eq!(
+                    serde_json::to_value(away).unwrap(),
+                    serde_json::to_value(raised).unwrap()
+                );
+            }
+        }
+    }
 }
