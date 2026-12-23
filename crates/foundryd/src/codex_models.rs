@@ -89,12 +89,13 @@ fn is_version(word: &str) -> bool {
 
 fn listed(command: &mut Command, clock: &dyn Clock) -> Result<Vec<AgentHeldModel>, String> {
     const WHAT: &str = "codex debug models";
-    let stdout = match run_bounded(command, PROBE_LIMIT, MODELS_OUTPUT, clock, None) {
+    let (stdout, truncated) = match run_bounded(command, PROBE_LIMIT, MODELS_OUTPUT, clock, None) {
         Ran::Exit {
             code: Some(0),
             stdout,
+            truncated,
             ..
-        } => stdout,
+        } => (stdout, truncated),
         Ran::Exit { code, stderr, .. } => {
             let code = code.map_or_else(
                 || "was killed by a signal".to_owned(),
@@ -114,8 +115,13 @@ fn listed(command: &mut Command, clock: &dyn Clock) -> Result<Vec<AgentHeldModel
         }
         Ran::NotStarted(error) => return Err(format!("{WHAT} did not start: {error}")),
     };
-    let printed: Printed = serde_json::from_slice(&stdout)
-        .map_err(|error| format!("{WHAT} printed no list of models: {error}"))?;
+    let printed: Printed = serde_json::from_slice(&stdout).map_err(|error| {
+        if truncated {
+            format!("{WHAT} printed more than {} MiB", MODELS_OUTPUT >> 20)
+        } else {
+            format!("{WHAT} printed no list of models: {error}")
+        }
+    })?;
     Ok(printed
         .models
         .into_iter()
@@ -337,7 +343,10 @@ pub(crate) mod tests {
 
     #[test]
     fn an_output_over_8_mib_is_no_list() {
-        assert!(models_of(&padded_to(8 * 1024 * 1024 + 1)).is_err());
+        assert_eq!(
+            models_of(&padded_to(8 * 1024 * 1024 + 1)),
+            Err("codex debug models printed more than 8 MiB".to_owned())
+        );
     }
 
     #[test]
