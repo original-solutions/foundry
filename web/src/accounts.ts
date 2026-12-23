@@ -2,6 +2,7 @@ import { post, refused } from "./api";
 import { CODEX_OPEN, EFFORTS, KNOWN_MODELS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
+import { Unconfirmed } from "./machineSecrets";
 
 export interface SignIn {
   machine: string;
@@ -146,7 +147,15 @@ async function answer<T>(path: string, body?: unknown): Promise<T> {
 
 export const startSignIn = (machine: string, request: SignInRequest = { provider: "claude" }) => answer<SignInStarted>(signInPath(machine), request);
 
-export const addKey = (machine: string, request: KeyRequest) => send(`${accountsPath(machine)}/key`, request);
+const keyAnswerWithin = 60_000;
+
+export async function addKey(machine: string, request: KeyRequest): Promise<void> {
+  const { status, json } = await post(`${accountsPath(machine)}/key`, request, { signal: AbortSignal.timeout(keyAnswerWithin) }).catch(() => {
+    throw new Unconfirmed();
+  });
+  if (status === 504) throw new Unconfirmed();
+  if (status < 200 || status >= 300) throw refused(status, json);
+}
 
 export const signInOutcome = (machine: string, signIn: string) => answer<SignInOutcome>(`${signInPath(machine)}/${encodeURIComponent(signIn)}`);
 

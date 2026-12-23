@@ -1,8 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
 import type { MachineSample, SharedSettings } from "./api";
+import { fieldLook } from "./Modal";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
@@ -53,20 +55,42 @@ const KEY = "sk-secret-0123456789";
 const URL_ = "https://codex.example.com/v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function page(accounts: AccountRecord[] = [], accountSettings?: SharedSettings["accounts"], fleet = machines) {
+async function page(accounts: AccountRecord[] = [], accountSettings?: SharedSettings["accounts"]) {
   const state = { ...emptyState, synced: true, accounts, records: [], settings: settings(accountSettings ? { accounts: accountSettings } : {}) };
-  return renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: fleet, here: "w4" })} />), "/settings/accounts");
+  let show: (fleet: MachineView[]) => void = () => undefined;
+  function Page() {
+    const [fleet, setFleet] = useState(machines);
+    show = setFleet;
+    return withFleet(<SettingsAccounts {...pageProps({ state, machines: fleet, here: "w4" })} />);
+  }
+  const view = await renderApp(<Page />, "/settings/accounts");
+  return { ...view, goes: (id: string, status: MachineView["status"]) => act(() => show(machines.map((m) => (m.id === id ? machine(id, status) : m)))) };
 }
 
 const dialog = () => screen.getByRole("dialog");
 const pick = (name: string) => fireEvent.click(within(dialog()).getByRole("radio", { name }));
 const type = (label: string, value: string) => fireEvent.change(within(dialog()).getByLabelText(label), { target: { value } });
 const press = (name: string) => fireEvent.click(within(dialog()).getByRole("button", { name }));
-const tick = (name: string) => fireEvent.click(within(dialog()).getByRole("checkbox", { name }));
+const box = (name: string) => within(dialog()).getByRole("checkbox", { name }) as HTMLInputElement;
+const tick = (name: string) => fireEvent.click(box(name));
+const input = (label: string) => within(dialog()).getByLabelText(label) as HTMLInputElement;
+const results = () => within(within(dialog()).getByRole("list", { name: "Machines" })).getAllByRole("listitem").map((li) => li.textContent);
 const row = (text: string) => {
   const found = screen.getAllByRole("listitem").find((li) => li.textContent?.includes(text));
   if (!found) throw new Error(`no row for ${text}`);
   return found;
+};
+const tasks = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+const escape = async () => {
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await tasks();
+};
+const clickOutside = async () => {
+  await tasks();
+  fireEvent.pointerDown(document.body);
+  fireEvent.pointerUp(document.body);
+  fireEvent.click(document.body);
+  await tasks();
 };
 const listed = (name: string) => within(screen.getByRole("list", { name })).getAllByTestId("account-email").map((e) => e.textContent);
 
@@ -94,6 +118,7 @@ afterEach(() => {
   open.sessions = true;
   localStorage.clear();
   sessionStorage.clear();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -109,6 +134,15 @@ describe("SettingsAccounts while Codex is not open", () => {
     expect(within(dialog()).getByRole("heading", { name: "Add Claude account" })).toBeDefined();
     expect(within(dialog()).getAllByRole("radiogroup").map((g) => g.getAttribute("aria-label"))).toEqual(["Machine"]);
     expect(within(dialog()).queryAllByRole("textbox")).toEqual([]);
+  });
+
+  it("shows a ready Claude key as today's account, with the sign-in's Remove words", async () => {
+    open.sessions = false;
+    daemon();
+    await page([key("w4", "claude", "1", "Work key")]);
+    expect(within(row("Work key")).queryByRole("button", { name: "Add to another machine" })).toBeNull();
+    fireEvent.click(within(row("Work key")).getByRole("button", { name: "Remove" }));
+    expect(within(screen.getByRole("alertdialog")).getByText("Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched.")).toBeDefined();
   });
 });
 
@@ -291,28 +325,139 @@ describe("SettingsAccounts key and endpoint", () => {
     expect(bodies(fake, "/key")).toEqual([["/api/machines/w5/accounts/key", { provider: "codex", id: expect.stringMatching(UUID), label: "Work key", key: KEY, url: URL_ }]]);
   });
 
-  it("shows each machine's own result, and sends the same id again to the one that refused", async () => {
+  it.each([
+    ["API key", "Add key", "Key stored.", undefined],
+    ["Endpoint", "Add endpoint", "Endpoint stored.", URL_],
+  ] as const)("shows each machine's own result for %s, and sends the same id again to the one that refused", async (kind, button, stored, url) => {
     let refusing = true;
     const fake = daemon({
-      "POST /api/machines/:id/accounts/key": (_init, url) => (refusing && url.includes("/w5/") ? json(409, { error: "This machine is too old for that." }) : json(200, {})),
+      "POST /api/machines/:id/accounts/key": (_init, path) => (refusing && path.includes("/w5/") ? json(409, { error: "This machine is too old for that." }) : json(200, {})),
     });
+    await page();
+    openForm("Codex", kind);
+    fill();
+    if (url) type("Endpoint URL", url);
+    tick("name-w4");
+    tick("name-w5");
+    press(button);
+    await waitFor(() => expect(results()).toEqual([`name-w4${stored}`, "name-w5This machine is too old for that.", "name-mac", "name-vpsOffline"]));
+    expect(within(dialog()).getByRole("alert").textContent).toBe("This machine is too old for that.");
+    expect([box("name-w4").disabled, box("name-w5").checked]).toEqual([true, true]);
+    expect(input("Label").readOnly).toBe(true);
+    if (url) expect(input("Endpoint URL").readOnly).toBe(true);
+    refusing = false;
+    press(button);
+    await waitFor(() => expect(results().slice(0, 2)).toEqual([`name-w4${stored}`, `name-w5${stored}`]));
+    const sent = bodies(fake, "/key") as [string, { id: string }][];
+    expect(sent.map(([path]) => path)).toEqual(["/api/machines/w4/accounts/key", "/api/machines/w5/accounts/key", "/api/machines/w5/accounts/key"]);
+    const body = { provider: "codex", id: sent[0][1].id, label: "Work key", key: KEY, ...(url ? { url } : {}) };
+    expect(sent.map(([, b]) => b)).toEqual([body, body, body]);
+  });
+
+  it("locks the form and every way of closing it while a key is being stored", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const fake = daemon({ "POST /api/machines/:id/accounts/key": () => new Promise<Response>((resolve) => (answer = resolve)) });
     await page();
     openForm("Codex", "API key");
     fill();
     tick("name-w4");
-    tick("name-w5");
     press("Add key");
-    const results = () => within(within(dialog()).getByRole("list", { name: "Machines" })).getAllByRole("listitem").map((li) => li.textContent);
-    await waitFor(() => expect(results()).toEqual(["name-w4Key stored.", "name-w5This machine is too old for that.", "name-mac", "name-vpsOffline"]));
-    expect(within(dialog()).getByRole("alert").textContent).toBe("This machine is too old for that.");
-    expect((within(dialog()).getByRole("checkbox", { name: "name-w4" }) as HTMLInputElement).disabled).toBe(true);
-    expect((within(dialog()).getByLabelText("Label") as HTMLInputElement).readOnly).toBe(true);
-    refusing = false;
+    expect(results()).toEqual(["name-w4Storing…", "name-w5", "name-mac", "name-vpsOffline"]);
+    const button = (name: string) => within(dialog()).getByRole("button", { name }) as HTMLButtonElement;
+    const radios = () => within(dialog()).getAllByRole("radio") as HTMLButtonElement[];
+    expect(radios().map((r) => [r.textContent, r.disabled])).toEqual([["Claude", true], ["Codex", true], ["Sign-in", true], ["API key", true], ["Endpoint", true]]);
+    expect(["name-w4", "name-w5", "name-mac"].map((name) => box(name).disabled)).toEqual([true, true, true]);
+    expect([input("Label").readOnly, input("API key").readOnly]).toEqual([true, true]);
+    expect([button("Add key").disabled, button("Cancel").disabled]).toEqual([true, true]);
+    expect(within(dialog()).queryByRole("button", { name: "Close" })).toBeNull();
+    fireEvent.submit(input("Label").form as HTMLFormElement);
+    await escape();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    await clickOutside();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(bodies(fake, "/key")).toHaveLength(1);
+    await act(async () => answer(json(200, {})));
+    expect(await within(dialog()).findByText("Key stored.")).toBeDefined();
+    expect([button("Done").disabled, box("name-w5").disabled, radios().some((r) => r.disabled)]).toEqual([false, false, false]);
+    expect(button("Close")).toBeDefined();
+    await clickOutside();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("closes on Escape when no key is being stored", async () => {
+    daemon();
+    await page();
+    openForm("Codex", "API key");
+    await escape();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says a ticked machine that went offline has no key, and keeps the key for it", async () => {
+    const fake = daemon();
+    const view = await page();
+    openForm("Codex", "API key");
+    fill();
+    tick("name-w4");
+    tick("name-w5");
+    view.goes("w5", "offline");
+    press("Add key");
+    await waitFor(() => expect(results().slice(0, 2)).toEqual(["name-w4Key stored.", "name-w5Offlinename-w5 went offline before the key was sent, so it is not stored there."]));
+    expect(within(dialog()).getByRole("alert").textContent).toBe("name-w5 went offline before the key was sent, so it is not stored there.");
+    expect(input("API key").value).toBe(KEY);
+    view.goes("w5", "online");
     press("Add key");
     await waitFor(() => expect(results().slice(0, 2)).toEqual(["name-w4Key stored.", "name-w5Key stored."]));
+    expect(bodies(fake, "/key").map(([path]) => path)).toEqual(["/api/machines/w4/accounts/key", "/api/machines/w5/accounts/key"]);
+    expect(input("API key").value).toBe("");
+  });
+
+  const unsure = "Foundry could not confirm that name-w5 stored it. Check whether the account's row shows name-w5 before you add it there again.";
+
+  it.each([
+    ["an answer that never came", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a 504", () => json(504, { error: "name-w5 did not answer." })],
+  ] as const)("does not call %s a refusal, and sends again only when the machine is ticked again", async (_name, lost) => {
+    let losing = true;
+    const fake = daemon({ "POST /api/machines/:id/accounts/key": (_init, path) => (losing && path.includes("/w5/") ? lost() : json(200, {})) });
+    await page();
+    openForm("Codex", "API key");
+    fill();
+    tick("name-w5");
+    press("Add key");
+    expect((await within(dialog()).findByRole("alert")).textContent).toBe(unsure);
+    expect([box("name-w5").checked, box("name-w5").disabled]).toEqual([false, false]);
+    expect([input("Label").readOnly, input("API key").value]).toEqual([true, KEY]);
+    expect(within(dialog()).getByRole("button", { name: "Done" })).toBeDefined();
+    losing = false;
+    tick("name-w5");
+    press("Add key");
+    await within(dialog()).findByText("Key stored.");
     const sent = bodies(fake, "/key") as [string, { id: string }][];
-    expect(sent.map(([url]) => url)).toEqual(["/api/machines/w4/accounts/key", "/api/machines/w5/accounts/key", "/api/machines/w5/accounts/key"]);
-    expect(new Set(sent.map(([, b]) => b.id)).size).toBe(1);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
+  it("stops waiting for a machine that never answers, and cannot say whether it stored the key", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    daemon({ "POST /api/machines/:id/accounts/key": (init) => new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError")))) });
+    await page();
+    openForm("Codex", "API key");
+    fill();
+    tick("name-w5");
+    press("Add key");
+    expect(timeout).toHaveBeenCalledWith(60_000);
+    expect(within(dialog()).getByText("Storing…")).toBeDefined();
+    await act(async () => limit.abort());
+    expect((await within(dialog()).findByRole("alert")).textContent).toBe(unsure);
+    expect((within(dialog()).getByRole("button", { name: "Done" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("draws its fields with the look the app's other fields have", async () => {
+    daemon();
+    await page();
+    openForm("Codex", "Endpoint");
+    for (const label of ["Label", "Endpoint URL", "API key"]) expect(input(label).className.split(" ")).toEqual(expect.arrayContaining(fieldLook.split(" ")));
   });
 
   it("says how a Claude key gets its first use, on the machine that stored it only", async () => {

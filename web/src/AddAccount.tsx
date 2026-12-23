@@ -3,7 +3,8 @@ import { Dialog } from "radix-ui";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
-import { useReturnFocus } from "./Modal";
+import { Unconfirmed } from "./machineSecrets";
+import { fieldLook, useReturnFocus } from "./Modal";
 import { rove } from "./roving";
 import { addKey, planName, providerLabel, signInOutcome, startSignIn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
@@ -93,7 +94,6 @@ const labelled = (label: string) => label !== "" && [...label].length <= most;
 const labelRule = `Type a label of 1 to ${most} characters`;
 
 const muted = "w-full text-[12px] leading-[17px] text-(--set-muted)";
-const fieldClass = `h-8 w-full rounded-md bg-(--set-bg) px-2.5 text-[13px] text-(--set-text) read-only:opacity-60 ${outlined}`;
 
 function Field({ label, value, onChange, type = "text", readOnly, placeholder }: { label: string; value: string; onChange: (value: string) => void; type?: "text" | "url" | "password"; readOnly?: boolean; placeholder?: string }) {
   return (
@@ -107,7 +107,7 @@ function Field({ label, value, onChange, type = "text", readOnly, placeholder }:
         autoComplete={type === "password" ? "new-password" : "off"}
         spellCheck={false}
         onChange={(event) => onChange(event.target.value)}
-        className={fieldClass}
+        className={`h-8 w-full rounded-md px-2.5 text-[13px] font-normal read-only:opacity-60 ${fieldLook}`}
       />
     </label>
   );
@@ -192,7 +192,29 @@ function Pick({ open, title, machines, onStarted }: { open: AddAccountOpen; titl
   );
 }
 
-type KeyOutcome = { state: "storing" | "stored" } | { state: "refused"; message: string };
+type KeyOutcome = { state: "storing" | "stored" | "unconfirmed" } | { state: "refused"; message: string };
+
+const outcomeTone: Record<KeyOutcome["state"], string> = {
+  storing: "text-(--set-muted)",
+  stored: "text-(--set-ok)",
+  unconfirmed: "text-(--set-warn)",
+  refused: "text-(--set-err)",
+};
+
+function outcomeWords(outcome: KeyOutcome, machine: string, endpoint: boolean) {
+  switch (outcome.state) {
+    case "storing":
+      return "Storing…";
+    case "stored":
+      return endpoint ? "Endpoint stored." : "Key stored.";
+    case "unconfirmed":
+      return `Foundry could not confirm that ${machine} stored it. Check whether the account's row shows ${machine} before you add it there again.`;
+    case "refused":
+      return outcome.message;
+  }
+}
+
+const wentOffline = (machine: string) => `${machine} went offline before the key was sent, so it is not stored there.`;
 
 const firstUse = (machine: string) => `Before the factory can use this key on ${machine}, start one session there with it picked and choose Try again. Claude Code asks once whether to use the key. This costs one short model call.`;
 
@@ -208,8 +230,8 @@ function KeyMachine({ machine, held, ticked, outcome, sending, last, endpoint, f
         {locked && <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{held ? "Already has it" : "Offline"}</span>}
       </label>
       {outcome && (
-        <p role={outcome.state === "refused" ? "alert" : "status"} className={`pl-[23px] text-[12px] leading-[17px] ${outcome.state === "refused" ? "text-(--set-err)" : stored ? "text-(--set-ok)" : "text-(--set-muted)"}`}>
-          {outcome.state === "refused" ? outcome.message : outcome.state === "storing" ? "Storing…" : endpoint ? "Endpoint stored." : "Key stored."}
+        <p role={outcome.state === "refused" || outcome.state === "unconfirmed" ? "alert" : "status"} className={`pl-[23px] text-[12px] leading-[17px] ${outcomeTone[outcome.state]}`}>
+          {outcomeWords(outcome, machine.name, endpoint)}
         </p>
       )}
       {stored && first && <p className={`pl-[23px] ${muted}`}>{firstUse(machine.name)}</p>}
@@ -229,21 +251,30 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   const url = address.trim();
   const key = secret.trim();
   const stored = (machine: string) => outcomes[machine]?.state === "stored";
-  const targets = machines.filter((m) => ticked[m.id] && !stored(m.id) && !held.has(m.id) && m.status === "online");
-  const fixed = sending || machines.some((m) => stored(m.id));
+  const wanted = machines.filter((m) => ticked[m.id] && !stored(m.id) && !held.has(m.id));
+  const targets = wanted.filter((m) => m.status === "online");
+  const mayHaveIt = machines.some((m) => stored(m.id) || outcomes[m.id]?.state === "unconfirmed");
+  const fixed = sending || mayHaveIt;
   const missing = !labelled(label) ? labelRule : endpoint && url === "" ? "Type the endpoint's URL" : key === "" ? "Paste the key" : targets.length === 0 ? "Tick a machine" : undefined;
   const send = async () => {
     onSending(true);
     const sent = await Promise.all(
-      targets.map(async ({ id: machine }) => {
+      wanted.map(async ({ id: machine, name, status }) => {
         const settle = (outcome: KeyOutcome) => setOutcomes((now) => ({ ...now, [machine]: outcome }));
+        if (status !== "online") {
+          settle({ state: "refused", message: wentOffline(name) });
+          return false;
+        }
         settle({ state: "storing" });
         try {
           await addKey(machine, { provider, id, label, key, ...(endpoint ? { url } : {}) });
           settle({ state: "stored" });
           return true;
         } catch (error) {
-          settle({ state: "refused", message: error instanceof Error ? error.message : String(error) });
+          if (error instanceof Unconfirmed) {
+            settle({ state: "unconfirmed" });
+            setTicked((now) => ({ ...now, [machine]: false }));
+          } else settle({ state: "refused", message: error instanceof Error ? error.message : String(error) });
           return false;
         }
       }),
@@ -289,7 +320,9 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
         </ul>
       </div>
       <Footer pinned>
-        <Dialog.Close className={plainButton}>{machines.some((m) => stored(m.id)) ? "Done" : "Cancel"}</Dialog.Close>
+        <Dialog.Close disabled={sending} className={`${plainButton} disabled:opacity-50`}>
+          {mayHaveIt ? "Done" : "Cancel"}
+        </Dialog.Close>
         <button type="submit" disabled={missing !== undefined || sending} title={missing} className={accentButton}>
           {endpoint ? "Add endpoint" : "Add key"}
         </button>
@@ -338,9 +371,12 @@ function Choose({ open, title, machines, onStarted }: { open: AddAccountOpen; ti
     setProvider(next);
     if (next === "claude" && method === "endpoint") setMethod("sign_in");
   };
+  const stay = (event: Event) => {
+    if (sending) event.preventDefault();
+  };
   return (
-    <Dialog.Content data-testid="add-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} style={tall} {...focus} onOpenAutoFocus={chooseFirst}>
-      <DialogHead title={title} />
+    <Dialog.Content data-testid="add-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} style={tall} {...focus} onOpenAutoFocus={chooseFirst} onEscapeKeyDown={stay} onInteractOutside={stay}>
+      <DialogHead title={title} closable={!sending} />
       <div className="flex min-h-0 w-full flex-col overflow-y-auto">
         {open.email === undefined && (
           <div className="flex w-full shrink-0 flex-wrap items-center gap-3 px-5 pt-3 pb-1.5">
