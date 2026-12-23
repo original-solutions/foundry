@@ -154,6 +154,19 @@ const MIGRATIONS: &[&str] = &[
          only INTEGER PRIMARY KEY CHECK (only = 1),
          count INTEGER NOT NULL
      );",
+    "CREATE INDEX factory_records_run_event_time ON factory_records (
+         CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END,
+         CASE WHEN json_valid(record) THEN
+             CASE WHEN json_type(record, '$.body.ms') = 'integer'
+                 AND json_extract(record, '$.body.ms') >= 0
+                 THEN json_extract(record, '$.body.ms') END END)
+       WHERE kind = 'run_event';",
+    "CREATE INDEX factory_records_schedule_event_name
+         ON factory_records (
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event.event') END,
+             CASE WHEN json_valid(record) THEN json_extract(record, '$.body.at') END
+         )
+         WHERE kind = 'schedule_event';",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -324,6 +337,7 @@ pub(crate) enum Op {
     SessionTurn,
     SessionsOf,
     Since,
+    SlotEvents,
     ThreadEntry,
     Workspace,
 }
@@ -470,15 +484,7 @@ impl Store {
         &mut self,
         make: impl FnOnce(u64) -> AnyRecord,
     ) -> Result<(u64, Applied), StoreError> {
-        #[cfg(test)]
-        let faults = &self.faults;
-        self.db.write(Touched::Fleet, |tx| {
-            let version = next_own_version(tx)?;
-            let record = make(version);
-            #[cfg(test)]
-            fault_on(faults, Op::Apply(key(&record).0))?;
-            Ok((version, apply_in_tx(tx, &record, record.owner())?))
-        })
+        self.write_own_with_trail(make, None)
     }
 
     /// Every record held from `owner` with a version above `version`, lowest version first.

@@ -16,7 +16,7 @@ import { setTheme, useTheme, type Theme } from "./theme";
 const nextKey = jumpKey === "⌘K" ? "⌘J" : "Ctrl J";
 
 interface Options {
-  screen: "terminal" | "board" | "machines" | "settings";
+  screen: "terminal" | "board" | "machines" | "director" | "settings";
   next?: { next: Needing; others: number };
   onNext: (terminal: string) => void;
   onCreate: () => void;
@@ -49,6 +49,16 @@ export function useCommands({ screen, next, onNext, onCreate, onKeys, changes }:
       hint: here("machines"),
       icon: <MachinesIcon />,
       run: () => void navigate({ to: "/machines" }),
+    },
+    {
+      key: "director",
+      title: "Director",
+      group: "Go to",
+      about: "What the Director drafted, ruled and summed up, in order, with the work behind it.",
+      also: "thread drafts rulings summary work",
+      hint: here("director"),
+      icon: <DirectorIcon />,
+      run: () => void navigate({ to: "/director" }),
     },
     {
       key: "settings",
@@ -187,6 +197,14 @@ function KeyIcon() {
     <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
       <rect x="1.5" y="4" width="13" height="8" rx="1.5" />
       <path d="M4.5 7h.01M7 7h.01M9.5 7h.01M12 7h.01M5 9.5h6" />
+    </svg>
+  );
+}
+
+function DirectorIcon() {
+  return (
+    <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <path d="M3 3.5v9M6.5 4h6.5M6.5 8h6.5M6.5 12h4" />
     </svg>
   );
 }

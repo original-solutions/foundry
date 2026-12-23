@@ -35,7 +35,7 @@ import { FleetViewProvider, useFleetView } from "./FleetView";
 import { upNext } from "./needing";
 import { SplitEnded } from "./SplitTasks";
 import type { ProjectFactory } from "./api";
-import { MachinesRoute, SettingsRoute, Shell } from "./pages";
+import { DirectorRoute, MachinesRoute, SettingsRoute, Shell, StorageRoute } from "./pages";
 import { PageError, WindowError } from "./PageError";
 
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
@@ -132,7 +132,7 @@ function Layout() {
   }, [noneNext]);
   useShortcut("j", () => (next ? show(next.next.terminal) : setNoneNext((n) => n + 1)));
   const commands = useCommands({
-    screen: terminalId ? "terminal" : onFlow ? "board" : pathname.startsWith("/machines") ? "machines" : "settings",
+    screen: terminalId ? "terminal" : onFlow ? "board" : pathname.startsWith("/machines") ? "machines" : pathname.startsWith("/director") ? "director" : "settings",
     next,
     onNext: show,
     onCreate: () => openCreate(),
@@ -339,6 +339,8 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: FlowRoute, errorComponent: PageError });
 const terminalRoute = createRoute({ getParentRoute: () => rootRoute, path: "/terminals/$terminalId" });
 const machinesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines", component: MachinesRoute, errorComponent: PageError });
+const directorRoute = createRoute({ getParentRoute: () => rootRoute, path: "/director", component: DirectorRoute, errorComponent: PageError });
+const storageRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines/$machine/storage", component: StorageRoute, errorComponent: PageError });
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute, errorComponent: PageError });
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/" });
 const settingsCategoryRoute = createRoute({ getParentRoute: () => settingsRoute, path: "$category" });
@@ -349,6 +351,8 @@ export const routeTree = rootRoute.addChildren([
   indexRoute,
   terminalRoute,
   machinesRoute,
+  directorRoute,
+  storageRoute,
   settingsRoute.addChildren([settingsIndexRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute]),
 ]);
 export const router = createRouter({ routeTree });

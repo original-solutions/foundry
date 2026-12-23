@@ -164,6 +164,15 @@ describe("need you table rows", () => {
     expect(hrefOf(card, "Open")).toBe("/terminals/t1");
   });
 
+  it("scheduled_over_limit: the item detail in warn, with Open, as session_waiting has", async () => {
+    fakeDaemon({});
+    const what = "Scheduled session over its limit: still running past 120 minutes";
+    const card = await showCard(sessionCard("working", [item("scheduled_over_limit", { terminal: "t1", what, title: "Scheduled session over its limit", detail: "still running past 120 minutes" })]));
+    expectReason(card, "still running past 120 minutes", "warn");
+    expect(actionsOf(card)).toEqual(["Open"]);
+    expect(hrefOf(card, "Open")).toBe("/terminals/t1");
+  });
+
   it("run_stuck: the held run's reason in a RUN · STUCK block, with Retry primary and Changes secondary when retryable", async () => {
     fakeDaemon({});
     const card = await showCard(heldCard(heldUp({ run: "o__r__42__1", reason: "gate red three times" }), [item("run_stuck", { retryable: true, issue_url: "https://github.com/o/r/issues/42", what: "Run stuck: o/r#42" })]));
@@ -243,7 +252,6 @@ describe("need you table rows", () => {
   it.each([
     ["machine_offline", "err"],
     ["disk_low", "warn"],
-    ["cleanup_failed", "warn"],
     ["update_refused", "warn"],
     ["claude_logged_out", "err"],
     ["webhook_failing", "warn"],
@@ -279,14 +287,15 @@ describe("need you table rows", () => {
 });
 
 describe("cleanup failed", () => {
-  it("names the machine and how many folders, and opens that machine's settings", async () => {
+  it("names the machine and how many folders, and opens that machine's Storage page", async () => {
     fakeDaemon({});
     const title = "Cleanup failed on foundry-studio";
     const detail = "Foundry could not delete 2 folders and keeps trying.";
     const card = await showCard(alertCard(item("cleanup_failed", { what: `${title}: ${detail}`, title, detail })));
     expect(within(card).getByRole("heading", { name: title })).toBeDefined();
     expectReason(card, detail, "warn");
-    expect(hrefOf(card, "Open Settings")).toBe(`/settings/machines/${ME}`);
+    expect(actionsOf(card)).toEqual(["Open Storage"]);
+    expect(hrefOf(card, "Open Storage")).toBe(`/machines/${ME}/storage`);
   });
 });
 

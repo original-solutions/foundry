@@ -835,6 +835,9 @@ impl Manual {
             model: self.start.model.clone(),
             prompt: self.start.prompt.clone(),
             effort: None,
+            origin: None,
+            limit_minutes: None,
+            on_limit: None,
         }
     }
 

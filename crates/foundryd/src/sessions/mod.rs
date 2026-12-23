@@ -28,10 +28,14 @@ use std::time::Duration;
 use axum::Router;
 use axum::routing::{get, post};
 use bytes::Bytes;
+use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
+use foundry_proto::record::{AnyRecord, Origin, Record, Session, Terminal, Workspace};
+use foundry_proto::settings::OnLimit;
+use foundry_proto::settings::Schedule;
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::units::EpochMs;
 use futures::StreamExt as _;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -56,6 +60,7 @@ pub mod claude;
 pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
+mod limit;
 pub mod message;
 pub mod result_line;
 pub mod state;
@@ -156,6 +161,29 @@ pub enum SessionError {
     GitSetup(#[from] factory::GitRefused),
     #[error("sessions: a step run apart from its caller did not finish: {0}")]
     Interrupted(#[from] tokio::task::JoinError),
+    #[error("a scheduled session never starts with factory options")]
+    ScheduledFactory,
+}
+
+fn refuse_scheduled_factory(
+    origin: Option<Origin>,
+    factory: Option<&FactoryLaunch>,
+) -> Result<(), SessionError> {
+    match (origin, factory) {
+        (Some(Origin::Scheduled { .. }), Some(_)) => Err(SessionError::ScheduledFactory),
+        _ => Ok(()),
+    }
+}
+
+fn trail_state(state: SessionState) -> Option<TrailState> {
+    match state {
+        SessionState::Working => Some(TrailState::Working),
+        SessionState::Idle => Some(TrailState::Idle),
+        SessionState::WaitingForYou => Some(TrailState::WaitingForYou),
+        SessionState::Stuck => Some(TrailState::Stuck),
+        SessionState::Failed => Some(TrailState::Failed),
+        SessionState::Starting | SessionState::Finished | SessionState::Unreachable => None,
+    }
 }
 
 /// A first prompt's text: trimmed, and none when blank.
@@ -163,6 +191,14 @@ fn first_prompt(text: &str) -> Option<String> {
     Some(text.trim())
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
+}
+
+fn at_or_now(since: Option<u64>) -> EpochMs {
+    EpochMs(since.unwrap_or_else(crate::wall::system_ms))
+}
+
+fn now() -> EpochMs {
+    EpochMs(crate::wall::system_ms())
 }
 
 impl crate::workspaces::tidy::Running for Sessions {
@@ -225,6 +261,8 @@ struct Inner {
     folders: OnceLock<FolderOf>,
     tailscale: OnceLock<PathBuf>,
     wall: OnceLock<Arc<dyn crate::wall::WallClock>>,
+    clock: OnceLock<Arc<dyn crate::clock::Clock>>,
+    limit: limit::LimitState,
     session_keys: OnceLock<(KeysMode, Arc<SessionKeys>)>,
     /// The factory sessions and the ends asked for, under one lock so a start and an end are
     /// ordered: whichever takes it first wins.
@@ -273,6 +311,7 @@ struct Live {
     harvesting: Arc<turns::Harvesting>,
     also_hide: Vec<String>,
     hook_applied: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    begun: Option<Duration>,
 }
 
 impl Sessions {
@@ -305,6 +344,8 @@ impl Sessions {
                 folders: OnceLock::new(),
                 tailscale: OnceLock::new(),
                 wall: OnceLock::new(),
+                clock: OnceLock::new(),
+                limit: limit::LimitState::default(),
                 factory: Mutex::default(),
                 identities: factory::Identities::default(),
                 login: Arc::new(claude::Login::new(
@@ -373,6 +414,12 @@ impl Sessions {
     #[cfg(test)]
     pub fn with_wall(self, wall: Arc<dyn crate::wall::WallClock>) -> Self {
         let _ = self.inner.wall.set(wall);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_clock(self, clock: Arc<dyn crate::clock::Clock>) -> Self {
+        let _ = self.inner.clock.set(clock);
         self
     }
 
@@ -573,6 +620,9 @@ impl Drop for Sessions {
         if let Some(sweeper) = lock(&self.inner.factory).sweeper.take() {
             sweeper.abort();
         }
+        if let Some(limits) = lock(&self.inner.limit.task).take() {
+            limits.abort();
+        }
         for live in lock(&self.inner.live).values() {
             for task in lock(&live.tasks).drain(..) {
                 task.abort();
@@ -623,6 +673,7 @@ impl Inner {
             Kind::Resume(resume) => (None, false, Some(resume), &PLAIN),
             Kind::FactoryResume(launch, resume) => (Some(launch), false, Some(resume), &PLAIN),
         };
+        refuse_scheduled_factory(choice.origin, factory)?;
         let id = factory.map_or_else(SessionId::random, |f| f.id);
         let gateway = self.issue_now(id).await?;
         let chosen = async {
@@ -901,7 +952,7 @@ impl Inner {
                 resumed_from: resume.map(|resume| resume.from),
                 account: bound,
                 run: factory.and_then(|f| f.run.clone()),
-                origin: None,
+                origin: choice.origin,
             }),
             activity,
             started: watch::Sender::new(None),
@@ -914,6 +965,7 @@ impl Inner {
             harvesting: Arc::default(),
             also_hide: Vec::new(),
             hook_applied: Mutex::default(),
+            begun: Some(self.clock_now()),
         });
         // Locked before the session can be found, and kept until its record is written: a hook
         // the child posts before `Terminals::start` returns waits here, and is applied on top
@@ -988,7 +1040,18 @@ impl Inner {
             drop(body);
             return Err(SessionError::Ended);
         }
-        if let Err(error) = self.write(body.clone()).await {
+        let started = Self::schedule_event(
+            body.origin,
+            at_or_now(body.since),
+            TrailEvent::Started {
+                session: id,
+                limit_minutes: choice
+                    .limit_minutes
+                    .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
+                on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
+            },
+        );
+        if let Err(error) = self.write_with_trail(body.clone(), started).await {
             self.abandon(id, body, Some(terminal)).await;
             return Err(error);
         }
@@ -1057,6 +1120,7 @@ impl Inner {
                     tracing::error!(%error, "the sessions from before this daemon started cannot be read, so none is taken up");
                     // The tallies do not depend on it.
                     self.load_behind(None).await;
+                    self.ensure_limits();
                     return;
                 }
             }
@@ -1066,6 +1130,7 @@ impl Inner {
         }
         // A tally a daemon before this one left ahead of its record is written by the sweeper.
         self.load_behind(None).await;
+        self.ensure_limits();
     }
 
     async fn take_up_or_end(
@@ -1273,6 +1338,11 @@ impl Inner {
         .await
         .unwrap_or_default();
         self.track(session.id, helper);
+        let at = if session.state.is_ended() {
+            at_or_now(session.since)
+        } else {
+            now()
+        };
         // The child is gone, so no hook can come: nobody holds this token.
         let live = self.adopted(
             session,
@@ -1281,10 +1351,10 @@ impl Inner {
             false,
             real.into_iter().collect(),
         );
-        if self.event(&live, Event::Exited(code)).await.is_err() {
+        if self.event_at(&live, Event::Exited(code), at).await.is_err() {
             let task = tokio::spawn({
                 let (inner, live) = (self.clone(), live.clone());
-                async move { record_exit(&inner, &live, code).await }
+                async move { record_exit(&inner, &live, code, at).await }
             });
             lock(&live.tasks).push(task.abort_handle());
         }
@@ -1377,6 +1447,7 @@ impl Inner {
             harvesting: Arc::default(),
             also_hide,
             hook_applied: Mutex::default(),
+            begun: None,
         });
         lock(&self.live).insert(id, live.clone());
         live
@@ -1596,8 +1667,17 @@ impl Inner {
     /// Applies `event` to the session and gives its state after. The record is written when
     /// the state changed. An event for a session whose start failed does nothing.
     async fn event(&self, live: &Arc<Live>, event: Event) -> Result<SessionState, SessionError> {
+        self.event_at(live, event, now()).await
+    }
+
+    async fn event_at(
+        &self,
+        live: &Arc<Live>,
+        event: Event,
+        at: EpochMs,
+    ) -> Result<SessionState, SessionError> {
         let mut body = live.body.lock().await;
-        self.event_locked(live, &mut body, event).await
+        self.event_locked(live, &mut body, event, at).await
     }
 
     async fn prompted(
@@ -1605,6 +1685,8 @@ impl Inner {
         live: &Arc<Live>,
         conversation: &str,
         transcript: Option<&str>,
+        notice: bool,
+        at: EpochMs,
     ) -> Result<SessionState, SessionError> {
         let event = Event::Hook(Hook::UserPromptSubmit);
         let mut body = live.body.lock().await;
@@ -1612,13 +1694,109 @@ impl Inner {
             return Ok(body.state);
         }
         let kept = body.clone();
+        let first = !self
+            .slot_holds(body.origin, |event| {
+                matches!(event, TrailEvent::FirstPrompt { .. })
+            })
+            .await?;
         self.take_prompt(&mut body, conversation, transcript).await;
         let unwritten = *body != kept;
-        let answer = self.apply(live, &mut body, event, unwritten).await;
+        let answer = self.apply(live, &mut body, event, unwritten, at).await;
         if answer.is_err() {
             *body = kept;
+            return answer;
         }
+        if notice {
+            return answer;
+        }
+        let event = if first {
+            TrailEvent::FirstPrompt {
+                transcript: body.transcript.clone(),
+            }
+        } else {
+            TrailEvent::Prompted
+        };
+        self.trail(body.origin, at, event).await?;
         answer
+    }
+
+    async fn slot_holds(
+        &self,
+        origin: Option<Origin>,
+        found: fn(&TrailEvent) -> bool,
+    ) -> Result<bool, SessionError> {
+        let Some(Origin::Scheduled { schedule, slot }) = origin else {
+            return Ok(false);
+        };
+        let held = self
+            .on_store(move |store| store.readable_slot_events(schedule, slot))
+            .await?;
+        Ok(held.iter().any(|held| found(&held.body.event)))
+    }
+
+    fn schedule_event(
+        origin: Option<Origin>,
+        at: EpochMs,
+        event: TrailEvent,
+    ) -> Option<ScheduleEvent> {
+        let Some(Origin::Scheduled { schedule, slot }) = origin else {
+            return None;
+        };
+        Some(ScheduleEvent {
+            schedule,
+            slot,
+            at,
+            event,
+        })
+    }
+
+    async fn trail(
+        &self,
+        origin: Option<Origin>,
+        at: EpochMs,
+        event: TrailEvent,
+    ) -> Result<(), SessionError> {
+        let Some(event) = Self::schedule_event(origin, at, event) else {
+            return Ok(());
+        };
+        let me = self.me;
+        self.on_store(move |store| store.write_trail(me, event))
+            .await
+    }
+
+    async fn note(&self, origin: Option<Origin>, at: EpochMs, event: TrailEvent) -> bool {
+        let Some(event) = Self::schedule_event(origin, at, event) else {
+            return false;
+        };
+        let me = self.me;
+        self.on_store(move |store| Ok(store.note_trail(me, event)))
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn ended(
+        &self,
+        origin: Option<Origin>,
+        at: EpochMs,
+        code: Option<i32>,
+    ) -> Result<(), SessionError> {
+        if self
+            .slot_holds(origin, |event| matches!(event, TrailEvent::Ended { .. }))
+            .await?
+        {
+            return Ok(());
+        }
+        self.trail(origin, at, TrailEvent::Ended { code }).await
+    }
+
+    fn waiting_for(live: &Live) -> Option<String> {
+        lock(&live.brief)
+            .trail
+            .iter()
+            .rev()
+            .take_while(|mark| mark.kind != brief::StepKind::Prompt)
+            .find(|mark| mark.kind == brief::StepKind::Tool)
+            .and_then(|mark| mark.tool.clone())
     }
 
     async fn take_prompt(&self, body: &mut Session, conversation: &str, transcript: Option<&str>) {
@@ -1648,8 +1826,9 @@ impl Inner {
         live: &Arc<Live>,
         body: &mut Session,
         event: Event,
+        at: EpochMs,
     ) -> Result<SessionState, SessionError> {
-        self.apply(live, body, event, false).await
+        self.apply(live, body, event, false, at).await
     }
 
     async fn apply(
@@ -1658,6 +1837,7 @@ impl Inner {
         body: &mut Session,
         event: Event,
         unwritten: bool,
+        at: EpochMs,
     ) -> Result<SessionState, SessionError> {
         if !self.is_live(live) {
             return Ok(body.state);
@@ -1685,12 +1865,25 @@ impl Inner {
                 since: if next == body.state {
                     body.since
                 } else {
-                    Some(crate::wall::system_ms())
+                    Some(at.0)
                 },
                 ..body.clone()
             };
             self.write(changed.clone()).await?;
+            let moved = next != body.state;
             *body = changed;
+            if moved && let Some(to) = trail_state(next) {
+                let waiting_for = (next == SessionState::WaitingForYou)
+                    .then(|| Self::waiting_for(live))
+                    .flatten();
+                self.note(body.origin, at, TrailEvent::State { to, waiting_for })
+                    .await;
+            }
+        }
+        if next.is_ended()
+            && let Event::Exited(code) = event
+        {
+            self.ended(body.origin, at, code).await?;
         }
         if matches!(
             event,
@@ -1703,6 +1896,7 @@ impl Inner {
             // Wakes the stuck timer, which ends.
             live.activity.send_replace(Instant::now());
             if matches!(event, Event::Exited(_)) {
+                self.limit_ended(body).await;
                 let hider = live
                     .given
                     .iter()
@@ -1742,16 +1936,27 @@ impl Inner {
     /// Writes `body` as this machine's newest record of its session, on the blocking pool so a
     /// busy store never stalls an async worker.
     async fn write(&self, body: Session) -> Result<(), SessionError> {
+        self.write_with_trail(body, None).await
+    }
+
+    async fn write_with_trail(
+        &self,
+        body: Session,
+        trail: Option<ScheduleEvent>,
+    ) -> Result<(), SessionError> {
         let me = self.me;
         self.on_store(move |store| {
-            store.write_own(|version| {
-                AnyRecord::Session(Record {
-                    owner: me,
-                    version,
-                    deleted: false,
-                    body,
-                })
-            })?;
+            store.write_own_with_trail(
+                |version| {
+                    AnyRecord::Session(Record {
+                        owner: me,
+                        version,
+                        deleted: false,
+                        body,
+                    })
+                },
+                trail,
+            )?;
             Ok(())
         })
         .await
@@ -2119,12 +2324,18 @@ pub struct StartChoice {
     pub account: Option<IdentityKey>,
     pub try_again: bool,
     pub effort: Option<String>,
+    pub origin: Option<Origin>,
+    pub limit_minutes: Option<u32>,
+    pub on_limit: Option<OnLimit>,
 }
 
 static PLAIN: StartChoice = StartChoice {
     account: None,
     try_again: false,
     effort: None,
+    origin: None,
+    limit_minutes: None,
+    on_limit: None,
 };
 
 #[derive(Clone, Copy)]
@@ -2287,7 +2498,7 @@ async fn retry(backoff: &mut Backoff, terminal: TerminalId, error: TerminalError
 async fn exited(inner: &Inner, live: &Arc<Live>, terminal: TerminalId, cursor: &mut u64) {
     // Until the exit is recorded, the store is asked again every `RETRY_AFTER`. A read that
     // fails waits longer each time.
-    let mut backoff = Backoff::new();
+    let (mut backoff, at) = (Backoff::new(), now());
     let code = loop {
         let wait = match inner.exit_of(terminal, cursor).await {
             Ok(Some(code)) => break code,
@@ -2301,14 +2512,14 @@ async fn exited(inner: &Inner, live: &Arc<Live>, terminal: TerminalId, cursor: &
         };
         tokio::time::sleep(wait).await;
     };
-    record_exit(inner, live, code).await;
+    record_exit(inner, live, code, at).await;
 }
 
 /// Reports the child's exit with `code`. The end is not given up on: a session left running
 /// after its child is gone is wrong for good. It stops once the session is no longer live.
-async fn record_exit(inner: &Inner, live: &Arc<Live>, code: Option<i32>) {
+async fn record_exit(inner: &Inner, live: &Arc<Live>, code: Option<i32>, at: EpochMs) {
     let mut backoff = Backoff::new();
-    while let Err(error) = inner.event(live, Event::Exited(code)).await {
+    while let Err(error) = inner.event_at(live, Event::Exited(code), at).await {
         if !inner.is_live(live) {
             return;
         }
@@ -2339,8 +2550,8 @@ async fn watch_for_stuck(inner: Arc<Inner>, live: Arc<Live>) {
             () = tokio::time::sleep_until(last + STUCK_AFTER) => {
                 // Does nothing unless the session is working. A write that fails is tried
                 // again until it holds or something arrives, which moves the count on.
-                let (mut moved, mut backoff) = (false, Backoff::new());
-                while let Err(error) = inner.event(&live, Event::Stalled).await {
+                let (mut moved, mut backoff, at) = (false, Backoff::new(), now());
+                while let Err(error) = inner.event_at(&live, Event::Stalled, at).await {
                     if backoff.first_failure() {
                         tracing::warn!(session = %live.id, %error, "session stall not recorded; trying again");
                     }
@@ -3018,6 +3229,7 @@ mod adopt_tests {
             .expect("adopt kept reading a store that cannot answer");
 
         assert!(!lock(&sessions.inner.live).contains_key(&id));
+        assert!(lock(&sessions.inner.limit.task).is_some());
     }
 
     #[tokio::test]

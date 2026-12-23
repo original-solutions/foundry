@@ -1,0 +1,26 @@
+# 144. The Director's work is served only from this machine's own Director workspaces
+
+Status: accepted, 2026-12-23
+
+## Context
+
+`docs/specs/director-thread.md`, S7, has the machine that ran a Director session serve its work from the transcript the thread's entry names. The coordinator writes that entry, so the path in it can come from another machine. Claude Code keeps every session's transcript under one `projects` folder, a person's own sessions included. A path under that folder therefore does not show that the session was the Director's.
+
+A Director session's own record holds no transcript (S7, E9), and its mark goes with its session folder.
+
+## Decision
+
+- **The machine's own workspace record is the proof.** Claude Code names a transcript's folder after the worktree the session ran in, and a Foundry worktree is `worktrees/<project id>/<workspace id>`. The work is served only when the folder's name ends with that path for a workspace this machine owns, and the workspace has a draft's or a ruling's name. A receiver takes a record only from its owner, so no other machine can write one.
+- **An archived workspace counts.** The archive keeps the record and marks it deleted, so the work stays readable for as long as its file does (E6).
+- **The folder check stays.** The transcript is also under the `projects` folder of one of this machine's Claude accounts, in that session folder, once links are followed.
+- **Anything else is `404`,** with the words used for an entry that has no work here.
+
+## Consequences
+
+- The conversation and hand-off sessions of P8 run in a folder that is not a workspace. The change that starts them teaches `director_folder` about that folder. Until then their work is `404`.
+- Claude Code cuts a folder name at 200 characters and adds a hash. On a machine whose worktree paths are longer than that, the name no longer ends with the workspace's id, and the work is `404`.
+
+## Code
+
+- `crates/foundryd/src/api/director_thread.rs`: `director_folder`, `find`
+- `crates/foundryd/src/factory/gate.rs`: `is_directors`

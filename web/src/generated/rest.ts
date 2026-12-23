@@ -1,10 +1,10 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorLearning, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
 export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, title?: string, detail?: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, };
 
-export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "cleanup_failed" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "webhook_failing";
+export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "cleanup_failed" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "scheduled_over_limit" | "webhook_failing";
 
 export type AwaySaved = { settings: AwaySettings, };
 
@@ -52,13 +52,31 @@ export type DirectorCount = { decided: number, unchanged: number, };
 
 export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };
 
+export type DirectorEventEntry = { stamp: Stamp, at: string, project?: ProjectId, project_name?: string, issue?: number, run?: RunId, event: DirectorEventKind, text: string, work?: MachineId, };
+
 export type DirectorLearningAdded = { number?: number | null, };
 
 export type DirectorLearningSaved = Record<symbol, never>;
 
 export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
+export type DirectorMessageEntry = { stamp: Stamp, at: string, id: DirectorMessageId, text: string, };
+
+export type DirectorProposedLearning = { project: ProjectId, project_name: string, text: string, events: Array<string>, saved: boolean, };
+
+export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+
 export type DirectorSaved = { settings: DirectorSettings, };
+
+export type DirectorStep = { "kind": "said", text: string, } | { "kind": "call", line: string, };
+
+export type DirectorSummaryEntry = { stamp: Stamp, at: string, text: string, learnings: Array<DirectorProposedLearning>, };
+
+export type DirectorThreadEntry = { "kind": "event" } & DirectorEventEntry | { "kind": "message" } & DirectorMessageEntry | { "kind": "reply" } & DirectorReplyEntry | { "kind": "summary" } & DirectorSummaryEntry;
+
+export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, };
+
+export type DirectorWorkShown = { "state": "kept", steps: Array<DirectorStep>, } | { "state": "gone" };
 
 export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, };
 
@@ -124,15 +142,15 @@ export type RunFinding = { id: string, text: string, path?: string, line?: numbe
 
 export type RunFindings = { findings: Array<RunFinding>, council_stop?: boolean, };
 
-export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, };
+export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, limit_minutes?: number, on_limit?: string, };
 
-export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, effort?: string, };
+export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, effort?: string, limit_minutes?: number, on_limit?: string, };
 
 export type ScheduleRuns = { slots: Array<ScheduleSlot>, };
 
 export type ScheduleSlot = { slot: EpochMs, events: Array<SlotEvent>, transcript?: TranscriptKept, };
 
-export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
+export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, origin?: Origin, limit_minutes?: number, on_limit?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +11,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 
 use super::{Api, make_on, start_on};
-use crate::placement::{self, Created, Makes, Refused, Started};
+use crate::placement::{self, Created, Makes, Refused, Scheduling, Started};
 use crate::store::Store;
 use crate::sync::call::CallError;
 
@@ -47,8 +47,13 @@ impl Makes for Api {
         model: &'a str,
         prompt: Option<&'a str>,
         effort: Option<&'a str>,
+        scheduling: Scheduling,
     ) -> BoxFuture<'a, Result<Started, CallError>> {
-        start_on(self, machine, workspace, model, prompt, effort).boxed()
+        start_on(self, machine, workspace, model, prompt, effort, scheduling).boxed()
+    }
+
+    fn protocols(&self) -> BTreeMap<MachineId, u16> {
+        self.peers.protocols()
     }
 }
 
