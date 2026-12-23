@@ -1,15 +1,22 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
 import { useReturnFocus } from "./Modal";
 import { rove } from "./roving";
-import { planName, signInOutcome, startSignIn, type SignInOutcome, type SignInStarted } from "./accounts";
+import { addKey, planName, providerLabel, signInOutcome, startSignIn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
+import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
 
+export type AddProvider = "claude" | "codex";
+export type AddMethod = "sign_in" | "api_key" | "endpoint";
+
 export interface AddAccountOpen {
+  provider?: AddProvider;
+  method?: AddMethod;
+  id?: string;
   selected?: string;
   held?: string[];
   email?: string;
@@ -37,7 +44,7 @@ export function DialogHead({ title, className = "", closable = true }: { title: 
 }
 
 function Footer({ children }: { children: ReactNode }) {
-  return <div className="flex w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">{children}</div>;
+  return <div className="sticky bottom-0 flex w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) bg-(--set-card) px-5 py-3">{children}</div>;
 }
 
 function Done() {
@@ -79,31 +86,67 @@ function MachineRow({ machine, checked, stop, held, last, onPick }: { machine: M
   );
 }
 
-function Pick({ open, title, machines, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; onStarted: (machine: string, started: SignInStarted) => void }) {
+const most = 64;
+const labelled = (label: string) => label !== "" && [...label].length <= most;
+const labelRule = `Type a label of 1 to ${most} characters`;
+
+const muted = "w-full text-[12px] leading-[17px] text-(--set-muted)";
+const fieldClass = `h-8 w-full rounded-md bg-(--set-bg) px-2.5 text-[13px] text-(--set-text) read-only:opacity-60 ${outlined}`;
+
+function Field({ label, value, onChange, type = "text", readOnly, placeholder }: { label: string; value: string; onChange: (value: string) => void; type?: "text" | "url" | "password"; readOnly?: boolean; placeholder?: string }) {
+  return (
+    <label className="flex w-full shrink-0 flex-col gap-1.5 text-[12px] font-medium text-(--set-text)">
+      {label}
+      <input
+        type={type}
+        value={value}
+        readOnly={readOnly}
+        placeholder={placeholder}
+        autoComplete={type === "password" ? "new-password" : "off"}
+        spellCheck={false}
+        onChange={(event) => onChange(event.target.value)}
+        className={fieldClass}
+      />
+    </label>
+  );
+}
+
+const signInWords: Record<AddProvider, string> = {
+  claude: "Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.",
+  codex: "Pick the machine to sign in on. A terminal opens there running codex login. Finish the sign-in in your browser, in OpenAI's own flow. Foundry never sees your token.",
+};
+
+type OnStarted = (machine: string, started: SignInStarted) => void;
+
+function SignInForm({ provider, open, machines, onStarted }: { provider: AddProvider; open: AddAccountOpen; machines: MachineView[]; onStarted: OnStarted }) {
   const held = new Set(open.held ?? []);
   const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && machines.some((m) => m.id === id && m.status === "online");
   const online = machines.filter((m) => m.status === "online");
   const only = held.size === 0 && online.length === 1 ? online[0].id : undefined;
   const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : only));
+  const [typed, setTyped] = useState("");
   const stop = choosable(selected) ? selected : machines.find((m) => choosable(m.id))?.id;
-  const focus = useReturnFocus();
+  const label = open.email ?? typed.trim();
   const start = useMutation({
-    mutationFn: (machine: string) => startSignIn(machine),
-    onSuccess: (started, machine) => onStarted(machine, started),
+    mutationFn: ({ machine, request }: { machine: string; request: SignInRequest }) => startSignIn(machine, request),
+    onSuccess: (started, { machine }) => onStarted(machine, started),
   });
-  const choose = (event: Event) => {
-    const radio = event.currentTarget instanceof HTMLElement ? event.currentTarget.querySelector<HTMLElement>('[role=radio][tabindex="0"]') : null;
-    if (!radio) return;
-    event.preventDefault();
-    radio.focus();
+  const missing = provider === "codex" && !labelled(label) ? labelRule : choosable(selected) ? undefined : "Pick a machine to sign in on";
+  const go = (device: boolean) => {
+    if (selected === undefined || missing !== undefined) return;
+    start.mutate({ machine: selected, request: provider === "claude" ? { provider } : { provider, label, ...(device ? { device_auth: true } : {}) } });
   };
   return (
-    <Dialog.Content data-testid="add-claude-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} {...focus} onOpenAutoFocus={choose}>
-      <DialogHead title={title} />
+    <>
       <div className="flex w-full shrink-0 flex-col items-start gap-4 px-5 pt-2.5 pb-5">
-        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">
-          Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.
-        </p>
+        {provider === "codex" && (
+          <>
+            {open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} placeholder="Work" />}
+            <p className={muted}>Use the same name on each machine for the same ChatGPT account.</p>
+            <p className={muted}>A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.</p>
+          </>
+        )}
+        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{signInWords[provider]}</p>
         <div role="radiogroup" aria-label="Machine" onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
           {machines.map((m, at) => (
             <MachineRow key={m.id} machine={m} checked={m.id === selected} stop={m.id === stop} held={held.has(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
@@ -117,10 +160,198 @@ function Pick({ open, title, machines, onStarted }: { open: AddAccountOpen; titl
       </div>
       <Footer>
         <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
-        <button type="button" disabled={!choosable(selected) || start.isPending} title={choosable(selected) ? undefined : "Pick a machine to sign in on"} onClick={() => selected !== undefined && choosable(selected) && start.mutate(selected)} className={accentButton}>
+        {provider === "codex" && (
+          <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(true)} className={`${plainButton} disabled:opacity-50`}>
+            Sign in with a device code
+          </button>
+        )}
+        <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(false)} className={accentButton}>
           Open sign-in terminal
         </button>
       </Footer>
+    </>
+  );
+}
+
+function chooseFirst(event: Event) {
+  const first = event.currentTarget instanceof HTMLElement ? event.currentTarget.querySelector<HTMLElement>('[role=radio][tabindex="0"], input:not(:disabled)') : null;
+  if (!first) return;
+  event.preventDefault();
+  first.focus();
+}
+
+function Pick({ open, title, machines, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; onStarted: OnStarted }) {
+  const focus = useReturnFocus();
+  return (
+    <Dialog.Content data-testid="add-claude-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} {...focus} onOpenAutoFocus={chooseFirst}>
+      <DialogHead title={title} />
+      <SignInForm provider="claude" open={open} machines={machines} onStarted={onStarted} />
+    </Dialog.Content>
+  );
+}
+
+type KeyOutcome = { state: "storing" | "stored" } | { state: "refused"; message: string };
+
+const firstUse = (machine: string) => `Before the factory can use this key on ${machine}, start one session there with it picked and choose Try again. Claude Code asks once whether to use the key. This costs one short model call.`;
+
+function KeyMachine({ machine, held, ticked, outcome, sending, last, endpoint, first, onTick }: { machine: MachineView; held: boolean; ticked: boolean; outcome: KeyOutcome | undefined; sending: boolean; last: boolean; endpoint: boolean; first: boolean; onTick: (ticked: boolean) => void }) {
+  const online = machine.status === "online";
+  const stored = outcome?.state === "stored";
+  const locked = !online || held;
+  return (
+    <li className={`flex w-full flex-col gap-1 px-3 py-[11px] ${last ? "" : "border-b border-(--set-border)"}`}>
+      <label className={`flex items-center gap-2.5 ${locked ? "opacity-50" : ""}`}>
+        <input type="checkbox" aria-label={machine.name} disabled={locked || stored || sending} checked={ticked} onChange={(event) => onTick(event.target.checked)} className="accent-(--set-accent)" />
+        <span className="flex-1 font-flow-mono text-[13px] text-(--set-text)">{machine.name}</span>
+        {locked && <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{held ? "Already has it" : "Offline"}</span>}
+      </label>
+      {outcome && (
+        <p role={outcome.state === "refused" ? "alert" : "status"} className={`pl-[23px] text-[12px] leading-[17px] ${outcome.state === "refused" ? "text-(--set-err)" : stored ? "text-(--set-ok)" : "text-(--set-muted)"}`}>
+          {outcome.state === "refused" ? outcome.message : outcome.state === "storing" ? "Storing…" : endpoint ? "Endpoint stored." : "Key stored."}
+        </p>
+      )}
+      {stored && first && <p className={`pl-[23px] ${muted}`}>{firstUse(machine.name)}</p>}
+    </li>
+  );
+}
+
+function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { provider: AddProvider; endpoint: boolean; open: AddAccountOpen; machines: MachineView[]; sending: boolean; onSending: (sending: boolean) => void }) {
+  const [id] = useState(() => open.id ?? newId());
+  const [typed, setTyped] = useState("");
+  const [address, setAddress] = useState("");
+  const [secret, setSecret] = useState("");
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [outcomes, setOutcomes] = useState<Record<string, KeyOutcome>>({});
+  const held = new Set(open.held ?? []);
+  const label = open.email ?? typed.trim();
+  const url = address.trim();
+  const key = secret.trim();
+  const stored = (machine: string) => outcomes[machine]?.state === "stored";
+  const targets = machines.filter((m) => ticked[m.id] && !stored(m.id) && !held.has(m.id) && m.status === "online");
+  const fixed = sending || machines.some((m) => stored(m.id));
+  const missing = !labelled(label) ? labelRule : endpoint && url === "" ? "Type the endpoint's URL" : key === "" ? "Paste the key" : targets.length === 0 ? "Tick a machine" : undefined;
+  const send = async () => {
+    onSending(true);
+    const sent = await Promise.all(
+      targets.map(async ({ id: machine }) => {
+        const settle = (outcome: KeyOutcome) => setOutcomes((now) => ({ ...now, [machine]: outcome }));
+        settle({ state: "storing" });
+        try {
+          await addKey(machine, { provider, id, label, key, ...(endpoint ? { url } : {}) });
+          settle({ state: "stored" });
+          return true;
+        } catch (error) {
+          settle({ state: "refused", message: error instanceof Error ? error.message : String(error) });
+          return false;
+        }
+      }),
+    );
+    if (sent.every(Boolean)) setSecret("");
+    onSending(false);
+  };
+  return (
+    <form
+      className="flex w-full shrink-0 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (missing === undefined && !sending) void send();
+      }}
+    >
+      <div className="flex w-full flex-col items-start gap-4 px-5 pt-2.5 pb-5">
+        {open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} readOnly={fixed} />}
+        {endpoint && (
+          <>
+            <Field label="Endpoint URL" type="url" value={address} onChange={setAddress} readOnly={fixed} placeholder="https://" />
+            <p className={muted}>Codex needs an endpoint that speaks OpenAI's Responses API.</p>
+            <p className={muted}>An endpoint is for upstreams you are permitted to call, and never for one that routes calls through a subscription. Foundry does not check what is behind it.</p>
+          </>
+        )}
+        <Field label="API key" type="password" value={secret} onChange={setSecret} readOnly={sending} />
+        <p className={muted}>Set a spending limit with the vendor. Factory builds in this fleet can reach this key.</p>
+        <p className={muted}>A new key is used after every sign-in, until you move it in Settings.</p>
+        <ul aria-label="Machines" className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
+          {machines.map((m, at) => (
+            <KeyMachine
+              key={m.id}
+              machine={m}
+              held={held.has(m.id)}
+              ticked={ticked[m.id] ?? false}
+              outcome={outcomes[m.id]}
+              sending={sending}
+              last={at === machines.length - 1}
+              endpoint={endpoint}
+              first={provider === "claude"}
+              onTick={(next) => setTicked((now) => ({ ...now, [m.id]: next }))}
+            />
+          ))}
+        </ul>
+      </div>
+      <Footer>
+        <Dialog.Close className={plainButton}>{machines.some((m) => stored(m.id)) ? "Done" : "Cancel"}</Dialog.Close>
+        <button type="submit" disabled={missing !== undefined || sending} title={missing} className={accentButton}>
+          {endpoint ? "Add endpoint" : "Add key"}
+        </button>
+      </Footer>
+    </form>
+  );
+}
+
+function Choice<T extends string>({ label, options, value, onChoose, disabled }: { label: string; options: { value: T; label: string }[]; value: T; onChoose: (value: T) => void; disabled: boolean }) {
+  return (
+    <div role="radiogroup" aria-label={label} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex shrink-0 items-center gap-0.5 rounded-md p-0.5 ${outlined}`}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          role="radio"
+          aria-checked={option.value === value}
+          tabIndex={option.value === value ? 0 : -1}
+          disabled={disabled}
+          onClick={() => onChoose(option.value)}
+          className={`flex h-[26px] items-center rounded px-3 text-(--set-text) disabled:opacity-50 ${buttonText} ${option.value === value ? "bg-(--set-raised)" : ""}`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const providers = (["claude", "codex"] as const).map((value) => ({ value, label: providerLabel(value) }));
+
+const methods: { value: AddMethod; label: string }[] = [
+  { value: "sign_in", label: "Sign-in" },
+  { value: "api_key", label: "API key" },
+  { value: "endpoint", label: "Endpoint" },
+];
+
+const tall: CSSProperties = { top: "max(16px, calc(50vh - 360px))", maxHeight: "calc(100dvh - max(16px, calc(50vh - 360px)) - 16px)" };
+
+function Choose({ open, title, machines, onStarted }: { open: AddAccountOpen; title: string; machines: MachineView[]; onStarted: OnStarted }) {
+  const [provider, setProvider] = useState<AddProvider>(open.provider ?? "claude");
+  const [method, setMethod] = useState<AddMethod>(open.method ?? "sign_in");
+  const [sending, setSending] = useState(false);
+  const focus = useReturnFocus();
+  const pickProvider = (next: AddProvider) => {
+    setProvider(next);
+    if (next === "claude" && method === "endpoint") setMethod("sign_in");
+  };
+  return (
+    <Dialog.Content data-testid="add-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} style={tall} {...focus} onOpenAutoFocus={chooseFirst}>
+      <DialogHead title={title} />
+      <div className="flex min-h-0 w-full flex-col overflow-y-auto">
+        {open.email === undefined && (
+          <div className="flex w-full shrink-0 flex-wrap items-center gap-3 px-5 pt-3 pb-1.5">
+            <Choice label="Provider" options={providers} value={provider} onChoose={pickProvider} disabled={sending} />
+            <Choice label="Account type" options={provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint")} value={method} onChoose={setMethod} disabled={sending} />
+          </div>
+        )}
+        {method === "sign_in" ? (
+          <SignInForm key={provider} provider={provider} open={open} machines={machines} onStarted={onStarted} />
+        ) : (
+          <KeyForm key={`${provider}-${method}`} provider={provider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />
+        )}
+      </div>
     </Dialog.Content>
   );
 }
@@ -149,12 +380,14 @@ export function Result({ testId, title, ok, children }: { testId: string; title:
 
 function outcomeShown(outcome: SignInOutcome, name: string, title: string) {
   switch (outcome.state) {
-    case "signed_in":
+    case "signed_in": {
+      const plan = planName(outcome.plan);
       return (
         <Result testId="signed-in-modal" title={title} ok>
-          {`Signed in as ${outcome.email}${outcome.plan ? ` (${planName(outcome.plan)})` : ""} on ${name}.`}
+          {`Signed in as ${outcome.email}${plan ? ` (${plan})` : ""} on ${name}.`}
         </Result>
       );
+    }
     case "duplicate":
       return <Result testId="already-signed-in-modal" title={title} ok={false}>{`${outcome.email} is already signed in on ${name}. The new sign-in was discarded.`}</Result>;
     case "failed":
@@ -235,14 +468,21 @@ export function Signing<O extends { state: string }>({ running, name, title, her
   );
 }
 
-export function AddClaudeAccount({ open, onClose, onSignedIn, machines, here }: { open: AddAccountOpen | undefined; onClose: () => void; onSignedIn?: () => void; machines: MachineView[]; here?: string }) {
+interface AddProps {
+  open: AddAccountOpen | undefined;
+  onClose: () => void;
+  onSignedIn?: () => void;
+  machines: MachineView[];
+  here?: string;
+}
+
+function SignInDialog({ open, onClose, onSignedIn, machines, here, title, children }: AddProps & { title: string; children: (open: AddAccountOpen, onStarted: OnStarted) => ReactNode }) {
   const [running, setRunning] = useState<Running>();
   const close = () => {
     setRunning(undefined);
     onClose();
   };
   const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
-  const title = open?.email ? `Sign in as ${open.email}` : "Add Claude account";
   return (
     <Dialog.Root open={open !== undefined} onOpenChange={(next) => !next && close()}>
       <Dialog.Portal>
@@ -261,9 +501,32 @@ export function AddClaudeAccount({ open, onClose, onSignedIn, machines, here }: 
               onSignedIn={onSignedIn}
             />
           ) : (
-            <Pick open={open} title={title} machines={machines} onStarted={(machine, started) => setRunning({ machine, ...started })} />
+            children(open, (machine, started) => setRunning({ machine, ...started }))
           ))}
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+export function AddClaudeAccount(props: AddProps) {
+  const title = props.open?.email ? `Sign in as ${props.open.email}` : "Add Claude account";
+  return (
+    <SignInDialog {...props} title={title}>
+      {(open, onStarted) => <Pick open={open} title={title} machines={props.machines} onStarted={onStarted} />}
+    </SignInDialog>
+  );
+}
+
+function addTitle(open: AddAccountOpen | undefined) {
+  if (open?.email === undefined) return "Add account";
+  return (open.method ?? "sign_in") === "sign_in" ? `Sign in as ${open.email}` : `Add ${open.email} to another machine`;
+}
+
+export function AddAccount(props: AddProps) {
+  const title = addTitle(props.open);
+  return (
+    <SignInDialog {...props} title={title}>
+      {(open, onStarted) => <Choose open={open} title={title} machines={props.machines} onStarted={onStarted} />}
+    </SignInDialog>
   );
 }

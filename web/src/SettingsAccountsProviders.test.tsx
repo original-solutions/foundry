@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
-import type { SharedSettings } from "./api";
+import type { MachineSample, SharedSettings } from "./api";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
@@ -24,12 +24,13 @@ vi.mock("./TerminalPane", () => ({
   ),
 }));
 
+const sample: MachineSample = { load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null };
 const machine = (id: string, status: MachineView["status"] = "online"): MachineView => ({
   id,
   name: `name-${id}`,
   listed: true,
   status,
-  sample: { load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null },
+  sample,
   workspaces: [],
 });
 const machines = [machine("w4"), machine("w5"), machine("mac"), machine("vps", "offline")];
