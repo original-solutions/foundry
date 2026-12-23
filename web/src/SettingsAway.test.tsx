@@ -142,53 +142,55 @@ describe("away", () => {
     });
   });
 
-  describe("never saved", () => {
-    const turnOn = () => screen.queryByRole("button", { name: "Turn on" }) as HTMLButtonElement | null;
-    const off = "Nothing is sent to a webhook until you turn this on.";
+  describe("unattended work", () => {
+    describe("never saved", () => {
+      const turnOn = () => screen.queryByRole("button", { name: "Turn on" }) as HTMLButtonElement | null;
+      const off = "Nothing is sent to a webhook until you turn this on.";
 
-    it("says nothing is sent yet, and Turn on posts what is shown", async () => {
-      const shown: AwaySettings = { digest_at: "07:30", zone: browserZone(), notify: EVERY };
-      const calls = await show(undefined, { answers: [json(200, { settings: shown })] });
-      expect(screen.getByText(off)).toBeDefined();
-      await act(async () => fireEvent.click(turnOn()!));
-      expect(posted(calls)).toHaveLength(1);
-      expect(posted(calls)[0]).toMatchObject({ url: "/api/away/settings", body: shown });
-      expect(screen.queryByText(off)).toBeNull();
-      expect(turnOn()).toBeNull();
-      expect(bar()).toBeNull();
-    });
+      it("says nothing is sent yet, and Turn on posts what is shown", async () => {
+        const shown: AwaySettings = { digest_at: "07:30", zone: browserZone(), notify: EVERY };
+        const calls = await show(undefined, { answers: [json(200, { settings: shown })] });
+        expect(screen.getByText(off)).toBeDefined();
+        await act(async () => fireEvent.click(turnOn()!));
+        expect(posted(calls)).toHaveLength(1);
+        expect(posted(calls)[0]).toMatchObject({ url: "/api/away/settings", body: shown });
+        expect(screen.queryByText(off)).toBeNull();
+        expect(turnOn()).toBeNull();
+        expect(bar()).toBeNull();
+      });
 
-    it("leaves Turn on out once the settings were saved, even with no kind chosen", async () => {
-      await show({ ...SAVED, notify: [] });
-      expect(screen.queryByText(off)).toBeNull();
-      expect(turnOn()).toBeNull();
-    });
+      it("leaves Turn on out once the settings were saved, even with no kind chosen", async () => {
+        await show({ ...SAVED, notify: [] });
+        expect(screen.queryByText(off)).toBeNull();
+        expect(turnOn()).toBeNull();
+      });
 
-    it("does not say so before the settings have been read", async () => {
-      await show(undefined, { state: { ...emptyState, settings: settings({}) } });
-      expect(screen.queryByText(off)).toBeNull();
-      expect(turnOn()).toBeNull();
-    });
+      it("does not say so before the settings have been read", async () => {
+        await show(undefined, { state: { ...emptyState, settings: settings({}) } });
+        expect(screen.queryByText(off)).toBeNull();
+        expect(turnOn()).toBeNull();
+      });
 
-    it("leaves the saving to the bar while there is an edit in it", async () => {
-      await show(undefined);
-      fireEvent.click(kind("Run stuck"));
-      expect(screen.getByText(off)).toBeDefined();
-      expect(turnOn()).toBeNull();
-      fireEvent.click(kind("Run stuck"));
-      expect(turnOn()).not.toBeNull();
-    });
+      it("leaves the saving to the bar while there is an edit in it", async () => {
+        await show(undefined);
+        fireEvent.click(kind("Run stuck"));
+        expect(screen.getByText(off)).toBeDefined();
+        expect(turnOn()).toBeNull();
+        fireEvent.click(kind("Run stuck"));
+        expect(turnOn()).not.toBeNull();
+      });
 
-    it.each([
-      ["on no row", {}],
-      ["on the zone's row", { field: "zone" }],
-    ])("shows why it was not turned on, %s, and can be tried again", async (_, field) => {
-      await show(undefined, { answers: [json(422, { error: "not a time zone", ...field })] });
-      await act(async () => fireEvent.click(turnOn()!));
-      expect(screen.getAllByText("not a time zone")).toHaveLength(1);
-      expect(row(zone()).textContent?.includes("not a time zone")).toBe("field" in field);
-      expect(screen.getByText(off)).toBeDefined();
-      expect(turnOn()!.disabled).toBe(false);
+      it.each([
+        ["on no row", {}],
+        ["on the zone's row", { field: "zone" }],
+      ])("shows why it was not turned on, %s, and can be tried again", async (_, field) => {
+        await show(undefined, { answers: [json(422, { error: "not a time zone", ...field })] });
+        await act(async () => fireEvent.click(turnOn()!));
+        expect(screen.getAllByText("not a time zone")).toHaveLength(1);
+        expect(row(zone()).textContent?.includes("not a time zone")).toBe("field" in field);
+        expect(screen.getByText(off)).toBeDefined();
+        expect(turnOn()!.disabled).toBe(false);
+      });
     });
   });
 
@@ -313,12 +315,14 @@ describe("away", () => {
       expect(screen.getAllByRole("link")).toHaveLength(2);
     });
 
-    it("locks Turn on with them while the settings were never saved", async () => {
-      const calls = await behind(AWAY_SINCE - 1, false);
-      const button = screen.getByRole("button", { name: "Turn on" });
-      expect(button.matches(":disabled")).toBe(true);
-      fireEvent.click(button);
-      expect(posted(calls)).toEqual([]);
+    describe("unattended work", () => {
+      it("locks Turn on with them while the settings were never saved", async () => {
+        const calls = await behind(AWAY_SINCE - 1, false);
+        const button = screen.getByRole("button", { name: "Turn on" });
+        expect(button.matches(":disabled")).toBe(true);
+        fireEvent.click(button);
+        expect(posted(calls)).toEqual([]);
+      });
     });
 
     it("leaves the controls open when the acting coordinator speaks the settings' protocol", async () => {
