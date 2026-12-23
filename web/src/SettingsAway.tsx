@@ -4,7 +4,7 @@ import { refusedField } from "./api";
 import { saveAway } from "./awayApi";
 import { rankedMachines, type MachineView } from "./fleet";
 import type { AwayKind, AwaySettings } from "./generated/wire";
-import { inlineField } from "./Modal";
+import { button, inlineField } from "./Modal";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { browserZone } from "./scheduleApi";
@@ -50,10 +50,10 @@ export function SettingsAway({ state, machines, here, holds }: PageProps & { hol
   const seq = state.settings.seq;
   const access = settingAccess("away", actingCoordinator(machines, here), state.protocols, state.protocol);
   const [answered, setAnswered] = useState<{ seq: number; settings: AwaySettings }>();
-  const saved = (answered && answered.seq === seq ? answered.settings : state.settings.away) ?? neverSaved();
+  const saved = answered && answered.seq === seq ? answered.settings : state.settings.away;
   return (
     <Section title="When nobody is watching" sub="For every machine and browser.">
-      <Form saved={saved} access={access} onSaved={(settings) => setAnswered({ seq, settings })} />
+      <Form saved={saved ?? neverSaved()} off={state.synced && !saved} access={access} onSaved={(settings) => setAnswered({ seq, settings })} />
       <Machines machines={rankedMachines(machines)} holds={holds} />
     </Section>
   );
@@ -73,9 +73,10 @@ function Machines({ machines, holds }: { machines: MachineView[]; holds: (machin
   );
 }
 
-function Form({ saved, access, onSaved }: { saved: AwaySettings; access: Access; onSaved: (settings: AwaySettings) => void }) {
+function Form({ saved, off, access, onSaved }: { saved: AwaySettings; off: boolean; access: Access; onSaved: (settings: AwaySettings) => void }) {
   const id = useId();
   const [refusals, setRefusals] = useState<Refusal[]>([]);
+  const [turning, setTurning] = useState(false);
   const now = valuesOf(saved);
   const draft = useReviewDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
   const { values } = draft;
@@ -112,6 +113,13 @@ function Form({ saved, access, onSaved }: { saved: AwaySettings; access: Access;
     }
   };
 
+  const turnOn = async () => {
+    if (!access.editable) return;
+    setTurning(true);
+    await save();
+    setTurning(false);
+  };
+
   const mark = (keys: Key[]) => {
     const notes = refusals.filter((r) => keys.some((key) => refusalKey(key) === r.key));
     const moved = fields.filter((f) => keys.includes(f.key) && stale.includes(f.key));
@@ -138,6 +146,24 @@ function Form({ saved, access, onSaved }: { saved: AwaySettings; access: Access;
   return (
     <>
       <Locked access={access}>
+        {off && (
+          <div className="flex flex-wrap items-center gap-2 py-3.5 pl-3 text-[13px]">
+            <p>Nothing is sent to a webhook until you turn this on.</p>
+            {changes.length === 0 && (
+              <button type="button" onClick={() => void turnOn()} disabled={turning} className={button}>
+                Turn on
+              </button>
+            )}
+            {changes.length === 0 &&
+              refusals
+                .filter((r) => r.key === undefined)
+                .map((r) => (
+                  <p key={r.message} role="alert" className="basis-full text-xs text-red-400">
+                    {r.message}
+                  </p>
+                ))}
+          </div>
+        )}
         <Row label={DIGEST} htmlFor={`${id}-digest`} {...mark(["digest_at", "zone"])}>
           <div className="flex flex-wrap gap-2">
             <input id={`${id}-digest`} type="time" value={values.digest_at} onChange={(e) => set("digest_at", e.target.value)} className={inlineField} />

@@ -353,10 +353,10 @@ How you hear about a session that finishes its turn or needs you while you are n
 
 **When nobody is watching**, below them, is for every machine and browser. It sets what Foundry sends to a webhook, so that someone hears about work that ran while no page was open:
 
-- **Morning digest at**, with its **Zone**. Once a day at that time, Foundry posts what the fleet did since the last digest. It starts at 07:30 in your browser's zone.
-- **Send to the webhook**. What is posted as it happens: **Session waiting for you**, **Session stuck** and **Session failed**, which are for scheduled sessions only, then **Run stuck**, **Run needs info** and **Scheduled session over its limit**. All six start on.
+- **Morning digest at**, with its **Zone**. Once a day at that time, Foundry posts what the fleet did since the last digest. It shows 07:30 in your browser's zone until you choose another.
+- **Send to the webhook**. What is posted as it happens: **Session waiting for you**, **Session stuck** and **Session failed**, which are for scheduled sessions only, then **Run stuck**, **Run needs info** and **Scheduled session over its limit**. All six are ticked until you choose.
 
-These wait in the bar until you save them. Below them, a line for each machine that can act as coordinator says `holds the webhook`, `no webhook` or `unknown`. Click it to open that machine's page, where you set its **Notification webhook**. Only the acting coordinator posts, so set the webhook on every machine that may take over. If the acting coordinator has none, nothing is posted, and the line under **Notifications** on the left ends in `not on the coordinator` when another machine has one, or reads `no webhook` when none does.
+Nothing is sent until these have been saved once. Until then the page says so, and **Turn on** saves them as shown. Saving a change does the same. A change waits in the bar until you save it. Below them, a line for each machine that can act as coordinator says `holds the webhook`, `no webhook` or `unknown`. Click it to open that machine's page, where you set its **Notification webhook**. Only the acting coordinator posts, so set the webhook on every machine that may take over. If the acting coordinator has none, nothing is posted, and the line under **Notifications** on the left ends in `not on the coordinator` when another machine has one, or reads `no webhook` when none does.
 
 ## Appearance
 
