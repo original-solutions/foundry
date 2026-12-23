@@ -6912,6 +6912,76 @@ exec "$agent" "$@""#;
             f.assert_nothing_left(&f.sessions, project);
         }
 
+        mod on_a_key {
+            use foundry_proto::factory::AccountKind;
+
+            use super::*;
+
+            fn key(f: &Fx, status: AccountStatus) -> AccountRecord {
+                let record = account(f, "Team key", status);
+                let record = AccountRecord {
+                    kind: AccountKind::ApiKey,
+                    identity: IdentityKey::new("key", &record.id.to_string()),
+                    ..record
+                };
+                f.store
+                    .lock()
+                    .unwrap()
+                    .write_own_factory(f.me, FactoryBody::Account(record.clone()))
+                    .unwrap();
+                record
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_on_a_failed_key_is_held_and_leaves_nothing_behind() {
+                let mut f = Fx::new(SCRIPT).await;
+                let asked = held(&mut f).await;
+                let key = key(&f, AccountStatus::Failed);
+                let project = ProjectId::random();
+
+                let error = f
+                    .sessions
+                    .start_factory(
+                        WorkspaceId::random(),
+                        f.worktree.path(),
+                        f.start_for(project),
+                        f.line(),
+                    )
+                    .await
+                    .unwrap_err();
+
+                let SessionError::Account { reason, said } = error else {
+                    panic!("{error:?}");
+                };
+                assert_eq!(reason, "account_turn_failed");
+                assert!(
+                    said.starts_with("Team key has completed no turn on "),
+                    "{said}"
+                );
+                let checked = std::fs::read_to_string(&asked).unwrap();
+                assert!(!checked.contains(&key.directory), "{checked}");
+                f.assert_nothing_left(&f.sessions, project);
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_passes_a_failed_key_for_the_sign_in_outside_the_order() {
+                let mut f = Fx::new(SCRIPT).await;
+                held(&mut f).await;
+                key(&f, AccountStatus::Failed);
+                let sign_in = account(&f, "z@example.com", AccountStatus::Ready);
+
+                let id = f
+                    .start_factory(WorkspaceId::random(), ProjectId::random())
+                    .await;
+
+                let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
+                assert!(
+                    seen.contains(&format!("CLAUDE_CONFIG_DIR={}", sign_in.directory)),
+                    "{seen}"
+                );
+            }
+        }
+
         #[tokio::test]
         async fn a_factory_start_with_the_first_account_at_limit_is_refused_and_not_moved() {
             refused_at_limit_first(false).await;

@@ -1306,6 +1306,7 @@ fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnEnd {
     RateLimited,
+    Refused,
     Completed,
 }
 
@@ -1329,7 +1330,7 @@ fn after_turn(
             at_limit: None,
             ..record.clone()
         },
-        TurnEnd::Completed => return None,
+        TurnEnd::Refused | TurnEnd::Completed => return None,
     };
     (after != *record).then_some(after)
 }
@@ -1448,8 +1449,8 @@ fn barred(settings: &SharedSettings, identity: &IdentityKey) -> Option<Refusal> 
     }
 }
 
-fn judged(status: AccountStatus, try_again: bool) -> Result<(), Refusal> {
-    match status {
+fn judged(record: &AccountRecord, try_again: bool) -> Result<(), Refusal> {
+    match record.status {
         AccountStatus::Ready => Ok(()),
         AccountStatus::AtLimit if try_again => Ok(()),
         AccountStatus::AtLimit => Err(Refusal::AtLimit),
@@ -1466,7 +1467,7 @@ pub(crate) fn rule<'a>(
     try_again: bool,
 ) -> Result<&'a AccountRecord, (Refusal, String)> {
     let record = chosen(records, settings, me, pick).ok_or((Refusal::NoAccount, String::new()))?;
-    judged(record.status, try_again).map_err(|refusal| (refusal, record.email.clone()))?;
+    judged(record, try_again).map_err(|refusal| (refusal, record.email.clone()))?;
     Ok(record)
 }
 
@@ -6073,6 +6074,391 @@ mod account_checks {
         }
     }
 
+    mod accounts_by_key {
+        use foundry_proto::factory::AccountKind;
+
+        use super::*;
+
+        const KINDS: [AccountKind; 2] = [AccountKind::ApiKey, AccountKind::Endpoint];
+        const BY_TOKEN: &str = r#"{"loggedIn":true,"authMethod":"oauth_token"}"#;
+        const DEFAULT_ASKED: [&str; 2] = ["start default", "end default"];
+        const TURN_FAILED: &str = "Team key has completed no turn on this machine since it was added or since the vendor refused it. Try again, or check the account with its vendor.";
+
+        fn held_key(rig: &Rig, kind: AccountKind, status: AccountStatus) -> AccountRecord {
+            let record = rig.account("Team key", status);
+            let record = AccountRecord {
+                kind,
+                identity: IdentityKey::new("key", &record.id.to_string()),
+                ..record
+            };
+            rig.write(&record);
+            record
+        }
+
+        fn signed_in_here(rig: &Rig, email: &str) -> AccountRecord {
+            let record = rig.account(email, AccountStatus::Ready);
+            rig.answer(Path::new(&record.directory), Some(&signed_in(email)));
+            rig.write(&record);
+            record
+        }
+
+        fn settled(rig: &Rig, change: impl FnOnce(&mut foundry_proto::settings::ProviderAccounts)) {
+            let mut store = rig.store.lock().unwrap();
+            let mut held = store.settings().unwrap();
+            held.seq += 1;
+            change(held.accounts.providers.entry(Provider::Claude).or_default());
+            store.apply_settings(held).unwrap();
+        }
+
+        fn on(record: &AccountRecord) -> SessionAccount {
+            SessionAccount {
+                identity: record.identity.clone(),
+                directory: record.directory.clone(),
+            }
+        }
+
+        fn bound_to(record: &AccountRecord) -> Option<Bound> {
+            Some(Bound {
+                account: on(record),
+                config_dir: Some(PathBuf::from(&record.directory)),
+            })
+        }
+
+        fn refusal(error: SessionError) -> (&'static str, String) {
+            match error {
+                SessionError::Account { reason, said } => (reason, said),
+                other => panic!("not an account refusal: {other}"),
+            }
+        }
+
+        async fn refused(rig: &Rig, pick: Option<&IdentityKey>) -> (&'static str, String) {
+            refusal(rig.login.choose(pick, false).await.unwrap_err())
+        }
+
+        #[tokio::test]
+        async fn a_machine_whose_only_account_is_the_key_starts_on_it_with_no_check_of_the_key() {
+            for kind in KINDS {
+                let rig = Rig::new(None);
+                let key = held_key(&rig, kind, AccountStatus::Ready);
+                let before = rig.version();
+
+                let got = rig.login.choose(None, false).await.unwrap();
+
+                assert_eq!(got, bound_to(&key), "{kind:?}");
+                assert_eq!(rig.asked(), DEFAULT_ASKED, "{kind:?}");
+                assert_eq!(rig.version(), before, "{kind:?}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_default_login_with_no_record_is_found_and_used_before_the_key() {
+            for kind in KINDS {
+                for status in [
+                    AccountStatus::Ready,
+                    AccountStatus::Failed,
+                    AccountStatus::AtLimit,
+                ] {
+                    let rig = Rig::new(None);
+                    let key = held_key(&rig, kind, status);
+                    rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
+
+                    let got = rig.login.choose(None, false).await.unwrap().unwrap();
+
+                    assert_eq!(got.account.identity, identity("d@example.com"));
+                    assert_eq!(got.config_dir, None);
+                    assert_eq!(rig.record(key.id), key);
+                    assert_eq!(rig.records().len(), 2);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_default_login_found_disabled_or_removed_leaves_the_key_to_start() {
+            for removed in [false, true] {
+                let rig = Rig::new(None);
+                let key = held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+                rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
+                settled(&rig, |held| {
+                    if removed {
+                        held.removed.insert(identity("d@example.com"));
+                    } else {
+                        held.disabled.insert(identity("d@example.com"));
+                    }
+                });
+
+                let got = rig.login.choose(None, false).await.unwrap();
+
+                assert_eq!(got, bound_to(&key), "removed {removed}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_default_login_with_no_identity_starts_there_and_not_on_the_key() {
+            let rig = Rig::new(None);
+            held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            rig.answer(&rig.default_location(), Some(BY_TOKEN));
+
+            assert_eq!(rig.login.choose(None, false).await.unwrap(), None);
+        }
+
+        #[tokio::test]
+        async fn a_default_login_check_that_did_not_run_is_refused_and_the_key_is_not_used() {
+            let rig = Rig::new(None);
+            held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            rig.answer(&rig.default_location(), Some("not json"));
+
+            let (reason, said) = refused(&rig, None).await;
+
+            assert_eq!(reason, "no_account");
+            assert_eq!(said, "No Claude account is signed in on this machine.");
+            assert_eq!(rig.asked(), DEFAULT_ASKED);
+        }
+
+        #[tokio::test]
+        async fn a_default_login_whose_record_cannot_be_written_is_refused_and_the_key_is_not_used()
+        {
+            let rig = Rig::new(None);
+            held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
+            rig.store
+                .lock()
+                .unwrap()
+                .fail(crate::store::Op::ApplyFactory, 1);
+
+            assert_eq!(refused(&rig, None).await.0, "no_account");
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_held_here_is_used_before_the_key_and_the_default_login_is_not_asked() {
+            let rig = Rig::new(None);
+            held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            let sign_in = signed_in_here(&rig, "z@example.com");
+
+            let got = rig.login.choose(None, false).await.unwrap();
+
+            assert_eq!(got, bound_to(&sign_in));
+            assert!(!rig.asked().contains(&DEFAULT_ASKED[0].to_owned()));
+        }
+
+        #[tokio::test]
+        async fn a_save_of_the_order_that_puts_the_key_first_starts_on_it_and_asks_for_no_login() {
+            let rig = Rig::new(None);
+            let key = held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            signed_in_here(&rig, "a@example.com");
+            rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
+            settled(&rig, |held| {
+                held.order = vec![key.identity.clone(), identity("a@example.com")];
+            });
+
+            let got = rig.login.choose(None, false).await.unwrap();
+
+            assert_eq!(got, bound_to(&key));
+            assert_eq!(rig.asked(), Vec::<String>::new());
+        }
+
+        #[tokio::test]
+        async fn a_picked_key_starts_past_the_sign_ins_and_asks_for_no_login() {
+            let rig = Rig::new(None);
+            let key = held_key(&rig, AccountKind::Endpoint, AccountStatus::Ready);
+            signed_in_here(&rig, "a@example.com");
+
+            let got = rig.login.choose(Some(&key.identity), false).await.unwrap();
+
+            assert_eq!(got, bound_to(&key));
+            assert_eq!(rig.asked(), Vec::<String>::new());
+        }
+
+        #[tokio::test]
+        async fn a_key_of_a_kind_this_build_does_not_know_starts_nothing() {
+            let rig = Rig::new(None);
+            let key = held_key(&rig, AccountKind::Unknown, AccountStatus::Ready);
+
+            assert_eq!(refused(&rig, None).await.0, "no_account");
+            assert_eq!(refused(&rig, Some(&key.identity)).await.0, "no_account");
+        }
+
+        #[tokio::test]
+        async fn a_failed_key_is_refused_with_try_again_and_one_try_leaves_it_failed() {
+            for kind in KINDS {
+                let rig = Rig::new(None);
+                let key = held_key(&rig, kind, AccountStatus::Failed);
+                let refusal = ("account_turn_failed", TURN_FAILED.to_owned());
+
+                assert_eq!(refused(&rig, None).await, refusal, "{kind:?}");
+                assert_eq!(refused(&rig, Some(&key.identity)).await, refusal);
+                assert_eq!(
+                    rig.login.choose(Some(&key.identity), true).await.unwrap(),
+                    bound_to(&key)
+                );
+                assert_eq!(rig.record(key.id), key);
+                assert_eq!(refused(&rig, None).await, refusal);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failed_key_first_in_the_order_holds_the_start_and_does_not_move_it() {
+            let rig = Rig::new(None);
+            let key = held_key(&rig, AccountKind::ApiKey, AccountStatus::Failed);
+            signed_in_here(&rig, "a@example.com");
+            settled(&rig, |held| held.order = vec![key.identity.clone()]);
+
+            assert_eq!(refused(&rig, None).await.0, "account_turn_failed");
+            assert_eq!(rig.asked(), Vec::<String>::new());
+        }
+
+        #[tokio::test]
+        async fn a_key_the_vendor_refused_is_ready_again_after_try_again_completes_a_turn() {
+            let rig = Rig::new(None);
+            let key = held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            let by = AtLimit {
+                session: SessionId::random(),
+                name: "build".into(),
+            };
+            let spent = on(&key);
+            let turn = |end| rig.login.turn_ended(&spent, end, &by);
+
+            turn(TurnEnd::Refused).await.unwrap();
+            assert_eq!(rig.record(key.id).status, AccountStatus::Failed);
+            assert_eq!(refused(&rig, None).await.0, "account_turn_failed");
+            assert_eq!(rig.login.choose(None, true).await.unwrap(), bound_to(&key));
+
+            turn(TurnEnd::Completed).await.unwrap();
+            assert_eq!(rig.record(key.id), key);
+            assert_eq!(rig.login.choose(None, false).await.unwrap(), bound_to(&key));
+        }
+
+        #[tokio::test]
+        async fn a_rate_limited_key_is_at_limit_until_try_again_completes_a_turn() {
+            let rig = Rig::new(None);
+            let key = held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            let by = AtLimit {
+                session: SessionId::random(),
+                name: "build".into(),
+            };
+            let spent = on(&key);
+            let turn = |end| rig.login.turn_ended(&spent, end, &by);
+
+            turn(TurnEnd::RateLimited).await.unwrap();
+            assert_eq!(rig.record(key.id).at_limit, Some(by.clone()));
+            let (reason, said) = refused(&rig, None).await;
+            assert_eq!(reason, "account_at_limit");
+            assert_eq!(
+                said,
+                "Team key hit its usage limit on this machine. Try again, or pick another account."
+            );
+            assert_eq!(rig.login.choose(None, true).await.unwrap(), bound_to(&key));
+            assert_eq!(rig.record(key.id).status, AccountStatus::AtLimit);
+
+            turn(TurnEnd::Completed).await.unwrap();
+            assert_eq!(rig.record(key.id), key);
+        }
+
+        #[tokio::test]
+        async fn a_turn_on_a_claude_key_leaves_a_codex_account_of_its_identity_alone() {
+            let rig = Rig::new(None);
+            let key = held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            let codex = AccountRecord {
+                id: AccountId::random(),
+                provider: Provider::Codex,
+                ..key.clone()
+            };
+            rig.write(&codex);
+            let by = AtLimit {
+                session: SessionId::random(),
+                name: "build".into(),
+            };
+
+            rig.login
+                .turn_ended(&on(&key), TurnEnd::Refused, &by)
+                .await
+                .unwrap();
+
+            assert_eq!(rig.record(key.id).status, AccountStatus::Failed);
+            assert_eq!(rig.record(codex.id), codex);
+        }
+
+        #[tokio::test]
+        async fn a_resume_on_a_key_goes_on_whatever_its_status_with_no_check() {
+            for kind in KINDS {
+                for status in [
+                    AccountStatus::Ready,
+                    AccountStatus::Failed,
+                    AccountStatus::AtLimit,
+                ] {
+                    let rig = Rig::new(None);
+                    let key = held_key(&rig, kind, status);
+
+                    let got = rig.login.resume(&on(&key)).await.unwrap();
+
+                    assert_eq!(got, Some(PathBuf::from(&key.directory)), "{status:?}");
+                    assert_eq!(rig.asked(), Vec::<String>::new());
+                    assert_eq!(rig.record(key.id), key);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_resume_on_a_key_that_is_disabled_removed_gone_or_another_is_refused_by_its_name()
+        {
+            let resumed = async |rig: &Rig, account: &SessionAccount| {
+                refusal(rig.login.resume(account).await.unwrap_err())
+            };
+            let rig = Rig::new(None);
+            let key = held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+
+            let another = SessionAccount {
+                identity: IdentityKey::new("key", "another"),
+                ..on(&key)
+            };
+            assert_eq!(resumed(&rig, &another).await.0, "account_changed");
+
+            settled(&rig, |held| {
+                held.disabled.insert(key.identity.clone());
+            });
+            let (reason, said) = resumed(&rig, &on(&key)).await;
+            assert_eq!(reason, "account_disabled");
+            assert!(said.starts_with("Team key is disabled in "), "{said}");
+            settled(&rig, |held| held.disabled.clear());
+
+            std::fs::remove_dir_all(&key.directory).unwrap();
+            assert_eq!(resumed(&rig, &on(&key)).await.0, "account_gone");
+            std::fs::create_dir_all(&key.directory).unwrap();
+
+            rig.write(&AccountRecord {
+                removed: true,
+                ..key.clone()
+            });
+            assert_eq!(resumed(&rig, &on(&key)).await.0, "account_removed");
+            assert_eq!(rig.asked(), Vec::<String>::new());
+        }
+
+        #[tokio::test]
+        async fn the_round_checks_a_sign_in_and_never_a_key_and_leaves_each_key_as_it_was() {
+            let rig = Rig::new(None);
+            let keys: Vec<AccountRecord> = KINDS
+                .into_iter()
+                .flat_map(|kind| {
+                    [
+                        AccountStatus::Ready,
+                        AccountStatus::Failed,
+                        AccountStatus::AtLimit,
+                    ]
+                    .map(|status| held_key(&rig, kind, status))
+                })
+                .collect();
+            let sign_in = rig.account("a@example.com", AccountStatus::Ready);
+            rig.write(&sign_in);
+
+            rig.login.round().await;
+
+            assert_eq!(rig.record(sign_in.id).status, AccountStatus::SignedOut);
+            for key in keys {
+                assert_eq!(rig.record(key.id), key);
+                assert!(!rig.asked().iter().any(|line| line.contains(&key.directory)));
+            }
+        }
+    }
+
     mod choosing_at_start {
         use super::*;
 
@@ -6677,6 +7063,209 @@ mod account_at_start {
         assert_eq!(listed_name(&settings(me, &[]), MachineId::random()), None);
         assert_eq!(listed_name(&blank, me), None);
         assert_eq!(machine_name(&blank, me), "this machine");
+    }
+}
+
+#[cfg(test)]
+mod refused_turns {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, AtLimit, IdentityKey, Plan,
+    };
+    use foundry_proto::ids::{AccountId, MachineId, SessionId};
+
+    use super::*;
+
+    const CLAUDE_SIGN_IN: (Provider, AccountKind) = (Provider::Claude, AccountKind::Subscription);
+    const CLAUDE_KEYS: [(Provider, AccountKind); 2] = [
+        (Provider::Claude, AccountKind::ApiKey),
+        (Provider::Claude, AccountKind::Endpoint),
+    ];
+    const CODEX: [(Provider, AccountKind); 3] = [
+        (Provider::Codex, AccountKind::Subscription),
+        (Provider::Codex, AccountKind::ApiKey),
+        (Provider::Codex, AccountKind::Endpoint),
+    ];
+
+    fn record((provider, kind): (Provider, AccountKind), status: AccountStatus) -> AccountRecord {
+        AccountRecord {
+            kind,
+            id: AccountId::random(),
+            owner: MachineId::random(),
+            provider,
+            identity: IdentityKey::new("key", "one"),
+            email: "Team key".into(),
+            plan: Plan::default(),
+            directory: "/accounts/one".into(),
+            default_login: false,
+            status,
+            at_limit: (status == AccountStatus::AtLimit).then(by),
+            removed: false,
+        }
+    }
+
+    fn by() -> AtLimit {
+        AtLimit {
+            session: SessionId::random(),
+            name: "fix-login-redirect".into(),
+        }
+    }
+
+    fn after(record: &AccountRecord, end: TurnEnd) -> Option<AccountStatus> {
+        let on = SessionAccount {
+            identity: record.identity.clone(),
+            directory: record.directory.clone(),
+        };
+        let after = after_turn(record, &on, end, &by())?;
+        assert_eq!(
+            after.at_limit.is_some(),
+            after.status == AccountStatus::AtLimit
+        );
+        Some(after.status)
+    }
+
+    #[test]
+    fn a_refused_turn_fails_every_kind_but_a_claude_sign_in() {
+        for of in CLAUDE_KEYS.into_iter().chain(CODEX) {
+            for status in [AccountStatus::Ready, AccountStatus::AtLimit] {
+                assert_eq!(
+                    after(&record(of, status), TurnEnd::Refused),
+                    Some(AccountStatus::Failed),
+                    "{of:?} {status:?}"
+                );
+            }
+            assert_eq!(
+                after(&record(of, AccountStatus::Failed), TurnEnd::Refused),
+                None
+            );
+        }
+        for status in [
+            AccountStatus::Ready,
+            AccountStatus::AtLimit,
+            AccountStatus::SignedOut,
+            AccountStatus::Failed,
+        ] {
+            assert_eq!(
+                after(&record(CLAUDE_SIGN_IN, status), TurnEnd::Refused),
+                None,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_completed_turn_clears_failed_where_a_refused_turn_sets_it() {
+        for of in CLAUDE_KEYS.into_iter().chain(CODEX) {
+            assert_eq!(
+                after(&record(of, AccountStatus::Failed), TurnEnd::Completed),
+                Some(AccountStatus::Ready),
+                "{of:?}"
+            );
+            assert_eq!(
+                after(&record(of, AccountStatus::Ready), TurnEnd::Completed),
+                None
+            );
+        }
+        assert_eq!(
+            after(
+                &record(CLAUDE_SIGN_IN, AccountStatus::Failed),
+                TurnEnd::Completed
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_rate_limit_marks_a_claude_account_at_limit_leaves_a_failed_key_failed_and_codex_alone() {
+        for of in CLAUDE_KEYS.into_iter().chain([CLAUDE_SIGN_IN]) {
+            assert_eq!(
+                after(&record(of, AccountStatus::Ready), TurnEnd::RateLimited),
+                Some(AccountStatus::AtLimit),
+                "{of:?}"
+            );
+        }
+        for of in CLAUDE_KEYS {
+            assert_eq!(
+                after(&record(of, AccountStatus::Failed), TurnEnd::RateLimited),
+                None,
+                "{of:?}"
+            );
+        }
+        for of in CODEX {
+            for status in [AccountStatus::Ready, AccountStatus::Failed] {
+                assert_eq!(
+                    after(&record(of, status), TurnEnd::RateLimited),
+                    None,
+                    "{of:?} {status:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_check_leaves_failed_alone_except_on_a_claude_sign_in() {
+        let answer: Answer = Ok(Ok(SignIn {
+            identity: IdentityKey::new("key", "one"),
+            email: "Team key".into(),
+            plan: Plan::default(),
+        }));
+        let out: Answer = Err(LoggedOut::NotLoggedIn);
+        for of in CLAUDE_KEYS.into_iter().chain(CODEX) {
+            let failed = record(of, AccountStatus::Failed);
+            assert_eq!(status_after(&failed, &answer), None, "{of:?}");
+            assert_eq!(status_after(&failed, &out), None, "{of:?}");
+        }
+        let failed = record(CLAUDE_SIGN_IN, AccountStatus::Failed);
+        assert_eq!(status_after(&failed, &answer), Some(AccountStatus::Ready));
+        assert_eq!(status_after(&failed, &out), Some(AccountStatus::SignedOut));
+    }
+
+    #[test]
+    fn failed_is_judged_by_kind_and_provider() {
+        for of in CLAUDE_KEYS.into_iter().chain(CODEX) {
+            let failed = record(of, AccountStatus::Failed);
+            assert_eq!(
+                judged(&failed, false).map_err(Refusal::reason),
+                Err("account_turn_failed"),
+                "{of:?}"
+            );
+            assert_eq!(judged(&failed, true), Ok(()), "{of:?}");
+        }
+        for try_again in [false, true] {
+            assert_eq!(
+                judged(&record(CLAUDE_SIGN_IN, AccountStatus::Failed), try_again),
+                Err(Refusal::Failed)
+            );
+        }
+    }
+
+    #[test]
+    fn outside_the_order_a_sign_in_comes_first_then_keys_by_identity_and_the_order_wins() {
+        let me = MachineId::random();
+        let held = |org: &str, name: &str, kind| AccountRecord {
+            owner: me,
+            identity: IdentityKey::new(org, name),
+            ..record((Provider::Claude, kind), AccountStatus::Ready)
+        };
+        let one = held("key", "1", AccountKind::Endpoint);
+        let two = held("key", "2", AccountKind::ApiKey);
+        let sign_in = held("zeta", "z@example.com", AccountKind::Subscription);
+        let mut settings = SharedSettings::default();
+        let first = |records: &[&AccountRecord], settings: &SharedSettings| {
+            let records: Vec<AccountRecord> = records.iter().map(|r| (*r).clone()).collect();
+            chosen(&records, settings, me, None).map(|record| record.id)
+        };
+
+        assert_eq!(first(&[&two, &one, &sign_in], &settings), Some(sign_in.id));
+        assert_eq!(first(&[&sign_in, &one, &two], &settings), Some(sign_in.id));
+        assert_eq!(first(&[&two, &one], &settings), Some(one.id));
+
+        settings
+            .accounts
+            .providers
+            .entry(Provider::Claude)
+            .or_default()
+            .order = vec![two.identity.clone(), sign_in.identity.clone()];
+        assert_eq!(first(&[&sign_in, &one, &two], &settings), Some(two.id));
     }
 }
 

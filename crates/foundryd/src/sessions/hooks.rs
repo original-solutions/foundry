@@ -1658,13 +1658,36 @@ mod at_limit {
         }
     }
 
+    mod refused_by_the_vendor {
+        use super::*;
+
+        #[test]
+        fn an_authentication_or_billing_failure_is_a_refused_turn_with_or_without_an_agent_at_work()
+        {
+            for error in ["authentication_failed", "billing_error"] {
+                for at_work in [false, true] {
+                    assert_eq!(
+                        ended("StopFailure", Some(error), at_work),
+                        Some(TurnEnd::Refused),
+                        "{error} {at_work}"
+                    );
+                    assert_eq!(
+                        ended("Stop", Some(error), at_work),
+                        Some(TurnEnd::Completed),
+                        "{error} {at_work}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn another_stop_failure_ends_no_turn_with_or_without_an_agent_at_work() {
         for error in [
             None,
             Some("unknown"),
             Some("server_error"),
-            Some("authentication_failed"),
+            Some("invalid_request"),
             Some("rate_limited"),
         ] {
             for at_work in [false, true] {

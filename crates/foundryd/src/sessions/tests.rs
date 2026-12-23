@@ -6660,6 +6660,76 @@ mod at_limit_from_its_hooks {
         assert_eq!(held(&f, &record).at_limit, None);
     }
 
+    mod failed_from_its_hooks {
+        use foundry_proto::factory::{AccountKind, IdentityKey};
+
+        use super::*;
+
+        const REFUSED: [&str; 2] = [
+            r#"{"hook_event_name":"StopFailure","error":"authentication_failed"}"#,
+            r#"{"hook_event_name":"StopFailure","error":"billing_error"}"#,
+        ];
+        const BROKEN: &str = r#"{"hook_event_name":"StopFailure","error":"server_error"}"#;
+        const STOPPED: &str = r#"{"hook_event_name":"Stop","last_assistant_message":"done"}"#;
+
+        #[tokio::test]
+        async fn a_key_the_vendor_refuses_is_failed_until_try_again_completes_a_turn() {
+            let mut f = Fixture::new(WAITS).await;
+            held_login(&mut f, None);
+            served(&mut f).await;
+            let record = account(&f, "Team key", AccountStatus::Ready);
+            let key = AccountRecord {
+                kind: AccountKind::ApiKey,
+                identity: IdentityKey::new("key", &record.id.to_string()),
+                ..record
+            };
+            f.store
+                .lock()
+                .unwrap()
+                .write_own_factory(f.me, FactoryBody::Account(key.clone()))
+                .unwrap();
+            let mut id = chosen(&f, StartChoice::default()).await.unwrap();
+
+            for refused in REFUSED {
+                assert_eq!(post(f.url(id), Some(f.token(id)), refused).await, 204);
+                assert_eq!(held(&f, &key).status, AccountStatus::Failed, "{refused}");
+
+                let error = chosen(&f, StartChoice::default()).await.unwrap_err();
+                let SessionError::Account { reason, .. } = error else {
+                    panic!("{error:?}");
+                };
+                assert_eq!(reason, "account_turn_failed");
+
+                id = chosen(
+                    &f,
+                    StartChoice {
+                        try_again: true,
+                        ..StartChoice::default()
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(post(f.url(id), Some(f.token(id)), BROKEN).await, 204);
+                assert_eq!(held(&f, &key).status, AccountStatus::Failed);
+
+                assert_eq!(post(f.url(id), Some(f.token(id)), STOPPED).await, 204);
+                assert_eq!(held(&f, &key), key);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_the_vendor_refuses_is_left_as_it_was() {
+            let mut f = Fixture::new(WAITS).await;
+            let (record, id) = started_on_an_account(&mut f).await;
+            let before = held(&f, &record);
+
+            for refused in REFUSED {
+                assert_eq!(post(f.url(id), Some(f.token(id)), refused).await, 204);
+                assert_eq!(held(&f, &record), before, "{refused}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_rate_limit_leaves_a_peers_record_and_a_removed_record_of_the_same_identity_alone() {
         let mut f = Fixture::new(WAITS).await;
