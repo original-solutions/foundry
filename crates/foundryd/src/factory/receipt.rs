@@ -108,7 +108,7 @@ pub fn check(attempt: &Attempt) -> Verdict {
     if wanted.is_empty() {
         return Verdict::Absent;
     }
-    let blocks = blocks(attempt.receipt);
+    let blocks = blocks(attempt.receipt, &wanted);
     let mut rejections = Vec::new();
     for criterion in &wanted {
         let matching: Vec<&Block> = blocks
@@ -152,7 +152,7 @@ pub fn needs_a_person(attempt: &Attempt) -> Vec<NeedsPerson> {
     let mut wanted = criteria(attempt.issue_body);
     let mut seen = BTreeSet::new();
     wanted.retain(|criterion| seen.insert(criterion.clone()));
-    let blocks = blocks(attempt.receipt);
+    let blocks = blocks(attempt.receipt, &wanted);
     wanted
         .into_iter()
         .filter_map(|criterion| {
@@ -179,14 +179,14 @@ struct Block {
     problems: Vec<String>,
 }
 
-fn blocks(receipt: &str) -> Vec<Block> {
+fn blocks(receipt: &str, wanted: &[String]) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut lines = Vec::new();
     for line in receipt.lines().chain([""]) {
         if !line.trim().is_empty() {
             lines.push(line.trim_end());
         } else if !lines.is_empty() {
-            blocks.push(Block::parse(&lines));
+            blocks.push(Block::parse(&lines, wanted));
             lines.clear();
         }
     }
@@ -194,12 +194,20 @@ fn blocks(receipt: &str) -> Vec<Block> {
 }
 
 impl Block {
-    fn parse(lines: &[&str]) -> Block {
+    fn parse(lines: &[&str], wanted: &[String]) -> Block {
         let mut block = Block {
             text: lines.join("\n"),
             ..Block::default()
         };
-        for line in lines {
+        let mut fields = lines;
+        if let Some((first, rest)) = lines.split_first()
+            && !lines.iter().any(|line| Block::is_criterion_line(line))
+            && wanted.iter().any(|criterion| criterion == first.trim())
+        {
+            block.criterion = Some(first.trim().to_string());
+            fields = rest;
+        }
+        for line in fields {
             let Some((key, value)) = line.split_once(':') else {
                 block.problems.push("a line is not a field".to_string());
                 continue;
@@ -215,6 +223,11 @@ impl Block {
             }
         }
         block
+    }
+
+    fn is_criterion_line(line: &str) -> bool {
+        line.split_once(':')
+            .is_some_and(|(key, _)| key.trim() == "criterion")
     }
 
     fn once(&mut self, name: &str, value: String, field: fn(&mut Block) -> &mut Option<String>) {
@@ -287,7 +300,7 @@ pub struct NamedPaths {
 
 pub fn named_paths(receipt: &str) -> NamedPaths {
     let mut named = NamedPaths::default();
-    for block in blocks(receipt) {
+    for block in blocks(receipt, &[]) {
         for test in &block.tests {
             match verified_path(test) {
                 Some(path) => {
