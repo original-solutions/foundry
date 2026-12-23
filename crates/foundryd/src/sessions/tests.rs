@@ -10898,6 +10898,7 @@ mod limit {
                             schedule: run.schedule,
                             slot: run.slot,
                         }),
+                        director_thread: false,
                     },
                 })
             });
