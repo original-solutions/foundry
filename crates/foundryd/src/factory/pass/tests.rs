@@ -19547,6 +19547,8 @@ mod one_project_s_passes_and_a_machine_s_session_limit {
     }
 }
 
+mod the_base_merge_rule_in_the_review_line;
+
 mod the_sweep_that_ends_part_way {
     use super::the_sweep_when_the_store_fails::{
         break_store_with, finished, fleet_with, workspace_of,

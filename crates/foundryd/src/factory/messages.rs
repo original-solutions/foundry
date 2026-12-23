@@ -466,7 +466,7 @@ const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: n
 
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 
-const REVIEW_LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+const REVIEW_LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`. Merge the base branch only when your branch conflicts with it, when a required check failed because of a change on it, or when you need code that landed there, not each time it moves. Check for a conflict once, just before you report. After a merge, compile and run only the tests that cover the files the merge conflicted in and the files you changed. This replaces any rule in the skill to merge whenever the base moves.";
 
 pub fn reviewed(message: Message, review_gate: bool) -> Message {
     let Some(body) = message.body.as_deref().filter(|_| review_gate) else {
@@ -611,12 +611,57 @@ pub fn feedback(
     items: &[Feedback],
     body_path: &str,
 ) -> Message {
+    feedback_within(
+        BODY_LIMIT, repo, issue, login, branch, pr_url, items, body_path,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reviewed_feedback(
+    repo: &str,
+    issue: u64,
+    login: &str,
+    branch: &str,
+    pr_url: &str,
+    items: &[Feedback],
+    body_path: &str,
+    review_gate: bool,
+) -> Message {
+    let line = if review_gate {
+        REVIEW_LINE.len() + 1
+    } else {
+        0
+    };
+    let first = feedback_within(
+        BODY_LIMIT - line,
+        repo,
+        issue,
+        login,
+        branch,
+        pr_url,
+        items,
+        body_path,
+    );
+    reviewed(first, review_gate)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn feedback_within(
+    limit: usize,
+    repo: &str,
+    issue: u64,
+    login: &str,
+    branch: &str,
+    pr_url: &str,
+    items: &[Feedback],
+    body_path: &str,
+) -> Message {
     let pr_url = &one_line(pr_url, NAME_LIMIT);
     let head = format!(
         "{}\n\n{END_WITH_DONE}\n\n",
         launch_body(login, Some(feedback_paragraph(branch, pr_url)), None, None)
     );
-    let room = BODY_LIMIT.saturating_sub(head.len());
+    let room = limit.saturating_sub(head.len());
     let mut text = feedback_text_at(pr_url, items, INSTRUCTION_LIMIT);
     if text.len() > room {
         // The text only grows with the limit: the largest limit that fits, by halving the range.
@@ -1756,7 +1801,7 @@ mod tests {
     mod review_line {
         use super::*;
 
-        const LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+        const LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`. Merge the base branch only when your branch conflicts with it, when a required check failed because of a change on it, or when you need code that landed there, not each time it moves. Check for a conflict once, just before you report. After a merge, compile and run only the tests that cover the files the merge conflicted in and the files you changed. This replaces any rule in the skill to merge whenever the base moves.";
 
         fn firsts() -> Vec<Message> {
             vec![
