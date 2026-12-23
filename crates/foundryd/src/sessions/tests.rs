@@ -6538,13 +6538,16 @@ mod resume_on_its_account {
 
 mod key_accounts {
     use foundry_proto::factory::{
-        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey,
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Provider,
     };
 
+    use super::at_limit_from_its_hooks::served;
     use super::resume_on_its_account::{asked, bar, bound, refused, replacement, resumed, settled};
     use super::start_on_an_account::{SCRIPT, account, chosen, held_login, seen};
     use super::*;
+    use crate::accounts::{Hidden, Keys, NewKey};
     use crate::secrets::hide_known;
+    use crate::test_log::Logged;
 
     const MARKER: &str = "sk-marker-1c9e77d04ab25f38";
     const KEYED: &str = "
@@ -6749,6 +6752,96 @@ mod key_accounts {
             );
         }
     }
+
+    const KEPT_OUT: &str = "kept-out-4f81c27be95a43d0";
+
+    fn repeating(marker: &str) -> String {
+        let turn = |which: &str| {
+            format!(
+                "- wait_input
+- hook: {{event: UserPromptSubmit, prompt: \"use {marker}\"}}
+- hook: {{event: PreToolUse, tool_name: Bash, tool_input: {{command: \"curl {marker}\"}}}}
+- hook: {{event: Stop, last_assistant_message: \"{which} {marker}\"}}
+"
+            )
+        };
+        format!(
+            "- hook: {{event: SessionStart}}\n{}{}- wait_input\n",
+            turn("first"),
+            turn("second")
+        )
+    }
+
+    async fn turn_told(f: &Fixture, id: SessionId, which: &str) -> String {
+        f.enter(id).await;
+        until(&format!("the {which} turn to be told"), || {
+            format!("{:?}", f.sessions.briefs().get(&id)).contains(which)
+        })
+        .await;
+        let trail = f.sessions.trail(id).unwrap();
+        for told in ["use ***", "curl ***"] {
+            assert!(
+                trail.iter().any(|mark| mark.text.contains(told)),
+                "{which} {told} {trail:?}"
+            );
+        }
+        format!("{:?} {trail:?}", f.sessions.briefs().get(&id))
+    }
+
+    #[tokio::test]
+    async fn a_key_stored_used_and_removed_is_in_no_log_line_record_answer_trail_or_argument() {
+        let logged = Logged::everywhere();
+        let mut f = Fixture::new(&repeating(KEPT_OUT)).await;
+        held_login(&mut f, None);
+        let keys = Arc::new(Keys::new(
+            f.me,
+            f.data.path(),
+            f.store.clone(),
+            f.secrets.clone(),
+            crate::coordinator::codex_behind,
+        ));
+        f.sessions.login().set_keys(keys.clone());
+        served(&mut f).await;
+
+        let record = keys
+            .add(NewKey {
+                provider: Provider::Claude,
+                identity: IdentityKey::new("key", "3d0c7b1e-52a4-4f0e-8a56-6f0b7c9d2e18"),
+                label: "Work key".into(),
+                key: Hidden::new(KEPT_OUT.to_owned()),
+                url: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            f.inner.get(&secret(&record)).unwrap().as_deref(),
+            Some(KEPT_OUT)
+        );
+        let id = on_the_key(&f, &record).await;
+        f.until_state(id, SessionState::Idle).await;
+        let mut told = vec![
+            serde_json::to_string(&record).unwrap(),
+            command(&f, id),
+            turn_told(&f, id, "first").await,
+        ];
+
+        bar(&f, &record.identity, true);
+        f.sessions.login().removals().await;
+        assert_eq!(f.inner.get(&secret(&record)).unwrap(), None);
+        told.push(turn_told(&f, id, "second").await);
+        let old = settled(&f, bound(&record.identity, &record.directory));
+        told.push(refused(&f, old).await.1);
+
+        let store = f.store.lock().unwrap();
+        let held = store.accounts().unwrap();
+        assert!(held.iter().any(|a| a.id == record.id && a.removed));
+        told.push(format!("{:?}", store.since(f.me, 0).unwrap()));
+        told.push(format!("{held:?} {:?}", store.settings().unwrap()));
+        told.push(logged.text());
+        for text in told {
+            assert!(!text.contains(KEPT_OUT), "{text}");
+        }
+    }
 }
 
 mod at_limit_from_its_hooks {
@@ -6771,7 +6864,7 @@ mod at_limit_from_its_hooks {
 - wait_input
 ";
 
-    async fn served(f: &mut Fixture) {
+    pub(super) async fn served(f: &mut Fixture) {
         f.server.abort();
         let _ = (&mut f.server).await;
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", f.port))

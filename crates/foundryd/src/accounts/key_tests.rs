@@ -349,6 +349,69 @@ async fn an_add_that_fails_leaves_no_folder_secret_or_record() {
 }
 
 #[tokio::test]
+async fn an_add_that_fails_on_one_machine_leaves_the_others_key_and_both_settings_as_they_were() {
+    let (kept, failing) = (Fixture::new(), Fixture::new());
+    let settings = |on: &Fixture| lock(&on.store).settings().unwrap();
+    let first = kept.keys.clone().add(endpoint("a")).await.unwrap();
+    let before = (settings(&kept), settings(&failing));
+    lock(&failing.store).fail(Op::ApplyFactory, 1);
+
+    let failed = failing.keys.clone().add(endpoint("a")).await.unwrap_err();
+
+    assert!(matches!(failed, KeyError::Store(_)));
+    failing.holds_nothing();
+    kept.tidied().await;
+    assert_eq!(kept.records(), vec![first.clone()]);
+    for (name, value) in [(key_name(first.id), MARKER), (url_name(first.id), PROXY)] {
+        assert_eq!(kept.secrets.get(&name).unwrap().as_deref(), Some(value));
+    }
+    assert!(Path::new(&first.directory).join("config.toml").exists());
+    assert_eq!((settings(&kept), settings(&failing)), before);
+
+    let again = failing.keys.clone().add(endpoint("a")).await.unwrap();
+    assert_eq!(again.identity, first.identity);
+}
+
+#[tokio::test]
+async fn an_endpoint_is_disabled_and_removed_as_a_key_is_and_its_url_is_in_no_record() {
+    let on = Fixture::new();
+    let held = on.keys.clone().add(endpoint("a")).await.unwrap();
+    let both = vec![key_name(held.id), url_name(held.id)];
+    on.settings(|settings| {
+        settings
+            .accounts
+            .providers
+            .entry(Provider::Codex)
+            .or_default()
+            .disabled
+            .insert(held.identity.clone());
+    });
+    on.tidied().await;
+    assert_eq!(
+        on.names(),
+        both,
+        "a disabled endpoint keeps its key and URL"
+    );
+
+    on.removed(Provider::Codex, &held.identity);
+    on.mark_removed(&held);
+    on.tidied().await;
+
+    assert_eq!(on.names(), Vec::<String>::new());
+    let refused = on.keys.clone().add(endpoint("a")).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Work key was removed. Add the key as a new account."
+    );
+    let settings = lock(&on.store).settings().unwrap();
+    let kept = serde_json::to_string(&(on.records(), settings)).unwrap();
+    assert!(kept.contains(held.identity.as_str()), "{kept}");
+    for text in [MARKER, "proxy-marker"] {
+        assert!(!kept.contains(text), "{kept}");
+    }
+}
+
+#[tokio::test]
 async fn an_add_leaves_the_order_and_the_settings_alone() {
     let on = Fixture::new();
     let before = lock(&on.store).settings().unwrap();

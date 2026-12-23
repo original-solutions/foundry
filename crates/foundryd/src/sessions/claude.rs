@@ -6000,6 +6000,49 @@ mod account_checks {
             assert!(barred(&settings, Provider::Claude, &record.identity).is_none());
         }
 
+        #[tokio::test]
+        async fn an_endpoint_is_barred_when_disabled_and_marked_when_removed_as_a_key_is() {
+            let rig = Rig::new(Some("http://gateway"));
+            let key = codex(&rig, "one");
+            let endpoint = AccountRecord {
+                kind: AccountKind::Endpoint,
+                ..codex(&rig, "two")
+            };
+            rig.write(&endpoint);
+            for record in [&key, &endpoint] {
+                let mut store = rig.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.accounts
+                    .providers
+                    .entry(Provider::Codex)
+                    .or_default()
+                    .disabled
+                    .insert(record.identity.clone());
+                store.apply_settings(held).unwrap();
+            }
+            rig.login.removals().await;
+            let settings = rig.store.lock().unwrap().settings().unwrap();
+            for record in [&key, &endpoint] {
+                assert!(matches!(
+                    barred(&settings, Provider::Codex, &record.identity),
+                    Some(Refusal::Disabled)
+                ));
+                assert!(!rig.record(record.id).removed);
+            }
+
+            remove(&rig, Provider::Codex, &endpoint.identity);
+            rig.login.removals().await;
+
+            let settings = rig.store.lock().unwrap().settings().unwrap();
+            assert!(matches!(
+                barred(&settings, Provider::Codex, &endpoint.identity),
+                Some(Refusal::Removed)
+            ));
+            assert!(rig.record(endpoint.id).removed);
+            assert!(!rig.record(key.id).removed);
+        }
+
         #[test]
         fn a_key_sessions_command_sees_its_key_and_no_rival_the_daemon_holds() {
             let show = "echo \"[$ANTHROPIC_API_KEY][${ANTHROPIC_AUTH_TOKEN-unset}]\

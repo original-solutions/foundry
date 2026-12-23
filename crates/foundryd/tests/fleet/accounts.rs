@@ -461,6 +461,7 @@ mod provider_keys {
 
     const KEY: &str = "sk-ant-api03-FleetMarkerKeyOne0123456789abcdef";
     const SECOND_KEY: &str = "sk-ant-api03-FleetMarkerKeyTwo0123456789abcdef";
+    const PROXY: &str = "https://fleet-proxy-marker.test/v1";
 
     fn asks(id: Uuid, key: &str) -> String {
         serde_json::json!({
@@ -498,11 +499,11 @@ mod provider_keys {
             .unwrap()
     }
 
-    async fn remove(daemon: &Daemon, identity: &IdentityKey) {
+    async fn remove(daemon: &Daemon, provider: Provider, identity: &IdentityKey) {
         daemon
             .coordinator()
             .edit(Edit::RemoveAccount {
-                provider: Provider::Claude,
+                provider,
                 identity: identity.clone(),
                 removed: true,
                 re_add: None::<ReAddId>,
@@ -529,7 +530,7 @@ mod provider_keys {
     }
 
     fn holds_no_key(fleet: &Fleet, logged: &Logged) {
-        for key in [KEY, SECOND_KEY] {
+        for key in [KEY, SECOND_KEY, PROXY] {
             for (i, daemon) in fleet.daemons.iter().enumerate() {
                 for record in daemon.dump() {
                     assert!(!record.contains(key), "machine {i}: {record}");
@@ -564,7 +565,7 @@ mod provider_keys {
         })
         .await;
 
-        remove(a, &here.identity).await;
+        remove(a, Provider::Claude, &here.identity).await;
 
         until(WAIT, "both rows are marked and both keys are gone", || {
             is_marked(a, &here)
@@ -594,7 +595,7 @@ mod provider_keys {
         })
         .await;
 
-        remove(a, &here.identity).await;
+        remove(a, Provider::Claude, &here.identity).await;
         until(WAIT, "A deletes its key", || stored(&on_a).is_empty()).await;
         assert_eq!(held_key(&on_b, &there).as_deref(), Some(KEY));
         assert!(!is_marked(b, &there));
@@ -636,6 +637,128 @@ mod provider_keys {
         assert!(answer["error"].is_string(), "{text}");
         assert!(stored(&on_a).is_empty() && stored(&on_b).is_empty());
         assert!(accounts_held(a).is_empty() && accounts_held(b).is_empty());
+        holds_no_key(&fleet, &logged);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_add_that_fails_on_one_machine_leaves_the_others_key_and_the_settings_as_they_were()
+    {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        let id = Uuid::new_v4();
+        let here = add(&on_a, a.id, id, KEY).await;
+        until(WAIT, "both machines hold A's record", || {
+            fleet.daemons.iter().all(|d| accounts_held(d).len() == 1)
+        })
+        .await;
+        fleet.cut(1);
+        until(WAIT, "A sees B's link down", || {
+            !a.peers.linked().contains(&b.id)
+        })
+        .await;
+        let settings = (a.settings(), b.settings());
+
+        let (status, text) = on_a.post(&path(b.id), &asks(id, KEY)).await;
+
+        assert_eq!(status, 503, "{text}");
+        assert!(!text.contains(KEY), "{text}");
+        assert_eq!(held_key(&on_a, &here).as_deref(), Some(KEY));
+        assert_eq!(stored(&on_a).len(), 1);
+        assert!(stored(&on_b).is_empty());
+        for daemon in [a, b] {
+            assert_eq!(accounts_held(daemon), std::slice::from_ref(&here));
+        }
+        assert_eq!((a.settings(), b.settings()), settings);
+
+        fleet.heal(1);
+        linked(&fleet).await;
+        let there = add(&on_a, b.id, id, KEY).await;
+        assert_eq!(there.identity, here.identity);
+        assert_eq!(held_key(&on_b, &there).as_deref(), Some(KEY));
+        assert_eq!(held_key(&on_a, &here).as_deref(), Some(KEY));
+        holds_no_key(&fleet, &logged);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_endpoint_is_disabled_and_removed_as_a_key_is_and_its_url_is_in_no_record_or_answer()
+    {
+        let logged = Logged::everywhere();
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        linked(&fleet).await;
+        let body = serde_json::json!({
+            "provider": "codex",
+            "id": Uuid::new_v4(),
+            "label": "Work proxy",
+            "key": KEY,
+            "url": PROXY,
+        })
+        .to_string();
+        let mut added = Vec::new();
+        for machine in [a.id, b.id] {
+            let (status, text) = on_a.post(&path(machine), &body).await;
+            assert_eq!(status, 200, "{text}");
+            assert!(!text.contains(KEY) && !text.contains(PROXY), "{text}");
+            added.push(serde_json::from_str::<AccountRecord>(&text).unwrap());
+        }
+        let (here, there) = (&added[0], &added[1]);
+        assert_eq!(here.kind, AccountKind::Endpoint);
+        for (on, record) in [(&on_a, here), (&on_b, there)] {
+            let url = on.secrets.get(&format!("provider-url:{}", record.id));
+            assert_eq!(url.unwrap().as_deref(), Some(PROXY));
+            assert_eq!(held_key(on, record).as_deref(), Some(KEY));
+        }
+        until(WAIT, "every machine holds both records", || {
+            fleet.daemons.iter().all(|d| accounts_held(d).len() == 2)
+        })
+        .await;
+
+        a.coordinator()
+            .edit(Edit::DisableAccount {
+                provider: Provider::Codex,
+                identity: here.identity.clone(),
+                disabled: true,
+            })
+            .await
+            .unwrap();
+        until(WAIT, "every machine holds the endpoint as disabled", || {
+            fleet.daemons.iter().all(|d| {
+                d.settings()
+                    .accounts
+                    .providers
+                    .get(&Provider::Codex)
+                    .is_some_and(|held| held.disabled.contains(&here.identity))
+            })
+        })
+        .await;
+        assert_eq!((stored(&on_a).len(), stored(&on_b).len()), (2, 2));
+        assert!(!is_marked(a, here) && !is_marked(b, there));
+
+        remove(a, Provider::Codex, &here.identity).await;
+        until(
+            WAIT,
+            "both rows are marked, both keys and URLs gone",
+            || {
+                is_marked(a, here)
+                    && is_marked(b, there)
+                    && stored(&on_a).is_empty()
+                    && stored(&on_b).is_empty()
+            },
+        )
+        .await;
+
+        for machine in [a.id, b.id] {
+            let (status, text) = on_a.post(&path(machine), &body).await;
+            assert_eq!(status, 409, "{text}");
+            assert!(!text.contains(KEY) && !text.contains(PROXY), "{text}");
+        }
+        assert!(stored(&on_a).is_empty() && stored(&on_b).is_empty());
         holds_no_key(&fleet, &logged);
     }
 

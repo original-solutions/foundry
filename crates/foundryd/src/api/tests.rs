@@ -6285,6 +6285,24 @@ mod account_key_route {
         assert_eq!(reply.status, 404, "{}", reply.body);
         assert!(!daemon.data.path().join("accounts").exists());
     }
+
+    #[tokio::test]
+    async fn the_generic_secret_route_refuses_a_providers_names_and_keeps_nothing() {
+        let daemon = Daemon::new(TURN).await;
+        for kind in ["provider-key", "provider-url"] {
+            let name = format!("{kind}:0d3c2f0e-6f8a-4c55-9a53-6a6f0a5f3c11");
+            let reply = daemon
+                .settings(
+                    &daemon.store_path("secrets"),
+                    &secret(&name, "https://route-marker.test"),
+                    false,
+                )
+                .await;
+            assert_eq!(reply.status, 400, "{name}: {}", reply.body);
+            assert!(!reply.body.contains("route-marker"), "{}", reply.body);
+            assert_eq!(daemon.held(&name), None, "{name}");
+        }
+    }
 }
 
 mod account_sign_in_routes {
