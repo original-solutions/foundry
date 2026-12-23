@@ -399,6 +399,23 @@ fn wedged(event: &TrailEvent) -> Option<SlotWedged> {
     }
 }
 
+pub(crate) fn slot_end(trail: &[StoredScheduleEvent]) -> SlotEnd {
+    let has = |of: fn(&TrailEvent) -> bool| trail.iter().any(|e| of(&e.body.event));
+    if has(|e| matches!(e, TrailEvent::Archived)) {
+        SlotEnd::Archived
+    } else if has(|e| matches!(e, TrailEvent::Ended { .. })) {
+        SlotEnd::Ended
+    } else if has(|e| matches!(e, TrailEvent::PlaceFailed { .. })) {
+        SlotEnd::PlaceFailed
+    } else if has(|e| matches!(e, TrailEvent::Fired { .. }))
+        && !has(|e| matches!(e, TrailEvent::Placed { .. }))
+    {
+        SlotEnd::NotStarted
+    } else {
+        SlotEnd::Running
+    }
+}
+
 fn read_slot(
     store: &Store,
     settings: &SharedSettings,
@@ -430,17 +447,6 @@ fn read_slot(
         _ => None,
     });
     let has = |event: &TrailEvent| trail.iter().any(|e| e.body.event == *event);
-    let end = if has(&TrailEvent::Archived) {
-        SlotEnd::Archived
-    } else if ended.is_some() {
-        SlotEnd::Ended
-    } else if place_failed.is_some() {
-        SlotEnd::PlaceFailed
-    } else if fired.is_some() && placed.is_none() {
-        SlotEnd::NotStarted
-    } else {
-        SlotEnd::Running
-    };
     let limit = if has(&TrailEvent::StopFailed) {
         Some(SlotLimit::StopFailed)
     } else if has(&TrailEvent::LimitDone {
@@ -485,7 +491,7 @@ fn read_slot(
         machine_name: machine.map(|id| settings.machine_name(id)),
         session: started.map(|(_, session)| session),
         terminal,
-        end,
+        end: slot_end(trail),
         last_state,
         waiting_for,
         code: ended.and_then(|(_, code)| code),

@@ -146,8 +146,8 @@ describe("schedule fields", () => {
 describe("unattended work", () => {
   it("reads a schedule's runs from GET /api/schedules/{id}/runs, in the route's order", async () => {
     const slots = [
-      { slot: 2, events: [{ writer: "m1", writer_name: "mac", at: 3, event: { event: "fired", name: "nightly" } }], transcript: "kept" },
-      { slot: 1, events: [] },
+      { slot: 2, end: "not_started", events: [{ writer: "m1", writer_name: "mac", at: 3, event: { event: "fired", name: "nightly" } }], transcript: "kept" },
+      { slot: 1, end: "running", events: [] },
     ];
     const calls = mockFetch(json(200, { slots }));
     expect(await scheduleRuns("s/1")).toEqual(slots);

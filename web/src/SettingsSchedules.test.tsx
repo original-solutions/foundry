@@ -1275,9 +1275,10 @@ describe("unattended work", () => {
 
   it("lists a schedule's runs newest first, each with its machine, its end, how long it took and its events in words", async () => {
     const slots: ScheduleSlot[] = [
-      { slot: TUE_9AM, events: [by("hub", TUE_9AM + MIN, { event: "fired", name: "nightly-deps" })] },
+      { slot: TUE_9AM, end: "not_started", events: [by("hub", TUE_9AM + MIN, { event: "fired", name: "nightly-deps" })] },
       {
         slot: MON_9AM,
+        end: "ended",
         transcript: "kept",
         events: [
           fired,
@@ -1317,6 +1318,7 @@ describe("unattended work", () => {
     const slots: ScheduleSlot[] = [
       {
         slot: MON_9AM,
+        end: "archived",
         events: [
           fired,
           placed,
@@ -1338,13 +1340,13 @@ describe("unattended work", () => {
 
   it("names the machine a run was placed on last when it was placed twice", async () => {
     const moved = by("hub", MON_9AM + 2000, { event: "placed", machine: "w2", workspace: "ws2" });
-    await openHistory(json(200, { slots: [{ slot: MON_9AM, events: [fired, placed, moved] }] }), { machines: [w1, { ...w1, id: "w2", name: "worker-two" }] });
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, end: "running", events: [fired, placed, moved] }] }), { machines: [w1, { ...w1, id: "w2", name: "worker-two" }] });
     expect((await shown())[0]!.slice(2)).toEqual(["Mon 30 Nov, 09:00 placed on worker-one", "Mon 30 Nov, 09:00 placed on worker-two"]);
     expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toMatch(/^Mon 30 Nov, 09:00 · worker-two · /);
   });
 
   it("says why a run could not be placed, and names no machine for it", async () => {
-    await openHistory(json(200, { slots: [{ slot: MON_9AM, events: [fired, by("hub", MON_9AM, { event: "place_failed", reason: "no room" })] }] }));
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, end: "place_failed", events: [fired, by("hub", MON_9AM, { event: "place_failed", reason: "no room" })] }] }));
     expect(await shown()).toEqual([["Mon 30 Nov, 09:00", "Mon 30 Nov, 09:00 fired", "Mon 30 Nov, 09:00 could not place: no room"]]);
     expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · placement failed");
   });
@@ -1353,10 +1355,25 @@ describe("unattended work", () => {
     ["gone", "first prompt · transcript gone"],
     ["elsewhere", "first prompt · /t/se1.jsonl on w1-name"],
   ] as const)("shows a transcript that is %s as that", async (transcript, words) => {
-    const slot: ScheduleSlot = { slot: MON_9AM, transcript, events: [fired, placed, started, by("w1", MON_9AM + MIN, { event: "first_prompt", transcript: "/t/se1.jsonl" })] };
+    const slot: ScheduleSlot = { slot: MON_9AM, end: "running", transcript, events: [fired, placed, started, by("w1", MON_9AM + MIN, { event: "first_prompt", transcript: "/t/se1.jsonl" })] };
     await openHistory(json(200, { slots: [slot] }));
     expect((await shown())[0]!.at(-1)).toBe(`Mon 30 Nov, 09:01 ${words}`);
     expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · still running");
+  });
+
+  it("words each run's end as the daemon sends it", async () => {
+    const ends = [
+      ["archived", "archived"],
+      ["ended", "ended"],
+      ["place_failed", "placement failed"],
+      ["not_started", "not started"],
+      ["running", "still running"],
+    ] as const;
+    const slots: ScheduleSlot[] = ends.map(([end], day) => ({ slot: MON_9AM + day * 24 * 60 * MIN, end, events: [fired, placed] }));
+    await openHistory(json(200, { slots }));
+    const list = await screen.findByRole("list", { name: "History of Bump the deps" });
+    const lines = within(list).getAllByRole("group").map((slot) => slot.querySelector("p")!.textContent!.split(" · ").at(-1));
+    expect(lines).toEqual(ends.map(([, words]) => words));
   });
 
   it("says a schedule has no runs yet, for an orphan too, and hides the list again", async () => {

@@ -45,7 +45,8 @@ use super::actions::{check_effort, check_limit, read_on_limit};
 use super::digest::{blocking, hidden};
 use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
 use crate::coordinator::{Coordinator, fold};
-use crate::digest::{readable, unreadable};
+use crate::digest::shape::SlotEnd;
+use crate::digest::{readable, slot_end, unreadable};
 use crate::schedule;
 use crate::secrets::{Secrets, redact};
 use crate::store::factory::StoredScheduleEvent;
@@ -97,6 +98,7 @@ pub struct ScheduleRuns {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ScheduleSlot {
     pub slot: EpochMs,
+    pub end: SlotEnd,
     pub events: Vec<SlotEvent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -159,6 +161,7 @@ fn run_of(settings: &SharedSettings, me: MachineId, trail: &[StoredScheduleEvent
     events.sort_by_key(|e| (by_coordinator(&e.body.event), e.owner, e.version));
     ScheduleSlot {
         slot: trail[0].body.slot,
+        end: slot_end(trail),
         transcript: transcript(me, trail),
         events: events
             .into_iter()
@@ -1839,6 +1842,46 @@ mod tests {
             let shown = slots(&served, id).await.to_string();
             assert!(shown.contains("example.com"), "{shown}");
             assert!(!shown.contains("hunter2"), "{shown}");
+        }
+
+        mod away {
+            use super::*;
+
+            #[tokio::test]
+            async fn each_slot_says_how_its_run_ended() {
+                let served = Served::new(|_, _| {}).await;
+                let (id, writer) = (ScheduleId::random(), machine(1));
+                let placed = || TrailEvent::Placed {
+                    machine: writer,
+                    workspace: WorkspaceId::random(),
+                };
+                let failed = || TrailEvent::PlaceFailed {
+                    reason: "no machine had room".into(),
+                };
+                let ended = || TrailEvent::Ended { code: Some(0) };
+                let trails = [
+                    (vec![fired()], "not_started"),
+                    (vec![fired(), failed()], "place_failed"),
+                    (vec![fired(), placed()], "running"),
+                    (vec![fired(), placed(), ended()], "ended"),
+                    (
+                        vec![fired(), placed(), ended(), TrailEvent::Archived],
+                        "archived",
+                    ),
+                ];
+                let mut version = 0;
+                for (slot, (trail, _)) in (1..).zip(&trails) {
+                    for event in trail {
+                        version += 1;
+                        put(&served, writer, version, (id, slot, slot), event.clone());
+                    }
+                }
+
+                let answered = slots(&served, id).await;
+                let held = answered["slots"].as_array().unwrap().iter().rev();
+                let ends: Vec<&str> = held.filter_map(|slot| slot["end"].as_str()).collect();
+                assert_eq!(ends, trails.map(|(_, end)| end));
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { sessionDefaults, startEffort } from "./accounts";
 import { listMachines, type Placing } from "./api";
 import type { MachineView } from "./fleet";
-import type { ScheduleChange, ScheduleSlot, SlotEnd, SlotEvent } from "./generated/rest";
+import type { ScheduleChange, ScheduleSlot, SlotEvent } from "./generated/rest";
 import type { Capabilities, OnLimit, TrailState } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
@@ -108,14 +108,6 @@ function eventWords({ event, writer_name }: SlotEvent, transcript: ScheduleSlot[
   }
 }
 
-function endOf(events: SlotEvent[]): SlotEnd {
-  const has = (kind: SlotEvent["event"]["event"]) => events.some((e) => e.event.event === kind);
-  if (has("archived")) return "archived";
-  if (has("ended")) return "ended";
-  if (has("place_failed")) return "place_failed";
-  return has("fired") && !has("placed") ? "not_started" : "running";
-}
-
 function History({ schedule: s, name, fleet }: { schedule: ListedSchedule; name: string; fleet: MachineView[] }) {
   const runs = useQuery({ queryKey: ["schedule-runs", s.id], queryFn: () => scheduleRuns(s.id), retry: false, refetchInterval: pollEvery(BOARD_BUSY_EVERY, true) });
   if (runs.isLoadingError)
@@ -135,7 +127,7 @@ function History({ schedule: s, name, fleet }: { schedule: ListedSchedule; name:
   );
 }
 
-function Slot({ slot: { slot, events, transcript }, zone, fleet }: { slot: ScheduleSlot; zone: string; fleet: MachineView[] }) {
+function Slot({ slot: { slot, end, events, transcript }, zone, fleet }: { slot: ScheduleSlot; zone: string; fleet: MachineView[] }) {
   const time = slotText(slot, zone);
   const at = (kind: SlotEvent["event"]["event"]) => events.find((e) => e.event.event === kind)?.at;
   const machineName = (id: string) => fleet.find((m) => m.id === id)?.name ?? events.find((e) => e.writer === id)?.writer_name ?? id;
@@ -144,7 +136,7 @@ function Slot({ slot: { slot, events, transcript }, zone, fleet }: { slot: Sched
   const from = at("started");
   const to = at("ended") ?? at("archived");
   const lasted = from !== undefined && to !== undefined ? [took(to - from)] : [];
-  const parts = only ? [time, `fired at ${slotText(only.at, zone)}, not started`] : [time, ...placed.slice(-1), endWords[endOf(events)], ...lasted];
+  const parts = only ? [time, `fired at ${slotText(only.at, zone)}, not started`] : [time, ...placed.slice(-1), endWords[end], ...lasted];
   return (
     <li>
       <div role="group" aria-label={time}>
