@@ -356,8 +356,9 @@ describe("changes since you looked", () => {
     });
 
     it("keeps the change when the right button is pressed on it", async () => {
-      const { bar } = await leaves(status({ runs: [merging(2)] }), status({ runs: [] }));
+      const { bar } = await leaves(status({ runs: [merging(2), merging(3)] }), status({ runs: [] }));
       fireEvent(line(bar, "issue 2"), new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 2 }));
+      expect(within(bar).getByRole("button", { name: /^2 changes since/ })).toBeDefined();
       expect(line(bar, "issue 2").tagName).toBe("A");
     });
 
