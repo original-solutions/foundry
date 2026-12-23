@@ -599,6 +599,10 @@ mod tests {
             clippy: "cargo clippy --workspace --all-targets --locked -- -D warnings",
             a_build: "cargo build --workspace --bins",
             a_commit_message: "git commit -m 'cargo nextest run --workspace passed'",
+            a_quoted_message_with_a_separator:
+                "git commit -m 'x; cargo nextest run --workspace'",
+            a_double_quoted_message_with_a_separator:
+                "git commit -m \"x; cargo nextest run --workspace\"",
             a_heredoc_that_writes_a_file:
                 "cat > notes.md <<'EOF'\ncargo nextest run --workspace\nEOF",
             a_heredoc_with_tabs:

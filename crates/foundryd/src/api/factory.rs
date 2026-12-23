@@ -576,6 +576,47 @@ struct Start {
     suite_elsewhere: bool,
 }
 
+impl Start {
+    fn begun(self) -> Result<(Message, Begin), ApiError> {
+        let first = self.message.checked()?;
+        let begin = match self.login {
+            Some(login) => Begin::Login(FactoryStart {
+                project: self.project,
+                login,
+                model: self.model,
+                effort: self.effort,
+                run: self.run,
+                suite_elsewhere: self.suite_elsewhere,
+            }),
+            None => Begin::Gate(GateStart {
+                project: self.project,
+                model: self.model,
+                effort: self.effort,
+            }),
+        };
+        Ok((first, begin))
+    }
+
+    fn taken_up(self) -> Result<(Message, RunId, FactoryStart), ApiError> {
+        let first = self.message.checked()?;
+        let (Some(login), Some(run)) = (self.login, self.run) else {
+            return Err(ApiError::Rejected(
+                StatusCode::BAD_REQUEST,
+                "a resume names its login and the run it becomes".to_owned(),
+            ));
+        };
+        let factory = FactoryStart {
+            project: self.project,
+            login,
+            model: self.model,
+            effort: self.effort,
+            run: Some(run.clone()),
+            suite_elsewhere: self.suite_elsewhere,
+        };
+        Ok((first, run, factory))
+    }
+}
+
 fn read_start(body: &Bytes, codex_open: bool) -> Result<Start, ApiError> {
     let start: Start = read(body)?;
     can_run(start.provider, codex_open)?;
@@ -586,22 +627,8 @@ fn read_start(body: &Bytes, codex_open: bool) -> Result<Start, ApiError> {
 
 async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiError> {
     let start = read_start(body, CODEX_OPEN.builds)?;
-    let first = start.message.checked()?;
     let comment = start.comment;
-    let (Some(login), Some(run)) = (start.login, start.run) else {
-        return Err(ApiError::Rejected(
-            StatusCode::BAD_REQUEST,
-            "a resume names its login and the run it becomes".to_owned(),
-        ));
-    };
-    let factory = FactoryStart {
-        project: start.project,
-        login,
-        model: start.model,
-        effort: start.effort,
-        run: Some(run.clone()),
-        suite_elsewhere: start.suite_elsewhere,
-    };
+    let (first, run, factory) = start.taken_up()?;
     let (sessions, workspaces) = (api.sessions.clone(), api.workspaces.clone());
     let resumed = tokio::spawn(async move {
         let starting = sessions.clone();
@@ -688,23 +715,8 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let start = read_start(body, CODEX_OPEN.builds)?;
-    let first = start.message.checked()?;
     let project = start.project;
-    let factory = match start.login {
-        Some(login) => Begin::Login(FactoryStart {
-            project,
-            login,
-            model: start.model,
-            effort: start.effort,
-            run: start.run,
-            suite_elsewhere: start.suite_elsewhere,
-        }),
-        None => Begin::Gate(GateStart {
-            project,
-            model: start.model,
-            effort: start.effort,
-        }),
-    };
+    let (first, factory) = start.begun()?;
     let (sessions, store, me) = (api.sessions.clone(), api.store.clone(), api.peers.me());
     let arbiters = api.arbiters.clone();
     // The workspace's lifecycle lock is held from the look to the start, so two starts of one
@@ -3411,13 +3423,14 @@ mod tests {
     mod whole_suite_elsewhere {
         use super::*;
 
-        fn read_with(said: Option<bool>) -> bool {
+        fn sent(said: Option<bool>) -> Start {
             let mut body = serde_json::json!({
                 "project": uuid::Uuid::from_u128(5).to_string(),
                 "login": "bot",
                 "model": "opus",
                 "effort": "high",
                 "message": {"line": "/factory-build o/r#5"},
+                "run": "o__r__5__1",
             });
             if let Some(said) = said {
                 body["suite_elsewhere"] = said.into();
@@ -3425,18 +3438,39 @@ mod tests {
             let Ok(start) = read::<Start>(&Bytes::from(body.to_string())) else {
                 panic!("the start is read");
             };
-            start.suite_elsewhere
+            start
+        }
+
+        fn begun(said: Option<bool>) -> bool {
+            let Ok((_, Begin::Login(factory))) = sent(said).begun() else {
+                panic!("the start begins a session under a login");
+            };
+            factory.suite_elsewhere
+        }
+
+        fn taken_up(said: Option<bool>) -> bool {
+            let Ok((_, _, factory)) = sent(said).taken_up() else {
+                panic!("the resume is taken up");
+            };
+            factory.suite_elsewhere
         }
 
         #[test]
-        fn a_start_reads_that_its_suite_runs_elsewhere() {
-            assert!(read_with(Some(true)));
-            assert!(!read_with(Some(false)));
+        fn a_started_session_is_told_whether_its_suite_runs_elsewhere() {
+            assert!(begun(Some(true)));
+            assert!(!begun(Some(false)));
         }
 
         #[test]
-        fn a_start_from_an_older_build_refuses_nothing_new() {
-            assert!(!read_with(None));
+        fn a_resumed_session_is_told_whether_its_suite_runs_elsewhere() {
+            assert!(taken_up(Some(true)));
+            assert!(!taken_up(Some(false)));
+        }
+
+        #[test]
+        fn a_call_from_an_older_build_refuses_nothing_new() {
+            assert!(!begun(None));
+            assert!(!taken_up(None));
         }
     }
 
