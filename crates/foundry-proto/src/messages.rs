@@ -896,8 +896,9 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn a_scheduled_start_needs_the_protocol_after_the_sandbox() {
+        fn a_scheduled_start_needs_the_protocol_after_the_sandbox_and_this_build_carries_it() {
             assert_eq!(SCHEDULED_STARTS_SINCE, SANDBOX_SINCE + 1);
+            const { assert!(PROTOCOL >= SCHEDULED_STARTS_SINCE) };
         }
     }
 
