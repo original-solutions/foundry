@@ -1815,6 +1815,7 @@ describe("the background of an ended or stuck session's page", () => {
   const REASON = "gate red three times";
   const closed = terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 });
   const exited = terminal(ME, "t1", "w1", "exited");
+  const live = terminal(ME, "t1", "w1", "running");
   const session = (run?: string): AnyRecord => ({
     kind: "session",
     owner: ME,
@@ -1822,13 +1823,13 @@ describe("the background of an ended or stuck session's page", () => {
     deleted: false,
     body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state: "failed", name: null, since: Date.now(), conversation: "c1", run },
   });
-  const show = async (shown: AnyRecord[], { look, stuck = false }: { look?: "flow"; stuck?: boolean } = {}) => {
+  const show = async (shown: AnyRecord[], { look, stuck = false, running = false }: { look?: "flow"; stuck?: boolean; running?: boolean } = {}) => {
     const records = [workspace(ME, "w1", "auth-fix"), ...shown];
     const all = factoryStatus("p1", {});
     const factory: Record<string, FactoryStatus> = stuck ? { p1: { ...all.p1, held_up: [heldUp({ run: RUN, kind: "stuck", reason: REASON, sessions: ["s1"], approved_at: "2026-12-01T00:00:00Z" })] } } : {};
     const state = { ...emptyState, synced: true, records, factory };
     await renderApp(
-      withFleet(<TerminalPane id="t1" running={false} name="opus" here look={look} />, { state, sent: state, machines: fleet(records, settings(), {}, [ME]) }),
+      withFleet(<TerminalPane id="t1" running={running} name="opus" here look={look} />, { state, sent: state, machines: fleet(records, settings(), {}, [ME]) }),
       "/terminals/t1",
     );
     return screen.getByTestId("terminal-pane");
@@ -1843,8 +1844,12 @@ describe("the background of an ended or stuck session's page", () => {
     Object.defineProperty(big, "size", { value: MAX_FILE_BYTES + 1 });
     fireEvent.drop(pane, { dataTransfer: { types: ["Files"], files: [big], items: [{ kind: "file" }] } });
   };
-  const backgrounds = (element: Element | null) => [...(element?.classList ?? [])].filter((name) => name.startsWith("bg-"));
-  const strip = (pane: HTMLElement, text: string) => [...pane.children].find((child) => child.textContent?.includes(text)) ?? null;
+  const backgrounds = (element: Element) => [...element.classList].filter((name) => name.startsWith("bg-"));
+  const strip = (pane: HTMLElement, text: string) => {
+    const found = [...pane.children].find((child) => child.textContent?.includes(text));
+    if (!found) throw new Error(`no strip says ${text}`);
+    return found;
+  };
 
   beforeEach(() => {
     fakeDaemon({ "GET /api/attention": () => json(200, { items: [] }) });
@@ -1873,19 +1878,21 @@ describe("the background of an ended or stuck session's page", () => {
     expect(backgrounds(strip(pane, "Failed"))).toEqual(["bg-neutral-950"]);
     expect(backgrounds(strip(pane, REASON))).toEqual(["bg-neutral-950"]);
     expect(backgrounds(pane)).toEqual(["bg-black"]);
-    expect(backgrounds(pane.firstElementChild)).toEqual([]);
+    expect(backgrounds(pane.children[0])).toEqual([]);
   });
 
-  it("follows the theme for the line that says a file was not sent", async () => {
-    const pane = await show([exited, session()]);
+  it.each([
+    ["follows the theme", undefined, ["bg-neutral-950"]],
+    ["stays the Flow terminal colour in the Flow look", "flow", []],
+  ] as const)("%s for the line that says a file was not sent", async (_, look, expected) => {
+    const pane = await show([live, session()], { look, running: true });
     refuse(pane);
-    expect(backgrounds(strip(pane, "video.mov"))).toEqual(["bg-neutral-950"]);
+    expect(backgrounds(strip(pane, "video.mov"))).toEqual(expected);
   });
 
   it("stays the Flow terminal colour under a terminal in the Flow look", async () => {
     const pane = await show([exited, session()], { look: "flow" });
     end();
-    expect(strip(pane, "Failed")).not.toBeNull();
     expect(backgrounds(strip(pane, "Failed"))).toEqual([]);
     expect(backgrounds(pane)).toEqual(["bg-(--flow-term)"]);
   });
