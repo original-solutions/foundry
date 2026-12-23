@@ -4,6 +4,7 @@ import { useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
 import { DirectorProposals } from "./DirectorProposals";
 import { parseRun } from "./factory";
+import { DIRECTOR_MESSAGE_LIMIT } from "./generated/limits";
 import type { DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
 import type { RulingEnd } from "./generated/wire";
 import { couldNot } from "./labels";
@@ -11,7 +12,6 @@ import { button, field, primaryButton } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
 
 const WAITING_EVERY = 3000;
-const MESSAGE_LIMIT = 8000;
 const threadKey = ["director-thread"];
 const count = new Intl.NumberFormat("en-GB");
 const REASONING = "Claude Code does not record the model's hidden reasoning, so nothing is shown as thinking.";
@@ -118,7 +118,7 @@ function MessageBox() {
   const [text, setText] = useState("");
   const send = useSend((sent) => setText((now) => (now === sent ? "" : now)));
   const length = [...text].length;
-  const long = length > MESSAGE_LIMIT;
+  const long = length > DIRECTOR_MESSAGE_LIMIT;
   const ready = text.trim() !== "" && !long && !send.isPending;
   return (
     <form
@@ -155,7 +155,7 @@ function MessageBox() {
       </div>
       {long && (
         <p id={`${id}-long`} role="status" className="text-xs text-amber-300">
-          {`A message is at most ${count.format(MESSAGE_LIMIT)} characters. This one has ${count.format(length)}.`}
+          {`A message is at most ${count.format(DIRECTOR_MESSAGE_LIMIT)} characters. This one has ${count.format(length)}.`}
         </p>
       )}
       {send.isError && <NotSent error={send.error} />}

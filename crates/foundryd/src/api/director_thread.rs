@@ -27,7 +27,7 @@ use super::{ApiError, answered, not_carried, on_store, parse_id, untaken};
 use crate::attention::{Acting, acting_for};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation::{running, waiting};
-use crate::factory::director_thread::sessions::{ThreadKind, ThreadSessions};
+use crate::factory::director_thread::sessions::{ThreadKind, ThreadSessions, conversation_folder};
 use crate::factory::director_thread::{DirectorThread, DirectorThreadError, settled};
 use crate::factory::gate::is_directors;
 use crate::factory::ledger::Hide;
@@ -39,7 +39,7 @@ use crate::sync::call::{CARRIED, CallError};
 const REMOVED_PROJECT: &str = "a removed project";
 const PROJECTS: &str = "projects";
 const MESSAGES: &str = "/api/director/messages";
-const MESSAGE_LIMIT: usize = 8_000;
+pub(crate) const MESSAGE_LIMIT: usize = 8_000;
 const NOT_REACHED: &str = "The Director cannot be reached. Your message was not sent";
 
 struct Held {
@@ -127,7 +127,11 @@ async fn message(
     if text.chars().count() > MESSAGE_LIMIT {
         return Err(refused(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "the message is longer than 8,000 characters",
+            &format!(
+                "the message is longer than {},{:03} characters",
+                MESSAGE_LIMIT / 1_000,
+                MESSAGE_LIMIT % 1_000
+            ),
         ));
     }
     let not_reached = || refused(StatusCode::SERVICE_UNAVAILABLE, NOT_REACHED);
@@ -442,7 +446,7 @@ async fn work(
             .into_response());
     };
     let me = held.me;
-    let conversation = held.data.join("director").join("conversation");
+    let conversation = conversation_folder(&held.data);
     let found = on_store(&held.store, move |store| {
         let Some(kept) = store
             .director_thread()?
@@ -2325,7 +2329,12 @@ mod tests {
             for text in ["é".repeat(8_001), String::new(), " \n".to_owned()] {
                 let (status, answer) = served.say(&text).await;
                 assert_eq!(status, 422, "{answer}");
-                assert!(answer["error"].is_string(), "{answer}");
+                let said = if text.trim().is_empty() {
+                    "the message is empty"
+                } else {
+                    "the message is longer than 8,000 characters"
+                };
+                assert_eq!(answer["error"], said);
             }
             assert_eq!(served.stored().len(), 1);
             assert_eq!(served.stored()[0].1, longest);
