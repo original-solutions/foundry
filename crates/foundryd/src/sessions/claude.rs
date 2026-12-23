@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AccountStatus, AtLimit, AuthStatusError, FactoryBody, IdentityKey, Provider,
-    SignIn,
+    AccountKind, AccountRecord, AccountStatus, AtLimit, AuthStatusError, FactoryBody, IdentityKey,
+    Provider, SignIn,
 };
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::record::SessionAccount;
@@ -1291,8 +1291,29 @@ pub const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
 type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
 
+fn startable(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+    move |record| {
+        record.owner == me
+            && record.provider == Provider::Claude
+            && !record.removed
+            && match record.kind {
+                AccountKind::Subscription | AccountKind::ApiKey | AccountKind::Endpoint => true,
+                AccountKind::Unknown => false,
+            }
+    }
+}
+
+fn fails_by_turn(record: &AccountRecord) -> bool {
+    !record.kind.is_subscription() || record.provider == Provider::Codex
+}
+
 fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus> {
-    if record.status == AccountStatus::AtLimit {
+    let by_turn = match record.status {
+        AccountStatus::AtLimit => true,
+        AccountStatus::Failed => fails_by_turn(record),
+        _ => false,
+    };
+    if by_turn {
         return None;
     }
     let status = match answer {
@@ -1319,18 +1340,20 @@ fn after_turn(
     if record.identity != on.identity {
         return None;
     }
-    let after = match end {
-        TurnEnd::RateLimited => AccountRecord {
-            status: AccountStatus::AtLimit,
-            at_limit: Some(by.clone()),
-            ..record.clone()
-        },
-        TurnEnd::Completed if record.status == AccountStatus::AtLimit => AccountRecord {
-            status: AccountStatus::Ready,
-            at_limit: None,
-            ..record.clone()
-        },
+    let failed = record.status == AccountStatus::Failed && fails_by_turn(record);
+    let (status, at_limit) = match end {
+        TurnEnd::RateLimited if failed || record.provider == Provider::Codex => return None,
+        TurnEnd::RateLimited => (AccountStatus::AtLimit, Some(by.clone())),
+        TurnEnd::Refused if fails_by_turn(record) => (AccountStatus::Failed, None),
+        TurnEnd::Completed if failed || record.status == AccountStatus::AtLimit => {
+            (AccountStatus::Ready, None)
+        }
         TurnEnd::Refused | TurnEnd::Completed => return None,
+    };
+    let after = AccountRecord {
+        status,
+        at_limit,
+        ..record.clone()
     };
     (after != *record).then_some(after)
 }
@@ -1340,6 +1363,7 @@ pub enum Refusal {
     SignedOut,
     AtLimit,
     Failed,
+    TurnFailed,
     NoAccount,
     Gone,
     Changed,
@@ -1353,6 +1377,7 @@ impl Refusal {
             Self::SignedOut => "account_signed_out",
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
+            Self::TurnFailed => "account_turn_failed",
             Self::NoAccount => "no_account",
             Self::Gone => "account_gone",
             Self::Changed => "account_changed",
@@ -1372,6 +1397,9 @@ impl Refusal {
             Self::Failed => {
                 format!("{email} could not be checked on {machine}; see the daemon log.")
             }
+            Self::TurnFailed => format!(
+                "{email} has completed no turn on {machine} since it was added or since the vendor refused it. Try again, or check the account with its vendor."
+            ),
             Self::NoAccount => format!("No Claude account is signed in on {machine}."),
             Self::Gone => format!(
                 "{email} is no longer signed in on {machine}: its sign-in directory is gone. Start a new session to use another account."
@@ -1408,24 +1436,28 @@ pub(crate) fn listed_name(settings: &SharedSettings, machine: MachineId) -> Opti
         .map(|listed| listed.name.clone())
 }
 
+fn place(settings: &SharedSettings, identity: &IdentityKey) -> Option<usize> {
+    let held = settings.accounts.providers.get(&Provider::Claude)?;
+    held.order.iter().position(|key| key == identity)
+}
+
 fn chosen<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
     pick: Option<&IdentityKey>,
 ) -> Option<&'a AccountRecord> {
-    let held = settings.accounts.providers.get(&Provider::Claude);
     let mut usable: Vec<&AccountRecord> = records
         .iter()
-        .filter(|record| live_here(me)(record))
+        .filter(|record| startable(me)(record))
         .filter(|record| barred(settings, &record.identity).is_none())
         .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .collect();
-    let place = |record: &&AccountRecord| {
-        let at = held.and_then(|held| held.order.iter().position(|key| *key == record.identity));
-        (at.is_none(), at, record.identity.clone())
-    };
-    usable.sort_by_key(place);
+    usable.sort_by_key(|record| {
+        let at = place(settings, &record.identity);
+        let by_key = !record.kind.is_subscription();
+        (at.is_none(), at, by_key, record.identity.clone())
+    });
     usable.first().copied()
 }
 
@@ -1455,7 +1487,10 @@ fn judged(record: &AccountRecord, try_again: bool) -> Result<(), Refusal> {
         AccountStatus::AtLimit if try_again => Ok(()),
         AccountStatus::AtLimit => Err(Refusal::AtLimit),
         AccountStatus::SignedOut => Err(Refusal::SignedOut),
-        AccountStatus::Failed | AccountStatus::Unknown => Err(Refusal::Failed),
+        AccountStatus::Failed if !fails_by_turn(record) => Err(Refusal::Failed),
+        AccountStatus::Failed if try_again => Ok(()),
+        AccountStatus::Failed => Err(Refusal::TurnFailed),
+        AccountStatus::Unknown => Err(Refusal::Failed),
     }
 }
 
@@ -1617,7 +1652,7 @@ impl Held {
             let owed: Vec<AccountRecord> = store
                 .accounts()?
                 .into_iter()
-                .filter(live_here(me))
+                .filter(startable(me))
                 .filter_map(|record| after_turn(&record, &on, end, &by))
                 .collect();
             for record in owed {
@@ -1771,12 +1806,28 @@ impl Login {
         let (records, settings) = held.read().await?;
         let mut candidate = chosen(&records, &settings, me, pick).cloned();
         let mut no_identity = false;
-        if candidate.is_none() && pick.is_none() {
+        let last_resort = |record: &AccountRecord, settings: &SharedSettings| {
+            !record.kind.is_subscription() && place(settings, &record.identity).is_none()
+        };
+        if pick.is_none()
+            && candidate
+                .as_ref()
+                .is_none_or(|record| last_resort(record, &settings))
+        {
             let answer = self.ask().await;
             no_identity = matches!(answer, Ok(Err(_)));
+            let signed_out = matches!(answer, Err(LoggedOut::NotLoggedIn));
+            let login = match &answer {
+                Ok(Ok(sign_in)) => Some(sign_in.identity.clone()),
+                _ => None,
+            };
             held.default_answer(answer).await;
             let (records, settings) = held.read().await?;
-            candidate = chosen(&records, &settings, me, None).cloned();
+            let no_login =
+                signed_out || login.is_some_and(|login| barred(&settings, &login).is_some());
+            candidate = chosen(&records, &settings, me, None)
+                .filter(|record| no_login || !last_resort(record, &settings))
+                .cloned();
         }
         let machine = machine_name(&settings, me);
         let Some(candidate) = candidate else {
@@ -1787,6 +1838,17 @@ impl Login {
         };
         let refused = |refusal: Refusal| refusal.refused(&candidate.email, &machine);
         let at_default = held.at_default()(&candidate);
+        let bound = Bound {
+            config_dir: (!at_default).then(|| PathBuf::from(&candidate.directory)),
+            account: SessionAccount {
+                identity: candidate.identity.clone(),
+                directory: candidate.directory.clone(),
+            },
+        };
+        if !candidate.kind.is_subscription() {
+            judged(&candidate, try_again).map_err(refused)?;
+            return Ok(Some(bound));
+        }
         let answer = if at_default {
             self.ask().await
         } else {
@@ -1807,13 +1869,7 @@ impl Login {
             Some(&candidate.identity),
             try_again,
         ) {
-            Ok(record) if record.id == candidate.id => Ok(Some(Bound {
-                config_dir: (!at_default).then(|| PathBuf::from(&candidate.directory)),
-                account: SessionAccount {
-                    identity: candidate.identity.clone(),
-                    directory: candidate.directory.clone(),
-                },
-            })),
+            Ok(record) if record.id == candidate.id => Ok(Some(bound)),
             Ok(_) | Err((Refusal::NoAccount, _)) => Err(refused(Refusal::SignedOut)),
             Err((refusal, _)) => Err(refused(refusal)),
         }
@@ -1827,7 +1883,7 @@ impl Login {
         let (records, settings) = held.read().await?;
         let there = records
             .iter()
-            .filter(|record| live_here(me)(record))
+            .filter(|record| startable(me)(record))
             .find(|record| record.directory == account.directory);
         let email = there
             .filter(|record| record.identity == account.identity)
@@ -1843,6 +1899,13 @@ impl Login {
         }
         if !at_default && there.is_none() {
             return Err(refused(Refusal::Removed));
+        }
+        if let Some(record) = there.filter(|record| !record.kind.is_subscription()) {
+            return if record.identity == account.identity {
+                Ok((!at_default).then_some(dir))
+            } else {
+                Err(refused(Refusal::Changed))
+            };
         }
         let answer = if at_default {
             self.ask().await
@@ -7025,6 +7088,11 @@ mod account_at_start {
                 Refusal::Failed,
                 "account_failed",
                 "a@example.com could not be checked on studio; see the daemon log.",
+            ),
+            (
+                Refusal::TurnFailed,
+                "account_turn_failed",
+                "a@example.com has completed no turn on studio since it was added or since the vendor refused it. Try again, or check the account with its vendor.",
             ),
             (
                 Refusal::NoAccount,

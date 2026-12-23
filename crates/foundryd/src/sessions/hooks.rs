@@ -1255,6 +1255,9 @@ impl Ending {
         match self {
             Self::Completed => Some(TurnEnd::Completed),
             Self::Failed { error, .. } if error == RATE_LIMIT => Some(TurnEnd::RateLimited),
+            Self::Failed { error, .. } if REFUSED.contains(&error.as_str()) => {
+                Some(TurnEnd::Refused)
+            }
             Self::Failed { .. } => None,
         }
     }
@@ -1397,6 +1400,8 @@ async fn again(
 }
 
 const RATE_LIMIT: &str = "rate_limit";
+
+const REFUSED: [&str; 2] = ["authentication_failed", "billing_error"];
 
 fn limit_by(session: SessionId, name: Option<&str>) -> AtLimit {
     let name = name.filter(|name| !name.is_empty()).map_or_else(
