@@ -4715,3 +4715,7 @@ mod login_underscore_tests;
 #[cfg(test)]
 #[path = "secrets/notify_webhook_tests.rs"]
 mod notify_webhook;
+
+#[cfg(test)]
+#[path = "secrets/provider_keys_tests.rs"]
+mod provider_keys;
