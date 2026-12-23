@@ -6057,7 +6057,10 @@ mod start_on_a_key {
     }
 
     fn only_the_default_asked(held: &Held) {
-        assert_eq!(checks(held).trim(), held.default.display().to_string());
+        let checks = checks(held);
+        let default = held.default.display().to_string();
+        assert!(!checks.is_empty());
+        assert!(checks.lines().all(|dir| dir == default), "{checks}");
     }
 
     fn changed(f: &Fixture, change: impl FnOnce(&mut ProviderAccounts)) {

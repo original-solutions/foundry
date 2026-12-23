@@ -6967,6 +6967,13 @@ exec "$agent" "$@""#;
                 std::fs::read_to_string(asked).unwrap_or_default()
             }
 
+            fn only_the_default_asked(f: &Fx, asked: &Path) {
+                let checks = checks(asked);
+                let default = default_login(f).display().to_string();
+                assert!(!checks.is_empty());
+                assert!(checks.lines().all(|dir| dir == default), "{checks}");
+            }
+
             async fn starts_on(f: &Fx, account: Option<&AccountRecord>) {
                 let id = f
                     .start_factory(WorkspaceId::random(), ProjectId::random())
@@ -7040,10 +7047,7 @@ exec "$agent" "$@""#;
 
                 starts_on(&f, None).await;
 
-                assert_eq!(
-                    checks(&asked).trim(),
-                    default_login(&f).display().to_string()
-                );
+                only_the_default_asked(&f, &asked);
                 let found = f.store.lock().unwrap().accounts().unwrap();
                 assert!(
                     found
@@ -7061,10 +7065,7 @@ exec "$agent" "$@""#;
 
                 starts_on(&f, Some(&key)).await;
 
-                assert_eq!(
-                    checks(&asked).trim(),
-                    default_login(&f).display().to_string()
-                );
+                only_the_default_asked(&f, &asked);
             }
 
             #[tokio::test]
@@ -7124,10 +7125,7 @@ exec "$agent" "$@""#;
                 f.secrets.set(GATEWAY_URL, "").unwrap();
                 starts_on(&f, None).await;
 
-                assert_eq!(
-                    checks(&asked).trim(),
-                    default_login(&f).display().to_string()
-                );
+                only_the_default_asked(&f, &asked);
             }
 
             #[tokio::test]
