@@ -744,6 +744,7 @@ impl FleetThreads {
         let said = reason(&answer);
         Err(match answer.status {
             _ if refused_for(&answer, SANDBOX_REFUSED) => WorkerError::Held(said),
+            409 => WorkerError::Held(said),
             404 | 410 => WorkerError::Gone(said),
             _ => WorkerError::Failed(said),
         })
@@ -3063,7 +3064,8 @@ mod tests {
                 )]
             );
             for (status, expected) in [
-                (409, WorkerError::Failed("said".to_owned())),
+                (409, WorkerError::Held("said".to_owned())),
+                (500, WorkerError::Failed("said".to_owned())),
                 (410, WorkerError::Gone("said".to_owned())),
                 (404, WorkerError::Gone("said".to_owned())),
             ] {
