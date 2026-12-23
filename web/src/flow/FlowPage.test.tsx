@@ -929,6 +929,16 @@ describe("what holds work back", () => {
     expect(view()).toBeNull();
   });
 
+  it("shows the Postponed group and gives a postponed blocker the keyboard", async () => {
+    await showFlow(fleet({ factory: { p1: status("p1", { ready: [{ ...ready(10), postponed: true }, ready(11, [10])] }) } }));
+    expect(screen.queryByRole("article", { name: ready(10).title })).toBeNull();
+    fireEvent.click(within(next()).getByRole("button", { name: "What holds work back" }));
+    fireEvent.click(within(view()!).getByRole("button", { name: /holds back 1/ }));
+    const card = await screen.findByRole("article", { name: ready(10).title });
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    expect(document.activeElement).toBe(card);
+  });
+
   it("is not offered while every entry only waits for a slot", async () => {
     await showFlow(fleet({ factory: { p1: status("p1", { runs: [holding(1)], ready: [ready(10)] }) } }));
     expect(within(next()).queryByRole("button", { name: "What holds work back" })).toBeNull();
@@ -2154,6 +2164,56 @@ describe("flow board on a phone", () => {
       await waitFor(() => expect(viewed()).toEqual(["Building"]));
       act(() => turn(fleet({ factory: withGate })));
       expect(viewed()).toEqual(["Building"]);
+    });
+
+    it("keeps the column in view, and how far it is scrolled across, when a column to its left goes and when the width changes", async () => {
+      let wide = 390;
+      let resized = () => {};
+      const pages = () => [...document.querySelectorAll<HTMLElement>("[data-column]")];
+      const pager = () => document.querySelector<HTMLElement>("[data-columns]")!;
+      const spot = (id: string) => pages().findIndex((one) => one.dataset.column === id) * (wide - 32);
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(told: () => void) {
+            const before = resized;
+            resized = () => {
+              before();
+              told();
+            };
+          }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+      const spies = [
+        vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
+          return this.dataset.column === undefined ? 0 : spot(this.dataset.column) + 20;
+        }),
+        vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(() => wide - 40),
+        vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => wide),
+        vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, wide, 700)),
+      ];
+      try {
+        await live(withGate);
+        await read();
+        pager().scrollLeft = spot("building") + 10;
+        fireEvent.scroll(pager());
+        expect(viewed()).toEqual(["Building"]);
+        const was = spot("building");
+        act(() => turn(fleet({ factory: without(5) })));
+        await waitFor(() => expect(columns()).not.toContain("Need you"));
+        expect(spot("building")).toBe(was - 358);
+        expect(pager().scrollLeft).toBe(spot("building") + 10);
+        wide = 700;
+        act(() => resized());
+        expect(spot("building")).toBe(1336);
+        expect(pager().scrollLeft).toBe(1346);
+        expect(viewed()).toEqual(["Building"]);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
     });
 
     it("goes back to the column once a lost connection is over", async () => {

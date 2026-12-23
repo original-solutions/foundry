@@ -1,11 +1,10 @@
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Project } from "../api";
 import type { MachineView } from "../fleet";
 import { typing } from "../shortcut";
 import { askWord } from "./asks";
 import { BoardDialog } from "./BoardDialog";
 import { activityText, lastKnown, projectChip, titleOf } from "./cardText";
-import { liveOf } from "./place";
 import type { ReachOf } from "./reach";
 import { TONE } from "./needText";
 import { type Behind, type Hold, holdsOf, waitsFor, type Where } from "./holds";
@@ -13,7 +12,7 @@ import { LucideExternalLink } from "./icons";
 import { changeLabels, type LabelChange, useLabels } from "./labels";
 import { pastUsual } from "./lanes";
 import { look } from "./look";
-import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard, minutesText, upNextGroups, waitedSince } from "./place";
+import { ageText, COLUMN_NAMES, type FlowBoard, type FlowCard, liveOf, minutesText, upNextGroups, waitedSince } from "./place";
 
 const HEAD = "font-flow-mono text-[10px] leading-[normal] font-normal tracking-[1.5px] text-(--flow-muted)";
 const LISTED = 8;
@@ -184,8 +183,16 @@ function Holder({ hold, all, props }: { hold: Hold; all: boolean; props: HoldsPr
   );
 }
 
-export function HoldsList({ all = false, ...props }: HoldsProps & { all?: boolean }) {
-  const { holds, loop, other } = holdsOf(props.waiting, props.board, props.projects);
+type Found = ReturnType<typeof holdsOf>;
+
+const useHolds = ({ waiting, board, projects }: HoldsProps): Found => useMemo(() => holdsOf(waiting, board, projects), [waiting, board, projects]);
+
+export function HoldsList(props: HoldsProps) {
+  return <Sections {...props} found={useHolds(props)} all />;
+}
+
+function Sections({ found, all = false, ...props }: HoldsProps & { found: Found; all?: boolean }) {
+  const { holds, loop, other } = found;
   const { alert } = useLabels();
   const rest = [
     { label: "Wait on each other", rows: loop, why: "Each waits for another one here, so none can start until a link between them is removed." },
@@ -226,9 +233,7 @@ export function HoldsList({ all = false, ...props }: HoldsProps & { all?: boolea
   );
 }
 
-function Summary({ onFind, ...props }: HoldsProps & { onFind: (hold: Hold) => void }) {
-  const { holds } = holdsOf(props.waiting, props.board, props.projects);
-  const { waiting, board } = props;
+function Summary({ holds, waiting, board, onFind }: { holds: Hold[]; waiting: FlowCard[]; board: FlowBoard; onFind: (hold: Hold) => void }) {
   const movable = new Set(holds.filter((hold) => hold.where === "yours").flatMap((hold) => hold.behind.map(({ card }) => card.key))).size;
   const most = holds.reduce<Hold | undefined>((best, hold) => (hold.behind.length > (best?.behind.length ?? 1) ? hold : best), undefined);
   const reasons = waitsFor(board.columns.next);
@@ -253,6 +258,7 @@ function Summary({ onFind, ...props }: HoldsProps & { onFind: (hold: Hold) => vo
 
 export function HoldsView({ onClose, ...props }: HoldsProps & { onClose: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
+  const found = useHolds(props);
   const find = (hold: Hold) => {
     const row = [...(panel.current?.querySelectorAll<HTMLElement>("[data-holder]") ?? [])].find((one) => one.dataset.holder === hold.key);
     row?.scrollIntoView?.({ block: "center" });
@@ -276,8 +282,8 @@ export function HoldsView({ onClose, ...props }: HoldsProps & { onClose: () => v
   return (
     <BoardDialog title="WHAT HOLDS WORK BACK" dot="bg-(--flow-muted)" head={<span className="ml-auto text-[11px] text-(--flow-muted)">J next · K previous · Enter goes to it · Esc back to the board</span>} panel={panel} onKeyDown={onKeyDown} onClose={onClose}>
       <div className="relative min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        <Summary {...props} onFind={find} />
-        <HoldsList {...props} />
+        <Summary holds={found.holds} waiting={props.waiting} board={props.board} onFind={find} />
+        <Sections {...props} found={found} />
       </div>
     </BoardDialog>
   );

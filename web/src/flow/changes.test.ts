@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FactoryStatus } from "../api";
 import { factoryStatus } from "../test-fixtures";
-import { changesNow, compare, justSeen, lookAt, lookAtAll, LOOK_KEY, observe, type Scene, sceneOf, useChanges } from "./changes";
+import { changesNow, compare, lookAt, LOOK_KEY, observe, type Scene, sceneOf, useCardChange, useChanges } from "./changes";
 import type { Column, FlowBoard, FlowCard } from "./place";
 
 const card = (key: string, column: Column, extra: Partial<FlowCard> = {}): FlowCard => ({
@@ -82,6 +82,7 @@ describe("compare", () => {
   });
 });
 
+const lookAtAll = (at: number) => lookAt(ids(), at, true);
 const ids = () => changesNow().changes.map((c) => c.id);
 
 describe("the last look", () => {
@@ -126,16 +127,17 @@ describe("the last look", () => {
   });
 
   it("remembers the one change just looked at, until the next look", () => {
+    const justSeen = () => [1, 2, 3].filter((n) => renderHook(() => useCardChange(run(n, "gate"))).result.current?.seen).map((n) => `p1#${n}`);
     observe(scene([run(1, "building"), run(2, "building"), run(3, "building")]), 1000);
     observe(scene([run(1, "gate"), run(2, "gate"), run(3, "gate")]), 2000);
     lookAt(["p1#1"], 3000);
-    expect(justSeen()?.id).toBe("p1#1");
+    expect(justSeen()).toEqual(["p1#1"]);
     lookAt(["p1#2"], 3000);
-    expect(justSeen()?.id).toBe("p1#2");
+    expect(justSeen()).toEqual(["p1#2"]);
     lookAt(["p1#1"], 3000);
-    expect(justSeen()?.id).toBe("p1#2");
+    expect(justSeen()).toEqual(["p1#2"]);
     lookAtAll(4000);
-    expect(justSeen()).toBeUndefined();
+    expect(justSeen()).toEqual([]);
   });
 
   it("keeps the same snapshot while nothing it shows has changed", () => {

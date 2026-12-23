@@ -7,7 +7,7 @@ import { FleetViewContext, type FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
 import { factoryStatus, heldUp, liveRun, ME, settings, waitingIssue } from "../test-fixtures";
 import { FakeSocket, fakeDaemon, json, renderApp, type Routes, withFleet } from "../test-utils";
-import { lookAtAll, LOOK_KEY } from "./changes";
+import { changesNow, lookAt, LOOK_KEY } from "./changes";
 import { ChangesDock } from "./ChangesDock";
 import { setFlowFilter } from "./filter";
 import { FlowRoute } from "./FlowPage";
@@ -97,7 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => {
-    lookAtAll();
+    lookAt(changesNow().changes.map((one) => one.id), Date.now(), true);
     setFlowFilter({});
   });
   vi.unstubAllGlobals();
@@ -169,6 +169,35 @@ describe("changes since you looked", () => {
     fireEvent.click(article("issue 3"));
     await left(/^1 change since you looked: 1 building/);
     fireEvent.click(article("mine"), { metaKey: true });
+    await waitFor(noDock);
+  });
+
+  it("clears a card's change when a link on the card opens its terminal or its issue", async () => {
+    const quiet: WorkspaceView = { id: "w9", name: "mine", branch: "mine", base: "main", project: "demo", projectId: "p1", sessions: [{ id: "s9", model: "opus", name: "claude", state: "idle", terminal: "t9" }], shells: [] };
+    const machines: MachineView[] = [{ id: ME, name: "studio", listed: true, status: "online", sample: null, workspaces: [quiet] }];
+    await show(status({ runs: [run(1)] }));
+    send(status({ runs: [merging(1), run(2)] }), { machines });
+    const bar = await dock();
+    expect(within(bar).getByRole("button", { name: /^3 changes/ })).toBeDefined();
+    vi.stubGlobal("open", vi.fn());
+    fireEvent.contextMenu(article("issue 2"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open #2 on GitHub" }));
+    await waitFor(() => expect(within(bar).getByRole("button", { name: /^2 changes/ })).toBeDefined());
+    fireEvent.click(within(article("issue 1")).getByRole("link", { name: "#1" }));
+    await waitFor(() => expect(within(bar).getByRole("button", { name: /^1 change since you looked: 1 needs you/ })).toBeDefined());
+    fireEvent.click(within(article("mine")).getByRole("link", { name: "Open" }));
+    await waitFor(noDock);
+  });
+
+  it("clears an entry's change when What holds work back opens its issue", async () => {
+    vi.stubGlobal("open", vi.fn());
+    await show(status({ runs: [run(1)] }));
+    send(status({ runs: [run(1)], ready: [waitingIssue({ issue: 3, title: "issue 3", run: "o__r__3__1", blocked_by: [{ number: 1 }] })] }));
+    await dock();
+    fireEvent.keyDown(document.body, { key: "w" });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "WHAT HOLDS WORK BACK" })).getByRole("button", { name: /issue 3/ }));
+    expect(window.open).toHaveBeenCalled();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(noDock);
   });
 

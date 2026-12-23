@@ -194,8 +194,9 @@ export function FlowPage({
   const slotsToggle = useRef<HTMLButtonElement>(null);
   const slowBuilding = slow(board.columns.building, factory);
   const shownGroups = useShownGroups();
-  const waiting = new Set(upNextGroups(board.columns.next).waiting);
-  const anyBlocked = waiting.size > 0;
+  const blocked = useMemo(() => upNextGroups(board.columns.next).waiting, [board]);
+  const waiting = new Set(blocked);
+  const anyBlocked = blocked.length > 0;
   const anyHeld = anyBlocked || waitsFor(board.columns.next).some(({ reason }) => reason !== NO_RUN_SLOT);
   const [holdsOpen, setHoldsOpen] = useState(false);
   if (holdsOpen && (phone || launchpad)) setHoldsOpen(false);
@@ -364,14 +365,18 @@ export function FlowPage({
   }, [phone, blockedOpen]);
   const focusFirst = useCallback(() => void focusCard(pageInView(page.current) ?? page.current, undefined, pageInView(page.current) !== undefined), []);
   const step = useEffectEvent((key: string | undefined) => {
-    if (key === undefined) return focusFirst();
+    if (key === undefined) {
+      focusFirst();
+      return true;
+    }
     const at = selected?.key === key ? selected.column : undefined;
     if (phone && at !== undefined) bringCard(page.current, at, key, true);
-    focusCard(page.current, key, phone);
+    return focusCard(page.current, key, phone);
   });
+  const reached = useRef<typeof stepped>(undefined);
   useEffect(() => {
-    if (stepped !== undefined) step(stepped.key);
-  }, [stepped]);
+    if (stepped !== undefined && stepped !== reached.current && step(stepped.key)) reached.current = stepped;
+  }, [stepped, shownGroups.postponed, shownGroups.waiting]);
   const cardKeys = COLUMNS.flatMap((id) => board.columns[id].map((card) => card.key)).join("\n");
   const shownKeys = useRef(cardKeys);
   const loaded = useRef(false);
@@ -473,7 +478,7 @@ export function FlowPage({
     );
   };
   const holds = {
-    waiting: [...waiting],
+    waiting: blocked,
     board: all,
     factory,
     projects: settings.projects,
@@ -485,6 +490,7 @@ export function FlowPage({
       showCard(card);
     },
     onIssue: (card: Placed) => {
+      lookAt([idOf(card)]);
       if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
     },
   };
@@ -547,7 +553,7 @@ export function FlowPage({
             opens={{ whole: !stale && statusesIn && (attention !== undefined || attentionError !== null), remembering, full: slotsOpen, room: changes.length > 0 }}
             notices={{ need: attentionError !== null, next: overview.isError }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
-            blockedList={<HoldsList {...holds} all />}
+            blockedList={<HoldsList {...holds} />}
           />
           {changes.length > 0 && (!phone || blockedOpen || launchpad) && <div aria-hidden className="h-14 shrink-0" />}
         </div>

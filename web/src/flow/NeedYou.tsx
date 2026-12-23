@@ -12,6 +12,7 @@ import { ResumeButton, ResumePanel, useRunResume } from "../ResumeRun";
 import { flowAttentionKey } from "./attention";
 import { type Forget, refused, RETRIED, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
+import { idOf, lookAt } from "./changes";
 import { look } from "./look";
 import { type Goes, kindWord, rowOf, TONE } from "./needText";
 import type { FlowCard as Placed, FlowWorkspace } from "./place";
@@ -19,14 +20,14 @@ import { stripLabel } from "./SlotsStrip";
 
 const CHIP = "rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold";
 
-export function AlertHead({ item, projectChip, machines }: { item: AttentionItem; projectChip: ReactNode; machines: string[] }) {
+export function AlertHead({ item, onIssue, projectChip, machines }: { item: AttentionItem; onIssue: () => void; projectChip: ReactNode; machines: string[] }) {
   const issue = issueNumber(item.issue_url);
   return (
     <div className="flex items-center gap-1.5 leading-[normal]">
       {item.project ? projectChip : <span className={`${CHIP} bg-(--flow-raised) text-(--flow-muted)`}>{stripLabel(item.machine_name, machines)}</span>}
       <span className="font-flow-mono text-[11px] text-(--flow-muted)">{kindWord(item)}</span>
       {issue !== undefined && item.issue_url && (
-        <a href={item.issue_url} target="_blank" rel="noreferrer" className="font-flow-mono text-[11px] text-(--flow-muted) hover:underline">
+        <a href={item.issue_url} target="_blank" rel="noreferrer" onClick={onIssue} className="font-flow-mono text-[11px] text-(--flow-muted) hover:underline">
           #{issue}
         </a>
       )}
@@ -299,6 +300,10 @@ export function NeedActions({ card, drafts = true, second = false }: { card: Pla
     const cache = client.getMutationCache();
     for (const m of cache.findAll({ mutationKey, exact: true, predicate: sentRetry })) cache.remove(m);
   };
+  const goToSession = () => {
+    forgetSent();
+    lookAt([idOf(card)]);
+  };
   const pressed = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const button = pressed.current;
@@ -314,7 +319,7 @@ export function NeedActions({ card, drafts = true, second = false }: { card: Pla
     switch (act.does) {
       case "open":
         return (
-          <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} onClick={forgetSent} className={className} data-primary={primary || undefined}>
+          <Link key={act.key} to="/terminals/$terminalId" params={{ terminalId: act.terminal }} onClick={goToSession} className={className} data-primary={primary || undefined}>
             Open
           </Link>
         );

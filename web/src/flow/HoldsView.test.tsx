@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Project, setIssueLabels } from "../api";
-import { heldUp, liveRun, waitingIssue } from "../test-fixtures";
+import { type FactoryStatus, type Project, setIssueLabels } from "../api";
+import { factoryStatus, heldUp, liveRun, waitingIssue } from "../test-fixtures";
 import { HoldsView } from "./HoldsView";
 import type { ReachOf } from "./reach";
 import { forgetLabels } from "./labels";
@@ -26,10 +26,10 @@ const gone = vi.fn();
 const issue = vi.fn();
 const close = vi.fn();
 
-function show(cards: FlowCard[], reach: ReachOf = () => undefined) {
+function show(cards: FlowCard[], reach: ReachOf = () => undefined, factory?: Record<string, FactoryStatus>) {
   const columns: FlowBoard["columns"] = { need: [], next: [], building: [], gate: [], merge: [] };
   for (const card of cards) columns[card.column].push(card);
-  render(<HoldsView waiting={columns.next.filter((c) => c.blocked)} board={{ columns, offBoard: [] }} factory={undefined} projects={projects} machines={[]} reachOf={reach} now={NOW} onGo={gone} onIssue={issue} onClose={close} />);
+  render(<HoldsView waiting={columns.next.filter((c) => c.blocked)} board={{ columns, offBoard: [] }} factory={factory} projects={projects} machines={[]} reachOf={reach} now={NOW} onGo={gone} onIssue={issue} onClose={close} />);
 }
 
 const holder = (number: number) => screen.getByRole("group", { name: `After #${number}` }).closest("li") as HTMLElement;
@@ -75,6 +75,12 @@ describe("the view of what holds work back", () => {
     show([live(3, "gate", {}, { activity: "reviewing" }), live(4, "building"), ready(5, [3]), ready(6, [4])], (card) => (card.issue === 3 ? { machine: "rack", offline: true } : undefined));
     expect(holder(3).textContent).toContain("Last known: Reviewing the pull request");
     expect(holder(4).textContent).not.toContain("Last known");
+  });
+
+  it("says how far past the project's usual time a blocker is", () => {
+    show([live(3, "building", {}, { minutes_used: 171 }), live(4, "building", {}, { minutes_used: 75 }), ready(5, [3]), ready(6, [4])], undefined, { p1: { ...factoryStatus("p1", {}).p1, typical_minutes: 75 } });
+    expect(holder(3).textContent).toContain("1h 36m past usual");
+    expect(holder(4).textContent).not.toContain("past usual");
   });
 
   it("says how many can start at once when the rest wait on a longer chain or on something else too", () => {

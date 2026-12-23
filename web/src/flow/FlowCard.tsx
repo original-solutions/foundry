@@ -22,6 +22,7 @@ import { longerThanClamp, RunMessage } from "./RunMessage";
 import { OfflineLine, Stranded } from "./OfflineLine";
 import { ageText, attemptOf, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, liveOf, newestGate } from "./place";
 import { needOf, TONE } from "./needText";
+import { idOf, lookAt } from "./changes";
 import { activityText, lastKnown, projectChip, rowLook, sessionLook, titleOf } from "./cardText";
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
@@ -183,7 +184,8 @@ export function Head({ card, projects, machines, peek = false }: { card: Placed;
       </button>
     ));
   const alert = card.kind === "alert" ? card.items[0] : undefined;
-  if (alert) return <AlertHead item={alert} projectChip={chip} machines={machines.map((m) => m.name)} />;
+  const looked = () => lookAt([idOf(card)]);
+  if (alert) return <AlertHead item={alert} onIssue={looked} projectChip={chip} machines={machines.map((m) => m.name)} />;
   const gate = card.kind === "run" ? newestGate(card.workspaces)?.workspace.name : undefined;
   return (
     <div className={`group/head flex items-center leading-[normal] pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
@@ -191,7 +193,7 @@ export function Head({ card, projects, machines, peek = false }: { card: Placed;
       {issue &&
         (issue.url ? (
           <span className={`inline-flex items-center pointer-coarse:flex-wrap pointer-coarse:gap-y-7 ${gap}`}>
-            <a href={issue.url} target="_blank" rel="noreferrer" className={`${link} text-(--flow-muted)`}>
+            <a href={issue.url} target="_blank" rel="noreferrer" onClick={looked} className={`${link} text-(--flow-muted)`}>
               #{issue.issue}
             </a>
             {!peek && <CopyLink url={issue.url} what={`#${issue.issue}`} />}

@@ -199,13 +199,6 @@ export function lookAt(ids: string[], at = Date.now(), all = false) {
   tell(next, scene);
 }
 
-export const lookAtAll = (at = Date.now()) =>
-  lookAt(
-    snapshot.changes.map((one) => one.id),
-    at,
-    true,
-  );
-
 function elsewhere(event: StorageEvent) {
   if (event.key !== LOOK_KEY || scene === undefined) return;
   const look = kept();
@@ -220,8 +213,6 @@ function subscribe(listener: () => void) {
     if (listeners.size === 0) window.removeEventListener("storage", elsewhere);
   };
 }
-
-export const justSeen = (): Change | undefined => seen;
 
 export const changesNow = (): Changes => snapshot;
 
