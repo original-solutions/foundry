@@ -344,9 +344,9 @@ describe("a council seat on Codex", () => {
   const NOTE = "One vendor: these seats can share blind spots.";
   const HALF = "Choose a Codex model and an effort for this seat.";
   const codex = { model: "gpt-5.6-sol", effort: "high" };
-  const holding = (...models: AgentHeldModel[]): MachineHeld => ({ logins: [], skill: true, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "claude", models: [{ model: "opus" }] }, { provider: "codex", models }] }) as MachineHeld;
+  const holding = (...models: AgentHeldModel[]): MachineHeld => ({ logins: [], skill: true, default: null, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "claude", models: [{ model: "opus" }] }, { provider: "codex", models }] });
   const reported = { [ME]: holding({ model: "gpt-5.6-sol", efforts: ["high", "low"] }), [OTHER]: holding({ model: "gpt-5.6-sol", efforts: ["medium"] }, { model: "gpt-5.5-codex", efforts: ["low"] }) };
-  const machinesNamed = [ME, OTHER].map((id) => ({ id, name: id, address: "", key: "" }));
+  const machines = [ME, OTHER, "gone"].map((id) => ({ id, name: id, listed: id !== "gone" })) as MachineView[];
 
   const field = (lens: Lens, label: string) => within(seat(lens)).getByLabelText(label) as HTMLSelectElement;
   const maybe = (lens: Lens, label: string) => within(seat(lens)).queryByLabelText(label);
@@ -355,8 +355,8 @@ describe("a council seat on Codex", () => {
 
   async function showSeats(council: CouncilSettings | undefined, answers: Response[] = [], held: Record<string, MachineHeld> = {}) {
     const daemon = fakeDaemon({ "GET /api/factory": loaded }, ...answers);
-    const state = { ...emptyState, synced: true, held, settings: settings({ machines: machinesNamed, ...(council && { council }) }) };
-    await renderApp(<SettingsCouncil {...pageProps({ state })} />);
+    const state = { ...emptyState, synced: true, held, settings: settings(council && { council }) };
+    await renderApp(<SettingsCouncil {...pageProps({ state, machines })} />);
     await screen.findByRole("region", { name: "Intent" });
     return daemon.calls;
   }
@@ -433,6 +433,17 @@ describe("a council seat on Codex", () => {
       const body = posted(calls)[0]!.body as Record<string, object>;
       expect(body).toEqual({ correctness: { codex }, shipping_risk: {}, intent: { effort: "low" } });
       expect("codex" in body.intent!).toBe(false);
+    });
+
+    it("keeps an unsaved Claude choice in the bar and in the save when the seat goes to Codex", async () => {
+      const calls = await showSeats(undefined, [json(200, { settings: { intent: { effort: "low", codex } } })], reported);
+      fireEvent.change(effort("Intent"), { target: { value: "low" } });
+      pick("Intent", "Agent", "codex");
+      pick("Intent", "Codex model", codex.model);
+      pick("Intent", "Codex effort", codex.effort);
+      expect(change("Intent effort")).toContain("Intent effort Factory's → low");
+      await save();
+      expect(posted(calls)[0]!.body).toMatchObject({ intent: { effort: "low", codex } });
     });
 
     it("has nothing to save when a seat goes to Codex and back before a save", async () => {

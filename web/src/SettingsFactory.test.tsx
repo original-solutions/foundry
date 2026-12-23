@@ -897,7 +897,7 @@ describe("builds on Codex", () => {
   const claudeModelHelp = "Factory runs build, review and gate on this model and effort. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.";
   const codexModelHelp = "Review and gate sessions run on this model and effort. Builds run on Codex, with the model and effort set for it. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.";
   const codexEffortHelp = "The effort review and gate sessions start with. A build starts with the Codex effort.";
-  const held = { [ME]: { logins: [], skill: true, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "codex", models: [{ model: "gpt-5.6-sol", efforts: ["low", "medium"] }] }] } as MachineHeld };
+  const held: Record<string, MachineHeld> = { [ME]: { logins: [], skill: true, default: null, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "codex", models: [{ model: "gpt-5.6-sol", efforts: ["low", "medium"] }] }] } };
   const maybe = (label: string) => screen.queryByLabelText(label);
   const posts = (calls: { method?: string; body?: unknown }[]) => calls.filter((c) => c.method === "POST");
   const save = () => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
