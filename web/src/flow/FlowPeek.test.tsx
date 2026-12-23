@@ -948,6 +948,23 @@ describe("flow peek need you and merge", () => {
     await waitFor(() => expect(daemon.reads.some((c) => c.method === "POST" && c.url === "/api/attention/r1/retry")).toBe(true));
   });
 
+  it("offers Resume for a settled session its limit stopped", async () => {
+    const machine: MachineView = { ...studio, workspaces: [view()], settled: [{ id: "s7", terminal: "t7", model: "opus", name: "nightly-deps", workspace: "login-fix", workspaceId: "w1", state: "finished", since: Date.now() - MIN }] };
+    const card = placed({ key: "w1", column: "need", workspaces: [{ workspace: view(), machine }], terminals: [], lead: undefined, items: [item("scheduled_over_limit", { id: "scheduled_over_limit:s7", terminal: null })] });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+            <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />
+          </TerminalActions>
+        </Shell.Provider>,
+        { machines: [machine] },
+      ),
+      "/",
+    );
+    expect(actionsIn(screen.getByRole("complementary"))).toEqual(["Resume"]);
+  });
+
   it("shows why a refused Retry failed under the buttons", async () => {
     fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes), "POST /api/attention/:id/retry": () => json(409, { error: "the run already moved on" }) });
     const { drawer } = await peek(held(heldUp({ run: "o__r__42__1", kind: "stuck" }), [item("run_stuck", { id: "r1", retryable: true })]));

@@ -511,7 +511,7 @@ export function FlowCard({
           <Meta card={card} machines={machines} />
           <DirectorLine card={card} />
           <Progress card={card} typical={typical} />
-          {card.column === "need" && <NeedActions card={card} />}
+          {card.column === "need" && <NeedActions card={card} now={now} />}
           <MergeActions card={card} />
           {menu && <CardMenu acts={acts} at={menuAt} onClose={() => setMenuAt(undefined)} onEscape={() => box.current?.focus()} />}
           <StopDialog card={card} open={stopping} onOpenChange={setStopping} />
