@@ -67,14 +67,16 @@ const WRAPPERS: [Wrapper; 10] = [
     },
 ];
 
-const VALUED: [&str; 56] = [
+const VALUED: [&str; 60] = [
     "--archive-file",
     "--archive-format",
     "--artifact-dir",
     "--bench",
     "--bin",
     "--binaries-metadata",
+    "--build-dir-remap",
     "--build-jobs",
+    "--cargo-message-format",
     "--cargo-metadata",
     "--cargo-profile",
     "--color",
@@ -92,6 +94,7 @@ const VALUED: [&str; 56] = [
     "--lockfile-path",
     "--manifest-path",
     "--max-fail",
+    "--max-progress-running",
     "--message-format",
     "--message-format-version",
     "--no-tests",
@@ -120,6 +123,7 @@ const VALUED: [&str; 56] = [
     "-P",
     "-Z",
     "-j",
+    "-m",
     "-p",
     "--package",
     "--filterset",
@@ -218,20 +222,31 @@ fn cargo_runs_it(args: &[String]) -> bool {
         }
     }
     let names_no_test = matches!(plain[..], ["nextest", "run" | "r"] | ["test" | "t"]);
+    let every_member = flags.iter().any(|f| matches!(*f, "--workspace" | "--all"));
     names_no_test
-        && flags.iter().any(|f| matches!(*f, "--workspace" | "--all"))
         && !flags.iter().any(|f| narrows(f) || runs_no_test(f))
+        && (every_member || !flags.iter().any(|f| picks_one(f)))
+}
+
+fn name_of(flag: &str) -> &str {
+    flag.split_once('=').map_or(flag, |(name, _)| name)
+}
+
+fn picks_one(flag: &str) -> bool {
+    matches!(
+        name_of(flag),
+        "--manifest-path" | "-m" | "-C" | "--test" | "--bin" | "--example" | "--bench"
+    )
 }
 
 fn narrows(flag: &str) -> bool {
-    let name = flag.split_once('=').map_or(flag, |(name, _)| name);
-    matches!(name, "--filterset" | "--filter-expr" | "--package")
+    matches!(name_of(flag), "--filterset" | "--filter-expr" | "--package")
         || flag.starts_with("-E")
         || flag.starts_with("-p")
 }
 
 fn runs_no_test(flag: &str) -> bool {
-    matches!(flag, "--no-run" | "--doc")
+    matches!(flag, "--no-run" | "--doc" | "--help" | "-h")
 }
 
 fn simple_commands(command: &str) -> Vec<Vec<String>> {
@@ -584,6 +599,40 @@ mod tests {
             after_a_shift_command: "((x = (1 << 2)))\ncargo nextest run --workspace",
             a_narrowed_run_before_it:
                 "cargo nextest run -p foundryd && cargo nextest run --workspace",
+            no_member_named: "cargo nextest run",
+            no_member_named_for_cargo_test: "cargo test",
+            no_member_named_for_the_short_forms: "cargo t && cargo nextest r",
+            no_member_named_into_a_log: "cargo nextest run --no-fail-fast > full.log 2>&1",
+            no_member_named_in_a_partition: "cargo nextest run --locked --partition hash:1/2",
+            no_member_named_and_every_library: "cargo test --lib",
+            no_member_named_and_every_target: "cargo test --all-targets",
+            no_member_named_and_a_name_after_the_dashes: "cargo test -- some_test",
+            a_manifest_and_every_member: "cargo test --workspace --manifest-path x/Cargo.toml",
+            a_short_manifest_and_every_member: "cargo test --workspace -m x/Cargo.toml",
+            a_folder_and_every_member: "cargo -C x test --workspace",
+            a_test_target_and_every_member: "cargo test --workspace --test x",
+            a_binary_and_every_member: "cargo test --workspace --bin x",
+            an_example_and_every_member: "cargo test --workspace --example x",
+            a_bench_and_every_member: "cargo test --workspace --bench x",
+            a_nextest_profile: "cargo nextest run --workspace --profile ci",
+            a_short_nextest_profile: "cargo nextest run --workspace -P ci",
+            a_cargo_profile: "cargo nextest run --workspace --cargo-profile x",
+            retries: "cargo nextest run --workspace --retries 2",
+            an_excluded_member: "cargo nextest run --workspace --exclude x",
+            a_cargo_message_format:
+                "cargo nextest run --workspace --cargo-message-format short",
+            a_progress_limit: "cargo nextest run --workspace --max-progress-running 4",
+            a_build_folder_remap: "cargo nextest run --workspace --build-dir-remap x",
+            after_setsid: "setsid cargo nextest run --workspace",
+            after_stdbuf: "stdbuf -oL cargo nextest run --workspace",
+            after_stdbuf_with_a_mode: "stdbuf -o L cargo nextest run --workspace",
+            after_ionice: "ionice -c 3 cargo nextest run --workspace",
+            after_command: "command cargo nextest run --workspace",
+            after_exec: "exec cargo nextest run --workspace",
+            after_exec_with_a_name: "exec -a x cargo nextest run --workspace",
+            after_a_string_that_ends_in_a_backslash:
+                "echo 'x\\'; cargo test --workspace; echo 'y'",
+            after_an_escaped_string: "echo $'it\\'s'; cargo test --workspace",
         }
     }
 
@@ -622,7 +671,24 @@ mod tests {
             a_test_name_for_cargo_test: "cargo test --workspace some_test -- --nocapture",
             a_test_name_after_a_partition:
                 "cargo nextest run --workspace --partition hash:1/2 some_test",
-            no_workspace: "cargo test",
+            one_crate_and_nothing_else: "cargo test -p foundryd",
+            a_name_and_no_member: "cargo test some_test",
+            a_filter_and_no_member: "cargo nextest run -E 'test(x)'",
+            built_only_and_no_member: "cargo test --no-run",
+            doctests_and_no_member: "cargo test --doc",
+            a_manifest: "cargo test --manifest-path crates/x/Cargo.toml",
+            a_joined_manifest: "cargo test --manifest-path=crates/x/Cargo.toml",
+            a_short_manifest: "cargo test -m crates/x/Cargo.toml",
+            a_folder: "cargo -C crates/x test",
+            a_test_target: "cargo test --test no_comments",
+            a_joined_test_target: "cargo test --test=no_comments",
+            a_binary: "cargo nextest run --bin x",
+            an_example: "cargo test --example x",
+            a_bench: "cargo test --bench x",
+            help: "cargo nextest run --help",
+            short_help: "cargo test -h",
+            an_escaped_quote_in_a_message:
+                "git commit -m $'it\\'s done; cargo test --workspace'",
             all_targets: "cargo test -p foundryd --all-targets --all-features",
             another_nextest_command: "cargo nextest list --workspace",
             echoed: "echo cargo nextest run --workspace",
