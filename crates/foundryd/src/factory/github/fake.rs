@@ -1495,7 +1495,7 @@ impl Tracker for FakeGitHub {
                 pr: crate::workspaces::PullRequest {
                     number,
                     title: fake.title.clone(),
-                    url: format!("https://github.com/{repo}/pull/{number}"),
+                    url: crate::factory::pull_url(repo, number),
                     state,
                     draft: fake.pull.is_draft,
                     checks: Checks::None,
