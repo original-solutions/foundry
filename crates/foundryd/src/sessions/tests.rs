@@ -11053,6 +11053,168 @@ mod limit {
             assert_eq!(archived(&run), 1);
             assert_eq!(trail_of(&run.f, schedule, run.slot), [theirs]);
         }
+
+        fn now(run: &Run) -> u64 {
+            run.wall.0.load(Ordering::SeqCst)
+        }
+
+        fn archived_at(run: &Run) -> Vec<u64> {
+            let store = run.f.store.lock().unwrap();
+            let events = store.readable_slot_events(run.schedule, run.slot).unwrap();
+            events
+                .into_iter()
+                .filter(|stored| stored.body.event == TrailEvent::Archived)
+                .map(|stored| stored.body.at.0)
+                .collect()
+        }
+
+        fn in_the_digest(run: &Run, from: u64) -> bool {
+            let store = run.f.store.lock().unwrap();
+            let digest =
+                crate::digest::since(&*store, &[], &BTreeMap::new(), EpochMs(from)).unwrap();
+            digest.scheduled.iter().any(|slot| slot.slot == run.slot)
+        }
+
+        #[tokio::test]
+        async fn a_workspace_archived_before_the_first_pass_does_not_bring_its_slot_into_the_digest()
+         {
+            let run = expired().await;
+            let last = T0 + MINUTE_MS;
+            note(
+                &run.f,
+                run.schedule,
+                run.slot,
+                last,
+                TrailEvent::Ended { code: Some(0) },
+            );
+            archive(&run.f, workspace(&run));
+            let from = now(&run) - 24 * 60 * MINUTE_MS;
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [last]);
+            assert!(!in_the_digest(&run, from));
+            assert!(in_the_digest(&run, T0));
+            prune_the_trail(&run, last + 1);
+            pass(&run).await;
+            assert_eq!(trail(&run), []);
+        }
+
+        #[tokio::test]
+        async fn a_workspace_archived_between_two_passes_brings_its_slot_into_the_digest() {
+            let run = expired().await;
+            pass(&run).await;
+            let from = now(&run);
+            run.wall.advance(MINUTE);
+            archive(&run.f, workspace(&run));
+            assert!(!in_the_digest(&run, from));
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [from + MINUTE_MS]);
+            assert!(in_the_digest(&run, from));
+        }
+
+        #[tokio::test]
+        async fn a_refused_archived_is_written_later_with_the_time_of_that_pass() {
+            let run = expired().await;
+            pass(&run).await;
+            archive(&run.f, workspace(&run));
+            let db = rusqlite::Connection::open(run.f.data.path().join("foundry.db")).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse_trail BEFORE INSERT ON factory_records
+                 WHEN NEW.kind = 'schedule_event'
+                 BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+            )
+            .unwrap();
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+            db.execute_batch("DROP TRIGGER refuse_trail").unwrap();
+            run.wall.advance(MINUTE);
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [now(&run)]);
+        }
+
+        #[tokio::test]
+        async fn a_kept_record_of_the_slot_gives_archived_the_time_of_the_pass() {
+            let run = expired().await;
+            let mut kept = deleted_record(&run);
+            kept.deleted = false;
+            kept.body.id = SessionId::random();
+            kept.body.terminal = TerminalId::random();
+            note(&run.f, run.schedule, run.slot, T0, begun(kept.body.id));
+            write(&run, |_, version| {
+                kept.version = version;
+                AnyRecord::Session(kept)
+            });
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [now(&run)]);
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_with_an_unreadable_workspace_does_not_stop_the_pass() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            let db = rusqlite::Connection::open(run.f.data.path().join("foundry.db")).unwrap();
+            let spoilt = db
+                .execute(
+                    "UPDATE records SET record = '{}' WHERE kind = 'workspace' AND id = ?1",
+                    [workspace(&run).to_string()],
+                )
+                .unwrap();
+            assert_eq!(spoilt, 1);
+            let schedule = ScheduleId::random();
+            let mut owes = deleted_record(&run);
+            owes.deleted = false;
+            owes.body.id = SessionId::random();
+            owes.body.terminal = TerminalId::random();
+            owes.body.workspace = WorkspaceId::random();
+            owes.body.origin = Some(Origin::Scheduled {
+                schedule,
+                slot: run.slot,
+            });
+            let over = TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 120,
+            };
+            note(&run.f, schedule, run.slot, T0, over.clone());
+            write(&run, |_, version| {
+                owes.version = version;
+                AnyRecord::Session(owes)
+            });
+            pass(&run).await;
+            let done = TrailEvent::LimitDone {
+                action: OnLimit::Stop,
+            };
+            assert_eq!(trail_of(&run.f, schedule, run.slot), [over, done]);
+            assert_eq!(archived(&run), 0);
+        }
+
+        #[tokio::test]
+        async fn a_busy_store_ends_the_pass_and_the_next_pass_writes_archived() {
+            let run = expired().await;
+            let schedule = ScheduleId::random();
+            let mut second = deleted_record(&run);
+            second.body.id = SessionId::random();
+            second.body.origin = Some(Origin::Scheduled {
+                schedule,
+                slot: run.slot,
+            });
+            let start = begun(second.body.id);
+            note(&run.f, schedule, run.slot, T0, start.clone());
+            write(&run, |_, version| {
+                second.version = version;
+                AnyRecord::Session(second)
+            });
+            archive(&run.f, workspace(&run));
+            run.f.store.lock().unwrap().fail(Op::Workspace, 1);
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+            assert_eq!(trail_of(&run.f, schedule, run.slot), vec![start.clone()]);
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            assert_eq!(
+                trail_of(&run.f, schedule, run.slot),
+                [start, TrailEvent::Archived]
+            );
+        }
     }
 
     #[tokio::test]
