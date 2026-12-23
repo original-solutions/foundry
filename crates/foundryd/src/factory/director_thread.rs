@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::director_thread::{
@@ -27,7 +28,24 @@ pub(crate) fn settles_before(reply: &DirectorReply, held: &DirectorReply) -> boo
 }
 
 pub(crate) fn settled(entries: Vec<FactoryBody>) -> Vec<FactoryBody> {
+    let mut kept: HashMap<DirectorMessageId, DirectorReply> = HashMap::new();
+    for body in &entries {
+        if let FactoryBody::DirectorReply(reply) = body {
+            let better = kept
+                .get(&reply.message)
+                .is_none_or(|held| settles_before(reply, held));
+            if better {
+                kept.insert(reply.message, reply.clone());
+            }
+        }
+    }
     entries
+        .into_iter()
+        .filter(|body| match body {
+            FactoryBody::DirectorReply(reply) => kept.get(&reply.message) == Some(reply),
+            _ => true,
+        })
+        .collect()
 }
 
 #[derive(Debug, thiserror::Error)]

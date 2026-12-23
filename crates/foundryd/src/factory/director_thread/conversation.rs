@@ -68,6 +68,7 @@ pub struct Conversation {
     looked_back: bool,
     acted: bool,
     left: bool,
+    started: bool,
     unplaced: Option<String>,
 }
 
@@ -129,13 +130,26 @@ impl Conversation {
             looked_back: false,
             acted: false,
             left: false,
+            started: false,
             unplaced: None,
         }
     }
 
-    pub fn tick(&mut self, _sessions: &dyn ThreadSessions) {}
+    pub fn tick(&mut self, sessions: &dyn ThreadSessions) {
+        self.acted = true;
+        if let Err(error) = self.turn(sessions) {
+            tracing::warn!("the Director conversation waits for its next look: {error}");
+        }
+    }
 
-    pub fn stop(&mut self, _sessions: &dyn ThreadSessions) {}
+    pub fn stop(&mut self, sessions: &dyn ThreadSessions) {
+        self.end(sessions);
+        self.due = None;
+        self.owed = None;
+        self.trying = None;
+        self.looked_back = false;
+        self.left = self.acted;
+    }
 
     fn turn(&mut self, sessions: &dyn ThreadSessions) -> Result<(), DirectorThreadError> {
         self.write_owed()?;
@@ -401,6 +415,7 @@ impl Conversation {
             Ok(session) => {
                 self.owed = self.due.take();
                 self.left = false;
+                self.started = true;
                 self.answer(session, message.id, 0);
                 self.write_owed()
             }
@@ -445,7 +460,8 @@ impl Conversation {
                 Some(place) => place.by != self.me,
                 None => message.place.by != self.me,
             };
-        let ran = newest.is_some()
+        let ran = self.started
+            || newest.is_some()
             || message.place.by != self.me
             || !conversations(&self.lock())?.is_empty();
         Ok(ran.then_some(if moved { MOVED } else { RESTARTED }))
@@ -860,8 +876,10 @@ pub async fn run(driver: Driver) {
         store: driver.store.clone(),
         wall: driver.wall.clone(),
     };
-    let _ = (conversation, handing_off);
-    std::future::pending().await
+    tokio::join!(
+        while_acting(&driver, conversation, LOOK_EVERY),
+        while_acting(&driver, handing_off, HAND_OFF_EVERY),
+    );
 }
 
 async fn while_acting(driver: &Driver, part: impl Part, every: Duration) {
@@ -1746,6 +1764,17 @@ mod tests {
             rig.tick();
             assert_eq!(rig.rebuilt(), ["coordinator moved"]);
             assert_eq!(rig.starts().len(), 2);
+        }
+
+        #[test]
+        fn a_move_before_any_conversation_ran_is_not_a_rebuild() {
+            let mut rig = Rig::new();
+            rig.tick();
+            rig.conversation.stop(&rig.sessions);
+            rig.ask(1);
+            rig.tick();
+            assert_eq!(rig.starts().len(), 1);
+            assert_eq!(rig.rebuilt(), Vec::<String>::new());
         }
 
         #[test]
