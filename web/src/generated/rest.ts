@@ -136,7 +136,7 @@ export type PullFile = { path: string, added: number, removed: number, };
 
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
 
-export type PullSummary = { pr: PullRequest, base: string, added: number, removed: number, changed: number, files: Array<PullFile>, };
+export type ReadyPull = { gated: boolean, pr: PullRequest, base: string, added: number, removed: number, changed: number, files: Array<PullFile>, };
 
 export type Resumed = { terminal: TerminalId, };
 

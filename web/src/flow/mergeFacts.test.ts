@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Project, PullFile, PullRequest, PullSummary } from "../api";
+import type { Project, PullFile, PullRequest, ReadyPull } from "../api";
 import { liveRun, waitingIssue } from "../test-fixtures";
 import { type Facts, factsOf, filesOf, unlockedBy, verdictOf } from "./mergeFacts";
 import type { FlowCard } from "./place";
@@ -15,9 +15,9 @@ const queued = (issue: number, by: { repo?: string; number: number }[], extra: P
 
 const file = (path: string, added = 1, removed = 0): PullFile => ({ path, added, removed });
 const pr = (extra: Partial<PullRequest> = {}): PullRequest => ({ number: 7, title: "", url: "https://github.com/o/r/pull/7", state: "open", draft: false, checks: "passing", review: "none", ...extra });
-const pull = (extra: Partial<PullSummary> = {}): PullSummary => {
+const pull = (extra: Partial<ReadyPull> = {}): ReadyPull => {
   const files = extra.files ?? [file("src/a.ts"), file("src/a.test.ts")];
-  return { pr: pr(), base: "main", added: 2, removed: 0, changed: files.length, files, ...extra };
+  return { gated: true, pr: pr(), base: "main", added: 2, removed: 0, changed: files.length, files, ...extra };
 };
 
 const facts = (extra: Partial<Facts> = {}) => factsOf({ card: base({}), pull: pull(), ...extra });
@@ -43,6 +43,13 @@ describe("what to know before a merge", () => {
       ["ok", "The gate passed on attempt 2"],
     ]);
     expect(verdictOf(all)).toEqual({ tone: "err", text: "4 things to look at first" });
+  });
+
+  it("puts a newest commit the gate did not pass first, in place of the pass", () => {
+    const all = facts({ pull: pull({ gated: false }) });
+    expect(all[0]).toEqual({ tone: "err", text: "The gate has not passed on the newest commit" });
+    expect(all.map((f) => f.text)).not.toContain("The gate passed");
+    expect(verdictOf(all)).toEqual({ tone: "err", text: "1 thing to look at first" });
   });
 
   it("counts an attempt the review sent back, which spends no gate retry", () => {

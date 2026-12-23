@@ -76,7 +76,7 @@ import type {
   RunFindings,
   SessionStartAsk,
   PullFile,
-  PullSummary,
+  ReadyPull,
   Shipping,
   SkippedProject,
   Step,
@@ -146,7 +146,7 @@ export type {
   RunFinding,
   RunFindings,
   PullFile,
-  PullSummary,
+  ReadyPull,
   Shipping,
   SkippedProject,
   Step,
@@ -507,10 +507,10 @@ export async function settleFindings(run: string, ids: string[], reason: string)
   return unreadable(json) ? runFindings(run) : findingsOf(json);
 }
 
-export async function runPull(run: string): Promise<PullSummary> {
+export async function runPull(run: string): Promise<ReadyPull> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/pull`);
   if (status !== 200) throw refused(status, json);
-  return json as unknown as PullSummary;
+  return json as unknown as ReadyPull;
 }
 
 export async function mergeRun(run: string): Promise<void> {

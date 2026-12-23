@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
-import { type Project, type PullFile, type PullSummary, runPull } from "../api";
+import { type Project, type PullFile, type ReadyPull, runPull } from "../api";
 import { splitPath } from "../changes";
 import { couldNot, plural } from "../labels";
 import { pollEvery } from "../poll";
@@ -23,7 +23,7 @@ const TONES: Record<FactTone, { text: string; mark: string; path: string }> = {
   quiet: { text: "text-(--flow-muted)", mark: "text-(--flow-dim)", path: "M5 8h6" },
 };
 
-function usePull(card: FlowCard): { facts: Fact[]; pull?: PullSummary; size?: string } {
+function usePull(card: FlowCard): { facts: Fact[]; pull?: ReadyPull; size?: string } {
   const run = liveOf(card)?.run;
   const on = run !== undefined;
   const { data, error, isError, isStale, fetchStatus } = useQuery({
@@ -83,7 +83,7 @@ function Bar({ file, most }: { file: PullFile; most: number }) {
   );
 }
 
-function Files({ pull }: { pull: PullSummary }) {
+function Files({ pull }: { pull: ReadyPull }) {
   const { shown, more } = filesOf(pull);
   const most = Math.max(...shown.map((file) => file.added + file.removed));
   const partly = pull.files.length < pull.changed;

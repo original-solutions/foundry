@@ -1,7 +1,7 @@
 import { focusManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PullFile, PullRequest, PullSummary } from "../api";
+import type { PullFile, PullRequest, ReadyPull } from "../api";
 import type { MachineView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { CHECKS_EVERY, SHIPPING_STALE } from "../shippingRead";
@@ -24,7 +24,8 @@ function ready(issue: number, extra: Partial<Placed> = {}, run: Parameters<typeo
 const queued = (issue: number, by: number[]): Placed => base({ key: `p0#${issue}`, kind: "ready", column: "next", issue, title: `issue ${issue}`, blocked: true, ready: waitingIssue({ issue, title: `issue ${issue}`, blocked_by: by.map((number) => ({ number })) }) });
 
 const file = (path: string, added = 1, removed = 0): PullFile => ({ path, added, removed });
-const summary = (files: PullFile[] = [file("a.test.ts")], pr: Partial<PullRequest> = {}, extra: Partial<PullSummary> = {}): PullSummary => ({
+const summary = (files: PullFile[] = [file("a.test.ts")], pr: Partial<PullRequest> = {}, extra: Partial<ReadyPull> = {}): ReadyPull => ({
+  gated: true,
   pr: { number: 101, title: "", url: "https://github.com/o/r/pull/101", state: "open", draft: false, checks: "passing", review: "none", ...pr },
   base: "main",
   added: files.reduce((sum, one) => sum + one.added, 0),
@@ -111,6 +112,14 @@ describe("before you merge, in the peek", () => {
     await within(brief()).findByText("Could not read the pull request: no machine is known to hold the lease.");
     expect(within(brief()).getByText("Not everything could be checked")).toBeDefined();
     expect(within(brief()).getByText("The gate passed")).toBeDefined();
+  });
+
+  it("never calls a merge clear when the gate did not pass on the newest commit", async () => {
+    fakeDaemon(reads(undefined, {}, { gated: false }));
+    await show(ready(1));
+    await within(brief()).findByText("The gate has not passed on the newest commit");
+    expect(within(brief()).getByText("1 thing to look at first")).toBeDefined();
+    expect(within(brief()).queryByText("The gate passed")).toBeNull();
   });
 
   it("is not drawn on a card in another column", async () => {

@@ -12,7 +12,8 @@ use crate::api::director_settings::{
 };
 use crate::api::director_thread::{DirectorThreadList, DirectorWorkShown};
 use crate::api::factory::{
-    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, RunFindings, Written,
+    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, ReadyPull, RunFindings,
+    Written,
 };
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
@@ -22,7 +23,6 @@ use crate::api::schedules::Create;
 use crate::api::search::{FoundIssue, IssueSearch, SkippedProject};
 use crate::api::shares::Share;
 use crate::api::{Blockers, Chosen, MachineList, Made, Resumed, Start, Waiting};
-use crate::factory::github::PullSummary;
 use crate::placement::{Listed, Preview};
 use crate::sessions::brief::{Brief, Mark};
 use crate::usage::Usage;
@@ -85,7 +85,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<ProjectFactorySaved>();
     collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<RunFindings>();
-    collect.visit::<PullSummary>();
+    collect.visit::<ReadyPull>();
     collect.visit::<MachineList>();
     collect.visit::<Made>();
     collect.visit::<Chosen<Made>>();

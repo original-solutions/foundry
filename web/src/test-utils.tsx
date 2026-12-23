@@ -9,7 +9,7 @@ import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
 import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
-import type { CleanupsAnswer, FactoryConfig, MachineList, Placement, PlacementPreview, PullSummary, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
+import type { CleanupsAnswer, FactoryConfig, MachineList, Placement, PlacementPreview, ReadyPull, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
 import { makeQueryClient } from "./queryClient";
 import { paths, rootSearch } from "./routing";
@@ -76,7 +76,7 @@ const daemonDefaults: Routes = {
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
   "/api/factory/runs/:id/findings": () => json(200, { findings: [] } satisfies RunFindings),
   "/api/factory/runs/:id/pull": () =>
-    json(200, { pr: { number: 7, title: "", url: "https://github.com/o/r/pull/7", state: "open", draft: false, checks: "passing", review: "none" }, base: "main", added: 0, removed: 0, changed: 0, files: [] } satisfies PullSummary),
+    json(200, { gated: true, pr: { number: 7, title: "", url: "https://github.com/o/r/pull/7", state: "open", draft: false, checks: "passing", review: "none" }, base: "main", added: 0, removed: 0, changed: 0, files: [] } satisfies ReadyPull),
   "/api/workspaces/:id/pr": () => json(200, { branch: "b", pushed: false, unpushed: 0, pr: null, unreachable: false } satisfies Shipping),
   "POST /api/issues/search": () => json(200, { items: [], skipped: [] } satisfies IssueSearch),
 };

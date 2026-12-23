@@ -1,4 +1,4 @@
-import type { Project, PullFile, PullSummary } from "../api";
+import type { Project, PullFile, ReadyPull } from "../api";
 import { plural } from "../labels";
 import { heldBackBy } from "./asks";
 import { attemptOf, blockerKeys, type FlowCard, liveOf } from "./place";
@@ -10,7 +10,7 @@ export interface Fact {
   text: string;
 }
 
-export type Read = PullSummary | "reading" | { failed: string };
+export type Read = ReadyPull | "reading" | { failed: string };
 
 export interface Facts {
   card: FlowCard;
@@ -23,7 +23,7 @@ const TEST = /(^|[/._-])(tests?|spec|__tests__)([/._-]|$)/i;
 
 const sizeOf = (file: PullFile) => file.added + file.removed;
 
-export const readOf = (read: Read): PullSummary | undefined => (read === "reading" || "failed" in read ? undefined : read);
+export const readOf = (read: Read): ReadyPull | undefined => (read === "reading" || "failed" in read ? undefined : read);
 
 function pullFacts(pull: Read): Fact[] {
   if (pull === "reading") return [{ tone: "wait", text: "Reading its checks and files…" }];
@@ -50,7 +50,7 @@ export function factsOf({ card, pull }: Facts): Fact[] {
   const facts: Fact[] = [
     ...(live?.conflict === true ? [{ tone: "err" as const, text: `It conflicts with ${base}` }] : []),
     ...(card.feedbackWaiting ? [{ tone: "warn" as const, text: "Comments on the pull request still wait for a feedback round" }] : []),
-    ...(live ? [{ tone: "ok" as const, text: attemptOf(live) > 1 ? `The gate passed on attempt ${attemptOf(live)}` : "The gate passed" }] : []),
+    ...(readOf(pull)?.gated === false ? [{ tone: "err" as const, text: "The gate has not passed on the newest commit" }] : live ? [{ tone: "ok" as const, text: attemptOf(live) > 1 ? `The gate passed on attempt ${attemptOf(live)}` : "The gate passed" }] : []),
     ...pullFacts(pull),
   ];
   return ORDER.flatMap((tone) => facts.filter((fact) => fact.tone === tone));
@@ -64,7 +64,7 @@ export function verdictOf(facts: Fact[]): Fact {
   return { tone: "ok", text: "Nothing here stands in the way" };
 }
 
-export function filesOf({ files, changed }: Pick<PullSummary, "files" | "changed">): { shown: PullFile[]; more: number } {
+export function filesOf({ files, changed }: Pick<ReadyPull, "files" | "changed">): { shown: PullFile[]; more: number } {
   const sorted = files.map((file, at) => ({ file, at })).sort((a, b) => sizeOf(b.file) - sizeOf(a.file) || a.at - b.at).map(({ file }) => file);
   const shown = changed <= LISTED + 1 ? sorted : sorted.slice(0, LISTED);
   return { shown, more: changed - shown.length };

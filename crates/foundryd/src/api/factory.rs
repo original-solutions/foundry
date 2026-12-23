@@ -165,7 +165,7 @@ use crate::factory::council;
 use crate::factory::file_read::{Git, ReadError, file_read};
 use crate::factory::fleet::{Carrier, NOT_ROUTED, NotSent, Reach, TAIL_LIMIT};
 use crate::factory::github::write::create_label_if_missing;
-use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github::{PullSummary, Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::steps::CouncilKind;
 use crate::factory::lifecycle::State as LifecycleState;
@@ -2658,9 +2658,17 @@ async fn ready_pull(view: &View, run: &RunId) -> Result<(SharedSettings, u64, Se
     }
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ReadyPull {
+    gated: bool,
+    #[serde(flatten)]
+    pull: PullSummary,
+}
+
 async fn pull_here(view: &View, run: RunId, project: ProjectId) -> Result<Response, ApiError> {
-    let (settings, pr, _) = ready_pull(view, &run).await?;
-    let summary = on_tracker(
+    let (settings, pr, seen) = ready_pull(view, &run).await?;
+    let pull = on_tracker(
         view,
         &settings,
         project,
@@ -2669,7 +2677,8 @@ async fn pull_here(view: &View, run: RunId, project: ProjectId) -> Result<Respon
         move |tracker, repo| Ok(tracker.pull_request_summary(repo, pr)?),
     )
     .await?;
-    view.answer(to_json(&summary)?).await
+    let gated = seen.pass.is_some_and(|pass| pass.sha == pull.pr.head);
+    view.answer(to_json(&ReadyPull { gated, pull })?).await
 }
 
 async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Response, ApiError> {
@@ -10395,6 +10404,7 @@ mod view_tests {
                     assert_eq!(status, 200, "{answer}");
                     assert_eq!(answer["pr"]["state"], json!("open"), "{answer}");
                     assert_eq!(answer["pr"]["draft"], json!(true), "{answer}");
+                    assert_eq!(answer["gated"], json!(true), "{answer}");
                     assert_eq!(answer["base"], json!("main"), "{answer}");
                     assert_eq!(answer["changed"], json!(1), "{answer}");
                     assert_eq!(answer["files"][0]["path"], json!("src/a.rs"), "{answer}");
@@ -10417,6 +10427,53 @@ mod view_tests {
                 let (status, answer) = holder.post(&path(), None).await;
                 assert_eq!(status, 409, "{answer}");
                 assert_eq!(error_of(&answer), "this run is not ready for merge");
+                assert_eq!(holder.hub.calls(), []);
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_head_the_gate_did_not_pass_is_not_gated() {
+                for pass in [Some(HEAD), None] {
+                    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                    let holder = &fleet[0];
+                    held(holder, 3);
+                    ready_run(holder, 3, pass);
+                    pull_at(holder, &HEAD.chars().rev().collect::<String>());
+                    let (status, answer) = holder.post(&path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert_eq!(answer["gated"], json!(false), "{pass:?}: {answer}");
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_known_secret_in_the_title_or_a_path_is_hidden() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                let mut pull = FakePull::new(PR, "fac/8-1", HEAD);
+                pull.title = format!("Use {TOKEN}");
+                pull.files = vec![crate::factory::github::ChangedFile {
+                    filename: format!("src/{TOKEN}.rs"),
+                    previous_filename: None,
+                }];
+                holder.hub.put_pull(REPO, pull);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 200, "{answer}");
+                assert!(!answer.to_string().contains(TOKEN), "{answer}");
+                assert_eq!(answer["pr"]["title"], json!("Use ***"), "{answer}");
+                assert_eq!(answer["files"][0]["path"], json!("src/***.rs"), "{answer}");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn nothing_is_read_while_the_secret_store_cannot_be_read() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                holder.secrets.readable(false);
+                let (status, answer) = holder.post(&path(), None).await;
+                assert_eq!(status, 503, "{answer}");
                 assert_eq!(holder.hub.calls(), []);
             }
 

@@ -44,7 +44,8 @@ use foundry_proto::messages::{
     ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE,
     DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE,
     FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL,
-    PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
+    PULL_READ_SINCE, PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE,
+    UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -137,6 +138,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
         ["", "api", "machines", _, "director", "work"] => DIRECTOR_THREAD_SINCE,
         ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
+        ["", "api", "factory", "runs", _, "pull"] => PULL_READ_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
             "",
@@ -894,6 +896,34 @@ mod tests {
             for other in ["stop", "merge", "findings"] {
                 assert_eq!(needs(&format!("{run}/{other}"), b"{}"), MIN_PROTOCOL);
             }
+        }
+    }
+
+    mod pull_read {
+        use foundry_proto::messages::PULL_READ_SINCE;
+
+        use super::*;
+
+        const PATH: &str = "/api/factory/runs/rawphp__softfac__8__1/pull";
+
+        #[test]
+        fn only_the_read_of_a_ready_runs_pull_request_needs_the_constant() {
+            assert_eq!(needs(PATH, b""), PULL_READ_SINCE);
+            assert_eq!(needs(&PATH.replace("pull", "merge"), b""), MIN_PROTOCOL);
+        }
+
+        #[tokio::test]
+        async fn a_read_to_a_peer_below_the_constant_is_older_and_never_dialled() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, PULL_READ_SINCE - 1, link);
+            match peers.call(old, PATH, None, b"").await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "a read was sent");
         }
     }
 
