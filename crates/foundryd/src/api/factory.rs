@@ -9549,7 +9549,7 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn a_machine_paused_or_at_its_session_limit_is_refused_and_takes_no_slot() {
+        async fn a_paused_machine_is_refused_and_one_at_its_session_limit_is_asked() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
             let holder = &fleet[0];
             ready(holder);
@@ -9559,6 +9559,7 @@ mod view_tests {
                 settings.paused.insert(me);
             });
             refused(holder, "paused").await;
+            assert_eq!(free_slots(holder, 2), 2, "a refusal takes no slot");
             configure(holder, |settings| {
                 settings.paused.remove(&me);
                 settings.limits.insert(
@@ -9584,7 +9585,42 @@ mod view_tests {
                 });
                 store.apply(&record, me).unwrap();
             }
-            refused(holder, "sessions").await;
+            let (status, answer) = holder.post(&resume_path(), None).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer, json!({ "asked": true }));
+            let ask = ask_of(holder).expect("the ask is written");
+            assert_eq!(ask.state, ResumeState::Starting);
+            assert_eq!(free_slots(holder, 2), 1, "the ask holds one slot");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_offline_machine_is_refused_and_takes_no_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            held(holder, 3);
+            stuck_events(holder, &run_id(), 3, "machine-0", "gate-retries-used-up");
+            the_issue(holder, &["factory:stuck"], &[]);
+            runs_allowed(holder, 2);
+            let other = MachineId::random();
+            configure(holder, |settings| {
+                settings.machines.push(foundry_proto::settings::Machine {
+                    id: other,
+                    name: "machine-away".into(),
+                    address: "100.64.0.9".into(),
+                    key: Default::default(),
+                });
+            });
+            {
+                let mut store = holder.store.lock().unwrap();
+                let record = AnyRecord::Session(Record {
+                    owner: other,
+                    version: 1,
+                    deleted: false,
+                    body: a_session(None, Some("conversation-1")),
+                });
+                store.apply(&record, other).unwrap();
+            }
+            refused(holder, "machine-away: offline").await;
             assert_eq!(free_slots(holder, 2), 2, "a refusal takes no slot");
         }
 
