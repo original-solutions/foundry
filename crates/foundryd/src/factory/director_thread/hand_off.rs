@@ -806,6 +806,18 @@ mod tests {
         })
     }
 
+    fn undated(mut entry: FactoryBody) -> FactoryBody {
+        let at = match &mut entry {
+            FactoryBody::DirectorEvent(event) => &mut event.at,
+            FactoryBody::DirectorMessage(message) => &mut message.at,
+            FactoryBody::DirectorReply(reply) => &mut reply.at,
+            FactoryBody::DirectorSummary(summary) => &mut summary.at,
+            _ => unreachable!(),
+        };
+        *at = "later".into();
+        entry
+    }
+
     fn closing(summary: &str, learnings: serde_json::Value) -> String {
         format!("{summary}\n\n```json\n{learnings}\n```")
     }
@@ -1468,6 +1480,54 @@ mod tests {
             assert_eq!(rig.summaries()[0].covers, vec![place(2, 1)]);
             assert_eq!(rig.held(), vec![place(1, 1), rig.summaries()[0].place]);
         }
+    }
+
+    #[test]
+    fn an_entry_whose_date_cannot_be_read_is_neither_given_nor_discarded() {
+        let mut rig = Rig::holding(vec![
+            event(place(1, 1), 20),
+            undated(event(place(2, 1), 20)),
+            undated(message(place(3, 1), 20, 5)),
+            reply(place(4, 1), 20, 5),
+            message(place(5, 1), 20, 6),
+            undated(reply(place(6, 1), 20, 6)),
+        ]);
+        rig.tick();
+        for text in [
+            "event 2",
+            "question 5",
+            "answer 5",
+            "question 6",
+            "answer 6",
+        ] {
+            assert!(!rig.everything(0).contains(text), "{text}");
+        }
+        rig.says(NONE_PROPOSED);
+        let written = rig.summaries();
+        assert_eq!(written[0].covers, vec![place(1, 1)]);
+        assert_eq!(
+            rig.held(),
+            vec![
+                place(2, 1),
+                place(3, 1),
+                place(4, 1),
+                place(5, 1),
+                place(6, 1),
+                written[0].place,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_newest_summary_whose_date_cannot_be_read_does_not_hold_the_next_one_back() {
+        let mut rig = Rig::holding(vec![
+            event(place(1, 1), 20),
+            undated(summary(place(2, 1), 0, vec![])),
+        ]);
+        rig.tick();
+        assert_eq!(rig.started(), 1);
+        rig.says(NONE_PROPOSED);
+        assert_eq!(rig.summaries()[1].covers, vec![place(1, 1)]);
     }
 
     #[test]
