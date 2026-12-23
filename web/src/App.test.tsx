@@ -2821,6 +2821,16 @@ describe("App", () => {
       const views = within(within(palette).getByRole("navigation", { name: "Views" })).getAllByRole("button");
       expect(views.filter((view) => view.getAttribute("aria-current") === "page").map((view) => view.textContent)).toEqual(["Director"]);
     });
+
+    it("opens the conversation's terminal with no workspace record, under the name Director, with no way to changes or steps", async () => {
+      mockActions();
+      const record = session(ME, "ds", "dw", "dt", "working");
+      await open("/terminals/dt", { ...live, records: [...live.records, terminal(ME, "dt", "dw", "running"), { ...record, body: { ...record.body, director_thread: true } } as AnyRecord] });
+      const bar = await screen.findByRole("banner", { name: "Open terminal" });
+      expect(within(bar).getByText("Director")).toBeDefined();
+      expect(within(bar).queryByRole("button", { name: /^(Changes|Steps)/ })).toBeNull();
+      expect(document.title).toContain("Director");
+    });
   });
 
   describe("issues and pull requests in the palette", () => {

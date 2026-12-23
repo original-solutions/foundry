@@ -34,6 +34,15 @@ async function openPage(routes: Routes) {
   return { ...daemon, ...view };
 }
 
+const said = (seq: number, id: string, text: string): DirectorThreadEntry => ({ kind: "message", stamp: { seq, by: ME }, at, id, text });
+const replyTo = (seq: number, id: string, text: string, answer: { state: "answered"; text: string } | { state: "failed"; reason: string }): DirectorThreadEntry => ({ kind: "reply", stamp: { seq, by: ME }, at, message: id, asked: text, ...answer });
+const threadIs = (list: Partial<DirectorThreadList>): Routes => ({ "GET /api/director/thread": () => json(200, { entries: [], paused: false, ...list } satisfies DirectorThreadList) });
+const sentAs = (id: string): Routes => ({ "POST /api/director/messages": () => json(200, { id }) });
+const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message to the Director" });
+const type = (text: string) => fireEvent.change(box(), { target: { value: text } });
+const send = () => screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+const posted = (reads: { method: string; url: string; body?: unknown }[]) => reads.filter((read) => read.method === "POST");
+
 const entries = async () => (await screen.findAllByRole("listitem")).map((item) => item.textContent ?? "");
 const showWork = async () => fireEvent.click(await screen.findByRole("button", { name: "Show work" }));
 
@@ -45,7 +54,7 @@ afterEach(() => {
 describe("DirectorPage thread", () => {
   it("shows the entries in the order the daemon answers, a summary in its place, whatever their dates say", async () => {
     await openPage(threadOf(event(1, { at: "2026-12-22T09:05:00Z" }), summary(2), event(3, { at: "2026-12-19T09:05:00Z" })));
-    const shown = await entries();
+    const shown = (await screen.findAllByRole("article")).map((item) => item.textContent ?? "");
     expect(shown).toHaveLength(3);
     expect(shown[0]).toContain("text of 1");
     expect(shown[1]).toContain("Summary");
@@ -111,13 +120,10 @@ describe("DirectorPage thread", () => {
     expect(within(unknown).getByText("A newer Foundry wrote this reply, and this one cannot read it.")).toBeDefined();
   });
 
-  it("is read only, says Director and never arbiter, and leaves a summary's proposed learnings unshown", async () => {
+  it("says Director and never arbiter", async () => {
     const { container } = await openPage(threadOf(event(1, { event: { kind: "ruling_saved" } }), summary(2)));
     await entries();
-    expect(container.querySelectorAll("input, textarea, form, button")).toHaveLength(0);
     expect(container.textContent).not.toMatch(/arbiter/i);
-    expect(container.textContent).not.toContain("Name the port in the answer.");
-    expect(container.textContent).not.toContain("The port was missing.");
   });
 
   it("says when the thread is empty", async () => {
@@ -306,6 +312,170 @@ describe("DirectorPage work", () => {
     expect(await screen.findByText("Reading the work…")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Hide work" }));
     await waitFor(() => expect(asked?.aborted).toBe(true));
+  });
+});
+
+describe("DirectorPage conversation", () => {
+  const again = "7c1d0c5e-2b7f-4f0e-8f43-0a4b8e0f6a11";
+
+  it("sends what a person writes, empties the box and reads the thread again", async () => {
+    const { reads, answer } = await openPage({ ...threadOf(event(1)), ...sentAs(asked) });
+    await screen.findByText("text of 1");
+    expect(screen.getByText("The Director answers here. To act, use the card.")).toBeDefined();
+    expect(send().disabled).toBe(true);
+    type("Why was 12 refused?");
+    answer("GET /api/director/thread", threadOf(event(1), said(2, asked, "Why was 12 refused?"))["GET /api/director/thread"]);
+    fireEvent.click(send());
+    expect(await screen.findByRole("heading", { level: 2, name: "Message to the Director" })).toBeDefined();
+    expect(posted(reads)).toEqual([{ url: "/api/director/messages", method: "POST", body: { text: "Why was 12 refused?" } }]);
+    expect(box().value).toBe("");
+  });
+
+  it("puts the box under the thread", async () => {
+    await openPage(threadOf(event(1)));
+    const list = await screen.findByRole("list");
+    expect(list.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each(["{Meta}", "{Control}"])("sends on %s and Enter, and only a new line on Enter alone", async (held) => {
+    const { reads } = await openPage({ ...threadOf(), ...sentAs(asked) });
+    type("Why?");
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(posted(reads)).toEqual([]);
+    fireEvent.keyDown(box(), { key: "Enter", metaKey: held === "{Meta}", ctrlKey: held === "{Control}" });
+    await waitFor(() => expect(posted(reads)).toHaveLength(1));
+  });
+
+  it("does not send a blank message", async () => {
+    const { reads } = await openPage({ ...threadOf(), ...sentAs(asked) });
+    type("  \n ");
+    expect(send().disabled).toBe(true);
+    fireEvent.keyDown(box(), { key: "Enter", metaKey: true });
+    expect(posted(reads)).toEqual([]);
+  });
+
+  it("takes 8,000 characters, counted as the daemon counts them, and says so past that without sending or cutting", async () => {
+    const { reads } = await openPage({ ...threadOf(), ...sentAs(asked) });
+    type("\u{1F44D}".repeat(8000));
+    expect(send().disabled).toBe(false);
+    expect(screen.queryByText(/at most 8,000 characters/)).toBeNull();
+    type("x".repeat(8001));
+    expect(screen.getByText("A message is at most 8,000 characters. This one has 8,001.")).toBeDefined();
+    expect(send().disabled).toBe(true);
+    expect(box().getAttribute("aria-invalid")).toBe("true");
+    fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true });
+    expect(posted(reads)).toEqual([]);
+    expect(box().value).toHaveLength(8001);
+  });
+
+  it("says the Director cannot be reached and keeps the text in the box, until it is sent", async () => {
+    const { answer } = await openPage({ ...threadOf(), "POST /api/director/messages": () => json(503, { error: "The Director cannot be reached. Your message was not sent" }) });
+    type("Why was 12 refused?");
+    fireEvent.click(send());
+    expect((await screen.findByRole("alert")).textContent).toBe("The Director cannot be reached. Your message was not sent");
+    expect(box().value).toBe("Why was 12 refused?");
+    answer("POST /api/director/messages", () => json(200, { id: asked }));
+    fireEvent.click(send());
+    await waitFor(() => expect(box().value).toBe(""));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps what a person types while the message before it is on its way, and sends that one once", async () => {
+    let done = (_: Response) => {};
+    const { reads } = await openPage({ ...threadOf(), "POST /api/director/messages": () => new Promise<Response>((resolve) => (done = resolve)) });
+    type("First");
+    fireEvent.click(send());
+    await waitFor(() => expect(send().disabled).toBe(true));
+    fireEvent.keyDown(box(), { key: "Enter", metaKey: true });
+    type("First and more");
+    await act(async () => done(json(200, { id: asked })));
+    await waitFor(() => expect(send().disabled).toBe(false));
+    expect(box().value).toBe("First and more");
+    expect(posted(reads)).toHaveLength(1);
+  });
+
+  it("says the Director is replying on the message being answered, and that a later one waits", async () => {
+    await openPage(threadIs({ entries: [said(1, asked, "Why?"), said(2, again, "And then?")], replying: asked }));
+    const [first, second] = await screen.findAllByRole("listitem");
+    expect(within(first).getByText("The Director is replying")).toBeDefined();
+    expect(within(second).getByText("Waiting for a reply")).toBeDefined();
+    expect(within(second).queryByText("The Director is replying")).toBeNull();
+  });
+
+  it("says why a message waits when no machine can take it, and says neither once it is settled", async () => {
+    await openPage(
+      threadIs({
+        entries: [said(1, asked, "Why?"), replyTo(2, asked, "Why?", { state: "failed", reason: "no reply in 10 minutes" }), said(3, again, "And then?")],
+        held: "every machine that can take it is paused",
+      }),
+    );
+    const [settled, , waiting] = await screen.findAllByRole("listitem");
+    expect(settled.textContent).not.toMatch(/Waiting|replying/);
+    expect(within(waiting).getByText("Waiting for a reply: every machine that can take it is paused")).toBeDefined();
+  });
+
+  it("reads the thread every 3 seconds while a message has no reply, and every 30 once it has", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { answer, reads } = await openPage(threadIs({ entries: [said(1, asked, "Why?")], replying: asked }));
+    await screen.findByText("The Director is replying");
+    answer("GET /api/director/thread", threadIs({ entries: [said(1, asked, "Why?"), replyTo(2, asked, "Why?", { state: "answered", text: "No port." })] })["GET /api/director/thread"]);
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(await screen.findByText("No port.")).toBeDefined();
+    const before = reads.length;
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(reads).toHaveLength(before);
+  });
+
+  it("sends a failed reply's message again as a new one, and leaves the failed one as it was", async () => {
+    const failed = [said(1, asked, "Why was 12\nrefused?"), replyTo(2, asked, "Why was 12\nrefused?", { state: "failed", reason: "the session exited" })];
+    const { reads, answer } = await openPage({ ...threadOf(...failed, said(3, again, "Else?"), replyTo(4, again, "Else?", { state: "answered", text: "No." })), ...sentAs(again) });
+    type("half written");
+    await screen.findByText("The reply failed: the session exited");
+    expect(screen.getAllByRole("button", { name: "Send again" })).toHaveLength(1);
+    answer("GET /api/director/thread", threadOf(...failed, said(5, again, "Why was 12\nrefused?"))["GET /api/director/thread"]);
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    expect(await screen.findByText("Waiting for a reply")).toBeDefined();
+    expect(posted(reads)).toEqual([{ url: "/api/director/messages", method: "POST", body: { text: "Why was 12\nrefused?" } }]);
+    expect(screen.getByText("The reply failed: the session exited")).toBeDefined();
+    expect(box().value).toBe("half written");
+  });
+
+  it("says why a failed reply's message could not be sent again, on that reply", async () => {
+    await openPage({ ...threadOf(said(1, asked, "Why?"), replyTo(2, asked, "Why?", { state: "failed", reason: "the session exited" })), "POST /api/director/messages": () => json(503, { error: "The Director cannot be reached. Your message was not sent" }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
+    const [, failed] = screen.getAllByRole("listitem");
+    expect((await within(failed).findByRole("alert")).textContent).toBe("The Director cannot be reached. Your message was not sent");
+  });
+
+  it("says the Director is paused and the hand-off waits, only while Pause Director is on, and still takes a message", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { answer } = await openPage(threadIs({ paused: true }));
+    const line = "The Director is paused. It still answers here. The hand-off waits until Pause Director is off.";
+    expect(await screen.findByText(line)).toBeDefined();
+    type("Why?");
+    expect(send().disabled).toBe(false);
+    answer("GET /api/director/thread", threadIs({})["GET /api/director/thread"]);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+  });
+
+  it("shows the proposed learnings on the newest summary only, wherever it stands in the thread", async () => {
+    await openPage(threadOf(summary(1), summary(2), event(3)));
+    await screen.findByText("text of 3");
+    const shown = screen.getAllByRole("article");
+    expect(within(shown[0]).queryByText("Name the port in the answer.")).toBeNull();
+    expect(within(shown[1]).getByText("Name the port in the answer.")).toBeDefined();
+    expect(within(shown[1]).getByText("The port was missing.")).toBeDefined();
+    expect(screen.getAllByRole("region", { name: "Proposed learnings" })).toHaveLength(1);
+  });
+
+  it("links to the conversation's terminal when there is one, and to none when there is not", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { answer } = await openPage(threadIs({ conversation: { machine: OTHER, workspace: "w1", terminal: "t1", session: "s1" } }));
+    expect((await screen.findByRole("link", { name: "Open the conversation's terminal" })).getAttribute("href")).toBe("/terminals/t1");
+    answer("GET /api/director/thread", threadIs({})["GET /api/director/thread"]);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await waitFor(() => expect(screen.queryByRole("link")).toBeNull());
   });
 });
 
