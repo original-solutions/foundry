@@ -6914,6 +6914,9 @@ exec "$agent" "$@""#;
 
         mod on_a_key {
             use foundry_proto::factory::AccountKind;
+            use foundry_proto::settings::ProviderAccounts;
+
+            use crate::secrets::GATEWAY_URL;
 
             use super::*;
 
@@ -6932,13 +6935,52 @@ exec "$agent" "$@""#;
                 record
             }
 
-            #[tokio::test]
-            async fn a_factory_start_on_a_failed_key_is_held_and_leaves_nothing_behind() {
-                let mut f = Fx::new(SCRIPT).await;
-                let asked = held(&mut f).await;
-                let key = key(&f, AccountStatus::Failed);
-                let project = ProjectId::random();
+            fn default_login(f: &Fx) -> PathBuf {
+                f.data.path().join("default-login")
+            }
 
+            fn default_answers(f: &Fx, text: &str) {
+                std::fs::write(default_login(f).join("status.json"), text).unwrap();
+            }
+
+            fn signed_in(email: &str) -> String {
+                format!(
+                    r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","subscriptionType":"max"}}"#
+                )
+            }
+
+            fn changed(f: &Fx, change: impl FnOnce(&mut ProviderAccounts)) {
+                let mut store = f.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                change(
+                    settings
+                        .accounts
+                        .providers
+                        .entry(Provider::Claude)
+                        .or_default(),
+                );
+                store.apply_settings(settings).unwrap();
+            }
+
+            fn checks(asked: &Path) -> String {
+                std::fs::read_to_string(asked).unwrap_or_default()
+            }
+
+            async fn starts_on(f: &Fx, account: Option<&AccountRecord>) {
+                let id = f
+                    .start_factory(WorkspaceId::random(), ProjectId::random())
+                    .await;
+                let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
+                let there = account.map_or_else(
+                    || "CLAUDE_CONFIG_DIR unset".to_owned(),
+                    |record| format!("CLAUDE_CONFIG_DIR={}", record.directory),
+                );
+                assert!(seen.contains(&there), "{there} is not in {seen}");
+            }
+
+            async fn is_held(f: &Fx) -> (&'static str, String) {
+                let project = ProjectId::random();
                 let error = f
                     .sessions
                     .start_factory(
@@ -6949,18 +6991,166 @@ exec "$agent" "$@""#;
                     )
                     .await
                     .unwrap_err();
+                f.assert_nothing_left(&f.sessions, project);
+                match error {
+                    SessionError::Account { reason, said } => (reason, said),
+                    other => panic!("not an account refusal: {other}"),
+                }
+            }
 
-                let SessionError::Account { reason, said } = error else {
-                    panic!("{error:?}");
-                };
+            #[tokio::test]
+            async fn a_factory_start_on_a_failed_key_is_held_and_leaves_nothing_behind() {
+                let mut f = Fx::new(SCRIPT).await;
+                let asked = held(&mut f).await;
+                let key = key(&f, AccountStatus::Failed);
+
+                let (reason, said) = is_held(&f).await;
+
                 assert_eq!(reason, "account_turn_failed");
                 assert!(
                     said.starts_with("Team key has completed no turn on "),
                     "{said}"
                 );
-                let checked = std::fs::read_to_string(&asked).unwrap();
-                assert!(!checked.contains(&key.directory), "{checked}");
-                f.assert_nothing_left(&f.sessions, project);
+                assert!(!checks(&asked).contains(&key.directory));
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_on_a_key_at_limit_is_held() {
+                let mut f = Fx::new(SCRIPT).await;
+                let asked = held(&mut f).await;
+                let key = key(&f, AccountStatus::AtLimit);
+
+                let (reason, said) = is_held(&f).await;
+
+                assert_eq!(reason, "account_at_limit");
+                assert!(
+                    said.starts_with("Team key hit its usage limit on "),
+                    "{said}"
+                );
+                assert!(!checks(&asked).contains(&key.directory));
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_asks_for_a_default_login_with_no_record_and_uses_it_not_the_key()
+             {
+                let mut f = Fx::new(SCRIPT).await;
+                let asked = held(&mut f).await;
+                key(&f, AccountStatus::Ready);
+                default_answers(&f, &signed_in("d@example.com"));
+
+                starts_on(&f, None).await;
+
+                assert_eq!(
+                    checks(&asked).trim(),
+                    default_login(&f).display().to_string()
+                );
+                let found = f.store.lock().unwrap().accounts().unwrap();
+                assert!(
+                    found
+                        .iter()
+                        .any(|record| record.default_login && record.email == "d@example.com"),
+                    "{found:?}"
+                );
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_uses_the_key_when_nobody_is_signed_in_and_checks_no_key() {
+                let mut f = Fx::new(SCRIPT).await;
+                let asked = held(&mut f).await;
+                let key = key(&f, AccountStatus::Ready);
+
+                starts_on(&f, Some(&key)).await;
+
+                assert_eq!(
+                    checks(&asked).trim(),
+                    default_login(&f).display().to_string()
+                );
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_uses_the_key_when_the_login_it_finds_is_disabled_or_removed() {
+                for removed in [false, true] {
+                    let mut f = Fx::new(SCRIPT).await;
+                    held(&mut f).await;
+                    let key = key(&f, AccountStatus::Ready);
+                    default_answers(&f, &signed_in("d@example.com"));
+                    let login = IdentityKey::new(ORG, "d@example.com");
+                    changed(&f, |accounts| {
+                        if removed {
+                            accounts.removed.insert(login);
+                        } else {
+                            accounts.disabled.insert(login);
+                        }
+                    });
+
+                    starts_on(&f, Some(&key)).await;
+                }
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_runs_on_a_sign_in_with_no_identity_and_not_on_the_key() {
+                let mut f = Fx::new(SCRIPT).await;
+                held(&mut f).await;
+                key(&f, AccountStatus::Ready);
+                default_answers(&f, r#"{"loggedIn":true,"authMethod":"oauth_token"}"#);
+
+                starts_on(&f, None).await;
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_whose_login_check_did_not_run_is_held_and_not_put_on_the_key()
+            {
+                let mut f = Fx::new(SCRIPT).await;
+                held(&mut f).await;
+                key(&f, AccountStatus::Ready);
+                default_answers(&f, "not json");
+
+                assert_eq!(is_held(&f).await.0, "no_account");
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_just_after_the_gateway_is_cleared_uses_the_login_not_the_key()
+            {
+                let mut f = Fx::new(SCRIPT).await;
+                let asked = held(&mut f).await;
+                key(&f, AccountStatus::Ready);
+                default_answers(&f, &signed_in("d@example.com"));
+                f.secrets
+                    .set(GATEWAY_URL, "http://stored.test/gateway")
+                    .unwrap();
+                starts_on(&f, None).await;
+                assert_eq!(checks(&asked), "");
+
+                f.secrets.set(GATEWAY_URL, "").unwrap();
+                starts_on(&f, None).await;
+
+                assert_eq!(
+                    checks(&asked).trim(),
+                    default_login(&f).display().to_string()
+                );
+            }
+
+            #[tokio::test]
+            async fn a_factory_start_beside_the_machines_own_login_uses_the_key_once_the_order_does()
+             {
+                for key_first in [true, false] {
+                    let mut f = Fx::new(SCRIPT).await;
+                    held(&mut f).await;
+                    default_answers(&f, &signed_in("d@example.com"));
+                    let key = if key_first {
+                        let key = key(&f, AccountStatus::Ready);
+                        f.sessions.login().round().await;
+                        key
+                    } else {
+                        starts_on(&f, None).await;
+                        key(&f, AccountStatus::Ready)
+                    };
+
+                    starts_on(&f, None).await;
+
+                    ordered(&f, &[&key]);
+                    starts_on(&f, Some(&key)).await;
+                }
             }
 
             #[tokio::test]

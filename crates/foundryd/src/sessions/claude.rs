@@ -6319,6 +6319,139 @@ mod account_checks {
             assert_eq!(rig.asked(), Vec::<String>::new());
         }
 
+        #[derive(Clone, Copy, Debug)]
+        enum Arrival {
+            KeyFirst,
+            LoginFirst,
+            KeyAfterAStart,
+        }
+
+        const ARRIVALS: [Arrival; 3] = [
+            Arrival::KeyFirst,
+            Arrival::LoginFirst,
+            Arrival::KeyAfterAStart,
+        ];
+
+        async fn starts_at_its_default_login(rig: &Rig, email: &str) {
+            let got = rig.login.choose(None, false).await.unwrap().unwrap();
+            assert_eq!(got.account.identity, identity(email));
+            assert_eq!(got.config_dir, None);
+        }
+
+        fn peers_records(rig: &Rig, records: Vec<AccountRecord>) {
+            let peer = MachineId::random();
+            let mut store = rig.store.lock().unwrap();
+            for (version, record) in (1..).zip(records) {
+                store
+                    .apply_factory(
+                        &foundry_proto::factory::FactoryRecord {
+                            owner: peer,
+                            version,
+                            body: FactoryBody::Account(AccountRecord {
+                                id: AccountId::random(),
+                                owner: peer,
+                                ..record
+                            }),
+                        },
+                        peer,
+                    )
+                    .unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_key_beside_each_machines_own_login_starts_nothing_until_the_order_puts_it_first()
+        {
+            for (kind, arrival) in KINDS.into_iter().flat_map(|k| ARRIVALS.map(|a| (k, a))) {
+                let rig = Rig::new(None);
+                rig.answer(&rig.default_location(), Some(&signed_in("b@example.com")));
+                let shared = IdentityKey::new("key", "shared");
+                let arrives = || {
+                    let key = AccountRecord {
+                        kind,
+                        identity: shared.clone(),
+                        ..rig.account("Team key", AccountStatus::Ready)
+                    };
+                    rig.write(&key);
+                    peers_records(
+                        &rig,
+                        vec![
+                            key.clone(),
+                            rig.account("a@example.com", AccountStatus::Ready),
+                        ],
+                    );
+                    key
+                };
+                let key = match arrival {
+                    Arrival::KeyFirst => {
+                        let key = arrives();
+                        rig.login.round().await;
+                        key
+                    }
+                    Arrival::LoginFirst => {
+                        rig.login.round().await;
+                        arrives()
+                    }
+                    Arrival::KeyAfterAStart => {
+                        starts_at_its_default_login(&rig, "b@example.com").await;
+                        arrives()
+                    }
+                };
+
+                starts_at_its_default_login(&rig, "b@example.com").await;
+
+                settled(&rig, |held| held.order = vec![shared.clone()]);
+                assert_eq!(
+                    rig.login.choose(None, false).await.unwrap(),
+                    bound_to(&key),
+                    "{kind:?} {arrival:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_start_just_after_the_gateway_is_cleared_uses_the_login_and_not_the_key() {
+            use crate::secrets::{GATEWAY_URL, MemorySecrets};
+
+            let rig = Rig::new(None);
+            let secrets = Arc::new(MemorySecrets::default());
+            rig.login.set_secrets(secrets.clone());
+            secrets
+                .set(GATEWAY_URL, "http://stored.test/gateway")
+                .unwrap();
+            let key = held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            rig.answer(&rig.default_location(), Some(&signed_in("d@example.com")));
+            rig.login.round().await;
+            assert_eq!(rig.asked(), Vec::<String>::new());
+            assert_eq!(rig.records(), vec![key]);
+
+            secrets.set(GATEWAY_URL, "").unwrap();
+
+            starts_at_its_default_login(&rig, "d@example.com").await;
+        }
+
+        #[tokio::test]
+        async fn a_subscription_whose_check_did_not_run_is_account_failed_and_try_again_starts_none()
+         {
+            let rig = Rig::new(None);
+            held_key(&rig, AccountKind::ApiKey, AccountStatus::Ready);
+            let sign_in = signed_in_here(&rig, "a@example.com");
+            rig.answer(Path::new(&sign_in.directory), Some("not json"));
+
+            for try_again in [false, true] {
+                let error = rig.login.choose(None, try_again).await.unwrap_err();
+                assert_eq!(
+                    refusal(error),
+                    (
+                        "account_failed",
+                        "a@example.com could not be checked on this machine; see the daemon log."
+                            .to_owned()
+                    ),
+                    "try_again {try_again}"
+                );
+            }
+        }
+
         #[tokio::test]
         async fn a_picked_key_starts_past_the_sign_ins_and_asks_for_no_login() {
             let rig = Rig::new(None);

@@ -5672,7 +5672,7 @@ mod unsettle {
 
 mod start_on_an_account {
     use foundry_proto::factory::{
-        AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
     };
     use foundry_proto::ids::AccountId;
 
@@ -5756,7 +5756,7 @@ mod start_on_an_account {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("status.json"), signed_in(email)).unwrap();
         let record = AccountRecord {
-            kind: foundry_proto::factory::AccountKind::Subscription,
+            kind: AccountKind::Subscription,
             id,
             owner: f.me,
             provider: Provider::Claude,
@@ -5775,6 +5775,21 @@ mod start_on_an_account {
             .write_own_factory(f.me, FactoryBody::Account(record.clone()))
             .unwrap();
         record
+    }
+
+    pub(super) fn key(f: &Fixture, kind: AccountKind, status: AccountStatus) -> AccountRecord {
+        let record = account(f, "Team key", status);
+        let key = AccountRecord {
+            kind,
+            identity: IdentityKey::new("key", &record.id.to_string()),
+            ..record
+        };
+        f.store
+            .lock()
+            .unwrap()
+            .write_own_factory(f.me, FactoryBody::Account(key.clone()))
+            .unwrap();
+        key
     }
 
     pub(super) async fn chosen(
@@ -6020,6 +6035,204 @@ mod start_on_an_account {
     }
 }
 
+mod start_on_a_key {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, IdentityKey, Provider,
+    };
+    use foundry_proto::settings::ProviderAccounts;
+
+    use crate::secrets::GATEWAY_URL;
+
+    use super::start_on_an_account::{Held, ORG, SCRIPT, chosen, held_login, key, seen, signed_in};
+    use super::*;
+
+    const KINDS: [AccountKind; 2] = [AccountKind::ApiKey, AccountKind::Endpoint];
+
+    fn default_answers(held: &Held, text: &str) {
+        std::fs::write(held.default.join("status.json"), text).unwrap();
+    }
+
+    fn checks(held: &Held) -> String {
+        std::fs::read_to_string(&held.asked).unwrap_or_default()
+    }
+
+    fn only_the_default_asked(held: &Held) {
+        assert_eq!(checks(held).trim(), held.default.display().to_string());
+    }
+
+    fn changed(f: &Fixture, change: impl FnOnce(&mut ProviderAccounts)) {
+        let mut store = f.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        change(
+            settings
+                .accounts
+                .providers
+                .entry(Provider::Claude)
+                .or_default(),
+        );
+        store.apply_settings(settings).unwrap();
+    }
+
+    async fn starts_on(f: &Fixture, account: Option<&AccountRecord>) {
+        let id = chosen(f, StartChoice::default()).await.unwrap();
+        let seen = seen(f, id).await;
+        let there = account.map_or_else(
+            || "CLAUDE_CONFIG_DIR unset".to_owned(),
+            |record| format!("CLAUDE_CONFIG_DIR={}", record.directory),
+        );
+        assert!(seen.contains(&there), "{there} is not in {seen}");
+    }
+
+    async fn refused(f: &Fixture) -> (&'static str, String) {
+        let before = session_records(&f.store, f.me);
+        let error = chosen(f, StartChoice::default()).await.unwrap_err();
+        assert_eq!(session_records(&f.store, f.me), before);
+        match error {
+            SessionError::Account { reason, said } => (reason, said),
+            other => panic!("not an account refusal: {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unpicked_start_asks_for_a_default_login_with_no_record_and_uses_it_not_the_key() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        key(&f, AccountKind::ApiKey, AccountStatus::Ready);
+        default_answers(&held, &signed_in("d@example.com"));
+
+        starts_on(&f, None).await;
+
+        only_the_default_asked(&held);
+        let found = f.store.lock().unwrap().accounts().unwrap();
+        assert!(
+            found
+                .iter()
+                .any(|record| record.default_login && record.email == "d@example.com"),
+            "{found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unpicked_start_uses_the_key_when_nobody_is_signed_in_and_checks_no_key() {
+        for kind in KINDS {
+            let mut f = Fixture::new(SCRIPT).await;
+            let held = held_login(&mut f, None);
+            let key = key(&f, kind, AccountStatus::Ready);
+
+            starts_on(&f, Some(&key)).await;
+
+            only_the_default_asked(&held);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unpicked_start_uses_the_key_when_the_login_it_finds_is_disabled_or_removed() {
+        for removed in [false, true] {
+            let mut f = Fixture::new(SCRIPT).await;
+            let held = held_login(&mut f, None);
+            let key = key(&f, AccountKind::ApiKey, AccountStatus::Ready);
+            default_answers(&held, &signed_in("d@example.com"));
+            let login = IdentityKey::new(ORG, "d@example.com");
+            changed(&f, |accounts| {
+                if removed {
+                    accounts.removed.insert(login);
+                } else {
+                    accounts.disabled.insert(login);
+                }
+            });
+
+            starts_on(&f, Some(&key)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unpicked_start_runs_on_a_sign_in_with_no_identity_and_not_on_the_key() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        key(&f, AccountKind::ApiKey, AccountStatus::Ready);
+        default_answers(&held, r#"{"loggedIn":true,"authMethod":"oauth_token"}"#);
+
+        starts_on(&f, None).await;
+    }
+
+    #[tokio::test]
+    async fn an_unpicked_start_whose_login_check_did_not_run_is_refused_and_not_put_on_the_key() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        key(&f, AccountKind::ApiKey, AccountStatus::Ready);
+        default_answers(&held, "not json");
+
+        assert_eq!(
+            refused(&f).await,
+            (
+                "no_account",
+                "No Claude account is signed in on this machine.".to_owned()
+            )
+        );
+        only_the_default_asked(&held);
+    }
+
+    #[tokio::test]
+    async fn an_unpicked_start_just_after_the_gateway_is_cleared_uses_the_login_not_the_key() {
+        let mut f = Fixture::new(SCRIPT).await;
+        let held = held_login(&mut f, None);
+        key(&f, AccountKind::ApiKey, AccountStatus::Ready);
+        default_answers(&held, &signed_in("d@example.com"));
+        f.secrets
+            .set(GATEWAY_URL, "http://stored.test/gateway")
+            .unwrap();
+        starts_on(&f, None).await;
+        assert_eq!(checks(&held), "");
+
+        f.secrets.set(GATEWAY_URL, "").unwrap();
+        starts_on(&f, None).await;
+
+        only_the_default_asked(&held);
+    }
+
+    #[tokio::test]
+    async fn an_unpicked_start_beside_the_machines_own_login_uses_the_key_once_the_order_does() {
+        for key_first in [true, false] {
+            let mut f = Fixture::new(SCRIPT).await;
+            let held = held_login(&mut f, None);
+            default_answers(&held, &signed_in("d@example.com"));
+            let key = if key_first {
+                let key = key(&f, AccountKind::ApiKey, AccountStatus::Ready);
+                f.sessions.login().round().await;
+                key
+            } else {
+                starts_on(&f, None).await;
+                key(&f, AccountKind::ApiKey, AccountStatus::Ready)
+            };
+
+            starts_on(&f, None).await;
+
+            changed(&f, |accounts| accounts.order = vec![key.identity.clone()]);
+            starts_on(&f, Some(&key)).await;
+            assert!(!checks(&held).contains(&key.directory));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unpicked_start_on_a_failed_key_is_refused_in_the_specs_words() {
+        for kind in KINDS {
+            let mut f = Fixture::new(SCRIPT).await;
+            let held = held_login(&mut f, None);
+            key(&f, kind, AccountStatus::Failed);
+
+            assert_eq!(
+                refused(&f).await,
+                (
+                    "account_turn_failed",
+                    "Team key has completed no turn on this machine since it was added or since the vendor refused it. Try again, or check the account with its vendor.".to_owned()
+                )
+            );
+            only_the_default_asked(&held);
+        }
+    }
+}
+
 mod resume_on_its_account {
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -6192,6 +6405,41 @@ mod resume_on_its_account {
         );
         assert!(asked(&held).contains(&first.directory));
         assert!(!asked(&held).contains(&other.directory));
+    }
+
+    mod on_a_key {
+        use foundry_proto::factory::AccountKind;
+
+        use super::super::start_on_an_account::key;
+        use super::*;
+
+        #[tokio::test]
+        async fn a_resume_on_a_key_runs_there_whatever_its_status_and_checks_nothing() {
+            for (kind, status) in [
+                (AccountKind::ApiKey, AccountStatus::Ready),
+                (AccountKind::ApiKey, AccountStatus::Failed),
+                (AccountKind::ApiKey, AccountStatus::AtLimit),
+                (AccountKind::Endpoint, AccountStatus::Failed),
+            ] {
+                let mut f = Fixture::new(SCRIPT).await;
+                let held = held_login(&mut f, None);
+                let key = key(&f, kind, status);
+                let old = settled(&f, bound(&key.identity, &key.directory));
+
+                let outcome = resumed(&f, old).await;
+
+                assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+                let new = replacement(&f, old).unwrap();
+                assert_eq!(new.body.account, bound(&key.identity, &key.directory));
+                let seen = seen(&f, new.body.id).await;
+                assert!(
+                    seen.contains(&format!("CLAUDE_CONFIG_DIR={}", key.directory)),
+                    "{seen}"
+                );
+                assert_eq!(asked(&held), "", "{kind:?} {status:?}");
+                assert_eq!(stored(&f, &key), key);
+            }
+        }
     }
 
     #[tokio::test]
@@ -6661,8 +6909,9 @@ mod at_limit_from_its_hooks {
     }
 
     mod failed_from_its_hooks {
-        use foundry_proto::factory::{AccountKind, IdentityKey};
+        use foundry_proto::factory::AccountKind;
 
+        use super::super::start_on_an_account::key;
         use super::*;
 
         const REFUSED: [&str; 2] = [
@@ -6670,6 +6919,7 @@ mod at_limit_from_its_hooks {
             r#"{"hook_event_name":"StopFailure","error":"billing_error"}"#,
         ];
         const BROKEN: &str = r#"{"hook_event_name":"StopFailure","error":"server_error"}"#;
+        const UNKNOWN: &str = r#"{"hook_event_name":"StopFailure","error":"unknown"}"#;
         const STOPPED: &str = r#"{"hook_event_name":"Stop","last_assistant_message":"done"}"#;
 
         #[tokio::test]
@@ -6677,17 +6927,7 @@ mod at_limit_from_its_hooks {
             let mut f = Fixture::new(WAITS).await;
             held_login(&mut f, None);
             served(&mut f).await;
-            let record = account(&f, "Team key", AccountStatus::Ready);
-            let key = AccountRecord {
-                kind: AccountKind::ApiKey,
-                identity: IdentityKey::new("key", &record.id.to_string()),
-                ..record
-            };
-            f.store
-                .lock()
-                .unwrap()
-                .write_own_factory(f.me, FactoryBody::Account(key.clone()))
-                .unwrap();
+            let key = key(&f, AccountKind::ApiKey, AccountStatus::Ready);
             let mut id = chosen(&f, StartChoice::default()).await.unwrap();
 
             for refused in REFUSED {
@@ -6715,6 +6955,53 @@ mod at_limit_from_its_hooks {
                 assert_eq!(post(f.url(id), Some(f.token(id)), STOPPED).await, 204);
                 assert_eq!(held(&f, &key), key);
             }
+        }
+
+        #[tokio::test]
+        async fn a_ready_key_whose_turn_breaks_for_another_reason_is_left_as_it_was() {
+            let mut f = Fixture::new(WAITS).await;
+            held_login(&mut f, None);
+            served(&mut f).await;
+            let key = key(&f, AccountKind::ApiKey, AccountStatus::Ready);
+            let id = chosen(&f, StartChoice::default()).await.unwrap();
+
+            for broken in [BROKEN, UNKNOWN] {
+                assert_eq!(post(f.url(id), Some(f.token(id)), broken).await, 204);
+                assert_eq!(held(&f, &key), key, "{broken}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_key_at_limit_from_its_first_limited_turn_starts_again_only_with_try_again() {
+            let mut f = Fixture::new(WAITS).await;
+            held_login(&mut f, None);
+            served(&mut f).await;
+            let key = key(&f, AccountKind::ApiKey, AccountStatus::Ready);
+            let first = chosen(&f, StartChoice::default()).await.unwrap();
+
+            assert_eq!(post(f.url(first), Some(f.token(first)), LIMITED).await, 204);
+            assert_eq!(held(&f, &key).status, AccountStatus::AtLimit);
+            assert_eq!(held(&f, &key).at_limit.map(|by| by.session), Some(first));
+
+            let error = chosen(&f, StartChoice::default()).await.unwrap_err();
+            let SessionError::Account { reason, said } = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(reason, "account_at_limit");
+            assert_eq!(
+                said,
+                "Team key hit its usage limit on this machine. Try again, or pick another account."
+            );
+
+            let again = StartChoice {
+                try_again: true,
+                ..StartChoice::default()
+            };
+            let next = chosen(&f, again).await.unwrap();
+            assert_eq!(held(&f, &key).status, AccountStatus::AtLimit);
+
+            assert_eq!(post(f.url(next), Some(f.token(next)), STOPPED).await, 204);
+            assert_eq!(held(&f, &key), key);
         }
 
         #[tokio::test]
