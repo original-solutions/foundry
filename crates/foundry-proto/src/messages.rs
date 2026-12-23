@@ -892,22 +892,23 @@ mod tests {
         }
     }
 
-    mod council_merge {
-        use super::super::*;
-
-        #[test]
-        fn the_council_merge_needs_the_protocol_after_a_scheduled_start_and_this_build_speaks_it() {
-            assert_eq!(COUNCIL_MERGE_SINCE, SCHEDULED_STARTS_SINCE + 1);
-            assert_eq!(PROTOCOL, COUNCIL_MERGE_SINCE);
-        }
-    }
-
     mod scheduled_starts {
         use super::super::*;
 
         #[test]
         fn a_scheduled_start_needs_the_protocol_after_the_sandbox() {
             assert_eq!(SCHEDULED_STARTS_SINCE, SANDBOX_SINCE + 1);
+        }
+    }
+
+    mod council_merge {
+        use super::super::*;
+
+        #[test]
+        fn the_council_merge_needs_the_protocol_after_the_scheduled_start_and_this_build_speaks_it()
+        {
+            assert_eq!(COUNCIL_MERGE_SINCE, SCHEDULED_STARTS_SINCE + 1);
+            assert_eq!(PROTOCOL, COUNCIL_MERGE_SINCE);
         }
     }
 
