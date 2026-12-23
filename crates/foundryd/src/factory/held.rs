@@ -209,6 +209,7 @@ pub async fn run(
     reader: Arc<crate::gateway::Reader>,
     sandbox: Option<SandboxCheck>,
     claude: Vec<String>,
+    codex: Vec<String>,
     data: PathBuf,
 ) {
     let home = std::env::var_os("HOME");
@@ -228,6 +229,7 @@ pub async fn run(
         review,
         sandbox,
         claude,
+        codex,
         Some(data),
         crate::clock::system(),
     )
@@ -251,6 +253,7 @@ pub(crate) async fn run_with(
     review: Option<ReviewCheck>,
     sandbox: Option<SandboxCheck>,
     claude: Vec<String>,
+    _codex: Vec<String>,
     data: Option<PathBuf>,
     clock: Arc<dyn Clock>,
 ) {
@@ -805,7 +808,7 @@ mod tests {
         review: Option<ReviewCheck>,
         claude: Vec<String>,
     ) -> (Rig, Arc<AtomicUsize>) {
-        rig_checking(dir, review, None, claude)
+        rig_checking(dir, review, None, claude, Vec::new())
     }
 
     fn fake_claude(dir: &Path) -> PathBuf {
@@ -855,6 +858,7 @@ mod tests {
         review: Option<ReviewCheck>,
         sandbox: Option<SandboxCheck>,
         claude: Vec<String>,
+        codex: Vec<String>,
     ) -> (Rig, Arc<AtomicUsize>) {
         let store = Arc::new(Mutex::new(
             Store::open(dir.path().join("foundry.db")).unwrap(),
@@ -879,6 +883,7 @@ mod tests {
             review,
             sandbox,
             claude,
+            codex,
             Some(dir.path().to_path_buf()),
             clock.clone(),
         ));
@@ -1594,6 +1599,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
             clock.clone(),
         ));
@@ -1739,7 +1745,7 @@ mod tests {
                 socat: tools.socat.clone(),
             };
             let claude = fake_claude(dir.path()).display().to_string();
-            let (rig, _) = rig_checking(dir, None, Some(check), vec![claude]);
+            let (rig, _) = rig_checking(dir, None, Some(check), vec![claude], Vec::new());
             (rig, tools)
         }
 
@@ -2168,6 +2174,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
                 clock.clone(),
             ));
@@ -2206,6 +2213,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
                 Arc::new(FakeClock::new()),
@@ -2792,6 +2800,178 @@ mod tests {
         }
     }
 
+    mod codex_agent {
+        use foundry_proto::factory::{AgentCan, AgentHeld, AgentHeldModel, Provider};
+
+        use super::*;
+        use crate::codex_models::tests::{PRINTED, calls, listed, printing, stand_in};
+
+        const VERSION: &str = "echo 'codex-cli 0.179.0'";
+
+        fn rig_running(dir: tempfile::TempDir) -> Rig {
+            let claude = fake_claude(dir.path()).display().to_string();
+            let codex = dir.path().join("codex-under-test").display().to_string();
+            rig_checking(dir, None, None, vec![claude], vec![codex]).0
+        }
+
+        fn rig_of(version: &str) -> Rig {
+            let dir = tempfile::tempdir().unwrap();
+            let models = printing(dir.path(), PRINTED);
+            stand_in(dir.path(), version, &models);
+            rig_running(dir)
+        }
+
+        fn agents(rig: &Rig) -> Vec<AgentHeld> {
+            held(rig).map(|held| held.agents).unwrap_or_default()
+        }
+
+        fn codex(version: &str, models: Vec<AgentHeldModel>) -> AgentHeld {
+            AgentHeld {
+                provider: Provider::Codex,
+                version: Some(version.to_owned()),
+                models,
+                seat: AgentCan::default(),
+                build: AgentCan::default(),
+            }
+        }
+
+        async fn agents_become(rig: &Rig, wanted: &[AgentHeld]) {
+            wait_for(|| agents(rig) == wanted).await;
+            assert_eq!(agents(rig), wanted);
+        }
+
+        async fn checks(rig: &Rig, count: usize) {
+            for _ in 0..count {
+                let_a_check_run();
+                pass(rig, CHECK_EVERY).await;
+            }
+            let_a_check_run();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_is_one_entry_that_can_neither_seat_nor_build_and_claude_keeps_its_field() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322")
+            );
+            let home = rig.dir.path().join("codex-models").display().to_string();
+            assert_eq!(
+                calls(rig.dir.path()),
+                [format!("--version|{home}"), format!("debug models|{home}")]
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_with_no_codex_has_no_entry_and_no_folder_for_it() {
+            let rig = rig_running(tempfile::tempdir().unwrap());
+            version_after(&rig, None).await.expect("a record at once");
+            checks(&rig, 2).await;
+            assert_eq!(agents(&rig), []);
+            assert!(!rig.dir.path().join("codex-models").exists());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_that_names_no_version_has_no_entry() {
+            let rig = rig_of("echo 'codex-cli'");
+            wait_for(|| !calls(rig.dir.path()).is_empty()).await;
+            checks(&rig, 2).await;
+            assert_eq!(agents(&rig), []);
+            assert_eq!(calls(rig.dir.path()).len(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_whose_models_cannot_be_read_has_its_version_and_no_models() {
+            let logged = crate::test_log::Logged::everywhere();
+            let dir = tempfile::tempdir().unwrap();
+            stand_in(dir.path(), VERSION, "exit 2");
+            let rig = rig_running(dir);
+            agents_become(&rig, &[codex("0.179.0", Vec::new())]).await;
+            checks(&rig, 1).await;
+            pass(&rig, CLAUDE_READ_EVERY).await;
+            wait_for(|| calls(rig.dir.path()).len() == 4).await;
+            checks(&rig, 1).await;
+            assert_eq!(calls(rig.dir.path()).len(), 4);
+            let home = rig.dir.path().display().to_string();
+            let warnings: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| line.contains("codex debug models") && !line.contains(&home))
+                .collect();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_is_read_again_only_after_five_minutes() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            checks(&rig, 12).await;
+            assert_eq!(calls(rig.dir.path()).len(), 2, "one read in a minute");
+            pass(&rig, Duration::from_secs(4 * 60)).await;
+            wait_for(|| calls(rig.dir.path()).len() == 4).await;
+            assert_eq!(calls(rig.dir.path()).len(), 4, "read after five minutes");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_new_codex_binary_is_read_at_the_next_check() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            stand_in(rig.dir.path(), "echo 'codex-cli 0.180.0'", "exit 2");
+            checks(&rig, 1).await;
+            agents_become(&rig, &[codex("0.180.0", Vec::new())]).await;
+            assert_eq!(calls(rig.dir.path()).len(), 4);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_that_is_removed_loses_its_entry_and_one_put_back_is_read_at_once() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            let path = rig.dir.path().join("codex-under-test");
+            let aside = rig.dir.path().join("aside");
+            std::fs::rename(&path, &aside).unwrap();
+            checks(&rig, 2).await;
+            assert_eq!(agents(&rig), []);
+            assert_eq!(calls(rig.dir.path()).len(), 2);
+            std::fs::rename(&aside, &path).unwrap();
+            checks(&rig, 1).await;
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_that_hangs_holds_up_no_login_no_skill_and_no_claude_version() {
+            let rig = rig_of("exec sleep 47");
+            let first = version_after(&rig, None).await;
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322"),
+                "the first record has Claude's version"
+            );
+            wait_for(|| !calls(rig.dir.path()).is_empty()).await;
+            assert_eq!(calls(rig.dir.path()).len(), 1, "codex --version is running");
+
+            set_from(
+                &*rig.secrets,
+                "github:octocat",
+                "ghp_held_codex\n".as_bytes(),
+            )
+            .unwrap();
+            let skill = rig.skill.join(crate::skills::hub::FACTORY_BUILD);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: factory-build\ndescription: Builds.\n---\n",
+            )
+            .unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            let now = held(&rig).unwrap();
+            assert_eq!(now.logins, ["octocat"]);
+            assert!(now.skill);
+            assert_eq!(now.agents, []);
+        }
+    }
+
     mod pool_epoch {
         use axum::Router;
         use axum::routing::get;
@@ -3022,6 +3202,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     None,
                     self.clock.clone(),

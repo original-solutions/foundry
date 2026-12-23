@@ -560,7 +560,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         &home,
         sessions::Config {
             claude: claude.clone(),
-            codex,
+            codex: codex.clone(),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -836,6 +836,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 gateway_reader.clone(),
                 sandbox,
                 claude,
+                codex,
                 home.clone(),
             )),
         ),
