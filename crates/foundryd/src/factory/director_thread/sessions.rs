@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
@@ -11,6 +12,21 @@ use crate::factory::worker::WorkerError;
 pub enum ThreadKind {
     Conversation,
     HandOff,
+}
+
+const THREAD: &str = "director";
+const CONVERSATION: &str = "conversation";
+
+pub fn thread_folder(data: &Path) -> PathBuf {
+    data.join(THREAD)
+}
+
+pub fn conversation_folder(data: &Path) -> PathBuf {
+    thread_folder(data).join(CONVERSATION)
+}
+
+pub fn names_conversation(folder: &str) -> bool {
+    folder.ends_with(&format!("-{THREAD}-{CONVERSATION}"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +255,23 @@ mod tests {
             effort: "high".to_owned(),
             files: files(),
             line: "Read note-1.txt.".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_name_claude_code_gives_the_conversations_folder_is_known_for_what_it_is() {
+        let named = |folder: &Path| folder.to_str().unwrap().replace(['/', '.'], "-");
+        let data = Path::new("/home/x/.local/share/foundry");
+        assert_eq!(
+            conversation_folder(data),
+            data.join("director/conversation")
+        );
+        assert!(names_conversation(&named(&conversation_folder(data))));
+        for other in [
+            thread_folder(data).join("hand-off/1"),
+            data.join("conversation"),
+        ] {
+            assert!(!names_conversation(&named(&other)), "{other:?}");
         }
     }
 
