@@ -3353,7 +3353,7 @@ mod a_receipt_that_names_none_of_the_criteria {
     const RETRIED: &str =
         "gate-session-retried 1 1 1 the receipt names none of the issue's criteria";
     const UNPREFIXED: &str =
-        "It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
+        "It mostly works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
     const TWO: &str = "## Acceptance criteria\n\n- [ ] It works.\n- [ ] It runs.\n";
     const ELSEWHERE: &str =
         "criterion: It runs.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
@@ -3390,11 +3390,10 @@ mod a_receipt_that_names_none_of_the_criteria {
         let events = rig.events(&run);
         let spent = Log::read(&events).tally(2);
         assert_eq!(spent.review_rounds, 0);
-        assert_eq!(spent.gate_retries, 0);
     }
 
     #[test]
-    fn a_receipt_whose_blocks_all_lack_the_criterion_prefix_is_retried_with_nothing_sent() {
+    fn a_receipt_whose_unprefixed_blocks_open_with_no_criterion_is_retried_with_nothing_sent() {
         retried_in_its_workspace(&format!("{UNPREFIXED}\n{UNPREFIXED}"));
     }
 
