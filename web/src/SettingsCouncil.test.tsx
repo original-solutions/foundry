@@ -238,6 +238,21 @@ describe("council", () => {
       await waitFor(() => expect(posted(calls)).toHaveLength(1));
       expect(posted(calls)[0].body).toEqual({ correctness: { model: "opus" }, shipping_risk: {}, intent: { model: "fable", effort: "low" } });
     });
+
+    it("marks an edited Codex model that changed elsewhere, and asks for a look before it posts", async () => {
+      open.seats = true;
+      const calls = await hold({ intent: { codex: { model: "gpt-5.6-sol", effort: "high" } } });
+      const codexModel = () => within(seat("Intent")).getByLabelText("Codex model") as HTMLInputElement;
+      fireEvent.change(codexModel(), { target: { value: "gpt-mine" } });
+      await incoming(2, { intent: { codex: { model: "gpt-theirs", effort: "high" } } });
+      expect(row(codexModel()).getAttribute("data-stale")).toBe("true");
+      expect(row(codexModel()).textContent).toContain("This changed elsewhere, to gpt-theirs, since you edited it.");
+      expect(codexModel().value).toBe("gpt-mine");
+      fireEvent.click(within(bar()!).getByRole("button", { name: "Look again" }));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(posted(calls)).toEqual([]);
+      expect(within(bar()!).getByRole("button", { name: "Save 1 change" })).toBeDefined();
+    });
   });
 
   describe("one vendor", () => {
@@ -279,6 +294,19 @@ describe("council", () => {
       fireEvent.change(effort("Intent"), { target: { value: "low" } });
       fireEvent.click(screen.getByRole("button", { name: "Use default for Correctness model" }));
       expect(bar()).toBeNull();
+      expect(posted(calls)).toEqual([]);
+    });
+
+    it("disables a seat's Codex controls too, and a change to one keeps no draft", async () => {
+      open.seats = true;
+      const calls = await behind(COUNCIL_SETTINGS_SINCE - 1, { intent: { codex: { model: "gpt-5.6-sol", effort: "high" } } });
+      for (const [label, value] of [["Codex model", "gpt-other"], ["Codex effort", "low"], ["Agent", "claude"]]) {
+        const control = within(seat("Intent")).getByLabelText(label!);
+        expect(control.matches(":disabled")).toBe(true);
+        expect(within(row(control)).getByText(reason)).toBeDefined();
+        fireEvent.change(control, { target: { value } });
+        expect(bar()).toBeNull();
+      }
       expect(posted(calls)).toEqual([]);
     });
 
@@ -468,6 +496,21 @@ describe("a council seat on Codex", () => {
       expect(row(field("Shipping risk", missing)).textContent).toContain(HALF);
       expect(bar()).not.toBeNull();
       expect(seat("Intent").textContent).not.toContain(HALF);
+    });
+
+    it("says the half-choice sentence once beside Save for two seats, and on each seat's own row", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      const calls = await showSeats(undefined);
+      pick("Shipping risk", "Agent", "codex");
+      pick("Intent", "Agent", "codex");
+      pick("Intent", "Codex model", "gpt-5.6-sol");
+      await save();
+      expect(posted(calls)).toEqual([]);
+      expect(within(bar()!).getAllByText(HALF)).toHaveLength(1);
+      expect(row(field("Shipping risk", "Codex model")).textContent).toContain(HALF);
+      expect(row(field("Intent", "Codex effort")).textContent).toContain(HALF);
+      expect(errors).not.toHaveBeenCalled();
+      errors.mockRestore();
     });
 
     it("drops the half-choice sentence once the seat goes back to Claude or gets its value", async () => {
