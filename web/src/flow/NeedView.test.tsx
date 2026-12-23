@@ -6,6 +6,7 @@ import type { AttentionItem } from "../attention/attention";
 import type { MachineView, WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, OTHER, waitingIssue } from "../test-fixtures";
+import { TerminalActions } from "../TerminalMenu";
 import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "../test-utils";
 import { NeedView } from "./NeedView";
 import type { FlowBoard, FlowCard, FlowTerminal } from "./place";
@@ -108,6 +109,24 @@ describe("going through what needs you", () => {
     await show(boardOf([asks()], { next: [blocked(11, 7), blocked(12, 11), blocked(13, 9)] }));
     expect(within(view()).getByRole("heading", { name: "HOLDS BACK 2" })).toBeDefined();
     expect(within(view()).getByRole("list", { name: "What needs you" }).textContent).toContain("holds back 2");
+  });
+
+  it("offers Resume for a scheduled session its limit stopped, as the board does", async () => {
+    fakeDaemon({});
+    const over = item("scheduled_over_limit", { id: "scheduled_over_limit:s7", title: "Scheduled session over its limit", detail: "nightly-deps stopped after 120 minutes" });
+    const machine: MachineView = { id: ME, name: "studio", listed: true, status: "online", sample: null, workspaces: [], settled: [{ id: "s7", terminal: "t7", model: "opus", name: "nightly-deps", workspace: "nightly", workspaceId: "w-gone", state: "finished", since: NOW - 60 * MIN }] };
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={shell}>
+          <TerminalActions onOpen={() => {}} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+            <Host first={boardOf([base({ key: over.id, kind: "alert", items: [over] })])} start={over.id} />
+          </TerminalActions>
+        </Shell.Provider>,
+        { machines: [machine] },
+      ),
+    );
+    expect(within(view()).getByText("nightly-deps stopped after 120 minutes")).toBeDefined();
+    expect(within(view()).getByRole("button", { name: "Resume" }).hasAttribute("data-primary")).toBe(true);
   });
 
   it("links questions to their issue, first among the buttons, and leaves a run Retry can send on to Retry", async () => {

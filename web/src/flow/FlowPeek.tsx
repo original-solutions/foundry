@@ -248,6 +248,7 @@ function runAsked(draft: HeldDraft | undefined): boolean {
 }
 
 function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
+  const now = useNow(30_000);
   const need = needOf(card);
   const draft = useShownDraft(card);
   const held = card.run?.held;
@@ -264,7 +265,7 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
       )}
       <DirectorPeek card={card} edit={edit} />
       {card.run?.held === "stuck" && <CouncilFindings run={card.run.item.run} retry={card.items.some(retryable)} />}
-      <NeedActions card={card} drafts={false} />
+      <NeedActions card={card} now={now} drafts={false} />
     </div>
   );
 }

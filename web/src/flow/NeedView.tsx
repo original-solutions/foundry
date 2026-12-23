@@ -146,7 +146,7 @@ function HoldsBack({ cards }: { cards: Placed[] }) {
   );
 }
 
-function Ask({ card }: { card: Placed }) {
+function Ask({ card, now }: { card: Placed; now: number }) {
   const need = needOf(card);
   const held = card.run?.held;
   const todos = todosOf(card);
@@ -178,7 +178,7 @@ function Ask({ card }: { card: Placed }) {
             <LucideExternalLink className={`size-3 ${drafted ? "flow-muted-icon" : "[&_path]:fill-(--flow-on-accent)"}`} />
           </a>
         )}
-        <NeedActions card={card} second={answer !== undefined && !drafted} />
+        <NeedActions card={card} now={now} second={answer !== undefined && !drafted} />
       </div>
     </>
   );
@@ -217,7 +217,7 @@ function Detail({ card, left, back, projects, machines, here, now }: { card: Pla
         <h3 className="text-[20px] leading-[26px] font-semibold break-words">{titleOf(card)}</h3>
       </div>
       {left === undefined ? (
-        <Ask card={card} />
+        <Ask card={card} now={now} />
       ) : (
         <p role="status" className="rounded-md bg-(--flow-raised) px-3 py-2.5 text-sm leading-5">
           {left}

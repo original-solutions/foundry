@@ -168,6 +168,8 @@ mod council_review;
 pub mod council_settings;
 pub mod digest;
 mod director;
+mod director_job;
+pub mod director_save;
 pub mod director_settings;
 pub mod director_thread;
 mod error;
@@ -253,6 +255,7 @@ pub struct Api {
     arbiters: arbiter::Rulings,
     directors: director::Directors,
     councils: council_review::Councils,
+    thread_turns: Arc<tokio::sync::Mutex<()>>,
     state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
     events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
 }
@@ -300,6 +303,7 @@ impl Api {
             arbiters,
             directors,
             councils,
+            thread_turns: Arc::default(),
             state_cache: Arc::default(),
             events_cache: Arc::default(),
         }

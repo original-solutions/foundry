@@ -1,21 +1,24 @@
 import { skipToken, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { closable, dismissable, leaveItem, RETRY_SENT, retryable, retryItem, sendItem, settle, type AttentionItem, type AttentionKind } from "../attention/attention";
 import { issueNumber } from "../factory";
+import { type MachineView, numbered, resumesHere, type SettledSession, settledUntil } from "../fleet";
 import type { HeldDraft, HeldRetry } from "../generated/wire";
 import { plural } from "../labels";
 import { projectSpot } from "../landing";
 import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
 import { ResumeButton, ResumePanel, useRunResume } from "../ResumeRun";
+import { type Context, useTerminalActions } from "../TerminalMenu";
+import { agoText } from "../trail";
 import { flowAttentionKey } from "./attention";
 import { type Forget, refused, RETRIED, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
 import { idOf, lookAt } from "./changes";
 import { look } from "./look";
 import { type Goes, kindWord, rowOf, TONE } from "./needText";
-import type { FlowCard as Placed, FlowWorkspace } from "./place";
+import { type FlowCard as Placed, type FlowWorkspace, overLimitSession } from "./place";
 import { stripLabel } from "./SlotsStrip";
 
 const CHIP = "rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold";
@@ -61,6 +64,7 @@ type Act =
   | { key: string; does: "open"; terminal: string }
   | { key: string; does: "retry" | "close" | "dismiss" | "send" | "edit" | "leave"; item: AttentionItem }
   | { key: string; does: "changes"; workspace: string }
+  | { key: string; does: "resume"; session: SettledSession; run: () => Promise<boolean> }
   | { key: string; does: "goes"; goes: Goes; machine: string; project: string | null };
 
 interface Offered {
@@ -98,7 +102,19 @@ function draftActs(card: Placed, item: AttentionItem, kind: DraftKind): Offered[
   return [send, ...(kind.edits ? [edit] : []), ...(changes ? [changes] : []), leave];
 }
 
-function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft | undefined): Offered[] {
+function resumeAct(item: AttentionItem, at: Context, now: number): Act | undefined {
+  const { machine, session } = overLimitSession(item, at.machines) ?? {};
+  if (!machine || !session || (settledUntil(session) ?? now) <= now || !resumesHere(session, machine.status === "offline", at.resuming)) return undefined;
+  return { key: `resume ${session.id}`, does: "resume", session, run: () => at.resume(session.id, session.name) };
+}
+
+function stoppedNames(card: Placed, machines: MachineView[]): Map<string, string> {
+  const stopped = card.items.flatMap((item) => overLimitSession(item, machines)?.session ?? []);
+  const names = numbered(stopped.map((s) => s.name));
+  return new Map(stopped.map((s, i) => [s.id, names[i]]));
+}
+
+function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft | undefined, resumeOf: (item: AttentionItem) => Act | undefined): Offered[] {
   const kind = draftKind(shown);
   if (item && kind && answering(item, shown)) return draftActs(card, item, kind);
   const row = item ? rowOf(item.kind) : undefined;
@@ -106,7 +122,9 @@ function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft 
   const terminal = !item ? card.lead?.terminal : row?.opens === "never" ? undefined : (item.terminal ?? (row?.opens === "lead" ? card.lead?.terminal : undefined));
   const changes = changesAct(card, item);
   const retry = item !== undefined && retryable(item);
-  const otherPrimary = retry || row?.goes !== undefined || changes?.primary === true;
+  const resume = item && resumeOf(item);
+  const otherPrimary = resume !== undefined || retry || row?.goes !== undefined || changes?.primary === true;
+  if (resume) acts.push({ act: resume, primary: true });
   if (terminal) acts.push({ act: { key: "open", does: "open", terminal }, primary: !otherPrimary });
   if (item && retry) acts.push({ act: { key: `retry ${item.id}`, does: "retry", item }, primary: true });
   if (changes) acts.push(changes);
@@ -116,9 +134,9 @@ function actsOf(card: Placed, item: AttentionItem | undefined, shown: HeldDraft 
   return acts;
 }
 
-function cardActs(card: Placed, shown: HeldDraft | undefined): Offered[] {
+function cardActs(card: Placed, shown: HeldDraft | undefined, resumeOf: (item: AttentionItem) => Act | undefined): Offered[] {
   const [first, ...rest] = card.items.length > 0 ? card.items : [undefined];
-  const all = [...actsOf(card, first, shown), ...rest.flatMap((item) => actsOf(card, item, shown).map((one) => ({ ...one, primary: false })))];
+  const all = [...actsOf(card, first, shown, resumeOf), ...rest.flatMap((item) => actsOf(card, item, shown, resumeOf).map((one) => ({ ...one, primary: false })))];
   return all.filter((one, at) => all.findIndex((other) => other.act.key === one.act.key) === at);
 }
 
@@ -276,7 +294,29 @@ export function DraftFoot({ card, edit }: { card: Placed; edit: () => void }) {
   );
 }
 
-export function NeedActions({ card, drafts = true, second = false }: { card: Placed; drafts?: boolean; second?: boolean }) {
+function SessionResumeButton({ act, name, now, primary, before, refocusRef }: { act: Extract<Act, { does: "resume" }>; name: string | undefined; now: number; primary: boolean; before: () => void; refocusRef: RefObject<string | undefined> }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const { key, session, run } = act;
+  useEffect(() => {
+    if (refocusRef.current !== key) return;
+    refocusRef.current = undefined;
+    if (lostFocus()) button.current?.focus();
+  }, [key, refocusRef]);
+  const press = async () => {
+    before();
+    refocusRef.current = key;
+    if ((await run()) && refocusRef.current === key) refocusRef.current = undefined;
+  };
+  const title = name === undefined || session.since === undefined ? undefined : `${name}, ended ${agoText(session.since, now)}`;
+  return (
+    <button ref={button} type="button" title={title} onClick={() => void press()} className={`${look(primary)} max-w-full`} data-primary={primary || undefined}>
+      <span className="truncate">{name === undefined ? "Resume" : `Resume ${name}`}</span>
+    </button>
+  );
+}
+
+export function NeedActions({ card, now, drafts = true, second = false }: { card: Placed; now: number; drafts?: boolean; second?: boolean }) {
+  const at = useTerminalActions();
   const { openChanges } = useShell();
   const client = useQueryClient();
   const mutationKey = needKey(card);
@@ -288,12 +328,14 @@ export function NeedActions({ card, drafts = true, second = false }: { card: Pla
     client.setQueryData<string[]>(retriedKey, (ids = []) => [...ids, item.id]);
   }, RETRY);
   const draft = useDraftAnswer(card);
+  const names = stoppedNames(card, at?.machines ?? []);
+  const refocusRef = useRef<string | undefined>(undefined);
   const navigate = useNavigate();
   useForgetRefused(mutationKey, refusedOrSent);
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
-  const acts = cardActs(card, draft.shown).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave")).map((one) => (second ? { ...one, primary: false } : one));
+  const acts = cardActs(card, draft.shown, (item) => at && resumeAct(item, at, now)).filter(({ act }) => drafts || (act.does !== "send" && act.does !== "edit" && act.does !== "leave")).map((one) => (second ? { ...one, primary: false } : one));
   const failed = last?.status === "error" ? last.error : null;
   const sent = rows.at(-1)?.retry === true && last?.status === "success";
   const forgetSent = () => {
@@ -345,6 +387,8 @@ export function NeedActions({ card, drafts = true, second = false }: { card: Pla
             Changes
           </button>
         );
+      case "resume":
+        return <SessionResumeButton key={act.key} act={act} name={card.items.length > 1 ? names.get(act.session.id) : undefined} now={now} primary={primary} before={forgetSent} refocusRef={refocusRef} />;
       case "send":
       case "leave":
         return <DraftButton key={act.key} does={act.does} item={act.item} primary={primary} draft={draft} before={forgetSent} />;

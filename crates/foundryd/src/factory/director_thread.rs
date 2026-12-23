@@ -12,6 +12,8 @@ use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::store::{Applied, Store, StoreError};
 
 pub mod body;
+pub mod hand_off;
+pub mod sessions;
 pub mod tokens;
 
 #[derive(Debug, thiserror::Error)]
@@ -402,7 +404,7 @@ mod tests {
                         text: leak.clone(),
                     }],
                 }],
-                vec![event.place],
+                vec![],
             )
             .unwrap();
 
@@ -433,13 +435,17 @@ mod tests {
         let reply = thread
             .reply(id, answer.clone(), Some(work.clone()))
             .unwrap();
+        let covers = vec![Stamp {
+            seq: 1,
+            by: machine(2),
+        }];
         let summary = thread
-            .summary("One draft.", vec![], vec![event.place, message.place])
+            .summary("One draft.", vec![], covers.clone())
             .unwrap();
         assert_eq!((message.id, message.text.as_str()), (id, "Why?"));
         assert_eq!((reply.message, &reply.answer), (id, &answer));
         assert_eq!(reply.work, Some(work));
-        assert_eq!(summary.covers, [event.place, message.place]);
+        assert_eq!(summary.covers, covers);
         assert_eq!(
             [event.place, message.place, reply.place, summary.place].map(|place| place.seq),
             [1, 2, 3, 4]

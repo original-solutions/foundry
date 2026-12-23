@@ -214,6 +214,17 @@ export const RUN_ENDED = "Ended. It resumes through its run.";
 export const settledUntil = (session: Pick<SettledSession, "state" | "since">): number | undefined =>
   sessionEnded(session.state) && session.since !== undefined ? session.since + SETTLED_FOR : undefined;
 
+export function settledIn(machines: MachineView[], id: string): { machine: MachineView; session: SettledSession } | undefined {
+  for (const machine of machines) {
+    const session = machine.settled?.find((s) => s.id === id);
+    if (session) return { machine, session };
+  }
+  return undefined;
+}
+
+export const resumesHere = (session: Pick<SettledSession, "id" | "run">, unreachable: boolean, resuming: ReadonlyMap<string, string>): boolean =>
+  !unreachable && session.run === undefined && !resuming.has(session.id);
+
 function replacedRun(body: { run?: string; resumed_from?: string }): string | undefined {
   const parts = body.run && body.resumed_from ? parseRun(body.run) : undefined;
   return parts && parts.attempt > 1 ? `${parts.owner}__${parts.repo}__${parts.issue}__${parts.attempt - 1}` : undefined;
@@ -676,7 +687,7 @@ export function locate(machines: MachineView[], id: string, sessions?: HostSessi
   return { machine: owner, workspace, session: relay.session, relay: true, name: workspace.name, label, fullLabel: label, glyph: sessionGlyph[relay.state] };
 }
 
-function numbered(names: string[]): string[] {
+export function numbered(names: string[]): string[] {
   const totals = new Map<string, number>();
   for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1);
   const seen = new Map<string, number>();

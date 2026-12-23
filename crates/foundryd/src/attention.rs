@@ -341,7 +341,7 @@ impl FactoryWork {
     }
 
     fn session(&self, session: &Session) -> bool {
-        self.sessions.contains(&session.id)
+        session.director_thread || self.sessions.contains(&session.id)
     }
 
     fn workspace(&self, workspace: WorkspaceId) -> bool {
@@ -2286,6 +2286,7 @@ mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -6229,6 +6230,7 @@ mod tests {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -6245,6 +6247,30 @@ mod tests {
         world.marked.sessions.insert(session.id, project);
         world.marked.workspaces.insert(session.workspace, project);
         assert_eq!(world.of(Kind::SessionStuck).len(), 1, "{:?}", world.items());
+    }
+
+    #[test]
+    fn a_director_session_with_no_project_raises_no_item_on_its_machine_or_another() {
+        let mut world = World::new();
+        for owner in [world.me, world.peer] {
+            for state in [
+                SessionState::Stuck,
+                SessionState::WaitingForYou,
+                SessionState::Failed,
+            ] {
+                let mut session = world.session(owner, state);
+                session.workspace = WorkspaceId::random();
+                world.put_session(owner, session.clone(), false);
+                let id = session.id.to_string();
+                let named = |world: &World| world.items().iter().any(|i| i.id.ends_with(&id));
+                assert!(named(&world), "{state:?}");
+
+                session.director_thread = true;
+                world.put_session(owner, session, false);
+
+                assert!(!named(&world), "{state:?}: {:?}", world.items());
+            }
+        }
     }
 
     #[test]
@@ -6697,6 +6723,7 @@ mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         });
         {
@@ -6741,6 +6768,7 @@ mod tests {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         };
         let record = AnyRecord::Session(Record {
             owner: me,
@@ -9630,6 +9658,7 @@ mod tests {
                     account: None,
                     run: None,
                     origin: Some(Origin::Scheduled { schedule, slot }),
+                    director_thread: false,
                 },
             })
         }

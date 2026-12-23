@@ -1,6 +1,6 @@
 import type { FoundIssue, Project } from "./api";
 import { cardActs, fromActs, linkActs, workFor } from "./flow/CardMenu";
-import { locate, type MachineView } from "./fleet";
+import { locate, type MachineView, resumesHere, settledIn } from "./fleet";
 import type { Destination } from "./jump";
 import { taskActs } from "./jumpTask";
 import { actsFor, OPEN_ICON, workspaceActs, type Act, type Context } from "./TerminalMenu";
@@ -16,9 +16,9 @@ export function foundActs(item: FoundIssue, at: Context | undefined): Act[] {
 
 export function settledActs(d: Extract<Destination, { kind: "settled" }>, at: Context, machines: MachineView[]): Act[] {
   const { id, name, workspaceId, archived } = d.ended;
-  const owner = machines.find((m) => m.settled?.some((s) => s.id === id));
+  const owner = settledIn(machines, id)?.machine;
   const workspace = archived ? undefined : owner?.workspaces.find((w) => w.id === workspaceId);
-  const resume: Act[] = d.unreachable || d.ended.run !== undefined || at.resuming.has(id) ? [] : [{ key: "resume", label: "Resume", icon: RESUME_ICON, run: () => at.resume(id, name), waits: true, group: "go" }];
+  const resume: Act[] = resumesHere(d.ended, d.unreachable, at.resuming) ? [{ key: "resume", label: "Resume", icon: RESUME_ICON, run: () => at.resume(id, name), waits: true, group: "go" }] : [];
   return [...resume, { key: "open", label: "Open its page", icon: OPEN_ICON, run: () => at.onOpen(d.terminal), group: "go" }, ...(owner && workspace ? workspaceActs(workspace, owner, at) : [])];
 }
 

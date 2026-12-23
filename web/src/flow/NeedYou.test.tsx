@@ -3,9 +3,10 @@ import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HeldUp, Project, SessionState } from "../api";
 import type { AttentionItem } from "../attention/attention";
-import { emptyState, type MachineView, type SessionView, type WorkspaceView } from "../fleet";
+import { emptyState, SETTLED_FOR, type MachineView, type SessionView, type SettledSession, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
+import { TerminalActions } from "../TerminalMenu";
 import { letters } from "../face";
 import { heldUp, ME, settings, waitingIssue } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withBoard, withFleet } from "../test-utils";
@@ -1821,5 +1822,214 @@ describe("need you removed machine not revoked at the gateway", () => {
     expectReason(card, detail, "err");
     expect(actionsOf(card)).toEqual(["Open Settings"]);
     expect(hrefOf(card, "Open Settings")).toBe(`/settings/machines/${ME}`);
+  });
+});
+
+describe("resume a scheduled session its limit stopped", () => {
+  const HOUR = 60 * 60_000;
+  const settled = (extra: Partial<SettledSession> = {}): SettledSession => ({ id: "s7", terminal: "t7", model: "opus", name: "nightly-deps", workspace: "nightly", workspaceId: "w1", state: "finished", since: NOW - HOUR, ...extra });
+  const over = (session = "s7", extra: Partial<AttentionItem> = {}) =>
+    item("scheduled_over_limit", {
+      id: `scheduled_over_limit:${session}`,
+      title: "Scheduled session over its limit",
+      detail: "nightly-deps on foundry-studio: stopped after 120 minutes; Resume it to carry on",
+      ...extra,
+    });
+  const fleetWith = (sessions: SettledSession[], extra: Partial<MachineView> = {}) => machineWith([view()], { settled: sessions, ...extra });
+  const workspaceCard = (machine: MachineView, items: AttentionItem[]) => placed({ key: "w1", workspaces: [{ workspace: machine.workspaces[0], machine }], items });
+
+  async function show(card: Placed, machine: MachineView) {
+    const onOpen = vi.fn();
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <TerminalActions onOpen={onOpen} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
+            <FlowCard card={card} now={NOW} projects={projects} machines={[machine]} typical={undefined} />
+          </TerminalActions>
+        </Shell.Provider>,
+        { machines: [machine] },
+      ),
+      "/",
+    );
+    return { card: screen.getByRole("article"), onOpen };
+  }
+
+  it("offers Resume, primary, on the card of the session's workspace", async () => {
+    fakeDaemon({});
+    const machine = fleetWith([settled()]);
+    const { card } = await show(workspaceCard(machine, [over()]), machine);
+    expectReason(card, "nightly-deps on foundry-studio: stopped after 120 minutes; Resume it to carry on", "warn");
+    expect(actionsOf(card)).toEqual(["Resume"]);
+    expect(primary(within(card).getByRole("button", { name: "Resume" }))).toBe(true);
+  });
+
+  it("offers Resume on the alert of a session whose workspace has no card", async () => {
+    fakeDaemon({});
+    const machine = fleetWith([settled({ workspaceId: "w-gone", archived: true })]);
+    const { card } = await show(alertCard(over()), machine);
+    expect(actionsOf(card)).toEqual(["Resume"]);
+  });
+
+  it("resumes the session, opens its new terminal, and offers no Resume while that runs", async () => {
+    let answer: (r: Response) => void = () => {};
+    const reply = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const resumed: string[] = [];
+    fakeDaemon({
+      "POST /api/sessions/:id/unsettle": (_, url) => {
+        resumed.push(url);
+        return reply;
+      },
+    });
+    const machine = fleetWith([settled()]);
+    const { card, onOpen } = await show(workspaceCard(machine, [over()]), machine);
+    fireEvent.click(within(card).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Resume" })).toBeNull());
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]).toContain("/api/sessions/s7/unsettle");
+    expect(onOpen).not.toHaveBeenCalled();
+    answer(json(200, { terminal: "t8" }));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t8"));
+  });
+
+  it("offers Resume again, and names the session, when the daemon refuses", async () => {
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(409, { code: "conflict", error: "the workspace is gone" }) });
+    const machine = fleetWith([settled()]);
+    const { card } = await show(workspaceCard(machine, [over()]), machine);
+    fireEvent.click(within(card).getByRole("button", { name: "Resume" }));
+    expect(await screen.findByText(/resume nightly-deps/)).toBeDefined();
+    await waitFor(() => expect(within(card).getByText("Resume")).toBeDefined());
+  });
+
+  it.each<[string, SettledSession[], Partial<MachineView>]>([
+    ["is not settled", [], {}],
+    ["is not the one settled", [settled({ id: "s8" })], {}],
+    ["is on a machine that cannot be reached", [settled()], { status: "offline" }],
+    ["belongs to a factory run", [settled({ run: "o__r__42__1" })], {}],
+    ["ended more than 7 days ago", [settled({ since: NOW - SETTLED_FOR - HOUR })], {}],
+    ["has no time it ended", [settled({ since: undefined })], {}],
+  ])("offers no Resume when the session %s", async (_, sessions, extra) => {
+    fakeDaemon({});
+    const machine = fleetWith(sessions, extra);
+    const { card } = await show(alertCard(over()), machine);
+    expect(actionsOf(card)).toEqual([]);
+  });
+
+  it("offers no Resume on another kind of item that names a settled session", async () => {
+    fakeDaemon({});
+    const machine = fleetWith([settled()]);
+    const { card } = await show(alertCard(item("session_stuck", { id: "session_stuck:s7" })), machine);
+    expect(actionsOf(card)).toEqual([]);
+  });
+
+  it("keeps Open, second, to the session still working in the workspace", async () => {
+    fakeDaemon({});
+    const working = sessionCard("working", [over()]);
+    const { card } = await show(working, { ...working.workspaces[0].machine!, settled: [settled()] });
+    expect(actionsOf(card)).toEqual(["Resume", "Open"]);
+    expect(secondary(within(card).getByRole("link", { name: "Open" }))).toBe(true);
+    expect(hrefOf(card, "Open")).toBe("/terminals/t1");
+  });
+
+  it("names the session on each Resume when two sessions stopped in one workspace", async () => {
+    const resumed: string[] = [];
+    fakeDaemon({
+      "POST /api/sessions/:id/unsettle": (_, url) => {
+        resumed.push(url);
+        return new Promise<Response>(() => {});
+      },
+    });
+    const machine = fleetWith([settled(), settled({ id: "s8", terminal: "t8", name: "weekly-deps", since: NOW - 3 * HOUR })]);
+    const { card } = await show(workspaceCard(machine, [over(), over("s8")]), machine);
+    expect(actionsOf(card)).toEqual(["Resume nightly-deps", "Resume weekly-deps"]);
+    expect(within(card).getByRole("button", { name: "Resume weekly-deps" }).title).toBe("weekly-deps, ended 3h ago");
+    fireEvent.click(within(card).getByRole("button", { name: "Resume weekly-deps" }));
+    await waitFor(() => expect(actionsOf(card)).toEqual(["Resume nightly-deps"]));
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]).toContain("/api/sessions/s8/unsettle");
+  });
+
+  it.each<[string, AttentionItem, string]>([
+    ["another scheduled session still running past its limit", over("s9", { detail: "hourly-sync on foundry-studio: still running past 120 minutes" }), "hourly-sync on foundry-studio: still running past 120 minutes"],
+    ["a session waiting for an answer", item("session_waiting", { what: "Which branch should I use?" }), "Which branch should I use?"],
+  ])("names the session on Resume when the card's reason is about %s", async (_, first, reason) => {
+    fakeDaemon({});
+    const machine = fleetWith([settled()]);
+    const { card } = await show(workspaceCard(machine, [first, over()]), machine);
+    expectReason(card, reason, "warn");
+    expect(within(card).getByRole("button", { name: "Resume nightly-deps" }).title).toBe("nightly-deps, ended 1h ago");
+    expect(within(card).queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("numbers two stopped sessions that share a name", async () => {
+    fakeDaemon({});
+    const machine = fleetWith([settled({ name: "nightly" }), settled({ id: "s8", terminal: "t8", name: "nightly" })]);
+    const { card } = await show(workspaceCard(machine, [over(), over("s8")]), machine);
+    expect(actionsOf(card)).toEqual(["Resume nightly 1", "Resume nightly 2"]);
+  });
+
+  it("resumes the session when the body of its alert is clicked", async () => {
+    const resumed: string[] = [];
+    fakeDaemon({
+      "POST /api/sessions/:id/unsettle": (_, url) => {
+        resumed.push(url);
+        return json(200, { terminal: "t8" });
+      },
+    });
+    const machine = fleetWith([settled({ workspaceId: "w-gone", archived: true })]);
+    const { card, onOpen } = await show(alertCard(over()), machine);
+    fireEvent.click(within(card).getByText("Scheduled session over its limit"));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t8"));
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]).toContain("/api/sessions/s7/unsettle");
+  });
+
+  it("gives the focus back to Resume when the daemon refuses", async () => {
+    let answer: (r: Response) => void = () => {};
+    const reply = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => reply });
+    const machine = fleetWith([settled()]);
+    const { card } = await show(workspaceCard(machine, [over()]), machine);
+    const button = within(card).getByRole("button", { name: "Resume" });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Resume" })).toBeNull());
+    expect(document.activeElement).toBe(document.body);
+    answer(json(409, { code: "conflict", error: "the workspace is gone" }));
+    await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("button", { name: "Resume" })));
+  });
+
+  it("leaves the focus where the person moved it while a refused Resume ran", async () => {
+    let answer: (r: Response) => void = () => {};
+    const reply = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => reply });
+    const working = sessionCard("working", [over()]);
+    const { card } = await show(working, { ...working.workspaces[0].machine!, settled: [settled()] });
+    const button = within(card).getByRole("button", { name: "Resume" });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Resume" })).toBeNull());
+    const open = within(card).getByRole("link", { name: "Open" });
+    open.focus();
+    answer(json(409, { code: "conflict", error: "the workspace is gone" }));
+    await waitFor(() => expect(within(card).getByRole("button", { name: "Resume" })).toBeDefined());
+    expect(document.activeElement).toBe(open);
+  });
+
+  it("does not take the focus when Resume comes back after a resume that worked", async () => {
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(200, { terminal: "t8" }) });
+    const machine = fleetWith([settled()]);
+    const { card, onOpen } = await show(workspaceCard(machine, [over()]), machine);
+    const button = within(card).getByRole("button", { name: "Resume" });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t8"));
+    await waitFor(() => expect(within(card).getByRole("button", { name: "Resume" })).not.toBe(button));
+    expect(document.activeElement).toBe(document.body);
   });
 });

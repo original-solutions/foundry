@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SCHEDULED_STARTS_SINCE;
+pub const PROTOCOL: u16 = DIRECTOR_CALLS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -95,6 +95,8 @@ pub const RESUME_COMMENTS_SINCE: u16 = 46;
 pub const STORAGE_SINCE: u16 = 47;
 pub const SANDBOX_SINCE: u16 = 48;
 pub const SCHEDULED_STARTS_SINCE: u16 = 49;
+pub const DIRECTOR_SAVE_SINCE: u16 = 50;
+pub const DIRECTOR_CALLS_SINCE: u16 = 51;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -895,9 +897,30 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn a_scheduled_start_needs_the_protocol_after_the_sandbox_and_this_build_speaks_it() {
+        fn a_scheduled_start_needs_the_protocol_after_the_sandbox() {
             assert_eq!(SCHEDULED_STARTS_SINCE, SANDBOX_SINCE + 1);
-            assert_eq!(PROTOCOL, SCHEDULED_STARTS_SINCE);
+            const { assert!(PROTOCOL >= SCHEDULED_STARTS_SINCE) };
+        }
+    }
+
+    mod director_save {
+        use super::super::*;
+
+        #[test]
+        fn a_proposal_save_needs_the_protocol_after_scheduled_starts() {
+            assert_eq!(DIRECTOR_SAVE_SINCE, SCHEDULED_STARTS_SINCE + 1);
+            const { assert!(PROTOCOL >= DIRECTOR_SAVE_SINCE) };
+        }
+    }
+
+    mod director_calls {
+        use super::super::*;
+
+        #[test]
+        fn the_director_thread_calls_need_the_protocol_after_a_proposal_save_and_this_build_speaks_it()
+         {
+            assert_eq!(DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE + 1);
+            assert_eq!(PROTOCOL, DIRECTOR_CALLS_SINCE);
         }
     }
 

@@ -145,3 +145,4 @@
 - [143. A factory session's tool calls are checked against roots kept in its folder, and an unknown tool is refused](0143-a-factory-sessions-tool-calls-are-checked-against-roots-kept-in-its-folder.md)
 - [144. The Director's work is served only from this machine's own Director workspaces](0144-directors-work-is-served-only-from-its-own-workspaces.md)
 - [145. The Storage page holds the log it has shown, and orders it by row number](0145-the-storage-page-holds-the-log-it-has-shown.md)
+- [146. A Director session with no project is known by its folder, and its gate slot by the coordinator](0146-a-director-session-with-no-project-is-known-by-its-folder.md)
