@@ -4225,6 +4225,8 @@ pub(crate) mod codex_sign_in {
         Older,
         Passes,
         Hangs,
+        HoldsReAdds,
+        LosesReAdds,
     }
 
     pub(crate) struct Fleet {
@@ -4274,8 +4276,20 @@ pub(crate) mod codex_sign_in {
                 let opened = lock(&self.plain.opened).len();
                 lock(&self.opened_when_asked).push(opened);
                 let answer = *lock(&self.answer);
+                let re_adds = matches!(edit, Edit::RemoveAccount { removed: false, .. });
                 match answer {
-                    Answer::Takes => {
+                    Answer::HoldsReAdds if re_adds => {
+                        while *lock(&self.answer) == Answer::HoldsReAdds {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        self.takes(&edit);
+                        Ok(())
+                    }
+                    Answer::LosesReAdds if re_adds => {
+                        self.takes(&edit);
+                        Err(NotOrdered::Passing("the answer was lost".into()))
+                    }
+                    Answer::Takes | Answer::HoldsReAdds | Answer::LosesReAdds => {
                         self.takes(&edit);
                         Ok(())
                     }
@@ -4497,6 +4511,34 @@ pub(crate) mod codex_sign_in {
             };
             self.write(&record);
             record
+        }
+
+        fn had(&self, status: AccountStatus) -> AccountRecord {
+            let record = AccountRecord {
+                removed: true,
+                ..self.has(status, true)
+            };
+            self.write(&record);
+            self.fleet.takes(&Edit::RemoveAccount {
+                provider: Provider::Codex,
+                identity: work(),
+                removed: true,
+                re_add: None,
+            });
+            record
+        }
+
+        async fn re_adds(&self) {
+            tokio::time::timeout(WAIT, async {
+                while !lock(&self.fleet.asked)
+                    .iter()
+                    .any(|edit| matches!(edit, Edit::RemoveAccount { removed: false, .. }))
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the re-add is asked for within the wait");
         }
     }
 
@@ -4758,7 +4800,14 @@ pub(crate) mod codex_sign_in {
             AccountStatus::Failed,
             AccountStatus::AtLimit,
         ] {
-            for ends in ["cancelled", "closed", "late"] {
+            for (ends, signed_in) in [
+                ("cancelled", false),
+                ("cancelled", true),
+                ("closed", false),
+                ("closed", true),
+                ("late", false),
+                ("late", true),
+            ] {
                 let rig = Rig::timed(Timing {
                     deadline: if ends == "late" {
                         Duration::from_millis(100)
@@ -4767,7 +4816,7 @@ pub(crate) mod codex_sign_in {
                     },
                     ..quick()
                 });
-                let record = rig.has(status, false);
+                let record = rig.has(status, signed_in);
                 let before = contents(Path::new(&record.directory));
                 let version = rig.version();
                 if ends == "cancelled" {
@@ -4783,7 +4832,11 @@ pub(crate) mod codex_sign_in {
                 } else {
                     NOTHING_CHANGED
                 };
-                assert_eq!(rig.outcome(id).await, failed(wanted), "{status:?} {ends}");
+                assert_eq!(
+                    rig.outcome(id).await,
+                    failed(wanted),
+                    "{status:?} {ends} {signed_in}"
+                );
                 assert_eq!(rig.records(), std::slice::from_ref(&record), "{ends}");
                 assert_eq!(rig.version(), version, "{status:?} {ends}");
                 assert_eq!(contents(Path::new(&record.directory)), before, "{ends}");
@@ -4806,12 +4859,60 @@ pub(crate) mod codex_sign_in {
     #[tokio::test]
     async fn signing_in_again_takes_no_account_off_failed_or_at_limit() {
         for status in [AccountStatus::Failed, AccountStatus::AtLimit] {
+            for held in [false, true] {
+                let rig = Rig::new();
+                let record = rig.has(status, held);
+                rig.finishes();
+
+                assert_eq!(rig.signed().await.1, signed_in(), "{status:?} {held}");
+                assert_eq!(rig.records(), [record]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_removed_while_it_is_signed_in_again_stays_removed() {
+        let rig = Rig::new();
+        let record = rig.has(AccountStatus::SignedOut, false);
+        let (id, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        let removed = AccountRecord {
+            removed: true,
+            ..record
+        };
+        rig.write(&removed);
+        let version = rig.version();
+        rig.finishes();
+
+        assert_eq!(rig.outcome(id).await, failed(NOT_KEPT));
+        assert_eq!(rig.records(), [removed]);
+        assert_eq!(rig.version(), version);
+    }
+
+    #[tokio::test]
+    async fn signing_in_again_makes_what_is_missing_of_the_folder_before_the_terminal() {
+        for gone in ["the folder", "config.toml"] {
             let rig = Rig::new();
-            let record = rig.has(status, false);
+            let record = rig.has(AccountStatus::SignedOut, false);
+            let folder = PathBuf::from(&record.directory);
+            if gone == "the folder" {
+                std::fs::remove_dir_all(&folder).unwrap();
+            } else {
+                std::fs::remove_file(folder.join(gone)).unwrap();
+            }
             rig.finishes();
 
-            assert_eq!(rig.signed().await.1, signed_in());
-            assert_eq!(rig.records(), [record]);
+            assert_eq!(rig.signed().await.1, signed_in(), "{gone}");
+
+            let opened = lock(&rig.plain.opened);
+            assert_eq!(opened[0].home, folder, "{gone}");
+            assert_eq!(opened[0].mode, 0o700, "{gone}");
+            assert!(!opened[0].marked, "{gone}");
+            assert_eq!(
+                opened[0].config.as_deref(),
+                Some("cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\n"),
+                "{gone}"
+            );
+            assert_eq!(rig.records()[0].status, AccountStatus::Ready, "{gone}");
         }
     }
 
@@ -4820,6 +4921,10 @@ pub(crate) mod codex_sign_in {
         let rig = Rig::new();
         let (one, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
         let (two, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        for id in [one, two] {
+            let folder = rig.accounts().join(id.to_string());
+            std::fs::write(folder.join("config.toml"), id.to_string()).unwrap();
+        }
         rig.finishes();
 
         assert_eq!(rig.outcome(one).await, signed_in());
@@ -4831,6 +4936,84 @@ pub(crate) mod codex_sign_in {
         assert_eq!(rig.folders(), std::slice::from_ref(&folder));
         assert!(folder.join("auth.json").exists());
         assert!(!folder.join(SIGNING_IN).exists());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("config.toml")).unwrap(),
+            records[0].id.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn two_sign_ins_of_a_removed_label_bring_back_one_account_and_neither_is_a_duplicate() {
+        let rig = Rig::new();
+        let record = rig.had(AccountStatus::Ready);
+        let (one, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        let (two, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        rig.answers(Answer::HoldsReAdds);
+        rig.finishes();
+        rig.re_adds().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        for id in [one, two] {
+            assert_eq!(rig.sign_ins.outcome(id), Some(Outcome::Pending));
+        }
+        rig.answers(Answer::Takes);
+
+        assert_eq!(rig.outcome(one).await, signed_in());
+        assert_eq!(rig.outcome(two).await, signed_in());
+        let back = AccountRecord {
+            removed: false,
+            ..record.clone()
+        };
+        assert_eq!(rig.records(), [back]);
+        assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
+        assert!(rig.codex_settings().removed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn another_label_signs_in_while_a_removed_one_waits_on_the_fleet() {
+        let rig = Rig::new();
+        rig.had(AccountStatus::Ready);
+        rig.answers(Answer::HoldsReAdds);
+        rig.finishes();
+        let (work, _) = rig.sign_ins.start_codex("Work", false).await.unwrap();
+        rig.re_adds().await;
+
+        let (home, _) = rig.sign_ins.start_codex("Home", false).await.unwrap();
+
+        assert_eq!(
+            rig.outcome(home).await,
+            Outcome::SignedIn {
+                email: "Home".into(),
+                plan: Plan::default(),
+            }
+        );
+        assert_eq!(rig.sign_ins.outcome(work), Some(Outcome::Pending));
+        rig.answers(Answer::Takes);
+        assert_eq!(rig.outcome(work).await, signed_in());
+        assert_eq!(rig.records().iter().filter(|r| !r.removed).count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_label_whose_re_add_goes_unanswered_goes_back_to_codexs_removed_accounts() {
+        let rig = Rig::timed(Timing {
+            settle: Duration::from_millis(500),
+            ..quick()
+        });
+        let record = rig.had(AccountStatus::Ready);
+        rig.answers(Answer::LosesReAdds);
+        rig.finishes();
+
+        assert_eq!(rig.signed().await.1, failed(NOT_KEPT));
+
+        assert_eq!(rig.records(), std::slice::from_ref(&record));
+        assert_eq!(rig.codex_settings().removed, BTreeSet::from([work()]));
+        let settings = lock(&rig.store).settings().unwrap();
+        assert!(!settings.accounts.providers.contains_key(&Provider::Claude));
+        let folder = PathBuf::from(&record.directory);
+        assert!(folder.join("sessions").join("one.jsonl").exists());
+        for marker in [SIGNING_IN, ADDING, REMOVING] {
+            assert!(!folder.join(marker).exists(), "{marker}");
+        }
     }
 
     #[tokio::test]
@@ -4842,17 +5025,7 @@ pub(crate) mod codex_sign_in {
             (AccountStatus::AtLimit, AccountStatus::AtLimit),
         ] {
             let rig = Rig::new();
-            let record = AccountRecord {
-                removed: true,
-                ..rig.has(held, true)
-            };
-            rig.write(&record);
-            rig.fleet.takes(&Edit::RemoveAccount {
-                provider: Provider::Codex,
-                identity: work(),
-                removed: true,
-                re_add: None,
-            });
+            let record = rig.had(held);
             rig.finishes();
 
             assert_eq!(rig.signed().await.1, signed_in());
@@ -4868,6 +5041,10 @@ pub(crate) mod codex_sign_in {
             let folder = PathBuf::from(&record.directory);
             assert_eq!(rig.folders(), std::slice::from_ref(&folder));
             assert!(folder.join("sessions").join("one.jsonl").exists());
+            assert_eq!(
+                std::fs::read_to_string(folder.join("config.toml")).unwrap(),
+                "kept = true\n"
+            );
             for marker in [SIGNING_IN, ADDING, REMOVING] {
                 assert!(!folder.join(marker).exists(), "{marker}");
             }
