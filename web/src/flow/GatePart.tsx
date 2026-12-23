@@ -171,7 +171,9 @@ function useGateLog(live: LiveRun) {
   return { log: data && gateLog(data, live.pr_url), error, isPending };
 }
 
-export const showsGate = (card: FlowCard): boolean => card.column === "gate" || (card.column === "building" && liveOf(card)?.gate_at !== undefined);
+const beenAtGate = (live: LiveRun | undefined) => live !== undefined && (live.gate_at !== undefined || attemptOf(live) > 1);
+
+export const showsGate = (card: FlowCard): boolean => card.column === "gate" || (card.column === "building" && beenAtGate(liveOf(card)));
 
 export function GatePart({ card, live, machines }: { card: FlowCard; live: LiveRun; machines: MachineView[] }) {
   const gating = card.column === "gate";

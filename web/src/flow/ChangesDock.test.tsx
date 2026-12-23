@@ -224,6 +224,25 @@ describe("changes since you looked", () => {
       await dock();
     });
 
+    const standIn = () => status({ holds: false, not_holding: { kind: "held_by", machine: "machine-9", generation: 4 } });
+    const placesKept = () => expect(JSON.parse(localStorage.getItem(LOOK_KEY)!).cards).toEqual(JSON.parse(LOOK).cards);
+
+    it("does not take a stand-in's word that the runs are gone, and compares once the holder answers", async () => {
+      await show({}, { over: on({ factory: standIn() }), looks: false });
+      await act(() => new Promise((go) => setTimeout(go, 200)));
+      noDock();
+      placesKept();
+      send({}, on({ factory: status({ runs: [run(1)] }) }));
+      await act(() => new Promise((go) => setTimeout(go, 200)));
+      noDock();
+      send({}, on({ factory: standIn() }));
+      await act(() => new Promise((go) => setTimeout(go, 200)));
+      noDock();
+      placesKept();
+      send({}, on({ factory: status({ runs: [] }) }));
+      expect((await dock()).textContent).toContain("1 change");
+    });
+
     it("waits for what needs you", async () => {
       const attention = held();
       await show({}, { routes: { "/api/attention": attention.reply }, over: on({ factory: status({ runs: [merging(1)] }) }), looks: false });

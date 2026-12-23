@@ -8,6 +8,7 @@ import { liveRun, ME, waitingIssue } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, type Routes, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
 import { FlowPeek } from "./FlowPeek";
+import { COMPARE_WITHIN } from "./MergeBrief";
 import type { Column, FlowBoard, FlowCard as Placed } from "./place";
 import { FlowBoardContext } from "./useFlowBoard";
 
@@ -244,6 +245,21 @@ describe("a read that is still out, runs again or fails", () => {
     for (const end of out) end();
     await flush(500);
     expect(count(daemon, "/changes")).toBe(5);
+  });
+
+  it("stops waiting for files that do not come, names them as not compared, and reads the next", async () => {
+    const daemon = fakeDaemon({ ...reads({}), "/api/workspaces/:id/changes": (_, url) => (/\/w[15]\//.test(url) ? json(200, changes(file("a.test.ts"))) : new Promise<Response>(() => {})) });
+    const compared = () => new Set(daemon.reads.flatMap(({ url }) => /\/(w[2-5])\/changes$/.exec(url)?.[1] ?? [])).size;
+    await show(ready(1), [2, 3, 4, 5].map((n) => ready(n)));
+    await waitFor(() => expect(compared()).toBe(3));
+    await flush(COMPARE_WITHIN - 5000);
+    expect(compared()).toBe(3);
+    expect(within(brief()).getByText("Comparing its files with the other pull requests…")).toBeDefined();
+    await flush(6000);
+    await waitFor(() => expect(compared()).toBe(4));
+    await waitFor(() => expect(within(brief()).queryByText("Comparing its files with the other pull requests…")).toBeNull());
+    expect(brief().textContent).toMatch(/PR #102.*could not be read, so they are not compared/);
+    expect(within(brief()).getAllByText(/PR #105/).length).toBeGreaterThan(0);
   });
 });
 

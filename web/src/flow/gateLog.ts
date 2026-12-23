@@ -1,4 +1,5 @@
 import type { RunEvent } from "../api";
+import { COUNCIL_LENSES } from "../generated/limits";
 import { plural } from "../labels";
 
 export type GatePartKey = "suite" | "checks" | "criteria" | "review" | "council" | "ruling";
@@ -30,15 +31,15 @@ const CHECK = "required check ";
 
 const FAILED_PART: Record<string, GatePartKey[]> = { command: ["suite"], checks: ["checks"], receipt: ["criteria"], review: ["review", "council"] };
 
+const CARRIED: GatePartKey[] = ["suite", "checks", "criteria"];
+
 const page = (url: string | undefined) => (url?.startsWith("https://github.com/") ? url : undefined);
 
 const comment = (prUrl: string | undefined, id: string | undefined) => (counted(id ?? "") === undefined ? undefined : page(prUrl && `${prUrl}#issuecomment-${id}`));
 
-const LENSES = 3;
-
 function allReady(json: string): boolean {
   const seats = (parsed(json) as { seats?: unknown } | null | undefined)?.seats;
-  return Array.isArray(seats) && new Set(seats.map((seat) => seat?.lens)).size === LENSES && seats.every((seat) => seat?.ready === true);
+  return Array.isArray(seats) && new Set(seats.map((seat) => seat?.lens)).size === COUNCIL_LENSES && seats.every((seat) => seat?.ready === true);
 }
 
 const counted = (text: string): number | undefined => (/^\d+$/.test(text) ? Number(text) : undefined);
@@ -231,6 +232,13 @@ const READS: Record<string, Read> = {
     if (attempt === undefined) return;
     log.rulings.set(k, attempt);
     log.start(attempt, "ruling", ms, { note: ids ? plural(ids.split(",").length, "finding") : undefined });
+  }),
+  "ruling-gate-requested": numbered(2, (log, [n], [head, machine, from]) => {
+    const carried = log.attempts.find((one) => one.n === counted(from ?? ""))?.parts ?? [];
+    const attempt = log.attempt(n);
+    attempt.head = head;
+    attempt.machine = machine;
+    attempt.parts = carried.filter(({ key, state }) => CARRIED.includes(key) && state === "passed").map((part) => ({ ...part }));
   }),
   "ruling-saved": numbered(1, (log, [k], _words, ms) => log.settle(log.rulings.get(k), "ruling", "passed", ms)),
 };

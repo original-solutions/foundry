@@ -1,6 +1,6 @@
 import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useContext } from "react";
-import type { FileChange, Project } from "../api";
+import { type FileChange, type Project, workspaceChanges } from "../api";
 import { splitPath, totals } from "../changes";
 import { changesQuery } from "../changesRead";
 import { couldNot, plural } from "../labels";
@@ -35,7 +35,8 @@ function read<T extends object>(query: UseQueryResult<T>, on: boolean, what: str
 }
 
 const AT_ONCE = 3;
-const readFew = fewAtOnce(AT_ONCE);
+export const COMPARE_WITHIN = 30_000;
+const readFew = fewAtOnce(AT_ONCE, COMPARE_WITHIN);
 
 interface Brief {
   workspace?: string;
@@ -54,7 +55,7 @@ function useBrief(card: FlowCard): Brief {
   const changes = useQuery({ ...changesQuery(workspace ?? ""), enabled: on, staleTime: SHIPPING_STALE, retry: false });
   const others = on ? merge.flatMap((one) => (one.key !== card.key && one.project === card.project ? [{ card: one, workspace: buildAt(one).workspace }] : [])) : [];
   const near = others.flatMap((one) => (one.workspace === undefined ? [] : [{ card: one.card, workspace: one.workspace }]));
-  const theirs = useQueries({ queries: near.map((one) => ({ ...changesQuery(one.workspace), queryFn: ({ signal }: { signal: AbortSignal }) => readFew(signal, changesQuery(one.workspace).queryFn), staleTime: SHIPPING_STALE, retry: false })) });
+  const theirs = useQueries({ queries: near.map((one) => ({ ...changesQuery(one.workspace), queryFn: ({ signal }: { signal: AbortSignal }) => readFew(signal, (limited) => workspaceChanges(one.workspace, limited)), staleTime: SHIPPING_STALE, retry: false })) });
   const mine = read(changes, on, "read what it changes");
   const known = changes.data;
   const files = known?.files ?? [];

@@ -36,14 +36,17 @@ const OUTCOME: Record<Outcome, { heading: string; words: string; dot: string; te
 
 const wordsOf = (to: Outcome, count: number) => (to === "need" && count === 1 ? "1 needs you" : `${count} ${OUTCOME[to].words}`);
 
+const unheardIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.flatMap(({ id }) => (settings.project_factory?.[id]?.on === true && factory?.[id]?.not_holding?.kind === "held_by" ? [id] : []));
+
 function useWatch(board: FlowBoard, settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined, machines: MachineView[], ready: boolean, settle: number) {
   const now = useNow(CLOCK);
   const scene = useMemo(() => {
     const reachOf = reachIn(machines, IN_CONTACT);
-    return sceneOf(board, factory, titleOf, (card) => reachOf(card) !== undefined);
-  }, [board, factory, machines]);
+    return sceneOf(board, factory, titleOf, (card) => reachOf(card) !== undefined, unheardIn(settings, factory));
+  }, [board, factory, machines, settings]);
   const places = Object.entries(scene.cards)
     .map(([id, spot]) => `${id} ${spot.place} ${scene.ended[id] ?? ""}`)
+    .concat(scene.unheard ?? [])
     .join("\n");
   const settled = useEffectEvent(() => observe(scene, Date.now()));
   const on = ready && factoryIn(settings, factory);

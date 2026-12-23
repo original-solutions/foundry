@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { fewAtOnce, gone, pollEvery, RETRY_EVERY } from "./poll";
 
@@ -40,7 +40,7 @@ describe("fewAtOnce", () => {
 
   it("starts no more than its number, and the next as one ends, also when that one failed", async () => {
     const { started, ends, work } = held();
-    const few = fewAtOnce(2);
+    const few = fewAtOnce(2, 60_000);
     const { signal } = new AbortController();
     const reads = [0, 1, 2, 3].map((n) => few(signal, work(n)));
     await settle();
@@ -64,7 +64,7 @@ describe("fewAtOnce", () => {
 
   it("never starts one that was called off while it waited, and goes on to the next", async () => {
     const { started, ends, work } = held();
-    const few = fewAtOnce(1);
+    const few = fewAtOnce(1, 60_000);
     const off = new AbortController();
     const { signal } = new AbortController();
     const first = few(signal, work(0));
@@ -78,6 +78,36 @@ describe("fewAtOnce", () => {
     expect(started).toEqual([0, 2]);
     ends[2].resolve();
     await third;
+  });
+
+  it("gives up on one that does not answer in time, or is called off while it runs, and tells it to stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const few = fewAtOnce(1, 30_000);
+      const off = new AbortController();
+      const signals: AbortSignal[] = [];
+      const hangs = (signal: AbortSignal) => {
+        signals.push(signal);
+        return new Promise<void>(() => {});
+      };
+      const late = expect(few(new AbortController().signal, hangs)).rejects.toThrow("no answer in 30 s");
+      const dropped = expect(few(off.signal, hangs)).rejects.toThrow();
+      const last = few(new AbortController().signal, () => Promise.resolve("read"));
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(signals).toHaveLength(1);
+      expect(signals[0].aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await late;
+      expect(signals[0].aborted).toBe(true);
+      expect(signals).toHaveLength(2);
+      off.abort();
+      await dropped;
+      expect(signals[1].aborted).toBe(true);
+      expect(await last).toBe("read");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

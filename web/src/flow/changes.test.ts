@@ -180,4 +180,28 @@ describe("the last look", () => {
     observe(away([run(1, "gate")]), 210_000);
     expect(changesNow().changes.map((c) => c.tag)).toEqual(["from Building"]);
   });
+
+  describe("a project whose factory is not heard from", () => {
+    const unheard = (...cards: FlowCard[]) => sceneOf(board(...cards), undefined, (c) => c.title, undefined, ["p1"]);
+    const other = (column: Column) => card("o__s__9__1", column, { issue: 9, project: "p2" });
+
+    it("keeps its last places, while the other projects' changes still show", () => {
+      observe(scene([run(1, "building"), other("building")]), 1000);
+      observe(unheard(run(2, "need"), other("gate")), 90_000);
+      expect(changesNow().changes.map(({ id, tag }) => [id, tag])).toEqual([["p2#9", "from Building"]]);
+      lookAtAll(91_000);
+      observe(unheard(other("gate")), 200_000);
+      observe(scene([run(1, "building"), other("gate")]), 210_000);
+      expect(changesNow().changes).toEqual([]);
+      observe(scene([run(1, "merge"), other("gate")]), 220_000);
+      expect(changesNow().changes.map(({ id, tag }) => [id, tag])).toEqual([["p1#1", "from Building"]]);
+    });
+
+    it("remembers nothing on a first visit until it is heard from", () => {
+      observe(unheard(other("gate")), 1000);
+      expect(localStorage.getItem(LOOK_KEY)).toBeNull();
+      observe(scene([run(1, "building"), other("gate")]), 2000);
+      expect(changesNow().changes).toEqual([]);
+    });
+  });
 });

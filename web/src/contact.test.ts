@@ -57,6 +57,13 @@ describe("bridged", () => {
     expect(bridged(at(), now)).toBe(now);
   });
 
+  it("keeps the Vims sessions and workspaces until the daemon names them again", () => {
+    const [sessions, workspaces] = [[{ session: "h1" }], [{ workspace: "v1" }]] as unknown as [NonNullable<FleetState["hostSessions"]>, NonNullable<FleetState["hostWorkspaces"]>];
+    const before = at({ hostSessions: sessions, hostWorkspaces: workspaces });
+    expect(bridged(before, thin())).toMatchObject({ hostSessions: sessions, hostWorkspaces: workspaces });
+    expect(bridged(before, thin({ hostSessions: [], hostWorkspaces: [] }))).toMatchObject({ hostSessions: [], hostWorkspaces: [] });
+  });
+
   it("does not bring back a record that is gone", () => {
     expect(stateOf(bridged(at(), thin({ records: [masked[0]] })), "s2")).toBeUndefined();
   });

@@ -172,7 +172,21 @@ describe("the gate in the peek", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "At the gate" })).toBeNull());
     expect(reads).toBe(1);
     cleanup();
-    await renderApp(peek(card(2, "building", { gate_at: undefined })));
+    await renderApp(peek(card(2, "building", { gate_at: undefined, gate_attempt: 1 })));
     expect(reads).toBe(1);
+  });
+
+  it("shows a run the gate in CI sent back what it was sent back for", async () => {
+    const at = (event: string, data: Record<string, unknown>, ms: number) => ({ event, data, generation: 1, ms });
+    const events = [
+      at("step_changed", { step: `ci-waiting 1 ${"a".repeat(40)} 3 99 ${"b".repeat(40)}` }, start),
+      at("gate_command", { attempt: 1, command: "required check e2e", exit_code: 1, duration_ms: 0 }, start + MIN),
+      at("step_changed", { step: "gate-failing 1 checks" }, start + MIN),
+    ];
+    fakeDaemon({ "/api/factory/runs/:id": () => json(200, { run: "o__r__1__1", events }) });
+    await renderApp(peek(card(1, "building", { gate_at: undefined, gate_attempt: 2 })));
+    const shown = await screen.findByRole("region", { name: "Last time at the gate" });
+    expect(within(shown).getByRole("status").textContent).toBe("Attempt 1 failed at GitHub checks");
+    expect(shown.textContent).toContain("e2e failed");
   });
 });

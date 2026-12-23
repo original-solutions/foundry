@@ -118,6 +118,21 @@ describe("going through what needs you", () => {
     expect(within(view()).getByRole("button", { name: "Retry" }).hasAttribute("data-primary")).toBe(true);
   });
 
+  it("keeps the Director's sendable answer first, and the link to the issue second to it", async () => {
+    const accent = "bg-(--flow-accent)";
+    const link = () => within(view()).getByRole("link", { name: "Answer on #7" });
+    const drafted = asks();
+    drafted.run!.item = { ...drafted.run!.item, draft: { kind: "needs_info", state: "drafted", answer: { text: "Keep it.", citations: [], learnings: [] } } } as never;
+    await show(boardOf([drafted]));
+    const send = within(view()).getByRole("button", { name: "Send answer" });
+    expect(send.hasAttribute("data-primary")).toBe(true);
+    expect(send.className).toContain(accent);
+    expect(link().className.split(" ")).not.toContain(accent);
+    act(() => setBoard(boardOf([asks()])));
+    expect(within(view()).queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(link().className.split(" ")).toContain(accent);
+  });
+
   it("goes along with J, K and the arrows, says where it is, and stops at the ends", async () => {
     await show(boardOf([waiting(), asks(), stuck()]));
     expect(within(view()).getByText("1 of 3")).toBeDefined();

@@ -379,8 +379,8 @@ export async function archiveWorkspace(workspace: string, force: boolean): Promi
   throw refused(status, json);
 }
 
-export async function workspaceChanges(workspace: string): Promise<Changes> {
-  const { status, json } = await post(`/api/workspaces/${workspace}/changes`);
+export async function workspaceChanges(workspace: string, signal?: AbortSignal): Promise<Changes> {
+  const { status, json } = await post(`/api/workspaces/${workspace}/changes`, undefined, { signal });
   if (status !== 200) throw refused(status, json);
   return json as Changes;
 }

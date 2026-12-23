@@ -24,6 +24,7 @@ export interface Scene {
   cards: Spots;
   ended: Record<string, "merged" | "closed">;
   quiet: string[];
+  unheard?: string[];
 }
 
 interface Look {
@@ -71,7 +72,7 @@ function placeOf(card: FlowCard): Place {
   return card.column;
 }
 
-export function sceneOf(board: FlowBoard, statuses: Record<string, FactoryStatus> | undefined, titleOf: (card: FlowCard) => string, quiet: (card: FlowCard) => boolean = () => false): Scene {
+export function sceneOf(board: FlowBoard, statuses: Record<string, FactoryStatus> | undefined, titleOf: (card: FlowCard) => string, quiet: (card: FlowCard) => boolean = () => false, unheard: string[] = []): Scene {
   const cards: Spots = {};
   const all = COLUMNS.flatMap((id) => board.columns[id]);
   for (const card of all) {
@@ -84,7 +85,7 @@ export function sceneOf(board: FlowBoard, statuses: Record<string, FactoryStatus
       if (parts && run.pr_end) ended[`${status.project}#${parts.issue}`] ??= run.pr_end;
     }
   }
-  return { cards, ended, quiet: all.filter(quiet).map(idOf) };
+  return { cards, ended, quiet: all.filter(quiet).map(idOf), ...(unheard.length > 0 && { unheard }) };
 }
 
 function tagOf(from: Place | undefined, to: Outcome): string {
@@ -145,6 +146,14 @@ function tell(look: Look, now: Scene) {
   publish(changes.length === 0 ? NONE : { since: look.at, changes });
 }
 
+function lastHeard(now: Scene, was: Spots): Scene {
+  const { unheard } = now;
+  if (unheard === undefined) return now;
+  const of = (spots: Spots, kept: boolean) => Object.entries(spots).filter(([, { project }]) => (project !== undefined && unheard.includes(project)) === kept);
+  const cards = Object.fromEntries([...of(now.cards, false), ...of(was, true)]);
+  return { ...now, cards, quiet: now.quiet.filter((id) => Object.hasOwn(cards, id)) };
+}
+
 function lastPlaces(next: Scene, was: Spots): Scene {
   const same = next.quiet.filter((id) => Object.hasOwn(was, id) && COLUMN[was[id].place] === COLUMN[next.cards[id].place]);
   return same.length === 0 ? next : { ...next, cards: { ...next.cards, ...Object.fromEntries(same.map((id) => [id, { ...next.cards[id], place: was[id].place }])) } };
@@ -152,7 +161,8 @@ function lastPlaces(next: Scene, was: Spots): Scene {
 
 export function observe(now: Scene, at: number) {
   const look = kept();
-  const next = look === undefined ? now : lastPlaces(now, look.cards);
+  if (look === undefined && now.unheard !== undefined) return;
+  const next = look === undefined ? now : lastPlaces(lastHeard(now, look.cards), look.cards);
   scene = next;
   if (look === undefined) keep({ at, cards: next.cards });
   else if (compare(look.cards, next).length === 0 && at - look.at >= KEEP_EVERY) keep({ at, cards: next.cards });

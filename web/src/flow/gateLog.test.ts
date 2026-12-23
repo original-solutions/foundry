@@ -171,8 +171,99 @@ describe("the gate's record", () => {
     expect(gateLog(events)).toHaveLength(1);
   });
 
-  it("reads only steps the daemon still writes", () => {
-    const steps = readFileSync(path.resolve(import.meta.dirname, "../../../crates/foundryd/src/factory/ledger/steps.rs"), "utf8");
-    expect(STEP_NAMES.filter((name) => !steps.includes(`("${name}", Some(`))).toEqual([]);
+  describe("a criterion the gate session found unmet, or a session that has to run again", () => {
+    const asked = [...local, step(6, "gate-ended 1 0"), step(6, `gate-session-requested 1 2 ${HEAD} ${BASE} m2 ["It saves the last body"]`), step(7, "gate-session-started 2 s1")];
+
+    it("fails the criteria, and with them the attempt", () => {
+      expect(gateLog([...asked, step(9, "gate-receipt-failed 2")])[0].parts[1]).toEqual({ key: "criteria", state: "failed", from: 6 * 60_000, to: 9 * 60_000, note: "1 criterion" });
+      const failed = gateLog([...asked, step(9, "gate-receipt-failed 2"), step(10, "gate-failing 1 receipt")])[0];
+      expect(failed).toMatchObject({ ended: "failed", by: "receipt", at: 10 * 60_000, parts: [{ key: "suite", state: "passed" }, { key: "criteria", state: "failed", to: 9 * 60_000 }] });
+    });
+
+    it("blames the criteria for an attempt that failed on its receipt with no word of its own", () => {
+      expect(gateLog([...asked, step(10, "gate-failing 1 receipt")])[0].parts[1]).toMatchObject({ key: "criteria", state: "failed", to: 10 * 60_000 });
+    });
+
+    it("waits to try the session again, then runs it with nothing of the trouble left", () => {
+      const again = [...asked, step(8, "gate-session-retried 1 2 1 the session stopped early")];
+      expect(gateLog(again)[0]).toMatchObject({ trouble: { times: 1, why: "the session stopped early" }, parts: [{}, { key: "criteria", state: "again", to: 8 * 60_000 }] });
+      const running = gateLog([...again, step(11, "gate-session-started 2 s2")])[0];
+      expect(running.trouble).toBeUndefined();
+      expect(running.parts[1]).toEqual({ key: "criteria", state: "running", from: 11 * 60_000, note: "1 criterion" });
+    });
+  });
+
+  it("opens the attempt a wrong finding leads to with what the ruled attempt had passed", () => {
+    const ruled = [
+      ...local,
+      step(6, "gate-ended 1 0"),
+      step(6, `gate-session-requested 1 2 ${HEAD} ${BASE} m2 ["It saves the last body"]`),
+      step(8, "gate-receipt-passed 2"),
+      step(8, `review-session-requested 1 3 ${HEAD} m2 w1`),
+      step(20, `review-saved 3 open 1 4 ${HEAD} 0 1 0 ${COMMENT} F1`),
+      step(20, `ruling-requested 1 ${HEAD} m2 F1`),
+      step(20, "gate-failing 1 review"),
+      step(25, `ruling-saved 1 - [{"id":"F1","ruling":"wrong","reason":"r"}]`),
+      step(25, `ruling-gate-requested 2 4 ${HEAD} m3 1`),
+      step(25, `gate-passed ${HEAD} 2`),
+    ];
+    const log = gateLog(ruled);
+    expect(log[1]).toEqual({
+      n: 2,
+      head: HEAD,
+      machine: "m3",
+      parts: [
+        { key: "suite", state: "passed", from: 0, to: 6 * 60_000 },
+        { key: "criteria", state: "passed", from: 6 * 60_000, to: 8 * 60_000, note: "1 criterion" },
+      ],
+    });
+    expect(leftOf(log)).toEqual(["review"]);
+    const reviewing = gateLog([...ruled, step(26, `review-session-requested 2 5 ${HEAD} m3 w1`)]);
+    expect(leftOf(reviewing)).toEqual([]);
+    expect(reviewing[0].ended).toBe("failed");
+  });
+
+  describe("the steps as the daemon writes them", () => {
+    const written = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../generated/gate-steps.json"), "utf8")) as string[];
+    const events = written.map((text, i) => step(i, text));
+    const upTo = (start: string) => gateLog(events.slice(0, written.findIndex((text) => text.startsWith(start)) + 1), PR);
+
+    it("has a sample of every step the page reads, and of no other", () => {
+      expect([...new Set(written.map((text) => text.split(" ")[0]))].sort()).toEqual([...STEP_NAMES].sort());
+    });
+
+    it("finds each word where the daemon puts it", () => {
+      const [a, b] = ["a", "b"].map((letter) => letter.repeat(40));
+      const seen = gateLog(events, PR).map(({ n, head, machine, ended, by, parts: list }) => [n, head, machine, ended, by, list.map(({ key, state, note, url }) => [key, state, note, url])]);
+      expect(seen).toEqual([
+        [1, a, "m2", "failed", "review", [
+          ["suite", "passed", undefined, undefined],
+          ["criteria", "passed", "2 criteria", undefined],
+          ["review", "failed", "3/5 · 1 blocker, 2 actions", `${PR}#issuecomment-31`],
+          ["ruling", "passed", "3 findings", undefined],
+        ]],
+        [2, a, "m4", "moved", undefined, [
+          ["suite", "passed", undefined, undefined],
+          ["criteria", "passed", "2 criteria", undefined],
+          ["checks", "stopped", undefined, undefined],
+          ["review", "passed", undefined, undefined],
+          ["council", "passed", undefined, `${PR}#issuecomment-32`],
+        ]],
+        [3, b, "m1", "failed", "receipt", [
+          ["checks", "stopped", undefined, undefined],
+          ["criteria", "failed", "1 criterion", undefined],
+          ["review", "stopped", undefined, undefined],
+        ]],
+        [4, b, undefined, "moved", undefined, [["checks", "stopped", undefined, undefined]]],
+        [5, b, undefined, "ready", undefined, [["checks", "passed", undefined, undefined]]],
+      ]);
+    });
+
+    it("reads a wait and a gate that could not run while they last", () => {
+      expect(upTo("gate-queued")[0].queued).toEqual({ what: "gate", since: 0 });
+      expect(upTo("gate-could-not-run")[0].trouble).toEqual({ times: 2, why: "the disk is full" });
+      expect(upTo("gate-session-retried")[0].trouble).toEqual({ times: 3, why: "the session stopped early" });
+      expect(upTo("review-could-not-run")[0].trouble).toEqual({ times: 4, why: "claude did not answer" });
+    });
   });
 });

@@ -2030,6 +2030,26 @@ describe("flow board on a phone", () => {
       expect(viewed()).toEqual(["Need you"]);
     });
 
+    it("shows the board after 2 s when a factory never answers, and does not move when a better column fills later", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const shared = settings({ projects: [...settings().projects, { id: "p2", name: "silent", repo: "/tmp/silent.git" }], project_factory: { p2: { on: true } } as never });
+        phone();
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        await renderApp(<Turning first={fleet({ factory: without(6, 5), settings: shared })} />, "/");
+        const hidden = () => document.querySelector("[data-columns]")!.classList.contains("invisible");
+        expect(viewed()).toEqual(["Building"]);
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(hidden()).toBe(true);
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(hidden()).toBe(false);
+        act(() => turn(fleet({ factory: withGate, settings: shared })));
+        expect(viewed()).toEqual(["Building"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("lands on the nearest neighbour when the column in view goes, and stays there when it comes back", async () => {
       await live(withGate);
       await read();
