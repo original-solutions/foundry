@@ -6,7 +6,7 @@ Status: accepted, 2026-12-23
 
 `docs/specs/director-thread.md`, S7, has the machine that ran a Director session serve its work from the transcript the thread's entry names. The coordinator writes that entry, so the path in it can come from another machine. Claude Code keeps every session's transcript under one `projects` folder, a person's own sessions included. A path under that folder therefore does not show that the session was the Director's.
 
-A Director session's own record holds no transcript (S7, E9), and its mark goes with its session folder.
+The own record of a session that drafts an answer or makes a ruling holds no transcript (S7, E9), and its mark goes with its session folder. A Director thread session's record names its newest transcript, so that the page can find its terminal ([ADR 0147](0147-the-acting-coordinator-drives-the-directors-conversation.md)).
 
 ## Decision
 
