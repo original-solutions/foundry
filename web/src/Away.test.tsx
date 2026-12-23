@@ -1,17 +1,35 @@
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyRecord, Briefs, FactoryStatus, Mark, SessionState } from "./api";
 import { AWAY_KEY, AWAY_MS } from "./absence";
 import { Away } from "./Away";
 import { fleet, withFactory } from "./fleet";
+import type { AttentionItem, Digest, DigestRun, DigestSlot } from "./generated/rest";
+import type { SharedSettings } from "./generated/wire";
+import { paths, rootSearch } from "./routing";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { json } from "./test-utils";
+import { json, withFleet } from "./test-utils";
 
 const MIN = 60_000;
 let clock = 0;
 let trails: Record<string, Mark[]> = {};
 let reads: string[] = [];
+let digest: (() => Response | Promise<Response>) | undefined;
+
+function routerOf() {
+  const root = createRootRoute({ validateSearch: rootSearch });
+  return createRouter({
+    routeTree: root.addChildren(paths.map((path) => createRoute({ getParentRoute: () => root, path }))),
+    history: createMemoryHistory({ initialEntries: ["/machines"] }),
+  });
+}
+
+function inApp(ui: ReactNode, router: ReturnType<typeof routerOf>, records: AnyRecord[], held: SharedSettings) {
+  return <RouterContextProvider router={router}>{withFleet(ui, { sent: { records, settings: held, synced: true, held: {}, capabilities: {} } })}</RouterContextProvider>;
+}
 
 function fleetAt(states: { s1?: SessionState; s2?: SessionState; s3?: SessionState } = {}, versions: { s1?: number; s2?: number; s3?: number } = {}, extra: AnyRecord[] = []): AnyRecord[] {
   return [
@@ -59,6 +77,7 @@ beforeEach(() => {
   visibility = "visible";
   localStorage.clear();
   reads = [];
+  digest = undefined;
   trails = {
     s1: [mark("prompt", -30, { text: "add the login form" }), mark("done", -20), mark("prompt", 3, { text: "now the tests" }), mark("tool", 4, { tool: "Bash", text: "$ npm test" }), mark("tool", 5, { tool: "Edit", text: "Edit a.ts" }), mark("tool", 6, { tool: "Bash", text: "$ npm test" }), mark("done", 8), mark("ask", 10, { text: "Claude is waiting for your input" })],
     s2: [mark("prompt", -40, { text: "tidy the docs" }), mark("ask", 9, { text: "Delete old.md?" })],
@@ -68,6 +87,7 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (url: string) => {
       reads.push(url);
+      if (digest && url.startsWith("/api/digest")) return digest();
       const id = /\/api\/sessions\/(\w+)\/trail/.exec(url)?.[1] ?? "";
       return trails[id] ? json(200, { steps: trails[id] }) : json(404, { error: "no session here" });
     }),
@@ -80,15 +100,16 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function view(records: AnyRecord[], onOpen = vi.fn(), statuses?: Record<string, FactoryStatus>) {
+function view(records: AnyRecord[], onOpen = vi.fn(), statuses?: Record<string, FactoryStatus>, held: SharedSettings = settings()) {
   const client = new QueryClient();
+  const router = routerOf();
   const ui = (r: AnyRecord[]) => (
     <QueryClientProvider client={client}>
-      <Away records={r} synced machines={withFactory(fleet(r, settings(), briefs), statuses)} onOpen={onOpen} />
+      {inApp(<Away records={r} synced machines={withFactory(fleet(r, held, briefs), statuses)} onOpen={onOpen} />, router, r, held)}
     </QueryClientProvider>
   );
   const rendered = render(ui(records));
-  return { onOpen, client, unmount: rendered.unmount, move: (r: AnyRecord[]) => rendered.rerender(ui(r)) };
+  return { onOpen, client, router, unmount: rendered.unmount, move: (r: AnyRecord[]) => rendered.rerender(ui(r)) };
 }
 
 const panel = () => screen.getByRole("complementary", { name: "While you were away" });
@@ -237,16 +258,10 @@ describe("Away across the fleet", () => {
   it("tells what a moved session of another machine did since, read from its trail", async () => {
     trails.s4 = [mark("prompt", 2, { text: "ship the fix" }), mark("tool", 3, { tool: "Bash", text: "$ cargo test" }), mark("tool", 4, { tool: "Edit", text: "Edit b.rs" }), mark("done", 6)];
     const both = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
-    const client = new QueryClient();
-    const ui = (r: AnyRecord[]) => (
-      <QueryClientProvider client={client}>
-        <Away records={r} synced machines={fleet(r, both, briefs)} onOpen={vi.fn()} />
-      </QueryClientProvider>
-    );
-    const rendered = render(ui(fleetAt({}, {}, theirs(1))));
+    const rendered = view(fleetAt({}, {}, theirs(1)), vi.fn(), undefined, both);
     vi.spyOn(Date, "now").mockReturnValue(at(0));
     setVisibility("hidden");
-    rendered.rerender(ui(fleetAt({}, {}, theirs(3))));
+    rendered.move(fleetAt({}, {}, theirs(3)));
     vi.spyOn(Date, "now").mockReturnValue(at(12));
     setVisibility("visible");
 
@@ -269,16 +284,10 @@ describe("Away across the fleet", () => {
         return url.includes("/s4/") ? json(status, { error: "unknown route" }) : json(404, { error: "no session here" });
       }),
     );
-    const client = new QueryClient();
-    const ui = (r: AnyRecord[]) => (
-      <QueryClientProvider client={client}>
-        <Away records={r} synced machines={fleet(r, both, briefs)} onOpen={vi.fn()} />
-      </QueryClientProvider>
-    );
-    const rendered = render(ui(fleetAt({}, {}, theirs(1))));
+    const rendered = view(fleetAt({}, {}, theirs(1)), vi.fn(), undefined, both);
     vi.spyOn(Date, "now").mockReturnValue(at(0));
     setVisibility("hidden");
-    rendered.rerender(ui(fleetAt({}, {}, theirs(3))));
+    rendered.move(fleetAt({}, {}, theirs(3)));
     vi.spyOn(Date, "now").mockReturnValue(at(12));
     setVisibility("visible");
 
@@ -294,5 +303,292 @@ describe("Away across the fleet", () => {
     expect(line.textContent).not.toMatch(/turn|tool|command/);
     expect(within(panel()).getByText(/^1 session/)).toBeDefined();
     focusManager.setFocused(undefined);
+  });
+});
+
+describe("unattended work", () => {
+  const NOTHING: Digest = { from: 0, needs_you: [], wedged_runs: [], wedged_slots: [], ready: [], merged: [], merged_by_factory: [], held: [], ended: [], scheduled: [] };
+  const issue = (n: number) => `https://github.com/original-solutions/foundry/issues/${n}`;
+  const pull = (n: number) => `https://github.com/original-solutions/foundry/pull/${n}`;
+  const run = (n: number, extra: Partial<DigestRun> = {}): DigestRun => ({ project: "p1", project_name: "demo", run: `original-solutions__foundry__${n}__1`, issue: n, title: `Issue ${n}`, issue_url: issue(n), ...extra });
+  const slot = (name: string, extra: Partial<DigestSlot> = {}): DigestSlot => ({ schedule: `sch-${name}`, name, slot: clock, machine: ME, machine_name: "studio", session: `s-${name}`, terminal: "t1", end: "ended", ...extra });
+  const item = (id: string, extra: Partial<AttentionItem> = {}): AttentionItem => ({
+    id,
+    kind: "session_waiting",
+    project: "p1",
+    machine: ME,
+    machine_name: "studio",
+    what: `${id} waits`,
+    title: `Title of ${id}`,
+    todo: "Answer it.",
+    terminal: "t1",
+    issue_url: null,
+    pr_url: null,
+    retryable: false,
+    ...extra,
+  });
+  const answers = (of: Partial<Digest>) => {
+    digest = () => json(200, { ...NOTHING, ...of });
+  };
+  const digests = () => reads.filter((url) => url.startsWith("/api/digest"));
+  const fleetSection = () => screen.findByRole("region", { name: "Fleet" });
+  const part = async (name: string) => within(await fleetSection()).getByRole("region", { name });
+  const settle = () => act(() => new Promise((done) => setTimeout(done, 20)));
+  const utc = (extra: Partial<SharedSettings> = {}) => settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/original-solutions/foundry.git" }] as SharedSettings["projects"], ...extra });
+
+  it("reads the digest once, from when the person left, when the card opens after an absence", async () => {
+    answers({ merged: [run(7)] });
+    view(fleetAt());
+    await settle();
+    expect(digests()).toEqual([]);
+
+    away(0, 12);
+    await fleetSection();
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await settle();
+    focusManager.setFocused(undefined);
+
+    expect(digests()).toEqual([`/api/digest?since=${at(0)}`]);
+  });
+
+  it("reads no digest after a short absence", async () => {
+    answers({ merged: [run(7)] });
+    view(fleetAt());
+    away(0, 1);
+    await settle();
+    expect(digests()).toEqual([]);
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("reads again on the next return after a digest that was empty", async () => {
+    answers({});
+    view(fleetAt());
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    answers({ merged: [run(7)] });
+    away(20, 40);
+    await part("Ready for review");
+    expect(digests()).toHaveLength(2);
+  });
+
+  it("lists the five sections in order above the session lines, each in the route's order", async () => {
+    answers({
+      needs_you: [{ item: item("b") }, { item: item("a") }],
+      wedged_runs: [run(9, { code: "gate_red", reason: "the gate is red" }), run(3)],
+      wedged_slots: [{ slot: slot("nightly"), why: "failed" }],
+      ready: [run(12), run(11)],
+      merged: [run(21)],
+      merged_by_factory: [run(22, { squash: "abcdef1234567890" })],
+      held: [{ project: "p1", project_name: "demo", issue: 31, title: "Held one", reason: "waits for #30" }],
+      ended: [run(41)],
+      scheduled: [slot("weekly"), slot("daily")],
+    });
+    const { move } = view(fleetAt(), vi.fn(), undefined, utc());
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    move(fleetAt({}, { s1: 3 }));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+
+    const section = await fleetSection();
+    expect(within(section).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Needs you now", "Wedged since", "Ready for review", "Ended without a merge", "Scheduled sessions"]);
+    expect(within(await part("Ready for review")).getAllByRole("heading", { level: 4 }).map((h) => h.textContent)).toEqual(["Merged", "Merged by the factory", "Held"]);
+    const names = (of: HTMLElement) => within(of).getAllByRole("listitem").map((li) => li.textContent);
+    expect(names(await part("Needs you now"))).toEqual([expect.stringMatching(/^Title of b/), expect.stringMatching(/^Title of a/)]);
+    expect(names(await part("Wedged since"))).toEqual([expect.stringMatching(/^demo #9/), expect.stringMatching(/^demo #3/), expect.stringMatching(/^nightly/)]);
+    expect(names(await part("Ready for review"))).toEqual([12, 11, 21, 22, 31].map((n) => expect.stringMatching(new RegExp(`^demo #${n}`))));
+    expect(names(await part("Scheduled sessions"))).toEqual([expect.stringMatching(/^weekly/), expect.stringMatching(/^daily/)]);
+    const line = within(panel()).getByRole("button", { name: /^Open opus in fix login/ });
+    expect(section.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(section.contains(line)).toBe(false);
+  });
+
+  it("leaves out an empty section and an empty list", async () => {
+    answers({ merged: [run(21)] });
+    view(fleetAt());
+    away(0, 12);
+    const section = await fleetSection();
+    expect(within(section).getAllByRole("heading").map((h) => h.textContent)).toEqual(["Ready for review", "Merged"]);
+  });
+
+  it("says what Ended without a merge holds, under its heading", async () => {
+    answers({ ended: [run(41)] });
+    view(fleetAt());
+    away(0, 12);
+    expect(within(await part("Ended without a merge")).getByText('Runs whose pull request was closed unmerged, or whose issue was closed. Foundry has no "reverted" state; this is the closest it has.')).toBeDefined();
+  });
+
+  it("shows a needs-you item's title and name, and the tool a waiting session waits for", async () => {
+    answers({ needs_you: [{ item: item("a"), waiting_for: "Bash" }, { item: item("bare", { title: undefined, machine_name: "laptop" }) }] });
+    view(fleetAt());
+    away(0, 12);
+    const items = within(await part("Needs you now")).getAllByRole("listitem");
+    expect(within(items[0]).getByText("Title of a")).toBeDefined();
+    expect(within(items[0]).getByText("studio · waiting for Bash")).toBeDefined();
+    expect(within(items[1]).getByText("bare waits")).toBeDefined();
+    expect(within(items[1]).getByText("laptop")).toBeDefined();
+  });
+
+  it("links a needs-you item to its session's open terminal, else to its issue, else to nothing", async () => {
+    answers({
+      needs_you: [{ item: item("open") }, { item: item("closed", { terminal: "t-closed" }) }, { item: item("run", { kind: "run_stuck", terminal: null, issue_url: issue(9) }) }, { item: item("bare", { terminal: null }) }],
+    });
+    view(fleetAt());
+    away(0, 12);
+    const section = within(await part("Needs you now"));
+    expect(section.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target")])).toEqual([
+      ["Title of open", "/terminals/t1", null],
+      ["Title of run", issue(9), "_blank"],
+    ]);
+    expect(section.getByText("Title of closed")).toBeDefined();
+    expect(section.getByText("Title of bare")).toBeDefined();
+  });
+
+  it("opens a wedged or ready run's card on the Flow board", async () => {
+    answers({ wedged_runs: [run(9, { code: "gate_red", reason: "the gate is red" })], ready: [run(12, { pr_url: pull(120) })] });
+    const { router } = view(fleetAt());
+    away(0, 12);
+    const wedged = within(await part("Wedged since"));
+    expect(wedged.getByText("gate_red · the gate is red")).toBeDefined();
+    expect(wedged.getByRole("link").getAttribute("href")).toBe("/?card=original-solutions__foundry__9__1");
+    const ready = within(await part("Ready for review")).getByRole("link", { name: "demo #12 Issue 12" });
+    expect(ready.getAttribute("target")).toBeNull();
+    fireEvent.click(ready);
+    await waitFor(() => expect(router.state.location.href).toBe("/?card=original-solutions__foundry__12__1"));
+    expect(panel()).toBeDefined();
+  });
+
+  it("links a merged or ended run, which has no card, to its pull request, else its issue, in a new tab", async () => {
+    answers({ merged: [run(21, { pr_url: pull(210) })], merged_by_factory: [run(22, { squash: "abcdef1234567890" })], ended: [run(41, { pr_url: pull(410) }), run(42)] });
+    view(fleetAt());
+    away(0, 12);
+    const links = within(await fleetSection()).getAllByRole("link");
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([pull(210), issue(22), pull(410), issue(42)]);
+    expect(links.every((a) => a.getAttribute("target") === "_blank" && a.getAttribute("rel") === "noreferrer")).toBe(true);
+    expect(within(await part("Ready for review")).getByText("abcdef1")).toBeDefined();
+  });
+
+  it("says why a held issue waits, and links it to its issue where its project's repo is known", async () => {
+    const held = { project: "p1", project_name: "demo", issue: 31, title: "Held one", reason: "waits for #30" };
+    answers({ held: [held, { ...held, project: "gone", project_name: "gone", issue: 32 }] });
+    view(fleetAt(), vi.fn(), undefined, utc());
+    away(0, 12);
+    const section = within(await part("Ready for review"));
+    expect(section.getAllByText("waits for #30")).toHaveLength(2);
+    expect(section.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["demo #31 Held one", issue(31)]]);
+    expect(section.getByText(/gone #32/)).toBeDefined();
+  });
+
+  it("says a slot's machine, end and time from start to end, and links its session while its terminal is open", async () => {
+    answers({
+      scheduled: [
+        slot("nightly", { started_at: clock, ended_at: clock + 64 * MIN }),
+        slot("weekly", { terminal: "t-closed", end: "archived" }),
+        slot("daily", { machine: undefined, machine_name: undefined, terminal: undefined, end: "place_failed", place_failed: "no machine has room" }),
+        slot("hourly", { end: "running", started_at: clock }),
+      ],
+    });
+    view(fleetAt());
+    away(0, 12);
+    const section = within(await part("Scheduled sessions"));
+    expect(section.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "nightlystudio · ended · 1h 4m",
+      "weeklystudio · archived",
+      "dailyno machine · placement failed · no machine has room",
+      "hourlystudio · still running",
+    ]);
+    expect(section.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+      ["nightly", "/terminals/t1"],
+      ["hourly", "/terminals/t1"],
+    ]);
+  });
+
+  it("no longer links a session whose terminal was deleted", async () => {
+    answers({ scheduled: [slot("nightly", { terminal: "t5" })] });
+    view(fleetAt({}, {}, [terminal(ME, "t5", "w2", "exited", { deleted: true })]));
+    away(0, 12);
+    const section = within(await part("Scheduled sessions"));
+    expect(section.queryByRole("link")).toBeNull();
+    expect(section.getByText("nightly")).toBeDefined();
+  });
+
+  it("says when a slot that never started was fired, in its schedule's zone", async () => {
+    const schedules = { "sch-nightly": { id: "sch-nightly", zone: "Asia/Tokyo" } } as unknown as SharedSettings["schedules"];
+    answers({ scheduled: [slot("nightly", { machine: undefined, machine_name: undefined, terminal: undefined, end: "not_started", fired_at: Date.UTC(2027, 0, 14, 17, 30) })] });
+    view(fleetAt(), vi.fn(), undefined, utc({ schedules }));
+    away(0, 12);
+    expect(within(await part("Scheduled sessions")).getByRole("listitem").textContent).toBe("nightlyfired at Fri 15 Jan, 02:30, not started");
+  });
+
+  it.each([
+    ["stuck", "stuck"],
+    ["failed", "failed"],
+    ["over_limit", "over its limit"],
+  ] as const)("says why a scheduled session is wedged: %s", async (why, words) => {
+    answers({ wedged_slots: [{ slot: slot("nightly", { end: "running" }), why }] });
+    view(fleetAt());
+    away(0, 12);
+    const section = within(await part("Wedged since"));
+    expect(section.getByText(`${words} · studio · still running`)).toBeDefined();
+    expect(section.getByRole("link", { name: "nightly" }).getAttribute("href")).toBe("/terminals/t1");
+  });
+
+  it("shows the card for a digest alone, with no line about sessions, and closes on Dismiss and on Esc", async () => {
+    answers({ merged: [run(21)] });
+    view(fleetAt());
+    away(0, 12);
+    await fleetSection();
+    expect(within(panel()).queryByText(/session/)).toBeNull();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    away(20, 40);
+    await fleetSection();
+    fireEvent.keyDown(panel(), { key: "Escape" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("keeps the fleet's section when the last session line is opened", async () => {
+    answers({ merged: [run(21)] });
+    const { onOpen, move } = view(fleetAt());
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    move(fleetAt({}, { s1: 3 }));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+    await fleetSection();
+    fireEvent.click(within(panel()).getByRole("button", { name: /^Open opus in fix login/ }));
+    expect(onOpen).toHaveBeenCalledWith("t1");
+    expect(within(panel()).queryByRole("button", { name: /^Open / })).toBeNull();
+    expect(within(panel()).getByRole("region", { name: "Fleet" })).toBeDefined();
+  });
+
+  it("shows the sessions and one line saying why when the digest cannot be read", async () => {
+    digest = () => json(500, { error: "the store is locked" });
+    const { move } = view(fleetAt());
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    move(fleetAt({}, { s1: 3 }));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+    expect(await within(panel()).findByText("Could not read the fleet's digest: the store is locked")).toBeDefined();
+    expect(within(panel()).getByRole("button", { name: /^Open opus in fix login/ })).toBeDefined();
+    expect(within(panel()).queryByRole("region", { name: "Fleet" })).toBeNull();
+    expect(digests()).toHaveLength(1);
+  });
+
+  it("shows nothing when the digest cannot be read and no session moved", async () => {
+    digest = () => json(500, { error: "the store is locked" });
+    view(fleetAt());
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    expect(screen.queryByRole("complementary")).toBeNull();
   });
 });
