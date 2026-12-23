@@ -8760,10 +8760,7 @@ exec "$agent" "$@""#;
         async fn a_newer_transcript_is_the_one_a_restart_finds() {
             let mut f = Fx::new(TURN).await;
             let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
-            until("the session to rest", || {
-                f.state(id) == Some(SessionState::Idle)
-            })
-            .await;
+            until("the turn's file", || f.turn_file(id, 1).is_file()).await;
             f.sessions.inner.keep_transcript(id, "/t/b.jsonl").await;
 
             f.restart().await;
