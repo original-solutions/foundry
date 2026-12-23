@@ -197,9 +197,8 @@ async fn decided(
     if !matches!(hook, Hook::PreToolUse | Hook::PreSkillShellCommand) {
         return None;
     }
-    let folder = super::factory::folder(&inner.dir, live.id);
     let payload = payload.clone();
-    if let Some(worktree) = inner.seat_worktree(live.id) {
+    if let Some((worktree, folder)) = inner.seat_roots(live.id) {
         return Some(
             super::blocking(move || seat_decision(&payload, &worktree, &folder, answer_by))
                 .await
@@ -207,6 +206,7 @@ async fn decided(
         );
     }
     let session = live.id;
+    let folder = super::factory::folder(&inner.dir, session);
     let checked = super::blocking(move || {
         let reach = match claude::read_reach(&folder) {
             Ok(reach) => reach?,
@@ -286,7 +286,7 @@ pub(super) fn seat_decision(
         "Grep" => search("glob", false),
         "Glob" => search("pattern", true),
         _ => Err(Refusal::counted(format!(
-            "A council seat reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
+            "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
         ))),
     }
 }
@@ -1323,7 +1323,7 @@ async fn apply(
     give_up_at: Instant,
 ) -> StatusCode {
     if let Some(path) = &said.transcript {
-        inner.keep_transcript(live.id, path);
+        inner.keep_transcript(live.id, path).await;
     }
     let mut backoff = Backoff::new();
     let mut prepared = false;
@@ -2479,9 +2479,11 @@ mod council_seat {
     fn any_other_tool_is_refused() {
         let s = seat();
         for tool in ["Bash", "Edit", "Write", "WebFetch", "Task", ""] {
-            assert!(
-                decided(&s, &call(tool, json!({"file_path": "src/main.rs"}))).is_err(),
-                "{tool}"
+            assert_eq!(
+                decided(&s, &call(tool, json!({"file_path": "src/main.rs"}))),
+                Err(format!(
+                    "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
+                ))
             );
         }
         assert!(decided(&s, &json!({"hook_event_name": "PreToolUse"})).is_err());

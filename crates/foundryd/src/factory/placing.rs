@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_SINCE, GATE_SESSION_SINCE,
-    REVIEW_SESSION_SINCE, SANDBOX_SINCE,
+    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -351,6 +351,7 @@ pub enum Need {
     Arbiter,
     Director,
     Council,
+    Thread { slot: bool },
 }
 
 pub fn paused(settings: &SharedSettings) -> BTreeSet<MachineId> {
@@ -388,6 +389,18 @@ pub fn place_check(
     on: &Count<'_>,
     kept: &ForGates,
 ) -> Result<MachineId, Refused> {
+    place_avoiding(view, settings, login, need, on, kept, &[])
+}
+
+fn place_avoiding(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    login: &str,
+    need: Need,
+    on: &Count<'_>,
+    kept: &ForGates,
+    avoid: &[MachineId],
+) -> Result<MachineId, Refused> {
     let limits = settings
         .limits
         .iter()
@@ -395,7 +408,11 @@ pub fn place_check(
             let mut limits = limits.clone();
             if !matches!(
                 need,
-                Need::GateSession | Need::Arbiter | Need::Director | Need::Council
+                Need::GateSession
+                    | Need::Arbiter
+                    | Need::Director
+                    | Need::Council
+                    | Need::Thread { .. }
             ) || limits.max_sessions > 0
             {
                 limits.max_sessions = u32::MAX;
@@ -403,7 +420,45 @@ pub fn place_check(
             (*machine, limits)
         })
         .collect();
-    pick(view, settings, login, on, &limits, &[], &[], kept, need)
+    pick(view, settings, login, on, &limits, &[], avoid, kept, need)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadRefused {
+    pub reasons: Vec<String>,
+    pub paused: bool,
+}
+
+pub fn place_thread(
+    view: &dyn FleetView,
+    settings: &SharedSettings,
+    coordinator: MachineId,
+    slot: bool,
+    on: &Count<'_>,
+    kept: &ForGates,
+) -> Result<MachineId, ThreadRefused> {
+    let need = Need::Thread { slot };
+    let none = ForGates::default();
+    let kept = if slot { kept } else { &none };
+    if !slot {
+        let others: Vec<MachineId> = view
+            .samples()
+            .iter()
+            .map(|sample| sample.owner)
+            .filter(|machine| *machine != coordinator)
+            .collect();
+        if let Ok(machine) = place_avoiding(view, settings, "", need, on, kept, &others) {
+            return Ok(machine);
+        }
+    }
+    place_check(view, settings, "", need, on, kept).map_err(|refused| {
+        let able = could_take(view, &BTreeSet::new(), "", need);
+        let paused = paused(settings);
+        ThreadRefused {
+            reasons: refused.reasons,
+            paused: !able.is_empty() && able.iter().all(|machine| paused.contains(machine)),
+        }
+    })
 }
 
 /// The run and gate slots free: `max_runs` less the `runs` that hold a slot as
@@ -641,6 +696,17 @@ fn not_held(
     login: &str,
     need: Need,
 ) -> Option<String> {
+    if let Need::Thread { .. } = need {
+        let why: Vec<String> = [
+            below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"),
+            below(speaks, DIRECTOR_THREAD_SINCE, "DIRECTOR_THREAD_SINCE")
+                .or_else(|| below(speaks, DIRECTOR_CALLS_SINCE, "DIRECTOR_CALLS_SINCE")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        return (!why.is_empty()).then(|| why.join(", "));
+    }
     let Some(held) = held else {
         return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
     };
@@ -668,7 +734,7 @@ fn not_held(
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
                 .or_else(|| below(speaks, COUNCIL_REVIEW_SINCE, "COUNCIL_REVIEW_SINCE")),
         ),
-        Need::Run | Need::Gate => {}
+        Need::Run | Need::Gate | Need::Thread { .. } => {}
     }
     if matches!(
         need,
@@ -3141,13 +3207,15 @@ mod tests {
         use super::*;
         use foundry_proto::messages::{PROTOCOL, SANDBOX_SINCE};
 
-        const NEEDS: [Need; 6] = [
+        const NEEDS: [Need; 8] = [
             Need::Run,
             Need::Gate,
             Need::GateSession,
             Need::Council,
             Need::Arbiter,
             Need::Director,
+            Need::Thread { slot: false },
+            Need::Thread { slot: true },
         ];
 
         fn able() -> MachineHeld {
@@ -3168,7 +3236,7 @@ mod tests {
                 let why = refused.unwrap_or_else(|| panic!("{need:?} was let through"));
                 assert!(why.contains("SANDBOX_SINCE"), "{need:?}: {why}");
                 assert_eq!(
-                    not_held(Some(&able()), Some(SANDBOX_SINCE), LOGIN, need),
+                    not_held(Some(&able()), Some(PROTOCOL), LOGIN, need),
                     None,
                     "{need:?}"
                 );
@@ -3387,6 +3455,269 @@ mod tests {
             assert_eq!(
                 could_take(&hosted, &BTreeSet::new(), LOGIN, Need::Director),
                 vec![mac]
+            );
+        }
+    }
+
+    mod director_thread {
+        use super::*;
+        use crate::factory::worker::{HostSource, HostedView};
+        use foundry_proto::factory::HostKind;
+        use foundry_proto::ids::{ProjectId, TerminalId};
+        use foundry_proto::messages::{DIRECTOR_CALLS_SINCE, DIRECTOR_THREAD_SINCE};
+        use foundry_proto::record::Workspace;
+        use foundry_proto::state::TerminalState;
+        use std::time::Duration;
+
+        fn fleet(machines: &[(MachineId, u32, u16)]) -> StoreView {
+            let mut view = StoreView::builder();
+            for (machine, sessions, speaks) in machines {
+                view = view
+                    .sample(sample(*machine, *sessions, 0.1))
+                    .online(*machine)
+                    .speaks(*machine, *speaks);
+            }
+            view.build()
+        }
+
+        fn thread(
+            view: &dyn FleetView,
+            settings: &SharedSettings,
+            coordinator: MachineId,
+            slot: bool,
+        ) -> Result<MachineId, ThreadRefused> {
+            place_thread(
+                view,
+                settings,
+                coordinator,
+                slot,
+                &|_| 0,
+                &ForGates::default(),
+            )
+        }
+
+        struct VimsHost;
+
+        impl HostSource for VimsHost {
+            fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
+                Vec::new()
+            }
+            fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+                None
+            }
+            fn online(&self) -> bool {
+                true
+            }
+            fn unreachable_for(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        #[test]
+        fn a_machine_that_holds_no_login_takes_a_thread_session() {
+            let (mac, _, settings) = two();
+            let unsaid = fleet(&[(mac, 0, DIRECTOR_CALLS_SINCE)]);
+            let none = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .held(mac, holds(&[], false))
+                .online(mac)
+                .speaks(mac, DIRECTOR_CALLS_SINCE)
+                .build();
+            for view in [&unsaid, &none] {
+                for slot in [false, true] {
+                    assert_eq!(thread(view, &settings, mac, slot), Ok(mac));
+                    assert_eq!(
+                        could_take(view, &BTreeSet::new(), "", Need::Thread { slot }),
+                        vec![mac]
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_machine_below_director_thread_since_is_refused_by_its_name() {
+            let (mac, vps, settings) = two();
+            let old = DIRECTOR_THREAD_SINCE - 1;
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.1))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, old)
+                .protocol_unknown(vps)
+                .build();
+            for slot in [false, true] {
+                assert_eq!(
+                    thread(&view, &settings, mac, slot),
+                    Err(ThreadRefused {
+                        reasons: vec![
+                            format!(
+                                "mac: speaks protocol {old}, below SANDBOX_SINCE, \
+                                 speaks protocol {old}, below DIRECTOR_THREAD_SINCE"
+                            ),
+                            "vps: its protocol is not known, so it may be below SANDBOX_SINCE, \
+                             its protocol is not known, so it may be below DIRECTOR_THREAD_SINCE"
+                                .to_owned(),
+                        ],
+                        paused: false,
+                    })
+                );
+            }
+        }
+
+        #[test]
+        fn a_machine_that_has_the_records_and_not_the_calls_is_refused_by_the_calls_name() {
+            let (mac, _, settings) = two();
+            let old = DIRECTOR_CALLS_SINCE - 1;
+            assert!(old >= DIRECTOR_THREAD_SINCE);
+            let view = fleet(&[(mac, 0, old)]);
+            for slot in [false, true] {
+                assert_eq!(
+                    thread(&view, &settings, mac, slot).unwrap_err().reasons,
+                    [format!(
+                        "mac: speaks protocol {old}, below DIRECTOR_CALLS_SINCE"
+                    )]
+                );
+            }
+        }
+
+        #[test]
+        fn a_paused_machine_takes_neither_kind() {
+            let (mac, vps, settings) = two();
+            let view = fleet(&[
+                (mac, 0, DIRECTOR_CALLS_SINCE),
+                (vps, 3, DIRECTOR_CALLS_SINCE),
+            ]);
+            for paused in [mac, vps] {
+                let mut listed = settings.clone();
+                listed.paused.insert(paused);
+                let mut limited = settings.clone();
+                limited.limits.get_mut(&paused).unwrap().max_sessions = 0;
+                let other = if paused == mac { vps } else { mac };
+                for settings in [&listed, &limited] {
+                    for slot in [false, true] {
+                        assert_eq!(thread(&view, settings, paused, slot), Ok(other));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn paused_is_said_only_when_every_machine_that_could_take_it_is_paused() {
+            let (mac, vps, settings) = two();
+            let mut both = settings.clone();
+            both.paused.extend([mac, vps]);
+            let mut one = settings;
+            one.paused.insert(mac);
+            let current = fleet(&[
+                (mac, 0, DIRECTOR_CALLS_SINCE),
+                (vps, 0, DIRECTOR_CALLS_SINCE),
+            ]);
+            let old = fleet(&[
+                (mac, 0, DIRECTOR_CALLS_SINCE),
+                (vps, 0, DIRECTOR_CALLS_SINCE - 1),
+            ]);
+            let loaded = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 9.0))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, DIRECTOR_CALLS_SINCE)
+                .speaks(vps, DIRECTOR_CALLS_SINCE)
+                .build();
+            for slot in [false, true] {
+                let all = thread(&current, &both, mac, slot).unwrap_err();
+                assert_eq!(all.reasons, ["mac: paused", "vps: paused"]);
+                assert!(all.paused);
+                assert!(thread(&old, &one, mac, slot).unwrap_err().paused);
+                assert!(!thread(&loaded, &one, mac, slot).unwrap_err().paused);
+                let none = StoreView::builder().build();
+                assert!(!thread(&none, &one, mac, slot).unwrap_err().paused);
+            }
+        }
+
+        #[test]
+        fn a_host_is_never_chosen() {
+            let (mac, _, settings) = two();
+            let host = VimsHost;
+            let empty = StoreView::builder().build();
+            let hosted = HostedView {
+                fleet: &empty,
+                host: Some((HostKind::Vims, &host)),
+            };
+            for slot in [false, true] {
+                assert!(thread(&hosted, &settings, mac, slot).is_err());
+            }
+            let current = fleet(&[(mac, 0, DIRECTOR_CALLS_SINCE)]);
+            let hosted = HostedView {
+                fleet: &current,
+                host: Some((HostKind::Vims, &host)),
+            };
+            for slot in [false, true] {
+                assert_eq!(thread(&hosted, &settings, mac, slot), Ok(mac));
+            }
+        }
+
+        #[test]
+        fn a_conversation_goes_to_the_acting_coordinator_and_a_hand_off_where_placement_picks() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 3, 0.9))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, DIRECTOR_CALLS_SINCE)
+                .speaks(vps, DIRECTOR_CALLS_SINCE)
+                .build();
+            assert_eq!(thread(&view, &settings, vps, false), Ok(vps));
+            assert_eq!(thread(&view, &settings, mac, false), Ok(mac));
+            assert_eq!(thread(&view, &settings, vps, true), Ok(mac));
+        }
+
+        #[test]
+        fn a_conversation_the_coordinator_cannot_take_goes_to_the_first_other_machine() {
+            let (mac, vps, settings) = two();
+            let third = MachineId::random();
+            let view = StoreView::builder()
+                .sample(sample(vps, 3, 0.9))
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(third, 0, 0.05))
+                .online(mac)
+                .online(vps)
+                .speaks(mac, DIRECTOR_CALLS_SINCE)
+                .speaks(vps, DIRECTOR_CALLS_SINCE)
+                .speaks(third, DIRECTOR_CALLS_SINCE)
+                .build();
+            assert_eq!(thread(&view, &settings, third, false), Ok(mac));
+        }
+
+        #[test]
+        fn a_session_limit_reached_does_not_hold_either_kind_back() {
+            let (mac, _, settings) = two();
+            let view = fleet(&[(mac, 40, DIRECTOR_CALLS_SINCE)]);
+            for slot in [false, true] {
+                assert_eq!(thread(&view, &settings, mac, slot), Ok(mac));
+            }
+        }
+
+        #[test]
+        fn a_machine_kept_for_a_waiting_gate_is_kept_from_a_hand_off_and_not_a_conversation() {
+            let (mac, _, settings) = two();
+            let view = fleet(&[(mac, 0, DIRECTOR_CALLS_SINCE)]);
+            let kept = ForGates {
+                machines: BTreeSet::from([mac]),
+                gates: 1,
+            };
+            assert_eq!(
+                place_thread(&view, &settings, mac, true, &|_| 0, &kept),
+                Err(ThreadRefused {
+                    reasons: vec!["mac: kept for a waiting gate".to_owned()],
+                    paused: false,
+                })
+            );
+            assert_eq!(
+                place_thread(&view, &settings, mac, false, &|_| 0, &kept),
+                Ok(mac)
             );
         }
     }
