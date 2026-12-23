@@ -10584,10 +10584,15 @@ mod tests {
         };
         use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, RELAY_TURNS_SINCE};
 
-        use foundry_proto::ids::AccountId;
+        use foundry_holder::protocol::Request;
+        use foundry_proto::ids::{AccountId, SessionId, TerminalId, WorkspaceId};
         use foundry_proto::settings::{CODEX_KEYS, ProviderAccounts};
+        use foundry_proto::state::SessionState;
 
         use super::*;
+        use crate::secrets::{GATEWAY, MemorySecrets, Secrets as _};
+        use crate::sessions::{Config, Sessions};
+        use crate::terminals::Terminals;
 
         const BELOW: u16 = AGENT_PROVIDERS_SINCE - 1;
         const OLDER: &str = "m1 runs an older Foundry, which cannot run Codex. Update it, or \
@@ -10737,6 +10742,123 @@ mod tests {
             (dir, Arc::new(Coordinator::new(id(A), store, peers)))
         }
 
+        struct RunningClaude {
+            store: Arc<Mutex<Store>>,
+            terminals: Arc<Terminals>,
+            _sessions: Sessions,
+            data: tempfile::TempDir,
+            _worktree: tempfile::TempDir,
+            server: tokio::task::JoinHandle<()>,
+            id: SessionId,
+            terminal: TerminalId,
+        }
+
+        impl RunningClaude {
+            async fn start(coordinator: &Coordinator) -> Self {
+                let data = tempfile::Builder::new()
+                    .prefix("fc")
+                    .tempdir_in("/tmp")
+                    .unwrap();
+                let script = data.path().join("script.yaml");
+                std::fs::write(
+                    &script,
+                    "- wait_input\n\
+                     - hook: {event: UserPromptSubmit}\n\
+                     - wait_input\n\
+                     - hook: {event: Stop}\n\
+                     - wait_input\n",
+                )
+                .unwrap();
+                let (me, store) = (coordinator.me, coordinator.store.clone());
+                let holder = built("foundry-holder");
+                let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let secrets = Arc::new(MemorySecrets::default());
+                secrets.set(GATEWAY, "gw-key-madeUp0123456789").unwrap();
+                let config = Config {
+                    claude: vec![
+                        built("foundry-fake-agent").to_string_lossy().into_owned(),
+                        "--script".into(),
+                        script.to_string_lossy().into_owned(),
+                    ],
+                    codex: vec!["codex".into()],
+                    claude_json: data.path().join(".claude.json"),
+                    hook_port: listener.local_addr().unwrap().port(),
+                    gateway_url: Some("http://127.0.0.1:9/gateway".into()),
+                    sandbox: None,
+                };
+                let sessions =
+                    Sessions::new(me, store.clone(), terminals.clone(), data.path(), config)
+                        .with_secrets(secrets);
+                let hooks = sessions
+                    .router()
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>();
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, hooks).await.unwrap();
+                });
+                let worktree = tempfile::tempdir().unwrap();
+                let id = sessions
+                    .start(WorkspaceId::random(), worktree.path(), "test-model")
+                    .await
+                    .unwrap();
+                let terminal = lock(&store).session(id).unwrap().unwrap().body.terminal;
+                let running = Self {
+                    store,
+                    terminals,
+                    _sessions: sessions,
+                    data,
+                    _worktree: worktree,
+                    server,
+                    id,
+                    terminal,
+                };
+                running.enter().await;
+                running.until(SessionState::Working).await;
+                running
+            }
+
+            async fn enter(&self) {
+                let line = bytes::Bytes::from_static(b"\n");
+                self.terminals.input(self.terminal, line).await.unwrap();
+            }
+
+            async fn until(&self, want: SessionState) {
+                let until = Instant::now() + Duration::from_secs(20);
+                loop {
+                    let held = lock(&self.store).session(self.id).unwrap().unwrap();
+                    if held.body.state == want {
+                        return;
+                    }
+                    assert!(Instant::now() < until, "still {:?}", held.body.state);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
+
+        impl Drop for RunningClaude {
+            fn drop(&mut self) {
+                use std::io::Write as _;
+
+                self.server.abort();
+                let Ok(held) = std::fs::read_dir(self.data.path().join("terminals")) else {
+                    return;
+                };
+                for socket in held.flatten() {
+                    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket.path()) {
+                        let _ = stream.write_all(&Request::Close.encode());
+                    }
+                }
+            }
+        }
+
+        fn built(name: &str) -> std::path::PathBuf {
+            let exe = std::env::current_exe().unwrap();
+            let deps = exe.parent().unwrap();
+            let path = deps.parent().unwrap().join(name);
+            assert!(path.exists(), "{} is not built", path.display());
+            path
+        }
+
         fn waited_long_enough() -> Instant {
             Instant::now().checked_sub(OFFLINE_AFTER).unwrap()
         }
@@ -10774,6 +10896,46 @@ mod tests {
                     }
                 }
                 assert_eq!(coordinator.held().await.unwrap(), before);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_refused_edit_that_adds_codex_leaves_the_accounts_and_a_running_claude_session() {
+            for (other, sentence) in [(Some(BELOW), OLDER), (None, NOT_KNOWN)] {
+                let (_dir, coordinator) = acting_here(fleet(), other);
+                for (n, provider, kind, identity) in [
+                    (1, Provider::Claude, AccountKind::Subscription, claude()),
+                    (2, Provider::Claude, AccountKind::ApiKey, key()),
+                    (3, Provider::Codex, AccountKind::Subscription, chatgpt()),
+                    (4, Provider::Codex, AccountKind::ApiKey, key()),
+                ] {
+                    let account = account_of(id(A), n, provider, kind, identity);
+                    hold(&coordinator, account);
+                }
+                let claude = RunningClaude::start(&coordinator).await;
+                let now = || {
+                    let store = lock(&coordinator.store);
+                    (
+                        store.settings().unwrap(),
+                        store.accounts().unwrap(),
+                        store.session(claude.id).unwrap().unwrap(),
+                        store.terminal(claude.terminal).unwrap().unwrap(),
+                    )
+                };
+                let before = now();
+                assert_eq!(before.1.len(), 4);
+                assert_eq!(before.2.body.provider, Provider::Claude);
+
+                for edit in adding() {
+                    for from in [None, Some(id(B))] {
+                        let answer = said(made(&coordinator, from, edit.clone()).await);
+                        assert_eq!(answer, sentence, "{edit:?}");
+                        assert_eq!(now(), before, "{edit:?}");
+                    }
+                }
+
+                claude.enter().await;
+                claude.until(SessionState::Idle).await;
             }
         }
 
@@ -11013,23 +11175,43 @@ mod tests {
         }
 
         fn account(coordinator: &Coordinator, kind: AccountKind, removed: bool) {
-            let owner = coordinator.me;
-            let mut store = lock(&coordinator.store);
-            let version = store.own_next_factory_version().unwrap();
-            let body = FactoryBody::Account(AccountRecord {
-                id: AccountId(uuid::Uuid::from_u128(9)),
+            hold(
+                coordinator,
+                AccountRecord {
+                    removed,
+                    ..account_of(coordinator.me, 9, Provider::Claude, kind, key())
+                },
+            );
+        }
+
+        fn account_of(
+            owner: MachineId,
+            n: u128,
+            provider: Provider,
+            kind: AccountKind,
+            identity: IdentityKey,
+        ) -> AccountRecord {
+            AccountRecord {
+                id: AccountId(uuid::Uuid::from_u128(n)),
                 owner,
-                provider: Provider::Claude,
+                provider,
                 kind,
-                identity: key(),
+                identity,
                 email: "tom".into(),
                 plan: Plan::default(),
-                directory: "/accounts/a".into(),
+                directory: format!("/accounts/{n}"),
                 default_login: false,
                 status: AccountStatus::Ready,
                 at_limit: None,
-                removed,
-            });
+                removed: false,
+            }
+        }
+
+        fn hold(coordinator: &Coordinator, account: AccountRecord) {
+            let owner = coordinator.me;
+            let mut store = lock(&coordinator.store);
+            let version = store.own_next_factory_version().unwrap();
+            let body = FactoryBody::Account(account);
             store
                 .apply_factory(
                     &FactoryRecord {

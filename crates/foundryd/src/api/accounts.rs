@@ -689,6 +689,10 @@ mod tests {
     }
 
     mod codex {
+        use foundry_proto::factory::{
+            AccountKind, AccountRecord, AccountStatus, FactoryBody, FactoryRecord, Plan,
+        };
+
         use super::*;
 
         async fn beside_a_laptop_at(protocol: u16) -> Served {
@@ -713,6 +717,32 @@ mod tests {
             served.settings().accounts.providers[&Provider::Codex].clone()
         }
 
+        fn hold_account(served: &Served, n: u8, provider: Provider) {
+            let mut store = served.store.lock().unwrap();
+            let owner = store.settings().unwrap().machines[0].id;
+            let version = store.own_next_factory_version().unwrap();
+            let body = FactoryBody::Account(AccountRecord {
+                id: AccountId(uuid::Uuid::from_u128(n.into())),
+                owner,
+                provider,
+                kind: AccountKind::Subscription,
+                identity: who(n),
+                email: format!("{n}@example.com"),
+                plan: Plan::default(),
+                directory: format!("/accounts/{n}"),
+                default_login: false,
+                status: AccountStatus::Ready,
+                at_limit: None,
+                removed: false,
+            });
+            let record = FactoryRecord {
+                owner,
+                version,
+                body,
+            };
+            store.apply_factory(&record, owner).unwrap();
+        }
+
         fn order() -> Value {
             json!({ "provider": "codex", "order": [who(2), who(1)] })
         }
@@ -724,7 +754,12 @@ mod tests {
         #[tokio::test]
         async fn an_order_or_enable_is_refused_beside_an_older_machine_and_changes_nothing() {
             let served = beside_a_laptop_at(AGENT_PROVIDERS_SINCE - 1).await;
-            let before = served.settings();
+            for (n, provider) in [(1, Provider::Codex), (2, Provider::Claude)] {
+                hold_account(&served, n, provider);
+            }
+            let accounts = || served.store.lock().unwrap().accounts().unwrap();
+            let before = (served.settings(), accounts());
+            assert_eq!(before.1.len(), 2);
             for (path, wanted) in [
                 ("/api/accounts/order", order()),
                 ("/api/accounts/enable", account(1)),
@@ -737,7 +772,7 @@ mod tests {
                      it from the fleet, then try again.",
                     "{path}"
                 );
-                assert_eq!(served.settings(), before, "{path}");
+                assert_eq!((served.settings(), accounts()), before, "{path}");
             }
         }
 
