@@ -3040,10 +3040,12 @@ mod tests {
             let rig = rig_running(dir);
             agents_become(&rig, &[codex("0.179.0", Vec::new())]).await;
             checks(&rig, 1).await;
-            pass(&rig, CLAUDE_READ_EVERY).await;
+            assert_eq!(calls(rig.dir.path()).len(), 2, "not tried at each check");
+            pass(&rig, UNKNOWN_AFTER).await;
             polled(|| calls(rig.dir.path()).len() == 4).await;
             checks(&rig, 1).await;
-            assert_eq!(calls(rig.dir.path()).len(), 4);
+            assert_eq!(calls(rig.dir.path()).len(), 4, "tried after a minute");
+            assert_eq!(agents(&rig), [codex("0.179.0", Vec::new())]);
             let home = rig.dir.path().display().to_string();
             let warnings: Vec<String> = logged
                 .warnings()
@@ -3051,6 +3053,47 @@ mod tests {
                 .filter(|line| line.contains("codex debug models") && !line.contains(&home))
                 .collect();
             assert_eq!(warnings.len(), 1, "{warnings:?}");
+        }
+
+        async fn read_after(rig: &Rig, by: Duration, wanted: usize) {
+            pass(rig, by).await;
+            polled(|| calls(rig.dir.path()).len() == wanted).await;
+            checks(rig, 1).await;
+            assert_eq!(calls(rig.dir.path()).len(), wanted);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn one_failed_read_of_the_models_keeps_them_and_is_tried_again_after_a_minute() {
+            let rig = rig_of(VERSION);
+            let known = [codex("0.179.0", listed())];
+            agents_become(&rig, &known).await;
+            let printed = rig.dir.path().join("printed.json");
+            let aside = rig.dir.path().join("aside.json");
+            for reads in [4, 8] {
+                std::fs::rename(&printed, &aside).unwrap();
+                read_after(&rig, CLAUDE_READ_EVERY, reads).await;
+                assert_eq!(agents(&rig), known, "kept when a read fails");
+                std::fs::rename(&aside, &printed).unwrap();
+                read_after(&rig, UNKNOWN_AFTER, reads + 2).await;
+                assert_eq!(agents(&rig), known);
+            }
+            checks(&rig, 12).await;
+            assert_eq!(calls(rig.dir.path()).len(), 10, "a good read lasts");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn models_that_cannot_be_read_for_a_minute_are_dropped_and_the_version_stays() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            let printed = rig.dir.path().join("printed.json");
+            let aside = rig.dir.path().join("aside.json");
+            std::fs::rename(&printed, &aside).unwrap();
+            read_after(&rig, CLAUDE_READ_EVERY, 4).await;
+            read_after(&rig, UNKNOWN_AFTER, 6).await;
+            agents_become(&rig, &[codex("0.179.0", Vec::new())]).await;
+            std::fs::rename(&aside, &printed).unwrap();
+            read_after(&rig, UNKNOWN_AFTER, 8).await;
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
         }
 
         #[tokio::test(start_paused = true)]
