@@ -3,11 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use foundry_proto::factory::{PoolMode, Provider};
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    AGENT_PROVIDERS_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
-    SCHEDULE_EFFORT_SINCE,
+    AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
-    CODEX_KEYS, CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
+    CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
     ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
     StampKey,
 };
@@ -118,9 +117,6 @@ pub(super) fn with_copy_among(
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
-    }
-    if speak < AGENT_PROVIDERS_SINCE {
-        keep_codex(held, &mut copy);
     }
     if speak < SCHEDULE_EFFORT_SINCE {
         keep_schedule_efforts(held, &mut copy);
@@ -443,18 +439,6 @@ fn keep_key(held: &SharedSettings, copy: &mut SharedSettings, key: &SettingKey) 
     }
 }
 
-fn keep_codex(held: &SharedSettings, copy: &mut SharedSettings) {
-    copy.accounts.providers.remove(&Provider::Codex);
-    if let Some(ours) = held.accounts.providers.get(&Provider::Codex) {
-        copy.accounts
-            .providers
-            .insert(Provider::Codex, ours.clone());
-    }
-    for key in CODEX_KEYS {
-        keep_key(held, copy, &key);
-    }
-}
-
 pub fn keep_keys(held: &SharedSettings, copy: &mut SharedSettings) {
     let stamps = copy.stamps.clone();
     for machine in copy.machines.iter_mut().filter(|m| m.key.is_empty()) {
@@ -491,6 +475,14 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Skill => copy.skills.clone_from(&held.skills),
         Family::Lesson => copy.lessons.clone_from(&held.lessons),
         Family::Account => copy.accounts.clone_from(&held.accounts),
+        Family::Codex => {
+            copy.accounts.providers.remove(&Provider::Codex);
+            if let Some(ours) = held.accounts.providers.get(&Provider::Codex) {
+                copy.accounts
+                    .providers
+                    .insert(Provider::Codex, ours.clone());
+            }
+        }
         Family::Director => copy.director = held.director.clone(),
         Family::Council => copy.council = held.council.clone(),
         Family::Away => copy.away.clone_from(&held.away),
@@ -798,6 +790,7 @@ fn same_settings_with_seens(
         council_seen: _,
         away,
         away_seen: _,
+        codex_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -862,6 +855,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         council_seen,
         away,
         away_seen,
+        codex_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -896,6 +890,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && away == &b.away
         && council_seen == &b.council_seen
         && away_seen == &b.away_seen
+        && codex_seen == &b.codex_seen
 }
 
 fn higher_of_each(
@@ -1037,6 +1032,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         council_seen: _,
         away,
         away_seen: _,
+        codex_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();

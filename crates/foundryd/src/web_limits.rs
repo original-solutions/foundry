@@ -395,6 +395,7 @@ mod setting_access {
             Family::Pause => "MACHINE_PAUSE_SINCE",
             Family::Council => "COUNCIL_SETTINGS_SINCE",
             Family::Away => "AWAY_SINCE",
+            Family::Codex => "AGENT_PROVIDERS_SINCE",
         }
     }
 

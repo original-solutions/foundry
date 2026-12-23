@@ -227,6 +227,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Pause => "a machine pause",
         Family::Council => "a council setting",
         Family::Away => "a notification setting",
+        Family::Codex => "a Codex account setting",
     }
 }
 
@@ -255,7 +256,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Council
         | Family::Learning
         | Family::Pause
-        | Family::Away => "a",
+        | Family::Away
+        | Family::Codex => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \
@@ -2752,133 +2754,158 @@ mod tests {
         #[test]
         fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
             use foundry_proto::messages::{
-                ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE,
-                LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
+                ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
+                DIRECTOR_SETTINGS_SINCE, LEARNINGS_SINCE, MACHINE_PAUSE_SINCE,
             };
             assert_eq!(
                 older(MIN_PROTOCOL),
                 format!(
                     "which does not carry host, schedule, skill, lesson, account, director, \
-                     learning, machine pause, council or away settings, so the edit was not \
-                     sent; a host setting can be edited once the acting coordinator speaks \
-                     protocol {HOSTS_SINCE}, a schedule once it speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a \
-                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                     learning, machine pause, council, away or Codex account settings, so the \
+                     edit was not sent; a host setting can be edited once the acting \
+                     coordinator speaks protocol {HOSTS_SINCE}, a schedule once it speaks \
+                     protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
+                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
+                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(HOSTS_SINCE),
                 format!(
-                    "which does not carry schedule, skill, lesson, account, director, learning, \
-                     machine pause, council or away settings, so the edit was not sent; a \
-                     schedule can be edited once the acting coordinator speaks protocol \
-                     {SCHEDULES_SINCE}, a skill once it speaks protocol {SKILLS_SINCE}, a \
-                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                    "which does not carry schedule, skill, lesson, account, director, \
+                     learning, machine pause, council, away or Codex account settings, so the \
+                     edit was not sent; a schedule can be edited once the acting coordinator \
+                     speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
+                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
+                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SCHEDULES_SINCE),
                 format!(
                     "which does not carry skill, lesson, account, director, learning, machine \
-                     pause, council or away settings, so the edit was not sent; a skill can be \
-                     edited once the acting coordinator speaks protocol {SKILLS_SINCE}, a \
-                     lesson once it speaks protocol {LESSONS_SINCE}, an account setting once it \
-                     speaks protocol {ACCOUNTS_SINCE}, a Director setting once it speaks \
-                     protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                     pause, council, away or Codex account settings, so the edit was not sent; \
+                     a skill can be edited once the acting coordinator speaks protocol \
+                     {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an \
+                     account setting once it speaks protocol {ACCOUNTS_SINCE}, a Director \
+                     setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once \
+                     it speaks protocol {LEARNINGS_SINCE}, a machine pause once it speaks \
+                     protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(SKILLS_SINCE),
                 format!(
                     "which does not carry lesson, account, director, learning, machine pause, \
-                     council or away settings, so the edit was not sent; a lesson can be edited \
-                     once the acting coordinator speaks protocol {LESSONS_SINCE}, an account \
-                     setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once \
-                     it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks \
-                     protocol {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     council, away or Codex account settings, so the edit was not sent; a \
+                     lesson can be edited once the acting coordinator speaks protocol \
+                     {LESSONS_SINCE}, an account setting once it speaks protocol \
+                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
                      {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LESSONS_SINCE),
                 format!(
-                    "which does not carry account, director, learning, machine pause, council \
-                     or away settings, so the edit was not sent; an account setting can be \
-                     edited once the acting coordinator speaks protocol {ACCOUNTS_SINCE}, a \
-                     Director setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
-                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once \
-                     it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE} and a notification setting once it \
-                     speaks protocol {AWAY_SINCE}"
+                    "which does not carry account, director, learning, machine pause, council, \
+                     away or Codex account settings, so the edit was not sent; an account \
+                     setting can be edited once the acting coordinator speaks protocol \
+                     {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(ACCOUNTS_SINCE),
                 format!(
-                    "which does not carry director, learning, machine pause, council or away \
-                     settings, so the edit was not sent; a Director setting can be edited once \
-                     the acting coordinator speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
-                     learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once \
-                     it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE} and a notification setting once it \
-                     speaks protocol {AWAY_SINCE}"
+                    "which does not carry director, learning, machine pause, council, away or \
+                     Codex account settings, so the edit was not sent; a Director setting can \
+                     be edited once the acting coordinator speaks protocol \
+                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
+                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
+                     {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
+                     {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
+                     {AWAY_SINCE} and a Codex account setting once it speaks protocol \
+                     {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(DIRECTOR_SETTINGS_SINCE),
                 format!(
-                    "which does not carry learning, machine pause, council or away settings, so \
-                     the edit was not sent; a learning can be edited once the acting \
-                     coordinator speaks protocol {LEARNINGS_SINCE}, a machine pause once it \
-                     speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE} and a notification setting once it \
-                     speaks protocol {AWAY_SINCE}"
+                    "which does not carry learning, machine pause, council, away or Codex \
+                     account settings, so the edit was not sent; a learning can be edited once \
+                     the acting coordinator speaks protocol {LEARNINGS_SINCE}, a machine pause \
+                     once it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it \
+                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
+                     protocol {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(LEARNINGS_SINCE),
                 format!(
-                    "which does not carry machine pause, council or away settings, so the edit \
-                     was not sent; a machine pause can be edited once the acting coordinator \
-                     speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                     protocol {COUNCIL_SETTINGS_SINCE} and a notification setting once it \
-                     speaks protocol {AWAY_SINCE}"
+                    "which does not carry machine pause, council, away or Codex account \
+                     settings, so the edit was not sent; a machine pause can be edited once the \
+                     acting coordinator speaks protocol {MACHINE_PAUSE_SINCE}, a council \
+                     setting once it speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification \
+                     setting once it speaks protocol {AWAY_SINCE} and a Codex account setting \
+                     once it speaks protocol {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(MACHINE_PAUSE_SINCE),
                 format!(
-                    "which does not carry council or away settings, so the edit was not sent; a \
-                     council setting can be edited once the acting coordinator speaks protocol \
-                     {COUNCIL_SETTINGS_SINCE} and a notification setting once it speaks \
-                     protocol {AWAY_SINCE}"
+                    "which does not carry council, away or Codex account settings, so the edit \
+                     was not sent; a council setting can be edited once the acting coordinator \
+                     speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it \
+                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
+                     protocol {AGENT_PROVIDERS_SINCE}"
                 )
             );
             assert_eq!(
                 older(COUNCIL_SETTINGS_SINCE),
                 format!(
-                    "which does not carry away settings, so the edit was not sent; a \
-                     notification setting can be edited once the acting coordinator speaks \
-                     protocol {AWAY_SINCE}"
+                    "which does not carry away or Codex account settings, so the edit was not \
+                     sent; a notification setting can be edited once the acting coordinator \
+                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
+                     protocol {AGENT_PROVIDERS_SINCE}"
                 )
+            );
+            assert_eq!(
+                older(AGENT_PROVIDERS_SINCE - 1),
+                format!(
+                    "which does not carry Codex account settings, so the edit was not sent; a \
+                     Codex account setting can be edited once the acting coordinator speaks \
+                     protocol {AGENT_PROVIDERS_SINCE}"
+                )
+            );
+            assert_eq!(
+                older(foundry_proto::messages::PROTOCOL),
+                older(AGENT_PROVIDERS_SINCE - 1)
             );
         }
 
@@ -2912,6 +2939,10 @@ mod tests {
                 (Family::Pause, SettingKey::Paused(id(9))),
                 (Family::Council, SettingKey::Council),
                 (Family::Away, SettingKey::Away),
+                (
+                    Family::Codex,
+                    SettingKey::AccountOrder(foundry_proto::factory::Provider::Codex),
+                ),
             ];
             for (family, key) in keys {
                 let mut copy = SharedSettings::default();
@@ -10586,7 +10617,7 @@ mod tests {
 
         use foundry_holder::protocol::Request;
         use foundry_proto::ids::{AccountId, SessionId, TerminalId, WorkspaceId};
-        use foundry_proto::settings::{CODEX_KEYS, ProviderAccounts};
+        use foundry_proto::settings::{CODEX_KEYS, EditValue, ProviderAccounts};
         use foundry_proto::state::SessionState;
 
         use super::*;
@@ -10983,6 +11014,59 @@ mod tests {
                 }
                 let back = merged.for_protocol(BELOW);
                 assert_eq!(with_copy(&merged, BELOW, back), merged, "{edit:?}");
+            }
+        }
+
+        #[test]
+        fn two_copies_that_have_seen_different_codex_edits_are_not_the_same() {
+            let held = fleet();
+            let mut other_seen = held.clone();
+            other_seen.codex_seen.insert(id(A), 3);
+            assert!(!same_settings(&held, &other_seen));
+            assert!(!same_settings(&other_seen, &held));
+        }
+
+        #[test]
+        fn a_codex_edit_a_machine_below_the_constant_could_not_pass_on_is_not_counted_as_seen() {
+            type Take = fn(&ProviderAccounts, Provider, IdentityKey) -> Edit;
+            let disabling: Take = |held, provider, identity| Edit::SetDisabledAccounts {
+                provider,
+                disabled: held.disabled.iter().cloned().chain([identity]).collect(),
+            };
+            let removing: Take = |held, provider, identity| Edit::SetRemovedAccounts {
+                provider,
+                removed: held.removed.iter().cloned().chain([identity]).collect(),
+            };
+            let c = id(3);
+            let start = fleet();
+            for take in [disabling, removing] {
+                for (provider, reported) in [(Provider::Codex, true), (Provider::Claude, false)] {
+                    let by = |held: &SharedSettings, who: &str, me: MachineId| {
+                        let accounts = &held.accounts.providers[&provider];
+                        let edit = take(accounts, provider, IdentityKey::new("key", who));
+                        (numbered(held, &edit, me), edit)
+                    };
+                    let (at_a, theirs) = by(&start, "ana", id(A));
+                    let at_b = merge(&start.for_protocol(BELOW), &at_a.for_protocol(BELOW));
+                    let at_c = with_copy(&start, BELOW, at_b.for_protocol(BELOW));
+                    let (acted, _) = by(&at_c, "bo", c);
+                    assert!(acted.seq > at_a.seq);
+
+                    for merged in [merge(&at_a, &acted), merge(&acted, &at_a)] {
+                        let item = merged.overwritten.get(theirs.key().setting());
+                        assert_eq!(item.is_some(), reported, "{theirs:?}");
+                        if let Some(item) = item {
+                            let EditValue::Sets(lost) = theirs.value() else {
+                                panic!("{theirs:?}");
+                            };
+                            assert_eq!(item.lost, Some(lost), "{theirs:?}");
+                            assert_eq!(item.lost_stamp.by, id(A), "{theirs:?}");
+                        } else {
+                            let held = serde_json::to_string(&merged.accounts).unwrap();
+                            assert!(held.contains("key/ana") && held.contains("key/bo"));
+                        }
+                    }
+                }
             }
         }
 
@@ -15744,12 +15828,13 @@ mod tests {
             assert_eq!(
                 older(BEFORE_AWAY),
                 format!(
-                    "which does not carry away settings, so the edit was not sent; a \
-                     notification setting can be edited once the acting coordinator speaks \
-                     protocol {AWAY_SINCE}"
+                    "which does not carry away or Codex account settings, so the edit was not \
+                     sent; a notification setting can be edited once the acting coordinator \
+                     speaks protocol {AWAY_SINCE} and a Codex account setting once it speaks \
+                     protocol {}",
+                    foundry_proto::messages::AGENT_PROVIDERS_SINCE
                 )
             );
-            assert_eq!(older(foundry_proto::messages::PROTOCOL), older(BEFORE_AWAY));
         }
 
         #[test]
