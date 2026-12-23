@@ -52,12 +52,20 @@ export function useTelemetry(): TelemetrySnapshot | undefined {
   return store ? snap : undefined;
 }
 
-export function useHeardSince(moment: number | undefined): boolean {
+export function useHeardSince(moment: number | undefined, wait: number): boolean {
   const store = useContext(TelemetryContext);
   const [heard, setHeard] = useState<number>();
   useEffect(() => {
-    if (moment !== undefined) return store?.subscribe(() => setHeard(moment));
-  }, [store, moment]);
+    if (moment === undefined) return;
+    let stop: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      stop = store?.subscribe(() => setHeard(moment));
+    }, wait);
+    return () => {
+      clearTimeout(timer);
+      stop?.();
+    };
+  }, [store, moment, wait]);
   return moment !== undefined && heard === moment;
 }
 

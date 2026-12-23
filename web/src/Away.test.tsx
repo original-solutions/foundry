@@ -9,6 +9,7 @@ import { Away } from "./Away";
 import type { Contact } from "./contact";
 import { fleet, withFactory } from "./fleet";
 import { TelemetryContext } from "./FleetView";
+import { PEERS_BACK_SECONDS } from "./generated/limits";
 import type { AttentionItem, Digest, DigestRun, DigestSlot } from "./generated/rest";
 import type { SharedSettings } from "./generated/wire";
 import { paths, rootSearch } from "./routing";
@@ -359,7 +360,16 @@ describe("unattended work", () => {
   const live = (...runs: number[]) => factoryStatus("p1", Object.fromEntries(runs.map((n) => [id(n), []])));
   const hrefs = async (name: string) => within(await part(name)).getAllByRole("link").map((a) => a.getAttribute("href"));
   const settle = () => act(() => new Promise((done) => setTimeout(done, 20)));
+  const peersBack = () => act(() => vi.advanceTimersByTimeAsync(PEERS_BACK_SECONDS * 1000));
   const utc = (extra: Partial<SharedSettings> = {}) => settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/original-solutions/foundry.git" }] as SharedSettings["projects"], ...extra });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it("reads the digest once, from when the person left, when the card opens after an absence", async () => {
     answers({ merged: [run(7)] });
@@ -393,7 +403,7 @@ describe("unattended work", () => {
     const { hear } = view(fleetAt());
     away(0, 12);
     await waitFor(() => expect(digests()).toHaveLength(1));
-    await settle();
+    await peersBack();
     hear();
     expect(screen.queryByRole("complementary")).toBeNull();
 
@@ -427,7 +437,7 @@ describe("unattended work", () => {
     const { move, hear } = view(fleetAt());
     away(0, 12);
     await waitFor(() => expect(digests()).toHaveLength(1));
-    await settle();
+    await peersBack();
     hear();
 
     move(fleetAt({}, { s1: 3 }));
@@ -453,7 +463,7 @@ describe("unattended work", () => {
     vi.spyOn(Date, "now").mockReturnValue(at(12));
     setVisibility("visible");
     await waitFor(() => expect(digests()).toHaveLength(1));
-    await settle();
+    await peersBack();
     hear();
     expect(screen.queryByRole("complementary")).toBeNull();
 
@@ -469,11 +479,27 @@ describe("unattended work", () => {
     await waitFor(() => expect(digests()).toHaveLength(1));
     hear();
     await act(async () => answer(json(200, NOTHING)));
-    await settle();
+    await peersBack();
     expect(screen.queryByRole("complementary")).toBeNull();
 
     move(fleetAt({}, { s1: 3 }));
     expect(within(panel()).getByRole("button", { name: /^Open opus in fix login/ })).toBeDefined();
+  });
+
+  it("does not end an absence while only this machine is heard, as another machine's sessions arrive once its link is dialed again", async () => {
+    answers({});
+    const withTheirs = (version: number) => fleetAt({}, {}, [sample(OTHER, 1), workspace(OTHER, "w4", "elsewhere"), terminal(OTHER, "t4", "w4"), session(OTHER, "s4", "w4", "t4", "idle", { version })]);
+    const both = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+    const { move, hear } = view(withTheirs(1), vi.fn(), undefined, both);
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    hear();
+    await act(() => vi.advanceTimersByTimeAsync((PEERS_BACK_SECONDS - 5) * 1000));
+    hear();
+
+    move(withTheirs(2));
+    expect(within(panel()).getByRole("button", { name: /in elsewhere/ })).toBeDefined();
   });
 
   it("waits to hear the daemon again for each absence", async () => {
@@ -481,7 +507,7 @@ describe("unattended work", () => {
     const { move, hear } = view(fleetAt());
     away(0, 12);
     await waitFor(() => expect(digests()).toHaveLength(1));
-    await settle();
+    await peersBack();
     hear();
 
     away(20, 40);

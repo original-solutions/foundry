@@ -5,6 +5,7 @@ export const STUCK_AFTER_SECONDS = 600;
 export const POLL_SECONDS_MIN = 10;
 export const POLL_SECONDS_MAX = 60;
 export const EVENTS_SILENT_SECONDS = 20;
+export const PEERS_BACK_SECONDS = 30;
 export const NO_MAX_SESSIONS = 4294967295;
 export const NO_MIN_FREE_DISK = 0;
 export const LOGIN_PATTERN = "^[\\-0-9A-Z_a-z]{1,39}$";

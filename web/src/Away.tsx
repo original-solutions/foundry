@@ -7,6 +7,7 @@ import { issueUrl } from "./factory";
 import { IN_CONTACT, waitsForAny } from "./contact";
 import type { MachineView } from "./fleet";
 import { useFleetView, useHeardSince } from "./FleetView";
+import { PEERS_BACK_SECONDS } from "./generated/limits";
 import type { Digest, DigestHeld, DigestNeed, DigestRun, DigestSlot, SlotWedged } from "./generated/rest";
 import { githubRepo } from "./integrations";
 import { addsSteps, plural } from "./labels";
@@ -64,7 +65,7 @@ export function Away({
     refetchOnReconnect: false,
   });
   const listed = fleet.data !== undefined && hasEntries(fleet.data);
-  const heard = useHeardSince(fleet.isSuccess ? fleet.dataUpdatedAt : undefined);
+  const heard = useHeardSince(fleet.isSuccess ? fleet.dataUpdatedAt : undefined, PEERS_BACK_SECONDS * 1000);
   const quiet = list.length === 0 && !listed && !fleet.isError;
   const over = left.since !== undefined && quiet && heard && synced && !stale && !waitsForAny(contact.awaited);
   const { close } = left;

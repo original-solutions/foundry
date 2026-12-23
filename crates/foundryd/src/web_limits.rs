@@ -17,6 +17,7 @@ use crate::machine::SAMPLE_EVERY;
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::sessions::claude::ARBITER_MODEL;
+use crate::sync::OFFLINE_AFTER;
 
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
@@ -36,6 +37,11 @@ fn build() -> String {
             "EVENTS_SILENT_SECONDS",
             None,
             json!((SAMPLE_EVERY * 4).as_secs()),
+        ),
+        (
+            "PEERS_BACK_SECONDS",
+            None,
+            json!((OFFLINE_AFTER * 2).as_secs()),
         ),
         ("NO_MAX_SESSIONS", None, json!(Limits::NO_MAX_SESSIONS)),
         ("NO_MIN_FREE_DISK", None, json!(Limits::NO_MIN_FREE_DISK.0)),

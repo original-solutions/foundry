@@ -260,11 +260,11 @@ fn add_run(
         _ => {}
     }
     let over = merged.is_some() || merged_by_factory.is_some() || ended.is_some();
-    let ready = !replaced
-        && !over
-        && after().any(
-            |(_, event)| matches!(event, Event::StateChanged { to, .. } if *to == State::PrOpen),
-        );
+    let state = after().find_map(|(_, event)| match event {
+        Event::StateChanged { to, .. } => Some(*to),
+        _ => None,
+    });
+    let ready = !replaced && !over && state == Some(State::PrOpen);
     digest.wedged_runs.extend(wedged);
     digest.ready.extend(ready.then(listed));
     digest.merged.extend(merged);
@@ -1793,6 +1793,27 @@ mod digest {
             assert_eq!(issues(&digest.merged), [("alpha", 1, 1)]);
             assert_eq!(issues(&digest.merged_by_factory), [("alpha", 2, 1)]);
             assert_eq!(issues(&digest.ended), [("alpha", 3, 1), ("alpha", 4, 1)]);
+        }
+
+        #[test]
+        fn a_run_that_left_pr_open_is_ready_only_once_it_is_back() {
+            let night = Night::new();
+            night.project("alpha");
+            let runs = [1, 2, 3].map(|issue| run_of("alpha", issue, 1));
+            ready(&night, &runs);
+            let [building, back, stuck] = &runs;
+            let moved = |run: &RunId, to: &str| {
+                let change = json!({ "from": "pr-open", "to": to });
+                night.run(run, AFTER, "state_changed", change);
+            };
+            moved(building, "building");
+            moved(back, "building");
+            night.run(back, AFTER, "state_changed", pr_open());
+            night.run(stuck, AFTER, "stuck", json!({ "reason": "why" }));
+            moved(stuck, "stuck");
+            let digest = night.digest(&[]);
+            assert_eq!(issues(&digest.ready), [("alpha", 2, 1)]);
+            assert_eq!(issues(&digest.wedged_runs), [("alpha", 3, 1)]);
         }
 
         #[test]

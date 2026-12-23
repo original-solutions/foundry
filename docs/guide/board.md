@@ -232,7 +232,7 @@ Above the sessions, **Fleet** lists what the whole fleet did while you were away
 - **Ended without a merge**: runs whose pull request was closed unmerged, or whose issue was closed.
 - **Scheduled sessions**: each scheduled run and how it ended, and any that did not start.
 
-A factory run that has since finished is listed only where it finished, unless it got stuck first: its **Wedged since** line stays. A run that a newer attempt has replaced is left out of **Ready for review**. A run that no longer has a card on the Flow board opens its pull request, or its issue when it has none. A line links to its card, session, pull request or issue while there is one to open. If the fleet's part cannot be read, the card says "Could not read the fleet's digest" with the reason, even when no session moved, and any sessions still show.
+A factory run that has since finished is listed only where it finished, unless it got stuck first: its **Wedged since** line stays. A run that has since gone back to building or got stuck, or that a newer attempt has replaced, is left out of **Ready for review**. A run that no longer has a card on the Flow board opens its pull request, or its issue when it has none. A line links to its card, session, pull request or issue while there is one to open. If the fleet's part cannot be read, the card says "Could not read the fleet's digest" with the reason, even when no session moved, and any sessions still show.
 
 ## When something needs you
 
