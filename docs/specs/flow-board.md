@@ -227,6 +227,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
      | 3 | `the run was built on Vims.` |
      | 3 | `no required check is set for the default branch.` |
      | 3 | `the required check <name> is not from a workflow run of this pull request.` |
+     | 3 | `the pull request's branch was deleted, so GitHub can no longer show that the required check <name> ran on it.` |
      | 3 | `the required check <name> did not finish in time.` |
      | 3 | `the required check <name> failed.` |
      | 4 | `a finding on this pull request was settled by a person or a ruling.` |
@@ -247,6 +248,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
      | 9 | `GitHub did not say the pull request is mergeable after three reads.` |
      | 10 | `the pull request has an unresolved review thread.` |
      | 10 | `a review requests changes.` |
+     | 10 | `an instructor's comment or review has not reached a build session.` |
      | Any, when its evidence cannot be read | `<what> could not be read.` |
      | The merge GitHub refused (CN9) | `GitHub refused the merge: <message>.` |
      | The merge whose answer was lost (CN9) | `the answer to its merge was lost, so it will not send it again.` |
