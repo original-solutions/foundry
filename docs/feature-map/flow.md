@@ -6,7 +6,7 @@ Source: web/src/flow/FlowPage.tsx, web/src/flow/FlowTopBar.tsx, web/src/flow/Slo
 
 ## Sub-features
 
-- **Top bar**: navigation `Foundry` holds links `Foundry` and `Flow` (both to `/`), `Machines` and `Settings`, then button `Jump to` (`Jump to anything ⌘K`) and button `New task`. Link `Flow` is named `Flow, <n> needs you` / `Flow, <n> need you` while something needs you, or `Flow, could not read what needs you`. A visible badge with the count shows only off `/`.
+- **Top bar**: navigation `Foundry` holds links `Foundry` and `Flow` (both to `/`), `Machines`, `Director` and `Settings`, then button `Jump to` (`Jump to anything ⌘K`) and button `New task`. Link `Flow` is named `Flow, <n> needs you` / `Flow, <n> need you` while something needs you, or `Flow, could not read what needs you`. A visible badge with the count shows only off `/`.
 - **Slots strip**: region `Slots` reads `SLOTS <taken>/<max>` and has list `Machines`, one listitem per machine named for it. The item shows the machine's short name and a bar per slot, then `offline` for an offline machine, or `paused` when the machine holds no GitHub login or has a session limit of 0. A qualifier follows when it applies: `<n> start as slots free`, `<n> held back`, `<n> wait on other issues`, `claims paused` (or `claims paused in <project>, …` when only some projects are paused), or the model pool when it is spent.
 - **Launchpad**: with no workspace, run or ready issue, heading `What should Claude work on?` shows in place of the columns, with a task box of its own (textbox `What should Claude work on?`).
 - **Filter**: region `Filter` sits at the right end of region `Slots`, after list `Machines`, whenever the columns show, with combobox `Filter by project` (`All projects`, then each project) and combobox `Filter by machine` (`All machines`, then each machine). Choosing a name narrows the board to it, `All …` turns that half off, and button `Clear` shows while either half is on and turns both off. The choice is kept across reloads and shows at once in the card's project chip (`Filter by <project>`) and the Slots strip's machine button (`Filter by <machine>`). Below 768 px the selects leave the strip and sit in a row of their own under the stage strip, side by side.
@@ -37,7 +37,7 @@ Preconditions:
 
 - The app from the README's `Run the app`, with no `fm-flow-*` workspace. `/` shows the launchpad.
 
-- **Top bar.** Open `/`. Navigation `Foundry` has link `Foundry`, link `Flow` (nothing needs you yet) with `aria-current` `page` and no visible badge, links `Machines` and `Settings`, button `Jump to` and button `New task`.
+- **Top bar.** Open `/`. Navigation `Foundry` has link `Foundry`, link `Flow` (nothing needs you yet) with `aria-current` `page` and no visible badge, links `Machines`, `Director` (to `/director`) and `Settings`, button `Jump to` and button `New task`.
 - **Slots strip.** Region `Slots` reads `SLOTS 0/3`, and its list `Machines` has listitem `fm-machine` reading `fm paused` (the machine holds no Claude login).
 - **Launchpad.** Heading `What should Claude work on?` and textbox `What should Claude work on?` show. No column shows.
 - **First task.** Click button `New task` in the top bar. In dialog `New task`, radiogroup `Project` has radio `demo` checked, with textbox `Base`, button `Model opus`, combobox `Effort` (`high`), textbox `Workspace name` and button `Start`. Fill textbox `What should Claude work on?` with `fm-flow-create` and click `Start`. The dialog closes, the URL becomes `/terminals/<id>` and the terminal shows `PROMPT="fm-flow-create"`.

@@ -53,7 +53,7 @@ function appUrl(): string {
   return url;
 }
 
-const VERSIONS: Record<Frame, string> = { pipeline: "v5", peek: "v6" };
+const VERSIONS: Record<Frame, string> = { pipeline: "v6", peek: "v7" };
 
 function referenceHtml(frame: Frame): string {
   const html = readFileSync(path.join(references, `${frame}-${VERSIONS[frame]}.html`), "utf8");
@@ -253,7 +253,7 @@ test("a test whose page makes a request the fixture does not answer fails when i
 });
 
 test("the fixture's terminal bytes draw the reference's live tail, line for line and colour for colour", () => {
-  const html = readFileSync(path.join(references, "peek-v6.html"), "utf8");
+  const html = readFileSync(path.join(references, "peek-v7.html"), "utf8");
   const tail = [...html.matchAll(/data-pencil-name="Tail Line"\s+style='[^']*?color: (#[0-9A-Fa-f]{6});[^']*'\s*>\s*([^<]*?)\s*</g)].map(([, color, text]) => ({ color: color.toLowerCase(), text }));
   const css = readFileSync(path.resolve(import.meta.dirname, "../src/flow/flow.css"), "utf8");
   const plain = /--flow-term-text: (#[0-9A-Fa-f]{6});/.exec(css)?.[1].toLowerCase();
@@ -524,7 +524,7 @@ test.describe("on a phone", () => {
     await phoneBoard(page, guard);
     const bar = page.getByRole("navigation", { name: "Foundry" });
     await expect(bar.getByRole("link", { name: "Foundry" })).toBeVisible();
-    for (const name of ["Flow", "Machines", "Settings"]) await expect(bar.getByRole("link", { name, exact: true })).toBeHidden();
+    for (const name of ["Flow", "Machines", "Director", "Settings"]) await expect(bar.getByRole("link", { name, exact: true })).toBeHidden();
     for (const name of ["Jump to", "New task"]) {
       const button = page.getByRole("button", { name, exact: true });
       await expect(button).toBeVisible();
@@ -672,3 +672,52 @@ test.describe("on a phone", () => {
     guard.check();
   });
 });
+
+for (const [where, width] of [
+  ["a 360px phone", 360],
+  ["a 768px tablet", 768],
+] as const) {
+  test(`on ${where}'s terminal page the four links fit beside Jump to and New task with a two-digit needs-you count and the offline and release marks all on`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 780 });
+    const board = structuredClone(fixture);
+    const snapshot = board.snapshot as unknown as { online: string[]; status: Record<string, string>; records: { kind: string; owner: string; version: number; deleted: boolean; body: { id?: string; workspace?: string; update_ready?: string } }[] };
+    const [offline, updating] = snapshot.online;
+    snapshot.online = snapshot.online.filter((id) => id !== offline);
+    snapshot.status[offline] = "offline";
+    const body = { load_per_core: 0.1, free_memory: 8e9, free_disk: 1e11, sessions: 0, update_refused: null, version: "v0.1.0", update_ready: "v0.2.0" };
+    snapshot.records.push({ kind: "machine_sample", owner: updating, version: 1, deleted: false, body });
+    const terminal = snapshot.records.find((record) => record.kind === "terminal" && record.body.id === board.terminal.id);
+    board.api[`POST /api/workspaces/${terminal?.body.workspace}/pr`] = { branch: "main", pushed: true, unpushed: 0, pr: null, unreachable: false };
+    const [{ held_up: stopped }] = board.factory as unknown as { held_up: { run: string; workspaces: string[]; sessions: string[] }[] }[];
+    for (let issue = 9001; issue <= 9009; issue++) stopped.push({ ...stopped[0], run: `example__tally-sheets__${issue}__1`, workspaces: [], sessions: [] });
+    const guard = await own(page, board);
+    await page.goto(`${appUrl()}/terminals/${board.terminal.id}`);
+    const bar = page.getByRole("navigation", { name: "Foundry" });
+    const row = ["Flow, 12 need you", "Machines , 1 offline", "Director", "Settings, release waiting"].map((name) => bar.getByRole("link", { name, exact: true }));
+    for (const link of row) await expect(link).toBeVisible();
+    await settle(page, guard);
+    const links = await Promise.all(row.map(box));
+    const marks = await Promise.all([row[0], row[1], row[3]].map((link) => box(link.locator(":scope > [aria-hidden]"))));
+    const [flow, machines, director, settings] = links;
+    const jump = await box(page.getByRole("banner").getByRole("button", { name: "Jump to", exact: true }));
+    const task = await box(page.getByRole("banner").getByRole("button", { name: "New task", exact: true }));
+    const drawn = [flow, marks[0], machines, marks[1], director, settings, marks[2], jump, task];
+    const right = ({ x, width }: { x: number; width: number }) => x + width;
+    for (const [left, next, what] of [
+      [flow, machines, "Flow and Machines"],
+      [marks[0], machines, "the needs-you count and Machines"],
+      [machines, director, "Machines and Director"],
+      [marks[1], director, "the offline dot and Director"],
+      [director, settings, "Director and Settings"],
+      [settings, jump, "Settings and Jump to"],
+      [marks[2], jump, "the release dot and Jump to"],
+      [jump, task, "Jump to and New task"],
+    ] as const)
+      expect(right(left), `${what} do not overlap`).toBeLessThanOrEqual(next.x);
+    for (const at of drawn) {
+      expect(at.y, "the top edge").toBeGreaterThanOrEqual(0);
+      expect(right(at), "the right edge").toBeLessThanOrEqual(width);
+    }
+    guard.check();
+  });
+}
