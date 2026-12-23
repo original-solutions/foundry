@@ -1,6 +1,6 @@
 import { useQueryClient, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { ApiError, within } from "./api";
+import { ApiError } from "./api";
 import { trailQuery } from "./trailRead";
 
 export const RETRY_EVERY = 10_000;
@@ -68,22 +68,6 @@ export function pollEvery(every: number, live: boolean) {
     if (gone(error)) return false;
     if (!live) return false;
     return status === "error" ? Math.max(every, RETRY_EVERY) : every;
-  };
-}
-
-export function fewAtOnce(most: number, ms: number) {
-  let running = 0;
-  const waiting: (() => void)[] = [];
-  return async <T>(signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    if (running < most) running++;
-    else await new Promise<void>((go) => waiting.push(go));
-    try {
-      return await within(ms, signal, work);
-    } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else running--;
-    }
   };
 }
 

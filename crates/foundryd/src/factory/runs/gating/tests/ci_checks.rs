@@ -1232,6 +1232,10 @@ mod ci_gate {
             .unwrap();
         hub.set_head(MOVED);
         reported_again(&mut rig, &run, &hub, 2);
+        let events = rig.events(&run);
+        let seen = read_progress(&events);
+        assert!(seen.passed_attempts.contains(&1));
+        assert_eq!(gate_attempt(&events, &seen), Some(2));
         busy(&hub, MOVED);
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
         assert_eq!(waits(&rig, &run).last(), Some(&wait_of(2, MOVED)));

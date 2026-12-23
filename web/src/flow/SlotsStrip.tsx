@@ -148,7 +148,7 @@ export function SlotsStrip({
       ) : (
         <button ref={toggleRef} type="button" aria-expanded={toggle.open} aria-controls={toggle.open ? toggle.controls : undefined} title="See what each slot is doing (S)" onClick={toggle.onToggle} className={`group/slots relative cursor-pointer text-left max-md:-my-[11px] max-md:min-h-11 ${COUNT}`}>
           {count}
-          <LucideChevronDown className={`size-3 shrink-0 md:absolute md:-left-4 ${toggle.open ? "rotate-180" : "md:opacity-0 md:group-hover/slots:opacity-100 md:group-focus-visible/slots:opacity-100"}`} />
+          <LucideChevronDown className={`flow-muted-icon size-3 shrink-0 md:absolute md:-left-4 ${toggle.open ? "rotate-180" : "md:opacity-0 md:group-hover/slots:opacity-100 md:group-focus-visible/slots:opacity-100"}`} />
         </button>
       )}
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 max-md:hidden">

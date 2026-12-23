@@ -46,7 +46,7 @@ function useWatch(board: FlowBoard, settings: SharedSettings, factory: Record<st
   }, [board, factory, machines, settings]);
   const places = Object.entries(scene.cards)
     .map(([id, spot]) => `${id} ${spot.place} ${scene.ended[id] ?? ""}`)
-    .concat(scene.unheard ?? [])
+    .concat(scene.unheard ?? [], scene.quiet)
     .join("\n");
   const settled = useEffectEvent(() => observe(scene, Date.now()));
   const on = ready && factoryIn(settings, factory);
@@ -186,7 +186,7 @@ export function ChangesDock({ board, settle = SETTLE }: { board: FlowBoard; sett
                   {groups.length > NAMED && <span className="text-(--flow-muted)">{` · +${groups.slice(NAMED).reduce((sum, { list }) => sum + list.length, 0)} more`}</span>}
                 </span>
               </span>
-              <LucideChevronDown className={`size-3.5 shrink-0 ${open ? "" : "rotate-180"}`} />
+              <LucideChevronDown className={`flow-muted-icon size-3.5 shrink-0 ${open ? "" : "rotate-180"}`} />
             </button>
             {next && (
               <button type="button" aria-label={`Next change: ${next.title}`} onClick={() => go(next)} className={barLook(true)}>

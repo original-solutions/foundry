@@ -31,7 +31,7 @@ export function BoardDialog({ title, dot, head, panel, onKeyDown, onEscape, onCl
               {title}
             </Dialog.Title>
             <div className="flex min-w-0 flex-1 items-center gap-3">{head}</div>
-            <Dialog.Close aria-label="Back to the board" title="Back to the board (Esc)" className="-m-1 grid size-6 cursor-pointer place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text) max-md:-m-3 max-md:size-10">
+            <Dialog.Close aria-label="Back to the board" title="Back to the board (Esc)" className="-m-1 grid size-6 cursor-pointer place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text) max-md:-m-3 [&_path]:fill-current max-md:size-10">
               <LucideX className="size-4" />
             </Dialog.Close>
           </div>

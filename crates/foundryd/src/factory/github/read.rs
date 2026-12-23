@@ -1052,6 +1052,84 @@ pub fn pull_request_text<G: Gh + ?Sized>(
     Ok((raw.title, raw.body.unwrap_or_default()))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PullSummary {
+    pub pr: crate::workspaces::PullRequest,
+    pub base: String,
+    pub added: u64,
+    pub removed: u64,
+    pub changed: u64,
+    pub files: Vec<PullFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PullFile {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSummary {
+    #[serde(flatten)]
+    pull: crate::workspaces::ListedPull,
+    base_ref_name: String,
+    additions: u64,
+    deletions: u64,
+    changed_files: u64,
+    files: Option<Vec<RawSummaryFile>>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawSummaryFile {
+    path: String,
+    additions: u64,
+    deletions: u64,
+}
+
+pub fn pull_request_summary<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    number: u64,
+) -> Result<PullSummary, TrackerError> {
+    let args = vec![
+        "pr".to_string(),
+        "view".into(),
+        number.to_string(),
+        "--repo".into(),
+        repo.into(),
+        "--json".into(),
+        format!(
+            "{},baseRefName,additions,deletions,changedFiles,files",
+            crate::workspaces::PULL_FIELDS
+        ),
+    ];
+    let expected = "an object with a pull request's state, checks and files";
+    let raw: RawSummary = gh_json(gh, &args, expected)?;
+    let pr =
+        crate::workspaces::listed_pull(raw.pull).ok_or_else(|| parse_error(&args, expected))?;
+    Ok(PullSummary {
+        pr,
+        base: raw.base_ref_name,
+        added: raw.additions,
+        removed: raw.deletions,
+        changed: raw.changed_files,
+        files: raw
+            .files
+            .unwrap_or_default()
+            .into_iter()
+            .map(|file| PullFile {
+                path: file.path,
+                added: file.additions,
+                removed: file.deletions,
+            })
+            .collect(),
+    })
+}
+
 /// The open pull requests from a branch named `head`, forks included.
 pub fn open_pull_requests_on_head<G: Gh + ?Sized>(
     gh: &G,
@@ -4497,6 +4575,46 @@ mod tests {
     }
 
     // Changed files.
+
+    #[test]
+    fn pull_request_summary_reads_state_checks_totals_and_files_in_one_call() {
+        let answer = |state: &str, files: &str| {
+            Answer::ok(format!(
+                r#"{{"number":7,"title":"Ship it","url":"https://github.com/o/r/pull/7","state":"{state}","isDraft":false,"reviewDecision":"APPROVED","statusCheckRollup":[{{"status":"COMPLETED","conclusion":"FAILURE"}}],"headRefOid":"abc","baseRefName":"main","additions":40,"deletions":9,"changedFiles":122,"files":{files}}}"#
+            ))
+        };
+        let fake = FakeTracker::answering([
+            answer(
+                "OPEN",
+                r#"[{"path":"src/a.rs","additions":4,"deletions":1,"changeType":"MODIFIED"}]"#,
+            ),
+            answer("MERGED", "null"),
+            answer("WEIRD", "[]"),
+        ]);
+        let got = pull_request_summary(&fake, REPO, 7).unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![args(&[
+                "pr",
+                "view",
+                "7",
+                "--repo",
+                REPO,
+                "--json",
+                "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,baseRefName,additions,deletions,changedFiles,files",
+            ])]
+        );
+        assert_eq!(
+            serde_json::to_value(&got).unwrap(),
+            serde_json::json!({
+                "pr": {"number": 7, "title": "Ship it", "url": "https://github.com/o/r/pull/7", "state": "open", "draft": false, "checks": "failing", "review": "approved"},
+                "base": "main", "added": 40, "removed": 9, "changed": 122,
+                "files": [{"path": "src/a.rs", "added": 4, "removed": 1}],
+            })
+        );
+        assert_eq!(pull_request_summary(&fake, REPO, 7).unwrap().files, []);
+        assert!(pull_request_summary(&fake, REPO, 7).is_err());
+    }
 
     fn files_call() -> Vec<String> {
         args(&[

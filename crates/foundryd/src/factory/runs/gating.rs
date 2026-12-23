@@ -709,7 +709,8 @@ pub fn gate_retries_used(events: &[RunEvent], attempt: u32) -> u32 {
 pub fn gate_attempt(events: &[RunEvent], seen: &Seen) -> Option<u32> {
     let log = Log::read(events);
     let (latest, next) = Gate::next_attempt(seen, &log);
-    let passed = seen.passed_attempts.contains(&latest) && !log.moved.contains(&latest);
+    let stands = seen.pass.as_ref().map(|pass| pass.attempt) == Some(latest);
+    let passed = stands && !log.moved.contains(&latest);
     let shown = if passed || seen.state == Some(State::PrOpen) {
         latest
     } else {

@@ -5,7 +5,7 @@ import type { FactoryStatus, LiveRun } from "../api";
 import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import { FleetViewContext, type FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
-import { factoryStatus, heldUp, liveRun, ME, settings, waitingIssue } from "../test-fixtures";
+import { factoryStatus, heldUp, liveRun, ME, session, settings, waitingIssue } from "../test-fixtures";
 import { FakeSocket, fakeDaemon, json, renderApp, type Routes, withFleet } from "../test-utils";
 import { changesNow, lookAt, LOOK_KEY } from "./changes";
 import { ChangesDock } from "./ChangesDock";
@@ -268,6 +268,23 @@ describe("changes since you looked", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("does not say a dead run is running again when its machine goes offline", async () => {
+    const lost = () => status({ runs: [run(1, { sessions: ["s1"], holds_slot: true })] });
+    const seen = (state: "finished" | "unreachable" | "working", machine: "online" | "offline"): Partial<FleetViewValue> => {
+      const fleet: FleetState = { ...emptyState, synced: true, settings: settings(), factory: lost(), records: [session(ME, "s1", "w1", "t1", state)] };
+      return { state: fleet, sent: fleet, machines: [{ id: ME, name: "studio", listed: true, status: machine, sample: null, workspaces: [] }] };
+    };
+    await show({}, { over: seen("finished", "online") });
+    expect(Object.values(JSON.parse(localStorage.getItem(LOOK_KEY)!).cards)).toEqual([expect.objectContaining({ place: "dead" })]);
+    send({}, seen("unreachable", "offline"));
+    await act(() => new Promise((go) => setTimeout(go, 200)));
+    noDock();
+    expect(document.querySelector("[data-change]")).toBeNull();
+    send({}, seen("working", "online"));
+    await dock();
+    expect(within(article("issue 1")).getByText("running again")).toBeDefined();
   });
 
   describe("on a cold load", () => {

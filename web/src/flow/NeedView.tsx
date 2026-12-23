@@ -175,7 +175,7 @@ function Ask({ card }: { card: Placed }) {
         {answer && (
           <a href={answer.url} target="_blank" rel="noreferrer" className={`${look(!drafted)} mt-1 gap-1.5 max-md:flex-none`}>
             {answer.words}
-            <LucideExternalLink className={`size-3 ${drafted ? "" : "[&_path]:fill-(--flow-on-accent)"}`} />
+            <LucideExternalLink className={`size-3 ${drafted ? "flow-muted-icon" : "[&_path]:fill-(--flow-on-accent)"}`} />
           </a>
         )}
         <NeedActions card={card} second={answer !== undefined && !drafted} />

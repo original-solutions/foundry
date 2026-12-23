@@ -398,9 +398,10 @@ impl RunSummary {
             .iter()
             .find(|event| event.event == names::CLAIMED)
             .map(|event| event.ms);
-        let since_claim = |reached: &dyn Fn(&Event) -> bool| {
+        let since_claim = |name: &str, reached: &dyn Fn(&Event) -> bool| {
             let at = events
                 .iter()
+                .filter(|event| event.event == name)
                 .find(|event| decode(event).is_some_and(|decoded| reached(&decoded)))?;
             at.ms.checked_sub(claimed?)
         };
@@ -426,8 +427,10 @@ impl RunSummary {
             pr_end,
             finished: facts.finished,
             total_ms,
-            build_ms: since_claim(&|event| matches!(event, Event::PrOpened { .. })),
-            ready_ms: since_claim(&|event| {
+            build_ms: since_claim(names::PR_OPENED, &|event| {
+                matches!(event, Event::PrOpened { .. })
+            }),
+            ready_ms: since_claim(names::STATE_CHANGED, &|event| {
                 matches!(
                     event,
                     Event::StateChanged {

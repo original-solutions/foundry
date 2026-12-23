@@ -139,6 +139,8 @@ export function SlotsView({
 }) {
   const lanes = lanesOf(board, factory);
   const past = lanes.filter((lane) => lane.past !== undefined).length;
+  const unknown = lanes.filter((lane) => lane.usual === undefined).length;
+  const pace = past > 0 ? `${plural(past, "run")} past usual` : unknown > 0 ? `${plural(unknown, "run")} with no usual time yet` : "Every run is within its usual time";
   const closest = closestToLimit(lanes);
   const known = new Set(machines.map((m) => m.id));
   const groups = [
@@ -153,7 +155,7 @@ export function SlotsView({
   return (
     <section id={SLOTS_VIEW} aria-label="Slot by slot" className="flex shrink-0 flex-col gap-4 border-b border-(--flow-border) px-6 pt-3.5 pb-5 font-flow leading-[normal] text-(--flow-text) max-md:px-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-        <span className={past > 0 ? TONE.warn : "text-(--flow-muted)"}>{past > 0 ? `${plural(past, "run")} past usual` : "Every run is within its usual time"}</span>
+        {lanes.length > 0 && <span className={past > 0 ? TONE.warn : "text-(--flow-muted)"}>{pace}</span>}
         {closest?.card && (
           <button type="button" onClick={() => onGo(closest.card?.key ?? closest.run)} className={LEAD}>
             {`${closest.issue === undefined ? closest.title : `#${closest.issue}`} has ${minutesText(closest.left ?? 0)} of work before the factory stops it`}

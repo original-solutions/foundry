@@ -128,7 +128,7 @@ function Act({ hold }: { hold: Hold }) {
     return hold.url === undefined ? null : (
       <a href={hold.url} target="_blank" rel="noreferrer" className={`${look(false)} gap-1.5 max-md:flex-none`}>
         {`Open ${hold.id}`}
-        <LucideExternalLink className="size-3" />
+        <LucideExternalLink className="flow-muted-icon size-3" />
       </a>
     );
   if (card.kind !== "ready" || project === undefined) return null;

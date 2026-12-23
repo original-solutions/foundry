@@ -2268,6 +2268,35 @@ describe("flow board on a phone", () => {
       expect(viewed()).toEqual(["Need you"]);
     });
 
+    it("moves an untouched remembered board to what the live one opens on, however long that takes", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        phone();
+        fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+        await renderApp(<Turning first={fleet({ factory: without(6) }, { remembering: true, stale: true })} />);
+        expect(viewed()).toEqual(["Need you"]);
+        await act(() => vi.advanceTimersByTimeAsync(5000));
+        act(() => turn(fleet({ factory: withGate })));
+        expect(viewed()).toEqual(["Merge"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["scrolls the board down to its columns", undefined, 900],
+      ["stays at the top while Slot by slot is open", "open", 0],
+    ])("%s on a phone", async (_, slots, top) => {
+      if (slots) localStorage.setItem("foundry.flow.slots", slots);
+      const tall = vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => 900);
+      try {
+        await live(withGate);
+        expect(document.querySelector("[data-board-scroll]")!.scrollTop).toBe(top);
+      } finally {
+        tall.mockRestore();
+      }
+    });
+
     it("goes back to the column once a lost connection is over", async () => {
       await live(withGate);
       await read();

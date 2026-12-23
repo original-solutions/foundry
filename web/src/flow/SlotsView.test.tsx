@@ -68,4 +68,20 @@ describe("slot by slot", () => {
     expect(rows["issue 5"]).toMatch(/Needs you$/);
     expect(rows["issue 6"]).toMatch(/Setting up the build$/);
   });
+
+  it("calls every run within its usual time only when there is a run and each has a usual time", () => {
+    const says = (typical: number | undefined, ...cards: FlowCard[]) => {
+      const runs = cards.map((one) => one.run!.item as LiveRun);
+      view(cards, [machine(ME, "studio")], { factory: { p1: { ...factoryStatus("p1", {}).p1, runs, typical_minutes: typical } } });
+      const text = screen.getByRole("region", { name: "Slot by slot" }).textContent!;
+      cleanup();
+      return text;
+    };
+    const two = [card(run(1), "building"), card(run(2, { minutes_used: 25 }), "building")];
+    expect(says(60, ...two)).toContain("Every run is within its usual time");
+    expect(says(20, ...two)).toContain("1 run past usual");
+    expect(says(undefined, ...two)).toContain("2 runs with no usual time yet");
+    expect(says(undefined, ...two)).not.toContain("Every run");
+    expect(says(60)).not.toMatch(/Every run|no usual time yet|past usual/);
+  });
 });

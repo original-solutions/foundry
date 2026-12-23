@@ -75,6 +75,8 @@ import type {
   RunFinding,
   RunFindings,
   SessionStartAsk,
+  PullFile,
+  PullSummary,
   Shipping,
   SkippedProject,
   Step,
@@ -143,6 +145,8 @@ export type {
   Room,
   RunFinding,
   RunFindings,
+  PullFile,
+  PullSummary,
   Shipping,
   SkippedProject,
   Step,
@@ -384,8 +388,8 @@ export async function archiveWorkspace(workspace: string, force: boolean): Promi
   throw refused(status, json);
 }
 
-export async function workspaceChanges(workspace: string, signal?: AbortSignal): Promise<Changes> {
-  const { status, json } = await post(`/api/workspaces/${workspace}/changes`, undefined, { signal });
+export async function workspaceChanges(workspace: string): Promise<Changes> {
+  const { status, json } = await post(`/api/workspaces/${workspace}/changes`);
   if (status !== 200) throw refused(status, json);
   return json as Changes;
 }
@@ -503,6 +507,12 @@ export async function settleFindings(run: string, ids: string[], reason: string)
   return unreadable(json) ? runFindings(run) : findingsOf(json);
 }
 
+export async function runPull(run: string): Promise<PullSummary> {
+  const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/pull`);
+  if (status !== 200) throw refused(status, json);
+  return json as unknown as PullSummary;
+}
+
 export async function mergeRun(run: string): Promise<void> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/merge`);
   if (status !== 200) throw refused(status, json);
@@ -556,20 +566,24 @@ export async function directorThread(): Promise<DirectorThreadEntry[]> {
   return entries as DirectorThreadEntry[];
 }
 
-export async function within<T>(ms: number, signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function within<T>(ms: number, signal: AbortSignal | undefined, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {
   signal?.throwIfAborted();
-  const limit = new AbortController();
-  const stop = () => limit.abort(signal?.reason);
-  signal?.addEventListener("abort", stop, { once: true });
-  const timer = setTimeout(() => limit.abort(new Error(`no answer in ${ms / 1000} s`)), ms);
+  const stop = new AbortController();
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    stop.abort();
+  }, ms);
+  const follow = () => stop.abort(signal?.reason);
+  signal?.addEventListener("abort", follow, { once: true });
   try {
-    return await new Promise<T>((resolve, reject) => {
-      limit.signal.addEventListener("abort", () => reject(limit.signal.reason), { once: true });
-      work(limit.signal).then(resolve, reject);
-    });
+    return await ask(stop.signal);
+  } catch (error) {
+    if (late && !signal?.aborted) throw new Error(`no answer in ${ms / 1000} s`, { cause: error });
+    throw error;
   } finally {
     clearTimeout(timer);
-    signal?.removeEventListener("abort", stop);
+    signal?.removeEventListener("abort", follow);
   }
 }
 

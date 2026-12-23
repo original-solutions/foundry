@@ -1,17 +1,15 @@
-import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
-import { type FileChange, type Project, workspaceChanges } from "../api";
-import { splitPath, totals } from "../changes";
-import { changesQuery } from "../changesRead";
+import { type Project, type PullFile, type PullSummary, runPull } from "../api";
+import { splitPath } from "../changes";
 import { couldNot, plural } from "../labels";
-import { useShell } from "../pages";
-import { fewAtOnce, pollEvery } from "../poll";
-import { CHECKS_EVERY, checksPending, SHIPPING_STALE, shippingQuery } from "../shippingRead";
+import { pollEvery } from "../poll";
+import { CHECKS_EVERY, checksPending, SHIPPING_STALE } from "../shippingRead";
 import { titleOf } from "./cardText";
-import { buildAt, type Fact, type FactTone, factsOf, filesOf, nameOf, type Overlap, overlapsOf, type Read, type Unlocked, unlockedBy, verdictOf } from "./mergeFacts";
-import type { FlowCard } from "./place";
+import { type Fact, type FactTone, factsOf, filesOf, readOf, type Unlocked, unlockedBy, verdictOf } from "./mergeFacts";
+import { type FlowCard, liveOf } from "./place";
 import { CROSS, StatusMark, TICK } from "./StatusMark";
-import { FlowBoardContext, useShowCard } from "./useFlowBoard";
+import { FlowBoardContext } from "./useFlowBoard";
 
 const MONO = "font-flow-mono text-[11px]";
 const NAMED = 4;
@@ -25,49 +23,21 @@ const TONES: Record<FactTone, { text: string; mark: string; path: string }> = {
   quiet: { text: "text-(--flow-muted)", mark: "text-(--flow-dim)", path: "M5 8h6" },
 };
 
-const stillReading = (query: UseQueryResult<unknown>) => query.isStale && query.fetchStatus !== "idle";
-
-function read<T extends object>(query: UseQueryResult<T>, on: boolean, what: string, polled = false): Read<T> {
-  if (!on) return undefined;
-  if (query.isError) return { failed: couldNot(what, query.error) };
-  if (query.data === undefined || (stillReading(query) && !polled)) return "reading";
-  return query.data;
-}
-
-const AT_ONCE = 3;
-export const COMPARE_WITHIN = 30_000;
-const readFew = fewAtOnce(AT_ONCE, COMPARE_WITHIN);
-
-interface Brief {
-  workspace?: string;
-  facts: Fact[];
-  files: FileChange[];
-  size?: string;
-  overlaps: Overlap[];
-}
-
-function useBrief(card: FlowCard): Brief {
-  const merge = useContext(FlowBoardContext)?.columns.merge ?? [];
-  const at = buildAt(card);
-  const workspace = at.workspace;
-  const on = workspace !== undefined;
-  const shipping = useQuery({ ...shippingQuery(workspace ?? ""), enabled: on, staleTime: SHIPPING_STALE, retry: false, refetchInterval: (query) => pollEvery(CHECKS_EVERY, on && checksPending(query.state.data))(query) });
-  const changes = useQuery({ ...changesQuery(workspace ?? ""), enabled: on, staleTime: SHIPPING_STALE, retry: false });
-  const others = on ? merge.flatMap((one) => (one.key !== card.key && one.project === card.project ? [{ card: one, workspace: buildAt(one).workspace }] : [])) : [];
-  const near = others.flatMap((one) => (one.workspace === undefined ? [] : [{ card: one.card, workspace: one.workspace }]));
-  const theirs = useQueries({ queries: near.map((one) => ({ ...changesQuery(one.workspace), queryFn: ({ signal }: { signal: AbortSignal }) => readFew(signal, (limited) => workspaceChanges(one.workspace, limited)), staleTime: SHIPPING_STALE, retry: false })) });
-  const mine = read(changes, on, "read what it changes");
-  const known = changes.data;
-  const files = known?.files ?? [];
-  const overlaps = overlapsOf(
-    files,
-    near.map((one, i) => ({ card: one.card, files: theirs[i]?.isError ? [] : (theirs[i]?.data?.files ?? []) })),
-  );
-  const comparing = files.length > 0 && theirs.some((one) => !one.isError && stillReading(one));
-  const unread = files.length === 0 ? [] : others.filter(({ workspace }) => workspace === undefined || theirs[near.findIndex((one) => one.workspace === workspace)]?.isError).map((one) => one.card);
-  const facts = factsOf({ card, shipping: read(shipping, on, "read GitHub's checks", checksPending(shipping.data)), changes: mine, overlaps, comparing, unread, away: at.away });
-  const sum = known && totals(known);
-  return { workspace, facts, files, overlaps, ...(sum && { size: `+${sum.added} −${sum.removed} · ${plural(sum.files, "file")}` }) };
+function usePull(card: FlowCard): { facts: Fact[]; pull?: PullSummary; size?: string } {
+  const run = liveOf(card)?.run;
+  const on = run !== undefined;
+  const { data, error, isError, isStale, fetchStatus } = useQuery({
+    queryKey: ["pull", run],
+    queryFn: () => runPull(run ?? ""),
+    enabled: on,
+    staleTime: SHIPPING_STALE,
+    retry: false,
+    refetchInterval: (query) => pollEvery(CHECKS_EVERY, on && checksPending(query.state.data))(query),
+  });
+  const again = isStale && fetchStatus !== "idle" && !checksPending(data);
+  const read = isError ? { failed: couldNot("read the pull request", error) } : data === undefined || again ? "reading" : data;
+  const pull = readOf(read);
+  return { facts: factsOf({ card, pull: read }), ...(pull && { pull, size: `+${pull.added} −${pull.removed} · ${plural(pull.changed, "file")}` }) };
 }
 
 const useUnlocked = (card: FlowCard, projects: Project[]): Unlocked[] => unlockedBy(card, useContext(FlowBoardContext)?.columns.next ?? [], projects);
@@ -103,8 +73,8 @@ function Verdict({ facts }: { facts: Fact[] }) {
   );
 }
 
-function Bar({ file, most }: { file: FileChange; most: number }) {
-  const share = (lines: number | null) => ({ width: `${most === 0 ? 0 : ((lines ?? 0) / most) * 100}%` });
+function Bar({ file, most }: { file: PullFile; most: number }) {
+  const share = (lines: number) => ({ width: `${most === 0 ? 0 : (lines / most) * 100}%` });
   return (
     <span aria-hidden className="flex h-1.5 w-16 shrink-0 gap-px overflow-hidden rounded-[2px] bg-(--flow-raised)">
       <span className="bg-(--flow-ok)" style={share(file.added)} />
@@ -113,51 +83,32 @@ function Bar({ file, most }: { file: FileChange; most: number }) {
   );
 }
 
-function Files({ workspace, files, overlaps }: { workspace: string; files: FileChange[]; overlaps: Overlap[] }) {
-  const { openChanges } = useShell();
-  const showCard = useShowCard();
-  const { shown, more } = filesOf(files);
-  const most = Math.max(...shown.map((file) => (file.added ?? 0) + (file.removed ?? 0)));
-  const others = [...new Map(overlaps.flatMap(({ cards }) => cards).map((card) => [card.key, card])).values()];
+function Files({ pull }: { pull: PullSummary }) {
+  const { shown, more } = filesOf(pull);
+  const most = Math.max(...shown.map((file) => file.added + file.removed));
+  const partly = pull.files.length < pull.changed;
   return (
     <div className="flex flex-col">
-      {shown.map((file) => {
-        const { dir, name } = splitPath(file.path);
-        const cards = overlaps.find(({ path }) => path === file.path)?.cards;
-        const also = cards && `also in ${cards.map(nameOf).join(", ")}`;
-        const lines = file.added === null ? "binary" : `+${file.added} −${file.removed ?? 0}`;
-        return (
-          <button
-            key={file.path}
-            type="button"
-            title={file.path}
-            aria-label={[file.path, lines, also].filter(Boolean).join(", ")}
-            onClick={() => openChanges(workspace, file.path)}
-            className="group/file flex cursor-pointer flex-col gap-0.5 border-t border-(--flow-border) px-0.5 py-1.5 text-left leading-[normal] max-md:py-3"
-          >
-            <span className="flex w-full items-center gap-3">
+      <ul aria-label={partly ? `The largest of the first ${pull.files.length} files` : "The largest files"}>
+        {shown.map((file) => {
+          const { dir, name } = splitPath(file.path);
+          return (
+            <li key={file.path} title={file.path} className="flex items-center gap-3 border-t border-(--flow-border) px-0.5 py-1.5 leading-[normal]">
               <span className={`flex min-w-0 flex-1 ${MONO}`}>
                 <span className="min-w-0 truncate text-(--flow-dim)">{dir}</span>
-                <span className="max-w-full shrink-0 truncate text-(--flow-text) group-hover/file:underline">{name}</span>
+                <span className="max-w-full shrink-0 truncate text-(--flow-text)">{name}</span>
               </span>
               <Bar file={file} most={most} />
-              <span className={`w-20 shrink-0 text-right text-(--flow-muted) ${MONO}`}>{lines}</span>
-            </span>
-            {also && <span className="text-[11px] text-(--flow-warn)">{also}</span>}
-          </button>
-        );
-      })}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-(--flow-border) px-0.5 pt-2 text-xs empty:hidden">
-        {more > 0 && (
-          <button type="button" onClick={() => openChanges(workspace)} className="cursor-pointer text-(--flow-muted) hover:text-(--flow-text) hover:underline max-md:py-2">
-            {`${more} smaller ${more === 1 ? "file" : "files"}`}
-          </button>
-        )}
-        {others.map((one) => (
-          <button key={one.key} type="button" title={titleOf(one)} onClick={() => showCard(one.key)} className="cursor-pointer text-(--flow-muted) hover:text-(--flow-text) hover:underline max-md:py-2">
-            {`Look at ${nameOf(one)}`}
-          </button>
-        ))}
+              <span className={`w-20 shrink-0 text-right text-(--flow-muted) ${MONO}`}>{file.added + file.removed === 0 ? "no lines" : `+${file.added} −${file.removed}`}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-(--flow-border) px-0.5 pt-2 text-xs text-(--flow-muted)">
+        {partly && <span>{`The largest of the first ${pull.files.length}`}</span>}
+        <a href={`${pull.pr.url}/files`} target="_blank" rel="noopener noreferrer" className="hover:text-(--flow-text) hover:underline max-md:py-2">
+          {more > 0 ? `${more} more ${more === 1 ? "file" : "files"} on GitHub` : "The changes on GitHub"}
+        </a>
       </div>
     </div>
   );
@@ -185,7 +136,7 @@ function Unlocks({ unlocked }: { unlocked: Unlocked[] }) {
 }
 
 export function MergeBrief({ card, projects }: { card: FlowCard; projects: Project[] }) {
-  const { workspace, facts, files, size, overlaps } = useBrief(card);
+  const { facts, pull, size } = usePull(card);
   const unlocked = useUnlocked(card, projects);
   return (
     <section aria-labelledby="flow-merge-head" className="flex flex-col gap-2.5 pt-1.5 pb-3">
@@ -199,14 +150,14 @@ export function MergeBrief({ card, projects }: { card: FlowCard; projects: Proje
         <Verdict facts={facts} />
         <FactRows facts={facts} />
       </div>
-      {workspace !== undefined && files.length > 0 && <Files workspace={workspace} files={files} overlaps={overlaps} />}
+      {pull && pull.files.length > 0 && <Files pull={pull} />}
       <Unlocks unlocked={unlocked} />
     </section>
   );
 }
 
 export function MergeCheck({ card, projects }: { card: FlowCard; projects: Project[] }) {
-  const { facts, size } = useBrief(card);
+  const { facts, size } = usePull(card);
   const unlocked = useUnlocked(card, projects);
   const count = startable(unlocked);
   return (
