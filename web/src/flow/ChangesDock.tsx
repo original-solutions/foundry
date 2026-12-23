@@ -2,9 +2,11 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { FactoryStatus, Project, SharedSettings } from "../api";
 import { IN_CONTACT, waitsForAny } from "../contact";
+import { issueUrl } from "../factory";
 import { factoryWatched } from "../factoryReadout";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
+import { githubRepo } from "../integrations";
 import { useNow } from "../StepsPanel";
 import { useFlowAttention } from "./attention";
 import { type Change, idOf, lookAt, observe, type Outcome, OUTCOMES, sceneOf, useChanges } from "./changes";
@@ -66,6 +68,11 @@ function shownIn(changes: Change[], board: FlowBoard, filter: FlowFilter): Chang
   });
 }
 
+function issueLink(change: Change, projects: Project[]): string | undefined {
+  const repo = githubRepo(projects.find((p) => p.id === change.project)?.repo ?? "");
+  return repo && change.issue !== undefined ? issueUrl({ ...repo, issue: change.issue }) : undefined;
+}
+
 function Line({ change, projects, onGo }: { change: Change; projects: Project[]; onGo: (change: Change) => void }) {
   const chip = projectChip(change.project, projects);
   const inside = (
@@ -77,14 +84,25 @@ function Line({ change, projects, onGo }: { change: Change; projects: Project[];
     </>
   );
   const box = "flex w-full items-baseline gap-x-2 gap-y-1 rounded-md px-2.5 py-1.5 text-left leading-[normal] max-md:flex-wrap max-md:py-2.5";
-  return (
-    <li>
-      {change.key === undefined ? (
-        <div className={box}>{inside}</div>
-      ) : (
-        <button type="button" onClick={() => onGo(change)} className={`${box} cursor-pointer hover:bg-(--flow-raised)`}>
+  const pressable = `${box} cursor-pointer hover:bg-(--flow-raised)`;
+  if (change.key !== undefined)
+    return (
+      <li>
+        <button type="button" onClick={() => onGo(change)} className={pressable}>
           {inside}
         </button>
+      </li>
+    );
+  const url = issueLink(change, projects);
+  const seen = () => lookAt([change.id]);
+  return (
+    <li>
+      {url === undefined ? (
+        <div className={box}>{inside}</div>
+      ) : (
+        <a href={url} target="_blank" rel="noreferrer" onClick={seen} onAuxClick={(event) => event.button === 1 && seen()} className={pressable}>
+          {inside}
+        </a>
       )}
     </li>
   );
