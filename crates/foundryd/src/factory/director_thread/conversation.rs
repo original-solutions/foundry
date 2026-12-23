@@ -943,7 +943,7 @@ mod tests {
         DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
         DirectorReply, DirectorWork,
     };
-    use foundry_proto::factory::{FactoryBody, FactoryRecord, FactorySettings};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, FactorySettings, RunEvent, RunId};
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{AnyRecord, Record, Session};
     use foundry_proto::settings::{CompactAt, Project, SharedSettings, Stamp};
@@ -952,7 +952,10 @@ mod tests {
     use tempfile::TempDir;
     use uuid::Uuid;
 
-    use super::{Acts, Conversation, Driver, REPLY_LIMIT_MS, SIZE_GRACE_MS, START_RETRY_MS, run};
+    use super::{
+        Acts, Conversation, Driver, REPLY_LIMIT_MS, SIZE_GRACE_MS, START_RETRY_MS,
+        ruling_in_flight, run, running,
+    };
     use crate::clock::Clock;
     use crate::factory::director_thread::sessions::{
         FakeThreads, NotPlaced, ThreadCall, ThreadFile, ThreadKind, ThreadRead, ThreadSession,
@@ -1136,9 +1139,13 @@ mod tests {
         }
 
         fn kept_session(&mut self, folder: &str, state: SessionState) -> ThreadSession {
+            self.session_at(500, &format!("/h/.claude/projects/{folder}/b.jsonl"), state)
+        }
+
+        fn session_at(&mut self, n: u128, path: &str, state: SessionState) -> ThreadSession {
             self.version += 1;
             let session = Session {
-                id: SessionId(Uuid::from_u128(500)),
+                id: SessionId(Uuid::from_u128(n)),
                 workspace: WorkspaceId(Uuid::from_u128(501)),
                 terminal: TerminalId(Uuid::from_u128(502)),
                 model: "fable".into(),
@@ -1147,7 +1154,7 @@ mod tests {
                 since: None,
                 folder: None,
                 conversation: None,
-                transcript: Some(format!("/h/.claude/projects/{folder}/b.jsonl")),
+                transcript: Some(path.into()),
                 resumed_from: None,
                 account: None,
                 run: None,
@@ -1378,6 +1385,19 @@ mod tests {
             rig.tick();
             for file in &rig.starts()[0].1.files {
                 assert!(!file.text.contains("Question"), "{}", file.name);
+            }
+        }
+
+        #[test]
+        fn a_secret_in_the_settings_reaches_no_file_a_session_is_given() {
+            let mut rig = Rig::hides(hiding("project-secret"));
+            rig.settings(|settings| settings.projects[0].name = "a project-secret b".into());
+            rig.ask(1);
+            rig.tick();
+            let files = &rig.starts()[0].1.files;
+            assert!(text(files, "projects.md").contains("a "));
+            for file in files {
+                assert!(!file.text.contains("project-secret"), "{}", file.name);
             }
         }
 
@@ -2105,6 +2125,95 @@ mod tests {
             fleet.seconds(60).await;
             assert_eq!(fleet.sessions.calls().len(), calls);
             assert_eq!(fleet.ended(ThreadKind::Conversation), 0);
+        }
+    }
+
+    mod shown_conversation {
+        use super::*;
+
+        const OLD: &str = "/h/.claude/projects/-d-director-conversation/old.jsonl";
+        const NEW: &str = "/h/.claude/projects/-d-director-conversation/new.jsonl";
+
+        fn found(rig: &Rig) -> Option<SessionId> {
+            let thread = rig.thread.read().unwrap();
+            let found = running(&rig.store.lock().unwrap(), &thread).unwrap();
+            found.map(|record| record.body.id)
+        }
+
+        fn answered_in(rig: &mut Rig, path: &str) {
+            let FactoryBody::DirectorReply(reply) = reply_by(1, 2, OTHER, says("One.")) else {
+                unreachable!()
+            };
+            rig.another_machine_writes(FactoryBody::DirectorReply(DirectorReply {
+                work: Some(DirectorWork {
+                    machine: machine(OTHER),
+                    transcript: path.into(),
+                    turn: Some(id(1)),
+                }),
+                ..reply
+            }));
+        }
+
+        #[test]
+        fn a_working_session_is_shown_before_the_one_that_gave_the_newest_reply() {
+            let mut rig = Rig::new();
+            let working = rig.session_at(500, OLD, SessionState::Working);
+            rig.session_at(600, NEW, SessionState::Idle);
+            answered_in(&mut rig, NEW);
+            assert_eq!(found(&rig), Some(working.session));
+        }
+
+        #[test]
+        fn of_two_at_rest_the_one_that_gave_the_newest_reply_is_shown() {
+            let mut rig = Rig::new();
+            let answered = rig.session_at(500, OLD, SessionState::Idle);
+            rig.session_at(600, NEW, SessionState::Idle);
+            answered_in(&mut rig, OLD);
+            assert_eq!(found(&rig), Some(answered.session));
+        }
+
+        #[test]
+        fn of_two_that_gave_no_reply_the_newer_record_is_shown() {
+            let mut rig = Rig::new();
+            rig.session_at(600, OLD, SessionState::Idle);
+            let newer = rig.session_at(500, NEW, SessionState::Idle);
+            assert_eq!(found(&rig), Some(newer.session));
+        }
+    }
+
+    mod open_rulings {
+        use super::*;
+
+        fn steps(steps: &[&str]) -> bool {
+            let events: Vec<_> = steps
+                .iter()
+                .map(|step| RunEvent {
+                    run: RunId::new("tom/foundry", 1, 1).unwrap(),
+                    generation: 1,
+                    ts: format_ts(T0),
+                    ms: T0,
+                    event: "step_changed".into(),
+                    data: serde_json::json!({ "step": step }),
+                    cause: None,
+                })
+                .collect();
+            ruling_in_flight(&events)
+        }
+
+        #[test]
+        fn a_ruling_is_open_from_its_request_until_it_is_saved_or_ended() {
+            let asked = format!(
+                "ruling-requested 1 {} {} f1",
+                "a".repeat(40),
+                Uuid::from_u128(ME)
+            );
+            let saved =
+                r#"ruling-saved 1 - [{"id":"f1","ruling":"stands","reason":"no test pins it"}]"#;
+            assert!(!steps(&[]));
+            assert!(steps(&[&asked]));
+            assert!(!steps(&[&asked, saved]));
+            assert!(!steps(&[&asked, "ruling-ended 1"]));
+            assert!(steps(&[&asked, saved, &asked]));
         }
     }
 }
