@@ -677,7 +677,7 @@ for (const [where, width] of [
   ["a 360px phone", 360],
   ["a 768px tablet", 768],
 ] as const) {
-  test(`on ${where}'s terminal page the four links fit beside Jump to and New task with the needs-you, offline and release marks all on`, async ({ page }) => {
+  test(`on ${where}'s terminal page the four links fit beside Jump to and New task with a two-digit needs-you count and the offline and release marks all on`, async ({ page }) => {
     await page.setViewportSize({ width, height: 780 });
     const board = structuredClone(fixture);
     const snapshot = board.snapshot as unknown as { online: string[]; status: Record<string, string>; records: { kind: string; owner: string; version: number; deleted: boolean; body: { id?: string; workspace?: string; update_ready?: string } }[] };
@@ -688,10 +688,12 @@ for (const [where, width] of [
     snapshot.records.push({ kind: "machine_sample", owner: updating, version: 1, deleted: false, body });
     const terminal = snapshot.records.find((record) => record.kind === "terminal" && record.body.id === board.terminal.id);
     board.api[`POST /api/workspaces/${terminal?.body.workspace}/pr`] = { branch: "main", pushed: true, unpushed: 0, pr: null, unreachable: false };
+    const [{ held_up: stopped }] = board.factory as unknown as { held_up: { run: string; workspaces: string[]; sessions: string[] }[] }[];
+    for (let issue = 9001; issue <= 9009; issue++) stopped.push({ ...stopped[0], run: `example__tally-sheets__${issue}__1`, workspaces: [], sessions: [] });
     const guard = await own(page, board);
     await page.goto(`${appUrl()}/terminals/${board.terminal.id}`);
     const bar = page.getByRole("navigation", { name: "Foundry" });
-    const row = ["Flow, 3 need you", "Machines , 1 offline", "Director", "Settings, release waiting"].map((name) => bar.getByRole("link", { name, exact: true }));
+    const row = ["Flow, 12 need you", "Machines , 1 offline", "Director", "Settings, release waiting"].map((name) => bar.getByRole("link", { name, exact: true }));
     for (const link of row) await expect(link).toBeVisible();
     await settle(page, guard);
     const links = await Promise.all(row.map(box));
