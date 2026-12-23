@@ -1,12 +1,22 @@
 export type AccountId = string;
 
-export type AccountRecord = { id: AccountId, owner: MachineId, provider: Provider, identity: IdentityKey, email: string, plan?: Plan, directory: string, default_login?: boolean, status: AccountStatus, at_limit?: AtLimit, removed?: boolean, };
+export type AccountKind = "subscription" | "api_key" | "endpoint" | "unknown";
+
+export type AccountRecord = { id: AccountId, owner: MachineId, provider: Provider, kind?: AccountKind, identity: IdentityKey, email: string, plan?: Plan, directory: string, default_login?: boolean, status: AccountStatus, at_limit?: AtLimit, removed?: boolean, };
 
 export type AccountSettings = { providers?: { [key in Provider]?: ProviderAccounts }, defaults?: SessionDefaults, };
 
 export type AccountStatus = "ready" | "signed_out" | "at_limit" | "failed" | "unknown";
 
 export type ActingAs = { "kind": "app", slug: string, text?: string, } | { "kind": "login", login: string, text?: string, };
+
+export type AgentCan = { can?: boolean, why?: string, };
+
+export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, };
+
+export type AgentHeldModel = { model: string, efforts?: Array<string>, };
+
+export type AgentModel = { model: string, effort: string, };
 
 export type AnswersPerIssue = number;
 
@@ -28,7 +38,7 @@ export type ClaudeCode = { version?: string, };
 
 export type CompactAt = number;
 
-export type CouncilSeat = { model?: string, effort?: string, };
+export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, };
 
 export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, };
 
@@ -64,7 +74,7 @@ export type EditId = string;
 
 export type EpochMs = number;
 
-export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, };
+export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, codex?: AgentModel, };
 
 export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, };
 
@@ -132,7 +142,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, sandbox?: boolean, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, sandbox?: boolean, };
 
 export type MachineId = string;
 
@@ -182,7 +192,7 @@ export type ProjectId = string;
 
 export type ProposedLearning = { project: ProjectId, text: string, quotes?: Array<DirectorQuote>, };
 
-export type Provider = "claude" | "unknown";
+export type Provider = "claude" | "codex" | "unknown";
 
 export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, returned?: { [key in IdentityKey]: Returned }, };
 
@@ -212,7 +222,7 @@ export type Schedule = { id: ScheduleId, project: ProjectId, base: string, name:
 
 export type ScheduleId = string;
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, director_thread?: boolean, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, provider?: Provider, director_thread?: boolean, };
 
 export type SessionAccount = { identity: IdentityKey, directory: string, };
 
@@ -232,7 +242,7 @@ export type SettingKey = string;
 
 export type SettingValue = { "setting": "machine", "value": Machine } | { "setting": "priority", "value": Array<MachineId> } | { "setting": "project", "value": Project } | { "setting": "limits", "value": Limits } | { "setting": "factory", "value": FactorySettings } | { "setting": "project_factory", "value": ProjectFactory } | { "setting": "host", "value": HostSettings } | { "setting": "project_host", "value": ProjectHost } | { "setting": "schedule", "value": Schedule } | { "setting": "skill", "value": Skill } | { "setting": "lesson", "value": Lesson } | { "setting": "account_order", "value": Array<IdentityKey> } | { "setting": "account_disabled", "value": Array<IdentityKey> } | { "setting": "account_removed", "value": Array<IdentityKey> } | { "setting": "account_defaults", "value": SessionDefaults } | { "setting": "director", "value": DirectorSettings } | { "setting": "learning", "value": Learning } | { "setting": "paused" } | { "setting": "council", "value": CouncilSettings } | { "setting": "away", "value": AwaySettings };
 
-export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, accounts?: AccountSettings, account_seen?: { [key in MachineId]: number }, director?: DirectorSettings, director_seen?: { [key in MachineId]: number }, learnings?: { [key in ProjectId]: { [key in number]: Learning } }, learning_seen?: { [key in MachineId]: number }, paused?: Array<MachineId>, pause_seen?: { [key in MachineId]: number }, council?: CouncilSettings, council_seen?: { [key in MachineId]: number }, away?: AwaySettings, away_seen?: { [key in MachineId]: number }, };
+export type SharedSettings = { seq: number, machines: Array<Machine>, priority: Array<MachineId>, projects: Array<Project>, limits: { [key in MachineId]: Limits }, stamps: { [key in StampKey]?: Stamp }, seen: { [key in MachineId]: number }, overwritten: { [key in SettingKey]?: Overwritten }, numbered: { [key in EditId]: Stamp }, factory?: FactorySettings, pool_stamp?: Stamp, project_factory?: { [key in ProjectId]: ProjectFactory }, factory_seen?: { [key in MachineId]: number }, host?: { [key in HostKind]?: HostSettings }, project_host?: { [key in ProjectId]: ProjectHost }, host_seen?: { [key in MachineId]: number }, schedules?: { [key in ScheduleId]: Schedule }, schedule_seen?: { [key in MachineId]: number }, skills?: { [key in SkillId]: Skill }, skill_seen?: { [key in MachineId]: number }, lessons?: { [key in LessonId]: Lesson }, lesson_seen?: { [key in MachineId]: number }, accounts?: AccountSettings, account_seen?: { [key in MachineId]: number }, director?: DirectorSettings, director_seen?: { [key in MachineId]: number }, learnings?: { [key in ProjectId]: { [key in number]: Learning } }, learning_seen?: { [key in MachineId]: number }, paused?: Array<MachineId>, pause_seen?: { [key in MachineId]: number }, council?: CouncilSettings, council_seen?: { [key in MachineId]: number }, away?: AwaySettings, away_seen?: { [key in MachineId]: number }, codex_seen?: { [key in MachineId]: number }, };
 
 export type Skill = { id: SkillId, name: string, description: string, digest: string, size: number, files: number, };
 

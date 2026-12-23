@@ -641,6 +641,7 @@ mod tests {
             version,
             deleted,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),

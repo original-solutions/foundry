@@ -152,6 +152,7 @@ impl Fixture {
         let home = tempfile::tempdir().unwrap();
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
         let config = Config {
+            codex: vec!["codex".into()],
             claude: vec![
                 fake_agent().to_string_lossy().into_owned(),
                 "--script".into(),
@@ -1245,6 +1246,7 @@ async fn a_command_that_cannot_start_fails_the_start_and_leaves_no_session_or_se
     let mut f = Fixture::new("- wait_input\n").await;
     // Rebuild the sessions over a command that does not exist.
     let config = Config {
+        codex: vec!["codex".into()],
         claude: vec!["/nonexistent/claude".into()],
         claude_json: f.claude_json(),
         hook_port: f.port,
@@ -3252,6 +3254,7 @@ mod field_lessons {
                 version: store.own_next_version().unwrap(),
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id,
                     workspace: WorkspaceId::random(),
                     terminal: TerminalId::random(),
@@ -3328,6 +3331,7 @@ async fn a_session_is_at_rest_from_a_stop_that_lists_nothing_until_its_next_turn
         f.terminals.clone(),
         f.data.path(),
         Config {
+            codex: vec!["codex".into()],
             claude: Vec::new(),
             claude_json: f.claude_json(),
             hook_port: f.port,
@@ -3846,6 +3850,7 @@ mod unsettle {
 
     fn ended(f: &Fixture) -> Session {
         Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
@@ -5751,6 +5756,7 @@ mod start_on_an_account {
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("status.json"), signed_in(email)).unwrap();
         let record = AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner: f.me,
             provider: Provider::Claude,
@@ -6049,6 +6055,7 @@ mod resume_on_its_account {
         let transcript = f.data.path().join("conv-a.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let body = Session {
+            provider: Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
@@ -7862,6 +7869,7 @@ mod scheduled {
                     transcript: Some(transcript.to_string_lossy().into_owned()),
                     resumed_from: None,
                     account: None,
+                    provider: foundry_proto::factory::Provider::Claude,
                     run: None,
                     origin: Some(origin()),
                     director_thread: false,
@@ -9635,6 +9643,7 @@ pub(super) mod issued_keys {
         {
             let mut f = Fixture::new("- wait_input\n").await;
             let config = Config {
+                codex: vec!["codex".into()],
                 claude: vec!["/nonexistent/claude".into()],
                 claude_json: f.claude_json(),
                 hook_port: f.port,
@@ -10884,6 +10893,7 @@ mod limit {
                         id: run.id,
                         workspace,
                         terminal,
+                        provider: foundry_proto::factory::Provider::Claude,
                         model: MODEL.into(),
                         state: SessionState::Finished,
                         name: None,

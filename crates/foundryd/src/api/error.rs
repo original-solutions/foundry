@@ -242,8 +242,12 @@ pub(super) fn error(status: StatusCode, message: String) -> Response {
 
 pub(crate) fn edit_status(error: &CoordinatorError) -> StatusCode {
     match error {
-        CoordinatorError::Refused { .. } => StatusCode::BAD_GATEWAY,
-        CoordinatorError::Conflict { .. } => StatusCode::CONFLICT,
+        CoordinatorError::Refused { .. }
+        | CoordinatorError::RefusedInFull {
+            conflict: false, ..
+        } => StatusCode::BAD_GATEWAY,
+        CoordinatorError::Conflict { .. }
+        | CoordinatorError::RefusedInFull { conflict: true, .. } => StatusCode::CONFLICT,
         CoordinatorError::NoAnswer { .. } => StatusCode::GATEWAY_TIMEOUT,
         CoordinatorError::NotLinked(_)
         | CoordinatorError::Older { .. }

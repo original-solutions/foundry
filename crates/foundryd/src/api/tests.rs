@@ -251,6 +251,7 @@ impl Daemon {
             clock: crate::clock::system(),
             sandbox: None,
             seams: crate::daemon::Seams {
+                codex: None,
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
                     "--script".into(),
@@ -914,6 +915,7 @@ fn write_held(daemon: &Daemon, held: &foundry_proto::factory::MachineHeld) {
 
 fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
+        agents: Vec::new(),
         writes_lessons: false,
         sandbox: Some(true),
         vims: None,
@@ -3526,6 +3528,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
         version,
         deleted: false,
         body: Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
@@ -6303,7 +6306,7 @@ mod account_sign_in_routes {
             "",
             "not json",
             "{}",
-            r#"{"provider":"codex"}"#,
+            r#"{"provider":"gemini"}"#,
             r#"{"provider":"claude","extra":1}"#,
             r#"{"provider":3}"#,
         ] {
@@ -6312,7 +6315,61 @@ mod account_sign_in_routes {
             texts.push(reply.json()["error"].as_str().unwrap().to_owned());
         }
         assert!(texts.iter().all(|t| t == &texts[0]), "{texts:?}");
-        assert!(!texts[0].contains("codex"), "{}", texts[0]);
+        assert!(!texts[0].contains("gemini"), "{}", texts[0]);
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn a_session_start_on_codex_is_refused_and_starts_nothing_on_claude() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "fix login").await;
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(serde_json::json!({ "model": "gpt-5.5", "provider": "codex" })),
+            )
+            .await;
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        assert_eq!(reply.json()["error"], "This build cannot run Codex yet.");
+        let snapshot = daemon.call("GET", "/api/state", None).await;
+        assert!(!snapshot.body.contains("gpt-5.5"), "{}", snapshot.body);
+    }
+
+    #[tokio::test]
+    async fn a_codex_sign_in_is_refused_while_this_build_cannot_run_codex() {
+        let daemon = Daemon::new(TURN).await;
+        for body in [
+            r#"{"provider":"codex","label":"work"}"#,
+            r#"{"provider":"codex","label":"work","device_auth":true}"#,
+        ] {
+            let reply = daemon.settings(&sign_in_path(&daemon), body, false).await;
+            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                "This build cannot run Codex yet.",
+                "{body}"
+            );
+        }
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn a_claude_sign_in_that_carries_a_codex_field_is_refused_as_any_other_extra() {
+        let daemon = Daemon::new(TURN).await;
+        for body in [
+            r#"{"provider":"claude","label":"work"}"#,
+            r#"{"provider":"claude","device_auth":true}"#,
+        ] {
+            let reply = daemon.settings(&sign_in_path(&daemon), body, false).await;
+            assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                r#"the body must be exactly {"provider": "claude"}"#,
+                "{body}"
+            );
+        }
         assert!(!daemon.data.path().join("accounts").exists());
     }
 

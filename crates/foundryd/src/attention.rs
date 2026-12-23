@@ -2272,6 +2272,7 @@ mod tests {
             let terminal = TerminalId::random();
             self.terminal(owner, terminal, workspace, None, false);
             let body = Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace,
                 terminal,
@@ -3645,6 +3646,7 @@ mod tests {
             let mut world = World::new();
             let by = world.peer;
             let seat = |model: Option<&str>, effort: Option<&str>| CouncilSeat {
+                codex: None,
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
             };
@@ -6216,6 +6218,7 @@ mod tests {
         let workspace = world.workspace(me, Some(setup));
         world.terminal(me, setup, workspace, Some(Some(1)), false);
         let session = Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace,
             terminal: TerminalId::random(),
@@ -6709,6 +6712,7 @@ mod tests {
             version: 1,
             deleted: false,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: session,
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
@@ -6754,6 +6758,7 @@ mod tests {
         store.apply_settings(held).unwrap();
         // A stuck session of this machine that it marks as factory.
         let session = Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
@@ -7658,6 +7663,20 @@ mod tests {
                     field: None,
                 },
                 502,
+            ),
+            (
+                CoordinatorError::RefusedInFull {
+                    sentence: "no".into(),
+                    conflict: false,
+                },
+                502,
+            ),
+            (
+                CoordinatorError::RefusedInFull {
+                    sentence: "no".into(),
+                    conflict: true,
+                },
+                409,
             ),
             (CoordinatorError::NoAnswer { acting: id }, 504),
             (
@@ -9644,6 +9663,7 @@ mod tests {
                 version: 1,
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: SessionId::random(),
                     workspace: WorkspaceId::random(),
                     terminal: TerminalId::random(),

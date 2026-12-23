@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use foundry_proto::factory::IdentityKey;
+use foundry_proto::factory::{CODEX_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Schedule};
@@ -19,6 +19,7 @@ use crate::sessions::{Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, Restored, WorkspaceError};
 
+use super::accounts::can_run;
 use super::{Api, ApiError, Blockers, Body, carry, created, error, on_store, parse_id, redacted};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -714,6 +715,9 @@ async fn answer_ending(
 pub(crate) struct Start {
     model: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<Provider>"))]
+    provider: Provider,
+    #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     prompt: Option<String>,
     #[serde(default)]
@@ -771,7 +775,8 @@ pub(super) fn read_on_limit(on_limit: Option<&str>) -> Result<Option<OnLimit>, A
 }
 
 impl Start {
-    fn choice(&self) -> Result<StartChoice, ApiError> {
+    fn choice(&self, codex_open: bool) -> Result<StartChoice, ApiError> {
+        can_run(self.provider, codex_open)?;
         check_effort(self.effort.as_deref())?;
         if self.origin == Some(Origin::Unknown) {
             return Err(unprocessable_field(
@@ -824,7 +829,7 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let choice = start.choice()?;
+    let choice = start.choice(CODEX_OPEN.sessions)?;
     let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }
@@ -1061,6 +1066,7 @@ mod session_ending {
                 terminals.clone(),
                 dir.path(),
                 sessions::Config {
+                    codex: vec!["codex".into()],
                     claude: vec!["claude".into()],
                     claude_json: dir.path().join(".claude.json"),
                     hook_port: 9,
@@ -1433,6 +1439,72 @@ mod typed_answers {
 }
 
 #[cfg(test)]
+mod agent_providers {
+    use serde_json::json;
+
+    use super::*;
+
+    fn asked(body: serde_json::Value) -> Start {
+        serde_json::from_value(body).unwrap()
+    }
+
+    fn said(refused: Result<StartChoice, ApiError>) -> String {
+        match refused {
+            Err(ApiError::Rejected(status, message)) => {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{message}");
+                message
+            }
+            Err(_) => panic!("not a refusal with a sentence"),
+            Ok(_) => panic!("the start was taken"),
+        }
+    }
+
+    #[test]
+    fn a_start_that_names_no_provider_means_claude() {
+        let start = asked(json!({ "model": "opus" }));
+        assert_eq!(start.provider, Provider::Claude);
+        for open in [false, true] {
+            assert!(start.choice(open).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_start_on_codex_is_refused_until_sessions_are_open() {
+        let start = asked(json!({ "model": "gpt-5.5", "provider": "codex" }));
+        assert_eq!(
+            said(start.choice(false)),
+            "This build cannot run Codex yet."
+        );
+        assert!(start.choice(true).is_ok());
+    }
+
+    #[test]
+    fn a_start_on_a_provider_this_build_does_not_know_is_refused_open_or_not() {
+        let start = asked(json!({ "model": "opus", "provider": "gemini" }));
+        for open in [false, true] {
+            assert_eq!(
+                said(start.choice(open)),
+                "no provider this build knows is named"
+            );
+        }
+    }
+
+    #[test]
+    fn a_create_that_names_a_provider_is_refused_as_an_unknown_field() {
+        let body = json!({
+            "project": ProjectId::random(),
+            "name": "fix",
+            "provider": "codex",
+        });
+        let refused = match serde_json::from_value::<Create>(body) {
+            Err(refused) => refused.to_string(),
+            Ok(_) => panic!("the create was taken"),
+        };
+        assert!(refused.contains("unknown field `provider`"), "{refused}");
+    }
+}
+
+#[cfg(test)]
 mod vims_effort {
     use crate::factory::vims::relay::manual::Begun;
 
@@ -1519,7 +1591,7 @@ mod scheduled {
     }
 
     fn refusal(start: &Start) -> (StatusCode, String, Option<String>) {
-        match start.choice() {
+        match start.choice(false) {
             Err(ApiError::Refused {
                 status,
                 message,
@@ -1535,7 +1607,7 @@ mod scheduled {
     fn a_start_with_an_origin_a_limit_and_an_action_chooses_all_three() {
         let origin = origin();
         let choice = ask(json!({"origin": origin, "limit_minutes": 45, "on_limit": "notify"}))
-            .choice()
+            .choice(false)
             .ok()
             .expect("chosen");
         assert_eq!(choice.origin, Some(origin));
@@ -1545,7 +1617,7 @@ mod scheduled {
 
     #[test]
     fn a_start_with_none_of_them_chooses_none() {
-        let choice = ask(json!({})).choice().ok().expect("chosen");
+        let choice = ask(json!({})).choice(false).ok().expect("chosen");
         assert_eq!(choice.origin, None);
         assert_eq!(choice.limit_minutes, None);
         assert_eq!(choice.on_limit, None);
@@ -1596,7 +1668,7 @@ mod scheduled {
             let start =
                 ask(json!({"origin": origin(), "limit_minutes": limit, "on_limit": "stop"}));
             assert_eq!(
-                start.choice().ok().expect("chosen").limit_minutes,
+                start.choice(false).ok().expect("chosen").limit_minutes,
                 Some(limit)
             );
         }
@@ -1625,7 +1697,7 @@ mod scheduled {
         }
         let start = ask(json!({"origin": origin(), "limit_minutes": 30, "on_limit": "stop"}));
         assert_eq!(
-            start.choice().ok().expect("chosen").on_limit,
+            start.choice(false).ok().expect("chosen").on_limit,
             Some(OnLimit::Stop)
         );
     }
@@ -1670,7 +1742,7 @@ mod scheduled {
         assert_eq!(body["limit_minutes"], 45);
         assert_eq!(body["on_limit"], "notify");
         let read: Start = serde_json::from_value(body).unwrap();
-        let choice = read.choice().ok().expect("chosen");
+        let choice = read.choice(false).ok().expect("chosen");
         assert_eq!(choice.origin, Some(origin));
         assert_eq!(choice.on_limit, Some(OnLimit::Notify));
 
