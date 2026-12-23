@@ -251,10 +251,15 @@ impl Merging<'_> {
                 })) => from,
                 Some(_) => return Ok(None),
             };
-            let earlier = |from: &RunId| from.attempt() < run.attempt();
-            let Some(from) = from.run.parse::<RunId>().ok().filter(earlier) else {
+            let Ok(mut from) = from.run.parse::<RunId>() else {
                 return Ok(None);
             };
+            if from == run {
+                from = RunId::new(run.repo(), run.issue(), 1).map_err(RunError::Invalid)?;
+            }
+            if from.attempt() >= run.attempt() {
+                return Ok(None);
+            }
             events = self.ctx.ledger.read(&from)?;
             run = from;
         }
@@ -2287,7 +2292,6 @@ mod merging {
         fn a_run_that_continues_one_that_cannot_be_read_is_never_merged() {
             let unread = [
                 "not a run".to_owned(),
-                run_id(3).to_string(),
                 run_id(5).to_string(),
                 run_id(2).to_string(),
             ];
@@ -2307,6 +2311,35 @@ mod merging {
                     flow.rig.clock.advance(PR_EVERY);
                 }
             }
+        }
+
+        #[test]
+        fn a_run_resumed_onto_an_open_pull_request_asks_from_the_start_of_the_issues_first_run() {
+            let flow = continuing(&run_id(3).to_string());
+            let first = began(&flow, 1);
+            assert!(first < began(&flow, 3));
+            assert_eq!(flow.step(), LATER);
+            let since = a_minute_before(first);
+            assert_eq!(asked(&flow), [format!("8 {PR} {since} tom")]);
+            assert_eq!(flow.merges().len(), 1);
+        }
+
+        #[test]
+        fn a_first_run_resumed_onto_a_pull_request_no_run_is_known_to_have_opened_is_never_merged()
+        {
+            let flow = ready();
+            let mut events = flow.rig.events(&flow.run);
+            let launch = events
+                .iter_mut()
+                .find(|event| event.event == names::SESSION_LAUNCHED)
+                .unwrap();
+            launch.data["resumed_from"] =
+                serde_json::json!({"run": flow.run.to_string(), "branch": BRANCH});
+            let settings = || Ok(Arc::new(flow.settings.clone()));
+            let next = advance(&flow.rig.ctx(), &flow.run, &events, &settings, machine());
+            assert!(matches!(next.unwrap(), Next::Later(Some(_))));
+            assert!(asked(&flow).is_empty());
+            assert!(flow.merges().is_empty());
         }
 
         #[test]

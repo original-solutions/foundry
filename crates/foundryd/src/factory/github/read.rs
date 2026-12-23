@@ -1981,12 +1981,21 @@ pub fn instructor_wrote<G: Gh + ?Sized>(
         }
     }
     let found = read_history(gh, repo, issue)?;
-    let mut since_the_floor = found.user_content_edits.nodes.iter();
-    Ok(!edits_whole_since(&found, since)
-        || since_the_floor.any(|edit| {
-            edit.edited_at.as_str() >= since
-                && (edit.editor.is_none() || is_human_instructor(edit.editor.as_ref(), instructors))
-        }))
+    let theirs = |at: &str, who: Option<&Actor>| {
+        at >= since && (who.is_none() || is_human_instructor(who, instructors))
+    };
+    let edited = found
+        .user_content_edits
+        .nodes
+        .iter()
+        .any(|edit| theirs(&edit.edited_at, edit.editor.as_ref()));
+    let renamed = found.timeline_items.nodes.iter().any(|event| match event {
+        TimelineNode::RenamedTitleEvent(rename) => {
+            theirs(&rename.created_at, rename.actor.as_ref())
+        }
+        _ => false,
+    });
+    Ok(edited || renamed || !edits_whole_since(&found, since) || !timeline_reaches(&found, since))
 }
 
 fn attempt_of<G: Gh + ?Sized>(gh: &G, path: String) -> Option<(String, u64)> {
@@ -12247,6 +12256,23 @@ mod tests {
             let stale = e("2026-10-04T11:30:00Z", "stranger");
             assert!(wrote_in_the_body(Some(stale), &[stranger, early], 2));
             assert!(edited_by(&[e(CREATED, "tom"), e(AFTER, NOBODY)]));
+        }
+
+        #[test]
+        fn a_title_an_instructor_renamed_since_the_floor_holds_and_so_does_a_list_cut_off_there() {
+            let renamed = |events: &[Value], total: usize| {
+                let history = approval_reply(events, total, None, &[]);
+                read(&scripted([(); 4].map(|()| "[]".to_string()), history)).unwrap()
+            };
+            assert!(renamed(&[rename_event(AFTER, "tom")], 1));
+            assert!(renamed(&[rename_event(FLOOR, "RawPHP")], 1));
+            assert!(renamed(&[rename_event(AFTER, NOBODY)], 1));
+            assert!(!renamed(&[rename_event(BEFORE, "tom")], 1));
+            assert!(!renamed(&[rename_event(AFTER, "stranger")], 1));
+            assert!(!renamed(&[rename_event(AFTER, bot("tom"))], 1));
+            assert!(!renamed(&[ready_on(AFTER, "tom")], 1));
+            assert!(renamed(&[ready_on(AFTER, "stranger")], 101));
+            assert!(!renamed(&[ready_on(BEFORE, "stranger")], 101));
         }
 
         #[test]
