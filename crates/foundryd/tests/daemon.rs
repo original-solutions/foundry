@@ -26,6 +26,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use foundry_proto::director_thread::{DirectorSummary, ProposedLearning};
 use foundry_proto::factory::{
     ClaudeCode, FactoryBody, FactoryRecord, HeldUp, HeldUpKind, ProjectFactory, RunId,
 };
@@ -933,6 +934,58 @@ fn the_daemon_serves_a_projects_factory_config_as_its_login_and_hides_that_login
     assert_eq!(status, 404, "{body}");
     assert!(body.contains(&format!("no project {unknown}")), "{body}");
     assert!(!fixture.log().contains(token), "the token reached the log");
+}
+
+#[test]
+fn the_daemon_saves_a_learning_a_stored_summary_proposed() {
+    let mut fixture = Fixture::new();
+    let project = fixture.project();
+    fixture.seed(|settings| settings.projects.push(project.clone()));
+    fixture.start();
+    let by = wait_for("the daemon's own machine", || {
+        fixture.state()?.iter().find_map(|record| match record {
+            AnyRecord::MachineSample(sample) => Some(sample.owner),
+            _ => None,
+        })
+    });
+    fixture.stop();
+    let summary = Store::open(fixture.home.path().join("store.sqlite"))
+        .unwrap()
+        .write_thread_entry(by, |place| {
+            FactoryBody::DirectorSummary(DirectorSummary {
+                place,
+                at: "2026-12-22T09:00:00.000Z".into(),
+                text: "What happened.".into(),
+                learnings: vec![ProposedLearning {
+                    project: project.id,
+                    text: "Name the file.".into(),
+                    quotes: vec![],
+                }],
+                covers: vec![],
+            })
+        })
+        .unwrap()
+        .0;
+    fixture.start();
+
+    let save = format!(
+        "/api/director/summaries/{}/{}/learnings/0/save",
+        summary.seq, summary.by
+    );
+    let (status, body) = fixture.call("POST", &save, None);
+
+    assert_eq!((status, body.as_str()), (200, r#"{"saved":true}"#));
+    fixture.stop();
+    let store = Store::open(fixture.home.path().join("store.sqlite")).unwrap();
+    let learnings = &store.settings().unwrap().learnings[&project.id];
+    assert_eq!(
+        learnings
+            .values()
+            .map(|held| &held.text)
+            .collect::<Vec<_>>(),
+        ["Name the file."]
+    );
+    assert!(store.proposal_saved(&summary, 0).unwrap());
 }
 
 #[test]

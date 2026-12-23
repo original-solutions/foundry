@@ -29,6 +29,8 @@ pub(super) const TABLES: &[(&str, Kind)] = &[
     ("own_version", Kind::Local),
     ("own_factory_version", Kind::Local),
     ("own_thread_count", Kind::Local),
+    ("director_covered", Kind::Local),
+    ("director_covers_read", Kind::Local),
     ("usage", Kind::Local),
     ("storage", Kind::Local),
     ("cleanups", Kind::Local),

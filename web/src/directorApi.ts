@@ -1,7 +1,7 @@
 import { get, post, refused } from "./api";
 import { DIRECTOR_DEFAULTS } from "./generated/limits";
-import type { DirectorCounts, DirectorLearningAdded, DirectorLearnings } from "./generated/rest";
-import type { DirectorLearning, DirectorSettings } from "./generated/wire";
+import type { DirectorCounts, DirectorLearningAdded, DirectorLearnings, DirectorProposalSaved } from "./generated/rest";
+import type { DirectorLearning, DirectorSettings, Stamp } from "./generated/wire";
 
 export const directorDefaults: DirectorSettings = DIRECTOR_DEFAULTS;
 
@@ -38,4 +38,10 @@ export async function changeLearning(project: string, number: number, text: stri
 export async function removeLearning(project: string, number: number): Promise<void> {
   const { status, json } = await post(`/api/director/learnings/${encodeURIComponent(project)}/${number}/remove`);
   if (status !== 200) throw refused(status, json);
+}
+
+export async function saveProposal(summary: Stamp, index: number): Promise<DirectorProposalSaved["saved"]> {
+  const { status, json } = await post(`/api/director/summaries/${summary.seq}/${encodeURIComponent(summary.by)}/learnings/${index}/save`);
+  if (status !== 200) throw refused(status, json);
+  return json.saved === true;
 }
