@@ -31,6 +31,8 @@ pub(super) struct LimitState {
     #[cfg(test)]
     pub(super) tried: AtomicU32,
     #[cfg(test)]
+    pub(super) workspace_reads: Arc<AtomicU32>,
+    #[cfg(test)]
     pub(super) after_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     pub(super) every: Mutex<Option<Duration>>,
@@ -156,6 +158,8 @@ impl Inner {
         let _one_pass = self.limit.pass.lock().await;
         let live: HashMap<SessionId, Arc<Live>> = lock(&self.live).clone();
         let me = self.me;
+        #[cfg(test)]
+        let workspace_reads = self.limit.workspace_reads.clone();
         let read = self
             .on_store(move |store| {
                 let settings = store.settings_shared()?;
@@ -165,6 +169,8 @@ impl Inner {
                     let Some((schedule, slot)) = scheduled(&record.body) else {
                         continue;
                     };
+                    #[cfg(test)]
+                    workspace_reads.fetch_add(1, Ordering::SeqCst);
                     let workspace = match store.workspace(record.body.workspace) {
                         Err(error) if record.deleted && !is_busy(&error) => {
                             tracing::warn!(session = %record.body.id, %error, "the workspace of a deleted scheduled session cannot be read, so its slot is not marked archived");

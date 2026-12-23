@@ -10920,6 +10920,52 @@ mod limit {
             deleted_record(run).body.workspace
         }
 
+        fn stored_workspace(run: &Run) -> WorkspaceId {
+            run.f.record(run.id).unwrap().body.workspace
+        }
+
+        fn stand(run: &Run, id: WorkspaceId) {
+            write(run, |owner, version| {
+                AnyRecord::Workspace(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Workspace {
+                        id,
+                        project: ProjectId::random(),
+                        name: "w".into(),
+                        branch: "feature".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })
+            });
+        }
+
+        fn spoil_the_workspace(run: &Run) {
+            let db = rusqlite::Connection::open(run.f.data.path().join("foundry.db")).unwrap();
+            let spoilt = db
+                .execute(
+                    "UPDATE records SET record = '{}' WHERE kind = 'workspace' AND id = ?1",
+                    [workspace(run).to_string()],
+                )
+                .unwrap();
+            assert_eq!(spoilt, 1);
+        }
+
+        async fn reads_in_the_next_pass(run: &Run) -> (bool, bool) {
+            let failing = |op| run.f.store.lock().unwrap().failing(op) == 0;
+            run.f.store.lock().unwrap().fail(Op::SlotEvents, 1);
+            pass(run).await;
+            let trail = failing(Op::SlotEvents);
+            run.f.store.lock().unwrap().clear_faults();
+            run.f.store.lock().unwrap().fail(Op::Workspace, 1);
+            pass(run).await;
+            let workspace = failing(Op::Workspace);
+            run.f.store.lock().unwrap().clear_faults();
+            (workspace, trail)
+        }
+
         fn archived(run: &Run) -> usize {
             count(run, |e| matches!(e, TrailEvent::Archived))
         }
@@ -10962,21 +11008,7 @@ mod limit {
             let id = workspace(&run);
             pass(&run).await;
             assert_eq!(archived(&run), 0);
-            write(&run, |owner, version| {
-                AnyRecord::Workspace(Record {
-                    owner,
-                    version,
-                    deleted: false,
-                    body: Workspace {
-                        id,
-                        project: ProjectId::random(),
-                        name: "w".into(),
-                        branch: "feature".into(),
-                        base: "main".into(),
-                        setup: None,
-                    },
-                })
-            });
+            stand(&run, id);
             pass(&run).await;
             pass(&run).await;
             assert_eq!(archived(&run), 0);
@@ -11152,14 +11184,7 @@ mod limit {
         async fn a_deleted_record_with_an_unreadable_workspace_does_not_stop_the_pass() {
             let run = expired().await;
             archive(&run.f, workspace(&run));
-            let db = rusqlite::Connection::open(run.f.data.path().join("foundry.db")).unwrap();
-            let spoilt = db
-                .execute(
-                    "UPDATE records SET record = '{}' WHERE kind = 'workspace' AND id = ?1",
-                    [workspace(&run).to_string()],
-                )
-                .unwrap();
-            assert_eq!(spoilt, 1);
+            spoil_the_workspace(&run);
             let schedule = ScheduleId::random();
             let mut owes = deleted_record(&run);
             owes.deleted = false;
@@ -11185,6 +11210,106 @@ mod limit {
             };
             assert_eq!(trail_of(&run.f, schedule, run.slot), [over, done]);
             assert_eq!(archived(&run), 0);
+        }
+
+        #[tokio::test]
+        async fn a_workspace_seen_standing_only_beside_a_kept_record_gives_the_time_of_the_pass() {
+            let run = settled().await;
+            let id = stored_workspace(&run);
+            stand(&run, id);
+            pass(&run).await;
+            run.wall.advance(WEEK);
+            run.f.sessions.expire_settled().await;
+            deleted_record(&run);
+            archive(&run.f, id);
+            let from = now(&run) - 1;
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [now(&run)]);
+            assert!(in_the_digest(&run, from));
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_already_marked_archived_is_not_read_again() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            assert_eq!(reads_in_the_next_pass(&run).await, (false, false));
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_whose_trail_was_pruned_is_not_read_again() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            prune_the_trail(&run, now(&run) + 1);
+            pass(&run).await;
+            assert_eq!(reads_in_the_next_pass(&run).await, (false, false));
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_whose_workspace_stands_has_no_trail_read_and_is_looked_at_again()
+        {
+            let run = expired().await;
+            stand(&run, workspace(&run));
+            pass(&run).await;
+            assert_eq!(reads_in_the_next_pass(&run).await, (true, false));
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn deleted_records_in_one_workspace_read_it_once_in_a_pass() {
+            let run = expired().await;
+            stand(&run, workspace(&run));
+            let mut other = deleted_record(&run);
+            other.body.id = SessionId::random();
+            write(&run, |_, version| {
+                other.version = version;
+                AnyRecord::Session(other)
+            });
+            let reads = || {
+                run.f
+                    .sessions
+                    .inner
+                    .limit
+                    .workspace_reads
+                    .load(Ordering::SeqCst)
+            };
+            let before = reads();
+            pass(&run).await;
+            assert_eq!(reads() - before, 1);
+            pass(&run).await;
+            assert_eq!(reads() - before, 2);
+        }
+
+        #[tokio::test]
+        async fn a_kept_record_already_marked_archived_is_still_read() {
+            let run = settled().await;
+            archive(&run.f, stored_workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            assert_eq!(reads_in_the_next_pass(&run).await, (true, true));
+        }
+
+        #[tokio::test]
+        async fn an_unreadable_workspace_of_a_deleted_record_is_warned_about_once() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            spoil_the_workspace(&run);
+            let logs = Logged::default();
+            let _capture = logs.capture();
+            pass(&run).await;
+            pass(&run).await;
+            let text = logs.text();
+            assert_eq!(text.matches("cannot be read").count(), 1, "{text}");
+            stand(&run, workspace(&run));
+            pass(&run).await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
         }
 
         #[tokio::test]
