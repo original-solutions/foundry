@@ -556,7 +556,7 @@ const LivePane = memo(function LivePane({
         />
       )}
       {trouble && (
-        <div className={`flex items-center gap-2 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400 ${flow ? "" : "bg-neutral-950"}`}>
+        <div className={`flex items-center gap-2 border-t border-neutral-800 px-3 py-1 text-xs ${flow ? "text-amber-400" : "bg-neutral-950 text-amber-300"}`}>
           <span className="min-w-0 flex-1 truncate">{trouble}</span>
           <button type="button" aria-label="Dismiss" onClick={() => setTrouble(null)} className="text-neutral-500 hover:text-neutral-200">
             ×
@@ -564,7 +564,7 @@ const LivePane = memo(function LivePane({
         </div>
       )}
       {status && (statusLine || !status.ended) && (
-        <div className={`flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400 ${flow ? "" : "bg-neutral-950"}`}>
+        <div className={`flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs ${flow ? "text-amber-400" : "bg-neutral-950 text-amber-300"}`}>
           <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : status.text}</span>
           {status.ended && actions && (
             <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
