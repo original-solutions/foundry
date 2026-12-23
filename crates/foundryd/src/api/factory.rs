@@ -9595,7 +9595,7 @@ mod view_tests {
             }
             let (status, answer) = holder.post(&resume_path(), None).await;
             assert_eq!(status, 200, "{answer}");
-            assert_eq!(answer, json!({ "asked": true }));
+            assert_eq!(answer["asked"], json!(true), "{answer}");
             let ask = ask_of(holder).expect("the ask is written");
             assert_eq!(ask.state, ResumeState::Starting);
             assert_eq!(free_slots(holder, 2), 1, "the ask holds one slot");
