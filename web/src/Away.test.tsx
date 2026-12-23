@@ -11,11 +11,11 @@ import { fleet, withFactory } from "./fleet";
 import { TelemetryContext } from "./FleetView";
 import { PEERS_BACK_SECONDS } from "./generated/limits";
 import type { AttentionItem, Digest, DigestRun, DigestSlot } from "./generated/rest";
-import type { SharedSettings } from "./generated/wire";
+import type { MachineSample, SharedSettings } from "./generated/wire";
 import { paths, rootSearch } from "./routing";
 import { factoryStatus, ME, OTHER, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { json, withFleet } from "./test-utils";
-import type { TelemetryStore } from "./useFleet";
+import type { TelemetrySnapshot, TelemetryStore } from "./useFleet";
 
 const MIN = 60_000;
 let clock = 0;
@@ -40,7 +40,7 @@ function inApp(ui: ReactNode, router: ReturnType<typeof routerOf>, records: AnyR
 
 function telemetryOf() {
   const listeners = new Set<() => void>();
-  const snapshot = { samples: {}, latest: {} };
+  let snapshot: TelemetrySnapshot = { samples: {}, latest: {} };
   const store: TelemetryStore = {
     subscribe: (listener) => {
       listeners.add(listener);
@@ -48,7 +48,17 @@ function telemetryOf() {
     },
     getSnapshot: () => snapshot,
   };
-  return { store, heard: () => listeners.forEach((listener) => listener()) };
+  const resent = () => {
+    snapshot = { ...snapshot };
+    listeners.forEach((listener) => listener());
+  };
+  const heard = (ids: string[]) => {
+    const latest = { ...snapshot.latest };
+    for (const id of ids) latest[id] = { version: (latest[id]?.version ?? 0) + 1, body: {} as MachineSample };
+    snapshot = { samples: {}, latest };
+    resent();
+  };
+  return { store, heard, resent };
 }
 
 function fleetAt(states: { s1?: SessionState; s2?: SessionState; s3?: SessionState } = {}, versions: { s1?: number; s2?: number; s3?: number } = {}, extra: AnyRecord[] = []): AnyRecord[] {
@@ -123,7 +133,7 @@ afterEach(() => {
 function view(records: AnyRecord[], onOpen = vi.fn(), statuses?: Record<string, FactoryStatus>, held: SharedSettings = settings()) {
   const client = new QueryClient();
   const router = routerOf();
-  const { store, heard } = telemetryOf();
+  const { store, heard, resent } = telemetryOf();
   const ui = (r: AnyRecord[], link: Link = {}) => (
     <QueryClientProvider client={client}>
       <TelemetryContext.Provider value={store}>
@@ -132,7 +142,7 @@ function view(records: AnyRecord[], onOpen = vi.fn(), statuses?: Record<string, 
     </QueryClientProvider>
   );
   const rendered = render(ui(records));
-  return { onOpen, client, router, hear: () => act(heard), unmount: rendered.unmount, move: (r: AnyRecord[], link?: Link) => rendered.rerender(ui(r, link)) };
+  return { onOpen, client, router, hear: (...ids: string[]) => act(() => heard(ids.length > 0 ? ids : [ME])), resend: () => act(resent), unmount: rendered.unmount, move: (r: AnyRecord[], link?: Link) => rendered.rerender(ui(r, link)) };
 }
 
 const panel = () => screen.getByRole("complementary", { name: "While you were away" });
@@ -361,6 +371,10 @@ describe("unattended work", () => {
   const hrefs = async (name: string) => within(await part(name)).getAllByRole("link").map((a) => a.getAttribute("href"));
   const settle = () => act(() => new Promise((done) => setTimeout(done, 20)));
   const peersBack = () => act(() => vi.advanceTimersByTimeAsync(PEERS_BACK_SECONDS * 1000));
+  const both = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
+  const withTheirs = (version: number, versions: { s1?: number; s3?: number } = {}) =>
+    fleetAt({}, versions, [sample(OTHER, 1), workspace(OTHER, "w4", "elsewhere"), terminal(OTHER, "t4", "w4"), session(OTHER, "s4", "w4", "t4", "idle", { version })]);
+  const listedLines = () => within(panel()).getAllByRole("button", { name: /^Open / }).map((line) => line.getAttribute("aria-label") ?? line.textContent);
   const utc = (extra: Partial<SharedSettings> = {}) => settings({ projects: [{ id: "p1", name: "demo", repo: "https://github.com/original-solutions/foundry.git" }] as SharedSettings["projects"], ...extra });
 
   beforeEach(() => {
@@ -453,7 +467,6 @@ describe("unattended work", () => {
   it.each<[string, Link]>([
     ["the daemon is lost", { stale: true }],
     ["the records are not read", { synced: false }],
-    ["a machine is not back since the link was lost", { contact: { awaited: { machines: [OTHER], projects: [] }, since: {} } }],
   ])("does not end an absence while %s, as the sessions it moved are not known yet", async (_, link) => {
     answers({});
     const { move, hear } = view(fleetAt());
@@ -469,6 +482,22 @@ describe("unattended work", () => {
 
     move(fleetAt({}, { s1: 3 }));
     expect(within(panel()).getByRole("button", { name: /^Open opus in fix login/ })).toBeDefined();
+  });
+
+  it("does not end an absence while another machine is not back since the link was lost, and lists only that machine's sessions once this one is heard", async () => {
+    answers({});
+    const awaiting: Link = { contact: { awaited: { machines: [OTHER], projects: [] }, since: {} } };
+    const { move, hear } = view(withTheirs(1), vi.fn(), undefined, both);
+    away(0, 12);
+    move(withTheirs(1), awaiting);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await peersBack();
+    hear();
+    move(withTheirs(1, { s1: 3 }), awaiting);
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    move(withTheirs(2, { s1: 3 }));
+    expect(listedLines()).toEqual([expect.stringMatching(/in elsewhere/)]);
   });
 
   it("does not end an absence before the daemon is heard again after the digest, as a link that died in the machine's sleep still looks live", async () => {
@@ -488,8 +517,6 @@ describe("unattended work", () => {
 
   it("does not end an absence while only this machine is heard, as another machine's sessions arrive once its link is dialed again", async () => {
     answers({});
-    const withTheirs = (version: number) => fleetAt({}, {}, [sample(OTHER, 1), workspace(OTHER, "w4", "elsewhere"), terminal(OTHER, "t4", "w4"), session(OTHER, "s4", "w4", "t4", "idle", { version })]);
-    const both = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }, { id: OTHER, name: "laptop", address: "", key: "" }] });
     const { move, hear } = view(withTheirs(1), vi.fn(), undefined, both);
     away(0, 12);
     await waitFor(() => expect(digests()).toHaveLength(1));
@@ -500,6 +527,133 @@ describe("unattended work", () => {
 
     move(withTheirs(2));
     expect(within(panel()).getByRole("button", { name: /in elsewhere/ })).toBeDefined();
+  });
+
+  it("ends an absence at the first word from the only machine, so work done just after the return opens no card", async () => {
+    answers({});
+    const { move, hear } = view(fleetAt());
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    hear();
+
+    move(fleetAt({}, { s1: 3 }));
+    await settle();
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    away(20, 40);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    expect(digests()[1]).toBe(`/api/digest?since=${at(20)}`);
+  });
+
+  it("lists no session of a machine already heard that moves after the return, while another machine is still waited for", async () => {
+    answers({});
+    const { move, hear } = view(withTheirs(1), vi.fn(), undefined, both);
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    hear();
+    move(withTheirs(1, { s1: 3 }));
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    move(withTheirs(2, { s1: 3 }));
+    expect(listedLines()).toEqual([expect.stringMatching(/in elsewhere/)]);
+  });
+
+  it("ends an absence once every machine is heard, without the longer wait", async () => {
+    answers({});
+    const { move, hear } = view(withTheirs(1), vi.fn(), undefined, both);
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    hear(ME, OTHER);
+    move(withTheirs(2));
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    away(20, 40);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    expect(digests()[1]).toBe(`/api/digest?since=${at(20)}`);
+  });
+
+  it("ends an absence without a machine that is never heard, once its link has had time to be dialed again", async () => {
+    answers({});
+    const { move, hear } = view(withTheirs(1), vi.fn(), undefined, both);
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await peersBack();
+    hear();
+    move(withTheirs(2));
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    away(20, 40);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    expect(digests()[1]).toBe(`/api/digest?since=${at(20)}`);
+  });
+
+  it("does not take a machine's sample from before the digest, sent again, as word from it", async () => {
+    answers({});
+    const { move, hear, resend } = view(withTheirs(1), vi.fn(), undefined, both);
+    hear(ME, OTHER);
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    resend();
+
+    move(withTheirs(2));
+    expect(listedLines()).toEqual([expect.stringMatching(/in elsewhere/)]);
+  });
+
+  it("lists what a machine already heard did in a second absence, and not what it did between the two", async () => {
+    answers({});
+    const { move, hear } = view(withTheirs(1), vi.fn(), undefined, both);
+    away(0, 12);
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    hear();
+    move(withTheirs(1, { s1: 3 }));
+
+    vi.spyOn(Date, "now").mockReturnValue(at(20));
+    setVisibility("hidden");
+    move(withTheirs(2, { s1: 3, s3: 4 }));
+    vi.spyOn(Date, "now").mockReturnValue(at(40));
+    setVisibility("visible");
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    expect(digests()[1]).toBe(`/api/digest?since=${at(0)}`);
+    expect(listedLines().sort()).toEqual([expect.stringMatching(/in elsewhere/), expect.stringMatching(/in tidy readme/)]);
+  });
+
+  it("keeps on the card what a machine did before it was heard, through a second absence", async () => {
+    answers({});
+    const { move, hear } = view(fleetAt());
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    move(fleetAt({}, { s1: 2 }));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    hear();
+    move(fleetAt({}, { s1: 2, s3: 2 }));
+    expect(listedLines()).toEqual([expect.stringMatching(/in fix login/)]);
+
+    away(20, 40);
+    await waitFor(() => expect(digests()).toHaveLength(2));
+    expect(listedLines()).toEqual([expect.stringMatching(/in fix login/)]);
+  });
+
+  it.each<[string, () => Response, string]>([
+    ["the fleet's part", () => json(200, { ...NOTHING, merged: [run(7)] }), "Merged"],
+    ["that the digest could not be read", () => json(500, { error: "the store is locked" }), "Could not read"],
+  ])("adds no session that moves after its machine is heard to a card that shows only %s", async (_, answer, shows) => {
+    digest = answer;
+    const { move, hear } = view(fleetAt());
+    away(0, 12);
+    await waitFor(() => expect(panel().textContent).toContain(shows));
+    await settle();
+    hear();
+    move(fleetAt({}, { s1: 3 }));
+    await settle();
+    expect(within(panel()).queryByRole("button", { name: /^Open opus/ })).toBeNull();
   });
 
   it("waits to hear the daemon again for each absence", async () => {

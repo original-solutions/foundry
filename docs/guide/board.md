@@ -222,7 +222,7 @@ Up to three toasts show at once, the newest on top. A toast for a finished turn 
 
 ### The catch-up
 
-Come back to the page after two minutes or more, in another tab or app, or after closing it, and a **While you were away** card heads the stack. It says how long you were away, then gives one line for each session that changed or needs you, most urgent first. A line shows the state, the turns and tool calls since, and the question or last words. A session that started while you were away is marked **New**. Click a line to open it. The X button, or `Esc`, closes the card. If no session moved and the fleet has nothing to list, nothing shows.
+Come back to the page after two minutes or more, in another tab or app, or after closing it, and a **While you were away** card heads the stack. It says how long you were away, then gives one line for each session that changed or needs you, most urgent first. A line shows the state, the turns and tool calls since, and the question or last words. A session that started while you were away is marked **New**. Once Foundry has caught up with a machine after you come back, what its sessions do next is not added to the card. Click a line to open it. The X button, or `Esc`, closes the card. If no session moved and the fleet has nothing to list, nothing shows.
 
 Above the sessions, **Fleet** lists what the whole fleet did while you were away. It shows under the same rule as the card, and a heading with nothing under it is left out:
 

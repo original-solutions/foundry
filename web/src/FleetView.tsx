@@ -52,21 +52,35 @@ export function useTelemetry(): TelemetrySnapshot | undefined {
   return store ? snap : undefined;
 }
 
-export function useHeardSince(moment: number | undefined, wait: number): boolean {
+export interface Heard {
+  machines: string[];
+  late: boolean;
+}
+
+const UNHEARD: Heard = { machines: [], late: false };
+
+export function useHeardSince(moment: number | undefined, wait: number): Heard {
   const store = useContext(TelemetryContext);
-  const [heard, setHeard] = useState<number>();
+  const [heard, setHeard] = useState<Heard & { since?: number }>(UNHEARD);
   useEffect(() => {
-    if (moment === undefined) return;
-    let stop: (() => void) | undefined;
+    if (moment === undefined || !store) return;
+    const before = store.getSnapshot().latest;
+    let waited = false;
     const timer = setTimeout(() => {
-      stop = store?.subscribe(() => setHeard(moment));
+      waited = true;
     }, wait);
+    const stop = store.subscribe(() => {
+      const { latest } = store.getSnapshot();
+      const machines = Object.keys(latest).filter((id) => latest[id].version > (before[id]?.version ?? 0));
+      const late = waited;
+      setHeard((was) => (was.since === moment && was.late === late && was.machines.length === machines.length ? was : { since: moment, machines, late }));
+    });
     return () => {
       clearTimeout(timer);
-      stop?.();
+      stop();
     };
   }, [store, moment, wait]);
-  return moment !== undefined && heard === moment;
+  return moment !== undefined && heard.since === moment ? heard : UNHEARD;
 }
 
 export function FleetViewProvider({ children }: { children: ReactNode }) {

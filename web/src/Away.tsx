@@ -2,7 +2,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { digest, type AnyRecord, type FactoryStatus, type Mark } from "./api";
-import { AWAY_MS, keepLeft, leaving, moved, since, takeLeft, type Left, type Moved } from "./absence";
+import { AWAY_MS, awayAgain, keepLeft, leaving, moved, settle, since, takeLeft, type Absence, type Left, type Moved } from "./absence";
 import { issueUrl } from "./factory";
 import { IN_CONTACT, waitsForAny } from "./contact";
 import type { MachineView } from "./fleet";
@@ -33,7 +33,7 @@ export function Away({
   onShown?: (sessions: string[]) => void;
 }) {
   const client = useQueryClient();
-  const { stale, contact = IN_CONTACT } = useFleetView();
+  const { stale, state, contact = IN_CONTACT } = useFleetView();
   const left = useLeft(records, synced);
   const [gone, setGone] = useState<{ of?: number; ids: string[] }>({ ids: [] });
   const dismissed = gone.of === left.since?.at ? gone.ids : [];
@@ -65,13 +65,16 @@ export function Away({
     refetchOnReconnect: false,
   });
   const listed = fleet.data !== undefined && hasEntries(fleet.data);
-  const heard = useHeardSince(fleet.isSuccess ? fleet.dataUpdatedAt : undefined, PEERS_BACK_SECONDS * 1000);
+  const inTouch = synced && !stale;
+  const heard = useHeardSince(inTouch && fleet.isFetched ? Math.max(fleet.dataUpdatedAt, fleet.errorUpdatedAt) : undefined, PEERS_BACK_SECONDS * 1000);
+  const everyone = state.settings.machines.length > 0 && state.settings.machines.every((m) => heard.machines.includes(m.id));
   const quiet = list.length === 0 && !listed && !fleet.isError;
-  const over = left.since !== undefined && quiet && heard && synced && !stale && !waitsForAny(contact.awaited);
-  const { close } = left;
+  const over = left.since !== undefined && quiet && inTouch && (everyone || heard.late) && !waitsForAny(contact.awaited);
+  const { close, hear } = left;
   useLayoutEffect(() => {
     if (over) close();
-  }, [over, close]);
+    else if (heard.machines.length > 0) hear(heard.machines);
+  }, [over, close, hear, heard.machines]);
   if (!left.since || quiet) return null;
   const from = left.since.at;
 
@@ -322,8 +325,8 @@ function Line({ m, turns, steps, onOpen }: { m: Moved; turns: number; steps: Mar
   );
 }
 
-function useLeft(records: AnyRecord[], synced: boolean): { since?: Left & { back: number }; close: () => void } {
-  const [left, setLeft] = useState<Left & { back: number }>();
+function useLeft(records: AnyRecord[], synced: boolean): { since?: Absence; hear: (machines: string[]) => void; close: () => void } {
+  const [left, setLeft] = useState<Absence>();
   const latest = useRef({ records, synced });
   useLayoutEffect(() => {
     latest.current = { records, synced };
@@ -332,7 +335,8 @@ function useLeft(records: AnyRecord[], synced: boolean): { since?: Left & { back
     let held: Left | undefined;
     const cameBack = (from: Left | undefined) => {
       const back = Date.now();
-      if (from && back - from.at >= AWAY_MS) setLeft((open) => ({ ...(open ?? from), back }));
+      const { records } = latest.current;
+      if (from && back - from.at >= AWAY_MS) setLeft((open) => (open ? awayAgain(open, from, records, back) : { ...from, back }));
     };
     const hide = () => {
       if (held || !latest.current.synced) return;
@@ -354,6 +358,7 @@ function useLeft(records: AnyRecord[], synced: boolean): { since?: Left & { back
       window.removeEventListener("pagehide", hide);
     };
   }, []);
+  const hear = useCallback((machines: string[]) => setLeft((open) => open && settle(open, latest.current.records, machines)), []);
   const close = useCallback(() => setLeft(undefined), []);
-  return { since: left, close };
+  return { since: left, hear, close };
 }
