@@ -6,7 +6,7 @@ use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
     DirectorWork, in_thread_order,
 };
-use foundry_proto::factory::{DirectorState, FactoryBody, RunEvent, RunId};
+use foundry_proto::factory::{DirectorRecord, DirectorState, FactoryBody, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::record::{Record, Session};
 use foundry_proto::settings::{CompactAt, SharedSettings};
@@ -165,7 +165,7 @@ impl Conversation {
         }
         self.leave_paused(sessions, &settings);
         self.measure(sessions, compact_at);
-        let revision = self.lock().revision()?;
+        let revision = self.lock().thread_revision()?;
         if self.quiet == Some(revision) {
             return Ok(());
         }
@@ -603,7 +603,13 @@ impl Conversation {
                         _ => {}
                     }
                 }
-                held.sort_by_key(|held| (held.version, held.owner));
+                held.sort_by_cached_key(|held| {
+                    let DirectorRecord {
+                        run, approved_at, ..
+                    } = &held.record;
+                    let approved = approved_at.parse::<jiff::Timestamp>().ok();
+                    (approved, run.issue(), run.attempt())
+                });
                 records.push(held.iter().filter_map(|held| json(&held.record)).collect());
             }
             all.push(open);
@@ -980,7 +986,7 @@ mod tests {
         Provider, RunEvent, RunId,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-    use foundry_proto::record::{AnyRecord, Record, Session};
+    use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
     use foundry_proto::settings::{CompactAt, NeedsInfoMode, Project, SharedSettings, Stamp};
     use foundry_proto::state::SessionState;
     use tempfile::TempDir;
@@ -1000,7 +1006,7 @@ mod tests {
     use crate::factory::ledger::{Hide, WallClock, format_ts};
     use crate::factory::messages::LINE_LIMIT;
     use crate::factory::worker::WorkerError;
-    use crate::store::{Applied, Store, StoreError};
+    use crate::store::{Applied, Op, Store, StoreError};
 
     const ME: u128 = 1;
     const OTHER: u128 = 2;
@@ -1497,6 +1503,25 @@ mod tests {
             rig.reads([at_rest(2, "Typed.", Some(10))]);
             assert_eq!(rig.sends().len(), 2);
             assert_eq!(rig.starts().len(), 1);
+        }
+
+        #[test]
+        fn a_session_that_refuses_a_message_for_ten_minutes_is_rebuilt() {
+            let mut rig = Rig::new();
+            rig.answered(1, 10);
+            rig.ask(2);
+            rig.sessions.on_send(Err(WorkerError::Held("busy".into())));
+            rig.reads([at_rest(1, "Answer 1.", Some(10))]);
+            rig.pass(REPLY_LIMIT_MS - 1);
+            rig.sessions.on_send(Err(WorkerError::Held("busy".into())));
+            rig.reads([at_rest(1, "Answer 1.", Some(10))]);
+            assert_eq!((rig.ends().len(), rig.starts().len()), (0, 1));
+
+            rig.pass(1);
+            rig.sessions.on_send(Err(WorkerError::Held("busy".into())));
+            rig.reads([at_rest(1, "Answer 1.", Some(10))]);
+            assert_eq!((rig.ends().len(), rig.starts().len()), (1, 2));
+            assert_eq!(rig.rebuilt(), ["it could not take a message: busy"]);
         }
 
         #[test]
@@ -2557,6 +2582,42 @@ mod tests {
             assert_eq!(left_out(records), Some(first - 1));
         }
 
+        fn approved(issue: u64, after_ms: u64) -> DirectorRecord {
+            let body = stopped(ACME, issue, DirectorState::Posted, &"x".repeat(100_000));
+            let FactoryBody::Director(record) = body else {
+                panic!("not a Director record");
+            };
+            DirectorRecord {
+                approved_at: format_ts(T0 + after_ms),
+                ..record
+            }
+        }
+
+        #[test]
+        fn the_newest_record_is_kept_though_its_machine_counts_lower_versions() {
+            let mut rig = two_projects();
+            for (owner, version, issue, after_ms) in [
+                (OTHER, 900, 1, 0),
+                (OTHER, 901, 2, 1_000),
+                (ME, 1, 3, 2_000),
+                (ME, 2, 4, 60_000),
+            ] {
+                let record = FactoryRecord {
+                    owner: machine(owner),
+                    version,
+                    body: FactoryBody::Director(approved(issue, after_ms)),
+                };
+                let mut store = rig.store.lock().unwrap();
+                let applied = store.apply_factory(&record, machine(owner)).unwrap();
+                assert_eq!(applied, Applied::Stored);
+            }
+            let files = given(&mut rig);
+
+            let records = text(&files, "director-records.jsonl");
+            assert_eq!(issues(records, ACME), [3, 4]);
+            assert_eq!(left_out(records), Some(2));
+        }
+
         fn left_out(records: &str) -> Option<u64> {
             let note: serde_json::Value =
                 serde_json::from_str(records.lines().next().unwrap()).unwrap();
@@ -2690,11 +2751,11 @@ mod tests {
         fn an_idle_look_reads_the_thread_again_only_after_something_was_written() {
             let mut rig = Rig::new();
             rig.tick();
-            let revision = rig.store.lock().unwrap().revision().unwrap();
+            let revision = rig.store.lock().unwrap().thread_revision().unwrap();
             assert_eq!(rig.conversation.quiet, Some(revision));
 
             rig.ask(1);
-            let revision = rig.store.lock().unwrap().revision().unwrap();
+            let revision = rig.store.lock().unwrap().thread_revision().unwrap();
             rig.conversation.quiet = Some(revision);
             rig.tick();
             assert_eq!(rig.sessions.calls(), [], "the thread is not read again");
@@ -2703,6 +2764,35 @@ mod tests {
             rig.tick();
             rig.reads([at_rest(1, "One.", Some(10))]);
             assert_eq!(rig.reply(1), Some(says("One.")));
+        }
+
+        #[test]
+        fn a_machines_sample_between_two_idle_looks_does_not_read_the_thread_again() {
+            let mut rig = Rig::new();
+            rig.tick();
+            for (owner, version) in [(ME, 1), (OTHER, 1), (OTHER, 2)] {
+                let sample = AnyRecord::MachineSample(Record {
+                    owner: machine(owner),
+                    version,
+                    deleted: false,
+                    body: MachineSample::fixture(),
+                });
+                let mut store = rig.store.lock().unwrap();
+                let applied = store.apply(&sample, machine(owner)).unwrap();
+                assert_eq!(applied, Applied::Stored);
+                store.fail(Op::DirectorThread, 1);
+                drop(store);
+                rig.tick();
+                let unread = rig.store.lock().unwrap().failing(Op::DirectorThread);
+                assert_eq!(unread, 1, "the thread is not read again");
+            }
+
+            rig.another_machine_writes(message_by(1, 1, OTHER));
+            rig.tick();
+            let unread = rig.store.lock().unwrap().failing(Op::DirectorThread);
+            assert_eq!(unread, 0, "a new entry is read");
+            rig.tick();
+            assert_eq!(rig.starts().len(), 1);
         }
 
         #[test]

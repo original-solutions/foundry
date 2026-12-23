@@ -8,6 +8,7 @@ use super::StoreError;
 pub(super) enum Touched {
     Local,
     Fleet,
+    Thread,
     RunEvents,
     Settings,
 }
@@ -43,9 +44,9 @@ impl Touched {
             return false;
         };
         match (self, kind) {
-            (_, Kind::Local) | (Self::Fleet, Kind::Fleet) | (Self::Settings, Kind::Settings) => {
-                true
-            }
+            (_, Kind::Local)
+            | (Self::Fleet | Self::Thread, Kind::Fleet)
+            | (Self::Settings, Kind::Settings) => true,
             (Self::RunEvents, Kind::Fleet) => table == "factory_records",
             _ => false,
         }
@@ -59,6 +60,7 @@ pub(super) struct Db {
     conn: Connection,
     count: u64,
     fleet: u64,
+    thread: u64,
     settings: u64,
     changed: watch::Sender<u64>,
     #[cfg(test)]
@@ -73,6 +75,7 @@ impl Db {
             conn,
             count: 1,
             fleet: 1,
+            thread: 1,
             settings: 1,
             changed: watch::Sender::new(1),
             #[cfg(test)]
@@ -121,6 +124,10 @@ impl Db {
         if self.conn.total_changes() != before {
             match touched {
                 Touched::Fleet => self.fleet += 1,
+                Touched::Thread => {
+                    self.fleet += 1;
+                    self.thread += 1;
+                }
                 Touched::Settings => self.settings += 1,
                 Touched::Local | Touched::RunEvents => {}
             }
@@ -147,6 +154,10 @@ impl Db {
 
     pub(super) fn fleet_revision(&self) -> Result<(u64, i64), StoreError> {
         Ok((self.fleet, self.pragma("data_version")?))
+    }
+
+    pub(super) fn thread_revision(&self) -> Result<(u64, i64), StoreError> {
+        Ok((self.thread, self.pragma("data_version")?))
     }
 
     pub(super) fn settings_revision(&self) -> Result<(u64, i64), StoreError> {
