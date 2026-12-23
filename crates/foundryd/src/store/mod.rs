@@ -668,6 +668,15 @@ impl Store {
     /// session rows of `owner` are read, and one this build cannot parse, such as a newer
     /// build's, is left out with a warning, so it does not hide the rest.
     pub fn sessions_of(&self, owner: MachineId) -> Result<Vec<Record<Session>>, StoreError> {
+        let mut records = self.sessions_and_deleted_of(owner)?;
+        records.retain(|record| !record.deleted);
+        Ok(records)
+    }
+
+    pub fn sessions_and_deleted_of(
+        &self,
+        owner: MachineId,
+    ) -> Result<Vec<Record<Session>>, StoreError> {
         #[cfg(test)]
         self.fault(Op::SessionsOf)?;
         let mut query = self.db.read(
@@ -681,7 +690,7 @@ impl Store {
         for row in rows {
             let (version, json) = row?;
             match serde_json::from_str(&json) {
-                Ok(AnyRecord::Session(record)) if !record.deleted => records.push(record),
+                Ok(AnyRecord::Session(record)) => records.push(record),
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%owner, version, %error, "a session record this build cannot read is left out");
