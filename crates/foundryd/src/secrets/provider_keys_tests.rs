@@ -93,8 +93,5 @@ fn a_store_that_cannot_remove_says_so() {
             Ok(())
         }
     }
-    assert!(matches!(
-        Plain.remove(KEY),
-        Err(SecretsError::CannotRemove)
-    ));
+    assert!(matches!(Plain.remove(KEY), Err(SecretsError::CannotRemove)));
 }
