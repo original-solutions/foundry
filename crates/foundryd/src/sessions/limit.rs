@@ -25,6 +25,8 @@ pub(super) struct LimitState {
     tries: Mutex<HashMap<SessionId, u32>>,
     given_up: Mutex<HashSet<SessionId>>,
     seen_standing: Mutex<HashSet<WorkspaceId>>,
+    settled: Mutex<HashSet<SessionId>>,
+    unreadable: Mutex<HashSet<SessionId>>,
     pass: tokio::sync::Mutex<()>,
     #[cfg(test)]
     pub(super) fail_stop: AtomicBool,
@@ -158,6 +160,7 @@ impl Inner {
         let _one_pass = self.limit.pass.lock().await;
         let live: HashMap<SessionId, Arc<Live>> = lock(&self.live).clone();
         let me = self.me;
+        let settled = lock(&self.limit.settled).clone();
         #[cfg(test)]
         let workspace_reads = self.limit.workspace_reads.clone();
         let read = self
@@ -165,20 +168,32 @@ impl Inner {
                 let settings = store.settings_shared()?;
                 let mut owned = Vec::new();
                 let mut standing = Vec::new();
+                let mut unreadable = Vec::new();
+                let mut gone: HashMap<WorkspaceId, bool> = HashMap::new();
                 for record in store.sessions_and_deleted_of(me)? {
                     let Some((schedule, slot)) = scheduled(&record.body) else {
                         continue;
                     };
-                    #[cfg(test)]
-                    workspace_reads.fetch_add(1, Ordering::SeqCst);
-                    let workspace = match store.workspace(record.body.workspace) {
-                        Err(error) if record.deleted && !is_busy(&error) => {
-                            tracing::warn!(session = %record.body.id, %error, "the workspace of a deleted scheduled session cannot be read, so its slot is not marked archived");
-                            continue;
+                    if record.deleted && settled.contains(&record.body.id) {
+                        continue;
+                    }
+                    let workspace_gone = match gone.get(&record.body.workspace) {
+                        Some(known) => *known,
+                        None => {
+                            #[cfg(test)]
+                            workspace_reads.fetch_add(1, Ordering::SeqCst);
+                            let workspace = match store.workspace(record.body.workspace) {
+                                Err(error) if record.deleted && !is_busy(&error) => {
+                                    unreadable.push((record.body.id, error));
+                                    continue;
+                                }
+                                read => read?,
+                            };
+                            let deleted = workspace.is_some_and(|workspace| workspace.deleted);
+                            gone.insert(record.body.workspace, deleted);
+                            deleted
                         }
-                        read => read?,
                     };
-                    let workspace_gone = workspace.is_some_and(|workspace| workspace.deleted);
                     if !workspace_gone {
                         standing.push(record.body.workspace);
                         if record.deleted {
@@ -200,10 +215,10 @@ impl Inner {
                     });
                 }
                 owned.sort_by_key(|one| one.deleted);
-                Ok((settings, owned, standing))
+                Ok((settings, owned, standing, unreadable))
             })
             .await;
-        let (settings, owned, standing) = match read {
+        let (settings, owned, standing, unreadable) = match read {
             Ok(read) => read,
             Err(error) => {
                 tracing::warn!(%error, "the time limit pass could not read the store");
@@ -217,18 +232,24 @@ impl Inner {
                 after_read();
             }
         }
+        for (session, error) in unreadable {
+            if lock(&self.limit.unreadable).insert(session) {
+                tracing::warn!(%session, %error, "the workspace of a deleted scheduled session cannot be read, so its slot is not marked archived");
+            }
+        }
         lock(&self.limit.seen_standing).extend(standing);
         let mut archived = HashSet::new();
         for one in owned {
-            if one.workspace_gone
-                && started(&one.trail, one.body.id).is_some()
-                && !holds(&one.trail, |e| matches!(e, TrailEvent::Archived))
-                && archived.insert((one.schedule, one.slot))
-            {
+            let begun = started(&one.trail, one.body.id).is_some();
+            let marked = holds(&one.trail, |e| matches!(e, TrailEvent::Archived));
+            if one.workspace_gone && begun && !marked && archived.insert((one.schedule, one.slot)) {
                 let at = self.archived_at(&one);
                 self.note(one.body.origin, at, TrailEvent::Archived).await;
             }
             if one.deleted {
+                if marked || !begun {
+                    lock(&self.limit.settled).insert(one.body.id);
+                }
                 continue;
             }
             match live.get(&one.body.id) {

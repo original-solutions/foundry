@@ -11285,6 +11285,22 @@ mod limit {
         }
 
         #[tokio::test]
+        async fn a_settled_deleted_record_that_comes_back_is_read_again() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            let mut back = deleted_record(&run);
+            assert_eq!(reads_in_the_next_pass(&run).await, (false, false));
+            back.deleted = false;
+            write(&run, |_, version| {
+                back.version = version;
+                AnyRecord::Session(back)
+            });
+            assert_eq!(reads_in_the_next_pass(&run).await, (true, true));
+        }
+
+        #[tokio::test]
         async fn a_kept_record_already_marked_archived_is_still_read() {
             let run = settled().await;
             archive(&run.f, stored_workspace(&run));
