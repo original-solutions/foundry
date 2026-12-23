@@ -1,54 +1,72 @@
 import "./flow.css";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
-import { type MouseEvent, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FactoryOverview, FactoryStatus, MachineHeld, ManualWorkspace, PoolMode, SharedSettings } from "../api";
 import { showsLaunchpad, useCreateWorkspace } from "../Composer";
 import { useFactoryOverview } from "../factory";
+import { IN_CONTACT } from "../contact";
 import type { MachineView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { Launchpad } from "../Launchpad";
+import { lookAtColumn } from "./columnInView";
 import { MD, useMediaQuery } from "../media";
 import { lostFocus, useFocusBack } from "../Modal";
 import { holdBoardFocus, releaseBoardFocus } from "../panes";
 import { useShell } from "../pages";
-import { FlowCard, focusCard, leadOf } from "./FlowCard";
+import { FlowCard, focusCard } from "./FlowCard";
+import { aheadOf } from "./ahead";
 import { FlowBody } from "./FlowBody";
+import { waitsFor } from "./holds";
+import { HoldsButton, HoldsList, HoldsView } from "./HoldsView";
 import { clearFlowFilter, filterBoard, filterOn, type FlowFilter, matches, setFlowFilter, useFlowFilter } from "./filter";
 import { LucideChevronDown } from "./icons";
+import { factoryWatched } from "../factoryReadout";
+import { followed, idOf, lookAt, useChanges } from "./changes";
 import { FlowColumn } from "./FlowColumn";
 import { FlowPeek } from "./FlowPeek";
-import { type Column, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
+import { bringCard, pageInView } from "./PhoneColumns";
+import { NeedView, WalkButton } from "./NeedView";
+import { type Column, COLUMN_NAMES, COLUMNS, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
-import { SlotsStrip } from "./SlotsStrip";
+import { NO_RUN_SLOT } from "../generated/limits";
+import { slow } from "./lanes";
+import { reachIn, strandedOn } from "./reach";
+import { slotsQualifier, SlotsStrip } from "./SlotsStrip";
+import { SLOTS_VIEW, SlotsView, useSlotsView } from "./SlotsView";
 import { useFlowAttention } from "./attention";
-import { useBoard } from "./useFlowBoard";
+import { useBoard, useShowCard } from "./useFlowBoard";
 import { typing } from "../shortcut";
+import { leadOf } from "./cardText";
 
 declare module "@tanstack/history" {
   interface HistoryState {
     blockedPushed?: true;
+    focusCard?: true;
+    peekClosed?: true;
   }
 }
 
-const LOOK: Record<Column, { name: string; label: string; dot: string; tone?: string; shown?: number }> = {
-  need: { name: "Need you", label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent-text)" },
-  next: { name: "Up next", label: "UP NEXT", dot: "bg-(--flow-muted)" },
-  building: { name: "Building", label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
-  gate: { name: "Gate", label: "GATE", dot: "bg-(--flow-warn)" },
-  merge: { name: "Ready for merge", label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
+const LOOK: Record<Column, { label: string; dot: string; tone?: string; shown?: number }> = {
+  need: { label: "NEED YOU", dot: "bg-(--flow-accent)", tone: "text-(--flow-accent-text)" },
+  next: { label: "UP NEXT", dot: "bg-(--flow-muted)" },
+  building: { label: "BUILDING", dot: "bg-(--flow-accent)", shown: 6 },
+  gate: { label: "GATE", dot: "bg-(--flow-warn)" },
+  merge: { label: "READY FOR MERGE", dot: "bg-(--flow-ok)", tone: "text-(--flow-ok)" },
 };
 
-export const COLUMN_NAMES = { need: LOOK.need.name, next: LOOK.next.name, building: LOOK.building.name, gate: LOOK.gate.name, merge: LOOK.merge.name } satisfies Record<Column, string>;
+export const factoryIn = (settings: SharedSettings, factory: Record<string, FactoryStatus> | undefined) => settings.projects.every((p) => !factoryWatched(settings, p.id) || factory?.[p.id] !== undefined);
 
 function poolMode(overview: FactoryOverview | undefined, settings: SharedSettings): PoolMode | undefined {
   const factory = overview?.settings ?? settings.factory;
   return factory && (factory.pool ?? "ignore");
 }
 
+const ASIDE = "cursor-pointer whitespace-nowrap text-(--flow-warn) hover:underline";
+
 const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
 
-function boardKey(event: KeyboardEvent): boolean {
+export function boardKey(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return false;
   const target = event.target instanceof Element ? event.target : null;
   if (target?.closest("[role=dialog], [role=menu]")) return false;
@@ -83,12 +101,11 @@ function FilterSelect({ label, all, value, options, onPick }: { label: string; a
   );
 }
 
-function FilterRow({ filter, projects, machines }: { filter: FlowFilter; projects: SharedSettings["projects"]; machines: MachineView[] }) {
+function FilterRow({ filter, projects, machines, onLost }: { filter: FlowFilter; projects: SharedSettings["projects"]; machines: MachineView[]; onLost: () => void }) {
   const row = useRef<HTMLElement>(null);
   const focusBack = useFocusBack();
   const clear = () => {
-    const board = row.current?.closest("[data-flow]") ?? null;
-    if (!focusBack(row.current)) focusCard(board);
+    if (!focusBack(row.current)) onLost();
     clearFlowFilter();
   };
   return (
@@ -158,22 +175,34 @@ export function FlowPage({
   useEffect(() => {
     if (lift) clearFlowFilter();
   }, [lift]);
-  const attentionError = useFlowAttention().error;
+  const { items: attention, error: attentionError } = useFlowAttention();
+  const { stale, contact = IN_CONTACT } = useFleetView();
+  const reachOf = useMemo(() => reachIn(machines, contact), [machines, contact]);
   const now = useNow(30_000);
+  const ahead = useMemo(() => aheadOf(all, factory, now, (card) => reachOf(card) !== undefined), [all, factory, now, reachOf]);
   const header = headers(board, now, overview.data?.settings.max_gates);
   const navigate = useNavigate();
+  const showCard = useShowCard();
   const router = useRouter();
   const [opened, setOpened] = useState<ReadonlySet<Column>>(new Set());
   const [chosen, setChosen] = useState<string>();
-  const [stepped, setStepped] = useState<{ key: string }>();
+  const [stepped, setStepped] = useState<{ key?: string }>();
   const [peekOpen, setPeekOpen] = useState(false);
+  const [facing, setFacing] = useState<{ key: string; id: string }>();
   const phone = !useMediaQuery(MD, true);
+  const [slotsOpen, setSlotsOpen] = useSlotsView();
+  const slotsToggle = useRef<HTMLButtonElement>(null);
+  const slowBuilding = slow(board.columns.building, factory);
   const shownGroups = useShownGroups();
-  const waiting = new Set(upNextGroups(board.columns.next).waiting);
-  const anyBlocked = waiting.size > 0;
+  const blocked = useMemo(() => upNextGroups(board.columns.next).waiting, [board]);
+  const waiting = new Set(blocked);
+  const anyBlocked = blocked.length > 0;
+  const anyHeld = anyBlocked || waitsFor(board.columns.next).some(({ reason }) => reason !== NO_RUN_SLOT);
+  const [holdsOpen, setHoldsOpen] = useState(false);
+  if (holdsOpen && (phone || launchpad)) setHoldsOpen(false);
   const drawn = (id: Column) => (phone && id === "next" ? board.columns.next.filter((c) => !waiting.has(c)) : board.columns[id]);
   const cut = (id: Column) => {
-    if (id === "next") return upNextOrder(board.columns.next, board, { phone, open: opened.has(id), shown: shownGroups });
+    if (id === "next") return upNextOrder(board.columns.next, { phone, open: opened.has(id), shown: shownGroups });
     const cards = drawn(id);
     const shown = LOOK[id].shown;
     return shown === undefined || opened.has(id) ? cards : cards.slice(0, shown);
@@ -182,6 +211,7 @@ export function FlowPage({
   const asked = useSearch({ from: "__root__", select: (s) => s.card });
   const blockedParam = useSearch({ from: "__root__", select: (s) => s.blocked });
   const [took, setTook] = useState<string>();
+  const [found, setFound] = useState<{ key: string; column: Column }>();
   const [tookBlocked, setTookBlocked] = useState<boolean>();
   const [wasOpen, setWasOpen] = useState(() => blockedParam !== undefined && phone && anyBlocked);
   const [reveal, setReveal] = useState<{ group: QueueGroup }>();
@@ -190,6 +220,7 @@ export function FlowPage({
   }, [reveal]);
   if (asked !== took && !remembering) {
     setTook(asked);
+    if (asked !== undefined) setFacing(undefined);
     const card = asked === undefined ? undefined : COLUMNS.flatMap((id) => all.columns[id]).find((c) => c.key === asked);
     if (card && !lift && !matches(card, filter)) setLift(true);
     if (card && phone && card.column === "next" && card.blocked && card.ready?.postponed !== true) {
@@ -201,8 +232,10 @@ export function FlowPage({
       setTookBlocked(false);
       setWasOpen(false);
       setChosen(card.key);
-      setPeekOpen(hasPeek(card));
+      setFound({ key: card.key, column: card.column });
+      setPeekOpen(hasPeek(card) && router.history.location.state.peekClosed !== true);
       setOpened((was) => new Set(was).add(card.column));
+      if (router.history.location.state.focusCard === true) setStepped({ key: card.key });
       const group = card.column !== "next" ? undefined : card.ready?.postponed === true ? "postponed" : card.blocked ? "waiting" : undefined;
       if (group !== undefined && !shownGroups[group]) setReveal({ group });
     } else {
@@ -220,7 +253,7 @@ export function FlowPage({
     if (asked === undefined || asked !== took) return;
     void navigate({ to: ".", search: (s) => ({ ...s, card: undefined, edit: undefined, ...(tookBlocked === undefined ? {} : { blocked: tookBlocked ? (1 as const) : undefined }) }), replace: true });
   }, [asked, took, tookBlocked, navigate]);
-  const statusesIn = settings.projects.every((p) => settings.project_factory?.[p.id]?.on !== true || factory?.[p.id] !== undefined);
+  const statusesIn = factoryIn(settings, factory);
   const keepsBlocked = phone && (anyBlocked || !statusesIn);
   useEffect(() => {
     if (blockedParam !== undefined && !keepsBlocked && !settling && !remembering) void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
@@ -241,28 +274,64 @@ export function FlowPage({
     setChosen(undefined);
     setPeekOpen(false);
   }
+  const faced = facing && followed(all, facing.key, facing.id);
+  const face = (card: Placed) => setFacing({ key: card.key, id: idOf(card) });
+  const peeked = faced ? idOf(faced) : peekOpen && selected !== undefined && hasPeek(selected) ? idOf(selected) : undefined;
+  const { changes } = useChanges();
+  useEffect(() => {
+    if (peeked !== undefined && changes.some((one) => one.id === peeked)) lookAt([peeked]);
+  }, [peeked, changes]);
   const openLead = useCallback(
     (card: Placed) => {
       const lead = leadOf(card);
-      if (lead !== undefined) void navigate({ to: "/terminals/$terminalId", params: { terminalId: lead } });
+      if (lead === undefined) return;
+      lookAt([idOf(card)]);
+      void navigate({ to: "/terminals/$terminalId", params: { terminalId: lead } });
     },
     [navigate],
   );
+  const openIssue = (card: Placed) => {
+    if (card.issueUrl === undefined) return;
+    lookAt([idOf(card)]);
+    window.open(card.issueUrl, "_blank", "noopener,noreferrer");
+  };
   const pick = (card: Placed, event: MouseEvent) => {
     if (event.metaKey || event.ctrlKey) {
       openLead(card);
       return;
     }
     if (card.kind === "ready") {
-      if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
+      openIssue(card);
       return;
     }
     if (!hasPeek(card)) return;
     setChosen(card.key);
     setPeekOpen(true);
   };
+  const walkNeeds = () => {
+    const need = board.columns.need;
+    if (need.length === 0) return;
+    setPeekOpen(false);
+    face(selected?.column === "need" ? selected : need[0]);
+  };
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!boardKey(event) || blockedOpen) return;
+    if (!boardKey(event) || blockedOpen || facing !== undefined || holdsOpen) return;
+    if (event.key.toLowerCase() === "a" && !launchpad) {
+      event.preventDefault();
+      walkNeeds();
+      return;
+    }
+    if (event.key.toLowerCase() === "w" && !launchpad) {
+      event.preventDefault();
+      if (phone && anyBlocked) openBlocked();
+      else if (!phone && anyHeld) setHoldsOpen(true);
+      return;
+    }
+    if (event.key.toLowerCase() === "s" && !launchpad) {
+      event.preventDefault();
+      setSlotsOpen(!slotsOpen);
+      return;
+    }
     if (event.key === " ") {
       if (selected === undefined) return;
       event.preventDefault();
@@ -289,22 +358,44 @@ export function FlowPage({
     return () => window.removeEventListener("keydown", listen);
   }, []);
   const page = useRef<HTMLDivElement>(null);
+  const bring = useRef<{ key: string; column: Column }>(undefined);
+  useLayoutEffect(() => {
+    bring.current = found;
+  }, [found]);
+  useLayoutEffect(() => {
+    if (phone && bring.current && bringCard(page.current, bring.current.column, bring.current.key, false)) bring.current = undefined;
+  }, [phone, found, shownGroups.postponed]);
   useEffect(() => {
-    if (stepped !== undefined) focusCard(page.current, stepped.key);
-  }, [stepped]);
+    if (phone && blockedOpen) lookAtColumn("next");
+  }, [phone, blockedOpen]);
+  const focusFirst = useCallback(() => void focusCard(pageInView(page.current) ?? page.current, undefined, pageInView(page.current) !== undefined), []);
+  const step = useEffectEvent((key: string | undefined) => {
+    if (key === undefined) {
+      focusFirst();
+      return true;
+    }
+    const at = selected?.key === key ? selected.column : undefined;
+    if (phone && at !== undefined) bringCard(page.current, at, key, true);
+    return focusCard(page.current, key, phone);
+  });
+  const reached = useRef<typeof stepped>(undefined);
+  useEffect(() => {
+    if (stepped !== undefined && stepped !== reached.current && step(stepped.key)) reached.current = stepped;
+  }, [stepped, shownGroups.postponed, shownGroups.waiting]);
   const cardKeys = COLUMNS.flatMap((id) => board.columns[id].map((card) => card.key)).join("\n");
   const shownKeys = useRef(cardKeys);
+  const loaded = useRef(false);
   useEffect(() => {
     const was = shownKeys.current.split("\n");
     shownKeys.current = cardKeys;
     const now = new Set(cardKeys.split("\n"));
-    if (was.some((key) => key !== "" && !now.has(key)) && lostFocus()) focusCard(page.current);
-  }, [cardKeys]);
+    if (loaded.current && was.some((key) => key !== "" && !now.has(key)) && lostFocus()) focusFirst();
+    if (statusesIn) loaded.current = true;
+  }, [cardKeys, statusesIn, focusFirst]);
   useEffect(() => {
-    const focus = () => void focusCard(page.current);
-    holdBoardFocus(focus);
-    return () => releaseBoardFocus(focus);
-  }, []);
+    holdBoardFocus(focusFirst);
+    return () => releaseBoardFocus(focusFirst);
+  }, [focusFirst]);
   const closePeek = useCallback(
     (held: boolean) => {
       if (held) focusCard(page.current, chosen);
@@ -312,17 +403,60 @@ export function FlowPage({
     },
     [chosen],
   );
+  const openSlots = () => {
+    setSlotsOpen(true);
+    slotsToggle.current?.focus();
+    slotsToggle.current?.scrollIntoView?.({ block: "center" });
+  };
+  const visit = (id: Column, card: Placed) => {
+    setOpened((was) => new Set(was).add(id));
+    setChosen(card.key);
+    setStepped({ key: card.key });
+  };
+  const aside = (id: Column) => {
+    const offline = id === "building" || id === "gate" ? board.columns[id].filter((card) => reachOf(card)?.offline) : [];
+    const next = offline[(offline.findIndex((card) => card.key === selected?.key) + 1) % offline.length];
+    const slowOnes = id === "building" && slowBuilding > 0;
+    const dot = " · ";
+    return (
+      <>
+        {slowOnes && (
+          <>
+            {header[id].qualifier !== undefined && dot}
+            <button type="button" onClick={openSlots} className={ASIDE}>
+              {slowBuilding} past usual
+            </button>
+          </>
+        )}
+        {next !== undefined && (
+          <>
+            {(slowOnes || header[id].qualifier !== undefined) && dot}
+            <button type="button" aria-label={`${offline.length} on an offline machine: go to the next`} onClick={() => visit(id, next)} className={ASIDE}>
+              {offline.length} offline
+            </button>
+          </>
+        )}
+      </>
+    );
+  };
+  const strandedBy = (card: Placed) => {
+    const item = card.kind === "alert" ? card.items[0] : undefined;
+    if (item?.kind !== "machine_offline") return undefined;
+    return { cards: strandedOn(item.machine, all, reachOf), since: contact.since[item.machine], onGo: (to: Placed) => showCard(to.key) };
+  };
   const column = (id: Column, cards = board.columns[id]) => {
     const look = LOOK[id];
     return (
       <FlowColumn
         key={id}
-        name={look.name}
+        name={COLUMN_NAMES[id]}
         label={look.label}
         dot={look.dot}
         need={id === "need"}
         tone={look.tone}
         header={header[id]}
+        aside={aside(id)}
+        walk={(id === "need" && cards.length > 0 && <WalkButton onWalk={walkNeeds} />) || (id === "next" && anyHeld && <HoldsButton onOpen={() => setHoldsOpen(true)} />)}
         shown={look.shown}
         more={look.shown === undefined ? undefined : moreText(id, cards.slice(look.shown))}
         open={opened.has(id)}
@@ -330,7 +464,7 @@ export function FlowPage({
         notice={<Notice text={(id === "next" && overview.isError && "Could not read the factory") || (id === "need" && attentionError !== null && "Could not read what needs you") || undefined} />}
       >
         {id === "next"
-          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} board={board} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} onPick={pick} />] : [])
+          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} starts={ahead.starts} onPick={pick} />] : [])
           : cards.map((card) => (
               <FlowCard
                 key={card.key}
@@ -341,15 +475,31 @@ export function FlowPage({
                 typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
                 selected={card.key === selected?.key}
                 onPick={(event) => pick(card, event)}
+                reach={reachOf(card)}
+                stranded={strandedBy(card)}
               />
             ))}
       </FlowColumn>
     );
   };
-  const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} />;
+  const holds = {
+    waiting: blocked,
+    board: all,
+    factory,
+    projects: settings.projects,
+    machines,
+    reachOf,
+    now,
+    onGo: (card: string) => {
+      setHoldsOpen(false);
+      showCard(card);
+    },
+    onIssue: openIssue,
+  };
+  const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} onLost={focusFirst} />;
   return (
     <div ref={page} data-flow className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
-      <div className="absolute inset-0 overflow-y-auto">
+      <div data-board-scroll className="absolute inset-0 overflow-y-auto max-md:[container-type:size]">
         <div className="flex min-h-full flex-col">
           <FlowBody
             board={board}
@@ -358,16 +508,38 @@ export function FlowPage({
             backs={backs}
             onBlocked={(open) => (open ? openBlocked() : closeBlocked())}
             slots={
-              <SlotsStrip
-                factory={factory}
-                machines={machines}
-                held={held}
-                settings={settings}
-                max={overview.data?.settings.max_runs}
-                paused={overview.data?.settings.paused ?? false}
-                pool={poolMode(overview.data, settings)}
-                filter={phone ? undefined : filterRow}
-              />
+              <>
+                <SlotsStrip
+                  factory={factory}
+                  machines={machines}
+                  held={held}
+                  settings={settings}
+                  max={overview.data?.settings.max_runs}
+                  paused={overview.data?.settings.paused ?? false}
+                  pool={poolMode(overview.data, settings)}
+                  filter={phone ? undefined : filterRow}
+                  toggle={launchpad ? undefined : { open: slotsOpen, controls: SLOTS_VIEW, onToggle: () => setSlotsOpen(!slotsOpen) }}
+                  toggleRef={slotsToggle}
+                  awaited={contact.awaited.machines}
+                />
+                {slotsOpen && !launchpad && (
+                  <SlotsView
+                    board={all}
+                    factory={factory}
+                    machines={machines}
+                    reachOf={reachOf}
+                    held={held}
+                    projects={settings.projects}
+                    max={overview.data?.settings.max_runs}
+                    qualifier={slotsQualifier(factory, settings, overview.data?.settings.paused ?? false, poolMode(overview.data, settings), machines)}
+                    selected={selected?.key}
+                    ahead={ahead}
+                    onGo={(card) => void navigate({ to: ".", search: (s) => ({ ...s, card }) })}
+                    onClose={() => setSlotsOpen(false)}
+                    toggle={slotsToggle}
+                  />
+                )}
+              </>
             }
             filter={phone && filterRow}
             launchpad={
@@ -380,17 +552,45 @@ export function FlowPage({
             desktop={<div className="grid grid-cols-1 gap-3.5 px-6 pt-4.5 pb-6 md:grid-cols-5">{COLUMNS.map((id) => column(id))}</div>}
             column={column}
             drawn={drawn}
+            opens={{ whole: !stale && statusesIn && (attention !== undefined || attentionError !== null), reading: all.reading === true, remembering, full: slotsOpen, room: changes.length > 0 }}
             notices={{ need: attentionError !== null, next: overview.isError }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
-            names={COLUMN_NAMES}
-            projects={settings.projects}
-            onOpen={(card) => {
-              if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
-            }}
+            blockedList={<HoldsList {...holds} />}
           />
+          {changes.length > 0 && (!phone || blockedOpen || launchpad) && <div aria-hidden className="h-14 shrink-0" />}
         </div>
       </div>
-      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} onClose={closePeek} />}
+      {facing !== undefined && (
+        <NeedView
+          board={board}
+          all={all}
+          at={facing.key}
+          projects={settings.projects}
+          machines={machines}
+          here={here}
+          now={now}
+          onGo={face}
+          onClose={() => {
+            setFacing(undefined);
+            if (faced === undefined) setStepped({});
+            else if (!order.includes(faced)) void navigate({ to: ".", search: (s) => ({ ...s, card: faced.key }), state: { focusCard: true, peekClosed: true } });
+            else {
+              setChosen(faced.key);
+              setStepped({ key: faced.key });
+            }
+          }}
+        />
+      )}
+      {holdsOpen && (
+        <HoldsView
+          {...holds}
+          onClose={() => {
+            setHoldsOpen(false);
+            if (selected) setStepped({ key: selected.key });
+          }}
+        />
+      )}
+      {peekOpen && selected && hasPeek(selected) && <FlowPeek key={selected.key} card={selected} projects={settings.projects} here={here} ahead={ahead.runs.get(selected.key)} onClose={closePeek} />}
     </div>
   );
 }

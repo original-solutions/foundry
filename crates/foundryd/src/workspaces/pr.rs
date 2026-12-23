@@ -30,7 +30,8 @@ use crate::process;
 pub(super) const GH_WITHIN: Duration = Duration::from_secs(20);
 
 /// The fields asked of `gh pr list`, read by [`pull_requests_from`].
-const FIELDS: &str = "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid";
+pub(crate) const FIELDS: &str =
+    "number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid";
 
 /// How many pull requests from the branch's name are asked for, newest first, to find the
 /// workspace's own among those of older branches with the same name.
@@ -390,7 +391,7 @@ pub(super) fn gh() -> OsString {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Listed {
+pub(crate) struct Listed {
     number: u64,
     #[serde(default)]
     title: String,
@@ -425,7 +426,7 @@ fn pull_requests_from(out: &str) -> Option<Vec<PullRequest>> {
     listed.into_iter().map(pull_request).collect()
 }
 
-fn pull_request(first: Listed) -> Option<PullRequest> {
+pub(crate) fn pull_request(first: Listed) -> Option<PullRequest> {
     let state = match first.state.as_str() {
         "OPEN" => PrState::Open,
         "MERGED" => PrState::Merged,

@@ -3,12 +3,15 @@ import { type AttentionItem, runOfItem } from "../attention/attention";
 import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
 import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
+import type { IssueRef } from "../generated/wire";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
 
 export type Column = "need" | "next" | "building" | "gate" | "merge";
 
 export const COLUMNS: Column[] = ["need", "next", "building", "gate", "merge"];
+
+export const COLUMN_NAMES: Record<Column, string> = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
 
 export interface FlowInput {
   machines: MachineView[];
@@ -62,12 +65,19 @@ export interface FlowCard {
   blocked: boolean;
 }
 
+export const liveOf = (card: FlowCard): LiveRun | undefined => (card.run && card.run.held === undefined ? card.run.item : undefined);
+
+export const attemptOf = (live: LiveRun): number => live.gate_attempt ?? live.gate_retries_used + 1;
+
+export const relayed = (card: FlowCard, workspace: string): boolean => card.terminals.some((t) => t.kind === "session" && t.relay === true && t.workspace === workspace);
+
 export const stoppable = (card: FlowCard): boolean =>
   card.kind === "run" && card.issue !== undefined && card.run !== undefined && card.run.held === undefined && atBuildingStep(card.run.item);
 
 export interface FlowBoard {
   columns: Record<Column, FlowCard[]>;
   offBoard: string[];
+  reading?: true;
 }
 
 export interface Header {
@@ -76,7 +86,7 @@ export interface Header {
 }
 
 const NEEDING: SessionState[] = ["waiting_for_you", "stuck", "failed"];
-const QUIET: SessionState[] = ["idle", "finished", "unreachable"];
+export const QUIET: SessionState[] = ["idle", "finished", "unreachable"];
 const ACTIVE: SessionState[] = ["starting", "working"];
 const COLUMN_OF: Record<StepStage, Column> = { triage: "building", building: "building", gate: "gate", review: "merge" };
 const WEIGHT: Record<Priority, number> = { high: 4, normal: 2, low: 1 };
@@ -262,13 +272,24 @@ export function upNextGroups(next: FlowCard[]): UpNextGroups {
   };
 }
 
+export function blockerKeys(card: FlowCard, ref: IssueRef, projects: Project[]): string[] {
+  const repoOf = (project: string | undefined) => {
+    const repo = githubRepo(projects.find((p) => p.id === project)?.repo ?? "");
+    return repo && `${repo.owner}/${repo.repo}`.toLowerCase();
+  };
+  const repo = ref.repo?.toLowerCase();
+  if (!repo || repo === repoOf(card.project)) return [`${card.project}#${ref.number}`];
+  return projects.filter((p) => repoOf(p.id) === repo).map((p) => `${p.id}#${ref.number}`);
+}
+
+export function blockersOf(card: FlowCard, projects: Project[]): Set<string> {
+  return new Set((card.ready?.blocked_by ?? []).flatMap((ref) => blockerKeys(card, ref, projects)));
+}
+
 export function unlocks(next: FlowCard[], projects: Project[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const card of next) {
-    const repo = githubRepo(projects.find((p) => p.id === card.project)?.repo ?? "");
-    const own = repo && `${repo.owner}/${repo.repo}`.toLowerCase();
-    const named = new Set((card.ready?.blocked_by ?? []).filter((b) => b.repo === undefined || b.repo === "" || b.repo.toLowerCase() === own).map((b) => `${card.project}#${b.number}`));
-    for (const key of named) if (next.some((c) => c.key === key && c !== card)) counts.set(key, (counts.get(key) ?? 0) + 1);
+    for (const key of blockersOf(card, projects)) if (key.startsWith(`${card.project}#`) && next.some((c) => c.key === key && c !== card)) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;
 }
@@ -284,6 +305,8 @@ export function topBlocker(waiting: FlowCard[]): { blocker: string; count: numbe
 }
 
 const RUN_ITEMS = ["run_stuck", "run_needs_info", "gate_infra", "director_token_missing"];
+
+export const fromFactory = (card: FlowCard): boolean => card.kind === "run" || card.kind === "ready" || card.workspaces.some(({ workspace }) => workspace.factory !== undefined) || (card.kind === "alert" && card.items.some((item) => RUN_ITEMS.includes(item.kind)));
 
 const OVER_LIMIT = "scheduled_over_limit";
 
@@ -403,28 +426,34 @@ export function ageText(ms: number): string {
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
+export const minutesText = (minutes: number): string => ageText(minutes * 60_000);
+
 export function qualifierAge(ms: number): string {
   const m = minutes(ms);
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)} h`;
 }
 
-const liveOf = (card: FlowCard): LiveRun[] => (card.run && card.run.held === undefined ? [card.run.item] : []);
-
 function oldest(now: number, times: number[], text: (ms: number) => string): { qualifier?: string } {
   return times.length === 0 ? {} : { qualifier: `oldest ${text(now - Math.min(...times))}` };
 }
 
+export function waitedSince(card: FlowCard): number | undefined {
+  const times = [
+    ...(card.run?.held !== undefined && card.run.item.held_since !== undefined ? [card.run.item.held_since] : []),
+    ...sessionsOf(card).flatMap((t) => (NEEDING.includes(t.state) && t.since !== undefined ? [t.since] : [])),
+  ];
+  return times.length === 0 ? undefined : Math.min(...times);
+}
+
 export function headers(board: FlowBoard, now: number, maxGates?: number): Record<Column, Header> {
   const { need, next, building, gate, merge } = board.columns;
-  const waited = need.flatMap((c) => [
-    ...(c.run?.held !== undefined && c.run.item.held_since !== undefined ? [c.run.item.held_since] : []),
-    ...sessionsOf(c).flatMap((t) => (NEEDING.includes(t.state) && t.since !== undefined ? [t.since] : [])),
-  ]);
+  const runsOf = (card: FlowCard) => liveOf(card) ?? [];
+  const waited = need.flatMap((c) => waitedSince(c) ?? []);
   const groups = upNextGroups(next);
   const queued = [groups.postponed.length > 0 && `${groups.postponed.length} postponed`, groups.waiting.length > 0 && `${groups.waiting.length} blocked`].filter(Boolean).join(" · ");
-  const minutesUsed = building.flatMap(liveOf).map((r) => r.minutes_used);
-  const held = gate.flatMap(liveOf).filter((r) => r.holds_gate === true).length;
-  const built = merge.flatMap(liveOf).flatMap((r) => (r.built_at === undefined ? [] : [r.built_at]));
+  const minutesUsed = building.flatMap(runsOf).map((r) => r.minutes_used);
+  const held = gate.flatMap(runsOf).filter((r) => r.holds_gate === true).length;
+  const built = merge.flatMap(runsOf).flatMap((r) => (r.built_at === undefined ? [] : [r.built_at]));
   return {
     need: { count: need.length, ...oldest(now, waited, qualifierAge) },
     next: { count: groups.claimable.length, ...(queued !== "" && { qualifier: `+${queued}` }) },

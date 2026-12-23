@@ -506,7 +506,13 @@ fn a_name_in_test_code_comments_or_strings_is_not_a_read() {
 #[test]
 fn the_test_only_roots_are_read_from_lib_rs() {
     let roots = test_only_roots();
-    for name in ["test_env", "test_log", "web_limits", "web_types"] {
+    for name in [
+        "test_env",
+        "test_log",
+        "web_gate_steps",
+        "web_limits",
+        "web_types",
+    ] {
         assert!(roots.contains(name), "{name} {roots:?}");
     }
     assert!(!roots.contains("api"), "{roots:?}");

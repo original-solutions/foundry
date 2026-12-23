@@ -3,9 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryWaiting, Project } from "../api";
 import type { IssueRef } from "../generated/wire";
 import { BlockedView } from "./BlockedView";
+import { HoldsList } from "./HoldsView";
 import type { Column, FlowBoard, FlowCard } from "./place";
-
-const NAMES: Record<Column, string> = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
 
 const projects: Project[] = [
   { id: "p1", name: "demo", repo: "https://github.com/o/r" },
@@ -31,7 +30,11 @@ afterEach(cleanup);
 
 describe("blocked view", () => {
   function show(blocked: FlowCard[], others: FlowCard[] = [], open = vi.fn(), back = vi.fn()) {
-    render(<BlockedView blocked={blocked} board={boardOf([...others, ...blocked])} projects={projects} names={NAMES} onBack={back} onOpen={open} />);
+    render(
+      <BlockedView count={blocked.length} onBack={back}>
+        <HoldsList waiting={blocked} board={boardOf([...others, ...blocked])} factory={undefined} projects={projects} machines={[]} reachOf={() => undefined} now={0} onGo={() => {}} onIssue={open} />
+      </BlockedView>,
+    );
     return { open, back };
   }
 
@@ -43,11 +46,12 @@ describe("blocked view", () => {
     expect(within(groups[1]).getAllByRole("button").map((b) => b.textContent)).toEqual([expect.stringContaining("#10"), expect.stringContaining("#12")]);
   });
 
-  it("names a run card's column only when it is in the same project as the blocked card", () => {
+  it("says where a blocker's run is only when it is in the same project as the blocked card", () => {
     show([blockedCard("p1", 10, [{ number: 4 }]), blockedCard("p2", 11, [{ number: 5 }])], [runCard("p2", 4, "gate"), runCard("p2", 5, "merge")]);
-    const [first, second] = screen.getAllByRole("group");
-    expect(within(first).queryByText("gate")).toBeNull();
-    expect(within(second).getByText("ready for merge").className).toContain("text-(--flow-accent-text)");
+    expect(screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual(["After #5", "After #4"]);
+    expect(within(screen.getByRole("region", { name: "YOU CAN MOVE THESE" })).getByText("Ready for merge")).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "NOT ON THE BOARD" })).getByRole("group", { name: "After #4" })).toBeDefined();
+    expect(screen.queryByText("Gate")).toBeNull();
   });
 
   it("keeps the same issue number in two projects apart", () => {

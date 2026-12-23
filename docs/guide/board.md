@@ -18,13 +18,28 @@ A bar across the top of every page, a terminal and Settings included, holds the 
 
 Under the top bar, a line says how the factory's run slots are used, such as "SLOTS 16/16 · 12 start as slots free · 34 wait on other issues". The first number counts the runs that hold a slot, and the second is the fleet's limit; it turns amber when they are equal. After it come those of these that are not zero:
 
+- `{n} held on` a machine, `offline`: slots taken by runs on a machine Foundry cannot hear from.
 - `{n} start as slots free`: issues ready to build that wait only for a free slot.
 - `{n} held back`: issues ready to build that something else holds, such as the model pool, a missing machine or a pause.
 - `{n} wait on other issues`: issues that wait for others to land first.
 - `claims paused`, or `claims paused in` the projects whose claims are paused.
 - `model pool` and its state, when a project's model pool is spent or has no accounts.
 
-On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when the factory may not use it, and `offline` when it is offline. A project on Vims adds a `vims` group.
+On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when the factory may not use it, and `offline` when it is offline. The bars of an offline machine are outlines, since nobody can say how its runs are doing. A project on Vims adds a `vims` group.
+
+### See what each slot is doing
+
+Click the slot count, or press `S`, to open **Slot by slot** under the strip. It lists every run that holds a slot, under its machine, and stays open until you click the count again, press `S` or click **Hide**.
+
+Each run has a line. It ends where the factory stops the run for taking too long, its time limit, and it fills as the run works. The mark on it is the project's usual time. A run past the mark turns amber there and says by how much, such as `1h 36m past usual`, and while it is building also how long it has to its limit. Time at the gate and waiting for checks does not count.
+
+Above the lines the view says how many runs are past their usual time, and which of those the factory will stop first. Click it, or any run, to open that run's peek.
+
+It also names what is likely to happen first: the next run to free its slot, with the issue that starts then, and the next run to be ready for you to merge. Each run's row has its own time, such as `frees in ~4m`. Times with a `~` are estimates from how long each project's last runs took. A run that takes longer than usual gets none, since nobody can say when it ends. A project gets times after three finished runs.
+
+The machines with no run are listed last, with the reason when one is offline or paused.
+
+When a run in **Building** is past its usual time, the column's header says so too, such as `4 past usual`. Click that to open the same view.
 
 ### Filter the board
 
@@ -43,7 +58,7 @@ The colours keep clear of the state colours, so a face never reads as a state. E
 Each column has a header with its name, a large count and one more fact about it.
 
 - **Need you.** What waits for a person: a session that asked something, is stuck or failed; a factory run that is held up, stuck or needing answers on its issue; a workspace you started whose sessions have all finished their turn and that has no open pull request or only a draft one, unless its pull request merged with nothing left unpushed and no commits pushed to its branch after the merge; and every fleet alert. The header says how long the oldest has waited, such as `oldest 2 h`. See [When something needs you](#when-something-needs-you).
-- **Up next.** The issues the factory will build, in the order it will claim them: the first card is the next to start. Issues that wait on other issues come after the rest. The count is the issues that can start, and the header adds `+{n} blocked` for the others.
+- **Up next.** The issues the factory will build, in the order it will claim them: the first card is the next to start. Issues that wait on other issues come after the rest. Point at the column to see when each is likely to start, such as `~20m`; a phone always shows it. The count is the issues that can start, and the header adds `+{n} blocked` for the others.
 - **Building.** A factory run being set up or built, or fixing what the gate or a review sent back, and any workspace you started where an agent is working. The header gives the runs' average time, such as `avg 52 min`.
 - **Gate.** A factory run whose pull request is open and that the factory is gating, or waiting on its required checks. The header reads `gates {held} of {max}`, the gates running against the fleet's limit.
 - **Ready for merge.** A factory run whose gate and required checks passed, and any workspace you started whose branch has an open pull request that is not a draft. Merging or closing the pull request ends the run, and its card leaves. The header says how long the oldest has waited.
@@ -56,6 +71,14 @@ A workspace you started with no session showing on it, and no open pull request 
 
 With no workspace, no run and no issue ready anywhere, the board shows the first-run page in place of the columns. See [Getting started](getting-started.md).
 
+### On a phone
+
+The columns sit side by side, one to a screen: Need you, Ready for merge, Up next, Building, Gate. Flick left or right to move between them, or tap a column's count above them. The count of the column you are on has a line under it, and a column with nothing in it is left out.
+
+The board opens on **Ready for merge**. With nothing there it opens on **Need you**, and with nothing there either, on **Building**. After that it stays on the column you chose, and each column keeps its own place, when you open a card, a terminal or another page and come back. Reloading the page starts again. When the last card leaves the column you are on, the board moves to the one beside it.
+
+Issues that wait on other issues are behind the row **{n} blocked** at the end of **Up next**. Held sideways, a small phone shows the counts and one column; pull down for the slots strip and the filter. A larger one shows the board as a computer does.
+
 ## Reading a card
 
 From the top, a card shows:
@@ -64,10 +87,11 @@ From the top, a card shows:
 - **Title.** The issue's title for a factory run, or the task for a workspace you started.
 - **Reason.** On **Need you**, what you are needed for, such as the session's question or why the run is stuck. On **Up next**, what the issue waits for, unless that is only a free slot. A long reason on a run or a workspace you started shows its first 8 lines, with **Whole reason**, which opens the card's peek.
 - **Terminals.** One row per session, then one per shell. A session row has a dot in its state's colour, `claude`, or `gate` in the run's gate workspace, the model, then its state, such as `Working`, `Waiting for you`, `Failed`, `Idle` or `Done`, and how long it has held it. A shell row reads `Open`, `Ended` or `Unreachable`.
-- **Activity.** On a **Building** or **Gate** run, what the factory is doing now and for how long, such as `Setting up the build`, `Running the gate`, `Waiting for a gate machine`, `Waiting for GitHub checks`, which links to the checks, or `Reviewing the pull request`. While the Director rules on disputed review findings it reads `Director ruling on disputed findings`, and once it has ruled a line under it counts the rulings, such as `Director: 2 wrong · 1 stands · 1 unsure`, leaving out a kind with none. While a ruling waits because the acting coordinator holds no token for the project's Director login it reads `Waiting: the Director's token is not set on <machine>`, naming that machine, and the card's peek shows the same line under its terminal rows, above its glance rows. Once the token is found the card leaves that line: it reads `Waiting for a gate machine` while the ruling waits in the gate queue, even a ruling that was in the queue before the wait and so lost its place, and otherwise `Director ruling on disputed findings`, even while the Director's machine does not answer.
-- **Meta.** The machine the run is on, with `attempt {n}` while it gates and `gate passed` in **Ready for merge**, and the minutes the run has taken. A run waiting for a free gate or feedback slot says so here. An **Up next** card reads `high priority` or `normal`, or `after #N lands` while it waits on another issue.
+- **Activity.** On a **Building** or **Gate** run, what the factory is doing now and for how long, such as `Setting up the build`, `Running the test suite`, `Waiting for a gate machine`, `Waiting for GitHub checks`, which links to the checks, or `Reviewing the pull request`. While the Director rules on disputed review findings it reads `Director ruling on disputed findings`, and once it has ruled a line under it counts the rulings, such as `Director: 2 wrong · 1 stands · 1 unsure`, leaving out a kind with none. While a ruling waits because the acting coordinator holds no token for the project's Director login it reads `Waiting: the Director's token is not set on <machine>`, naming that machine, and the card's peek shows the same line under its terminal rows, above its glance rows. Once the token is found the card leaves that line: it reads `Waiting for a gate machine` while the ruling waits in the gate queue, even a ruling that was in the queue before the wait and so lost its place, and otherwise `Director ruling on disputed findings`, even while the Director's machine does not answer.
+- **Meta.** The machine the run is on, with `attempt {n}` while it gates (when the gate runs on another machine, that one comes first and `built on` names the other) and `gate passed` in **Ready for merge**, and the minutes the run has taken. A run waiting for a free gate or feedback slot says so here. An **Up next** card reads `high priority` or `normal`, or `after #N lands` while it waits on another issue.
 - **Progress.** On a **Building** or **Gate** run, a thin bar fills toward the project's typical build time and turns amber past it.
-- **Actions.** On **Need you**, the buttons that answer it. See [When something needs you](#when-something-needs-you). On a factory run in **Ready for merge**, **Merge** and **Open PR**. **Merge** asks "Merge PR #N?" first, then squash-merges the pull request, only while its head is still the commit the gate passed on; it reads **Merging…** while the call runs and **Merged** after. If the merge is refused, the reason shows under the buttons.
+- **Offline.** When the machine that does a run's work is offline, the card gets a dashed edge and says so, with how long ago it went if the page was open then. What the run was doing reads `Last known:`. **Building** and **Gate** count these cards beside their number, such as `3 offline`; click it to go from one to the next. The machine's own card in **Need you** lists the runs that are out of reach on it.
+- **Actions.** On **Need you**, the buttons that answer it. See [When something needs you](#when-something-needs-you). On a factory run in **Ready for merge**, **Merge** and **Open PR**. **Merge** asks "Merge PR #N?" first, with what to know before you do, then squash-merges the pull request, only while its head is still the commit the gate passed on; it reads **Merging…** while the call runs and **Merged** after. If the merge is refused, the reason shows under the buttons.
 
 A run on Vims shows its Vims workspace in place of a machine and, while it waits, what it waits on. [Runs on Vims](factory.md#runs-on-vims) says how a project builds there.
 
@@ -81,15 +105,40 @@ Click a run's card or a workspace's card to select it and open its peek: a panel
 
 ![The Flow board with a peek open on a Gate card: its stages, the live tail of its session with Attach, its shell, its changes, and Open workspace and Stop at the foot](images/board-peek.png)
 
-- **Head.** The project's face, **#N** and **PR #N**, the title and, for a factory run, its stages: **Claimed**, **Built**, **Gate** and **Merge**, each with the time it was reached. The current one is amber, and **Gate** reads `now` while the gate runs.
-- **Need you.** On a **Need you** card, the whole reason, with its links, and the buttons that answer it. On a factory run in **Ready for merge**, **Merge** and **Open PR**, as on the card.
+- **Head.** The project's face, **#N** and **PR #N**, the title and, for a factory run, its stages: **Claimed**, **Built**, **Gate** and **Merge**, each with the time it was reached. The current one is amber, and **Gate** reads `now` while the gate runs. The stages ahead say when they are likely, such as `in ~15m`, and a line under them says how long the project's runs usually take. A run that takes longer than usual says there is no estimate.
+- **Need you.** On a **Need you** card, the whole reason, with its links, and the buttons that answer it. On a factory run in **Ready for merge**, **Merge** and **Open PR**, as on the card, then **Before you merge**: one line that says whether anything stands in the way, and what that rests on (GitHub's checks, reviews, comments still waiting and conflicts). Under it are the largest files, with a link to the rest on GitHub, and the issues that merging unlocks.
+- **At the gate.** On a **Gate** run, where it is in the gate: the attempt, the machine and the commit. Under that is each part so far (the test suite, GitHub's checks, the acceptance criteria, the review), with whether it passed, how long it took and a link to the checks or the review. The part in progress is in bold. A run that waits for a gate machine lists the runs that hold the gate slots; click one to go to it. Earlier attempts say what they failed on. On a **Building** run that the gate sent back, the same part is headed **Last time at the gate**.
 - **Workspace.** How many terminals, the machine and the branch, then `live` while the page is connected. For a workspace on the fleet, buttons for **Changes**, **New session**, **New shell**, **Clear N ended** and **Archive**, as the card's menu offers them. Below them, a row per terminal. The most urgent row starts open, with the terminal's live tail, **Attach**, which opens it, and its **Steps**, **Rename**, **End** or **Clear**. Click another row to open that one instead. While its run gates, the tail says `read-only while the gate runs`.
+- **What the session has done.** Under the open terminal: the step it is on, how long ago it started and, for a command it has run before, which run this is, such as `run 3 of 3`. Below that are its reads, edits and runs along a line from its first step to now; the same command or file lights up everywhere it comes up, so a session that keeps running one failing test is easy to see. The gaps are the waits between turns. Move the pointer along the line, or drag a finger, to read any step, and click **Longest step** to go to the one that took the most time. **Steps** opens the whole list. A session that has taken no steps yet, or whose steps its machine no longer has, shows none.
 - **Issue** and **Pull request.** Each link, with **Copy link**.
 - **Changes.** For a workspace on this machine, lines added and removed and how many files the workspace changed.
 - **Director ruling.** On a run that has asked the Director for a ruling, a part headed `DIRECTOR · RULING` shows the ruling's number, the findings it disputes, the Director's workspace and machine, and who it rules as once it has logged in. Until it has ruled, the part ends with `Ruling in progress`, or with `The Director could not rule` when the run went stuck before a ruling was saved. After, it lists each finding with its ruling, `Wrong`, `Stands` or `Unsure`, and the Director's reason, under `unverified text from the Director's session`, with a link to the Director's comment on the pull request when that comment is a GitHub page.
 - **Open workspace** opens the most urgent terminal. **Stop** stops a live factory run at its building step, after asking.
 
 `Esc` or the close button closes the peek, and the card stays selected. `⌘`-click a card (`Ctrl`-click on Windows and Linux) to open its terminal without the peek. An **Up next** card opens its issue on GitHub in a new tab, and an alert card does what its first button does.
+
+## What holds work back
+
+Press `W`, or the header of **Up next**, to see why issues are not moving. The view lists every issue that others wait on, with the number of issues behind it, where it is now, and the whole chain it holds back.
+
+- **You can move these** comes first: runs that need you, pull requests ready for merge and postponed issues. Then what is under way, what is in the queue, and what has no card on the board.
+- Inside each, the one that holds back the most comes first.
+- Click a blocker to go to its card. Click an issue behind it to open it on GitHub.
+- **High priority** moves a queued blocker up its project's queue, and **Release** takes a postponed one off hold.
+- Issues that wait on each other are listed apart, since none of them can start.
+
+`W` or `Esc` goes back to the board.
+
+## What changed since you looked
+
+The board remembers how you left it. When cards have moved since, a bar at the bottom left says how many and what became of them, such as "5 changes in 26m · 2 need you · 1 ready for merge · 2 merged". It shows nothing on your first visit, and nothing while the board is as you left it.
+
+- Each changed card has a flag on its top edge, such as **from Building**, **new**, **unblocked**, **session died** or **now conflicts**.
+- **Next**, or `N`, opens the most pressing change and marks it seen. Press it again to walk through the rest that are still on the board, starting with what needs you. What left the board is in the list, and **Mark all seen** clears it.
+- Click the bar's text, or press `C`, for the whole list. It also names what left the board, and says **Merged** when the pull request was merged. Click a line to go to its card.
+- Opening a card's peek, its terminal or its issue marks it seen too. **Mark all seen** clears the bar.
+
+A card that moved and moved back is not a change. With a filter on, the bar counts only what the filter shows. Your last look is kept in this browser, so your phone and your computer each keep their own.
 
 ## Using the keyboard
 
@@ -98,6 +147,15 @@ With a card selected and the keyboard not in a field, the palette or a dialog:
 - `Space` opens or closes the peek.
 - `Enter` opens the card's most urgent terminal.
 - `J` and `K` move the selection down and up through the cards, column by column.
+
+With or without a card selected, `A` goes through [what needs you](#when-something-needs-you), one card at a time, `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing), and `W` shows [what holds work back](#what-holds-work-back).
+
+With the keyboard on the steps in a peek (`Tab` reaches them), `←` and `→` go a step back and forward, `Home` goes to the first and `End` to the latest.
+
+While the [changes bar](#what-changed-since-you-looked) shows, with or without a card selected:
+
+- `N` goes to the next card that changed.
+- `C` shows or hides the list of changes.
 
 The peek's foot shows the same keys: `space peek · ↵ open · J/K next card`. [Keyboard](sessions.md#keyboard) lists the keys that work anywhere.
 
@@ -170,6 +228,8 @@ Come back to the page after two minutes or more, in another tab or app, or after
 
 What needs you is the **Need you** column, the first on the board. Its count is the same number the **Flow** link carries on other pages. `⌘J` (`Ctrl J`) opens the next terminal that needs you from anywhere; see [Go through what needs you](sessions.md#go-through-what-needs-you). When Foundry cannot read what needs you, the column says "Could not read what needs you", and cards that come from sessions alone still show.
 
+To get through them, press `A`, or click the head of the **Need you** column (**Go through them one by one** on a phone). One card fills the page at a time: its whole reason, what to do about it, its buttons, the issues it holds back and its live terminal, where you can type the answer. `J` and `K`, the arrow keys or **Next** and **Previous** move between cards, and on a wide screen the list at the left goes to any of them. A run with questions has **Answer on #N**, which opens the issue, and a workspace that finished its turn on this machine takes a reply. A reply you have not sent is still there when you come back to its card. Once a card no longer needs you it says where it went, and **Next** goes to the one after. `Esc` goes back to the board.
+
 A card in **Need you** shows why under its title, and the buttons that answer it:
 
 - A session that waits for you, with its question, or that is stuck or failed, has **Open**. A terminal whose setup failed also has **Close terminal**.
@@ -215,18 +275,18 @@ Foundry says so on screen in a card at the top right, so you never read a frozen
 - **Connecting…** When you reopen the page, it shows the fleet this browser saw last, greyed. After a second of waiting, it says "Connecting…" and when it was last seen.
 - **Can't reach the daemon at** the address, with "Showing what this browser last saw" and a countdown. The daemon did not answer. States are frozen until it does.
 - **Lost the daemon** and how long ago. The link dropped after it had been working. Everything greys and the working glyphs stop moving. Foundry retries by itself, with a countdown such as "Retrying in 5 s", and **Try now** retries at once.
-- **Back after** a time. Once the link returns, this line shows briefly, and everything is live again.
+- **Back after** a time. Once the link returns, this line shows briefly. When the daemon itself restarted, it has to hear from the other machines and the factory again, usually for a second or two. The line names who it waits for, and the board keeps what they last said. **Everything is live again** shows once they have all answered. A machine that has not answered after 20 seconds is offline, and the line says it **did not come back**. A project's factory that has not answered by then is named too, as one that **did not report**.
 
 If the page has never heard from the daemon and remembers nothing, it fills with **Can't reach the daemon**, the address it tried, how many times and when the next try is, and a **Try now** button. That is not an empty fleet. Terminals keep running on their machine. Check that the daemon is running there. See [Installing foundryd](../install.md).
 
 ## On a narrow screen
 
-On a phone, the columns stack in the order **Need you**, **Ready for merge**, **Up next**, **Building** and **Gate**, and a column with no cards is left out.
+On a phone, the columns sit side by side; see [On a phone](#on-a-phone).
 
 ![The Flow board on a phone: the slots strip, the Need you column with its cards, and the bottom bar with Flow, Machines and Settings](images/board-narrow.png)
 
-- The slots strip shows the slots in use as a row of small bars, without the machines. Under it, a strip counts each column (**Need you**, **Merge**, **Up next**, **Building**, **Gate**); tap one to scroll to that column. A count that could not be read shows `!`.
-- **Up next** leaves out the issues that wait on other issues. A dashed row, such as **3 blocked** "waiting on other issues", after the columns opens a **Blocked** view that lists them grouped by the issue they wait for, under `AFTER #N`. Tap one to open it on GitHub. The back arrow, or the browser's Back, returns to the board.
+- The slots strip shows the slots in use as a row of small bars, without the machines. Under it, a strip counts each column (**Need you**, **Merge**, **Up next**, **Building**, **Gate**); tap one to go to that column. A count that could not be read shows `!`.
+- **Up next** leaves out the issues that wait on other issues. A dashed row, such as **3 blocked** "waiting on other issues", at its end opens a **Blocked** view that lists [what holds work back](#what-holds-work-back): each issue others wait for, where it is now, and the issues behind it under `AFTER #N`. Tap the first to go to its card, or one behind it to open it on GitHub. The back arrow, or the browser's Back, returns to the board.
 - A bar at the bottom has **Flow**, **Machines** and **Settings**, and the page you are on is marked. **Flow** carries the count of cards in **Need you**, **Machines** a red dot while a machine is offline, and **Settings** a dot while a release is waiting. The bar hides while a terminal is open.
 - Tap a card to peek at it. The peek covers the board.
 - Toasts appear at the top.

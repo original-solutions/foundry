@@ -4,6 +4,6 @@ export const shippingQuery = (workspace: string) => ({ queryKey: ["pr", workspac
 
 export const CHECKS_EVERY = 60_000;
 
-export const checksPending = (s: Shipping | undefined) => s?.pr?.state === "open" && s.pr.checks === "pending";
+export const checksPending = (s: Pick<Shipping, "pr"> | undefined) => s?.pr?.state === "open" && s.pr.checks === "pending";
 
 export const SHIPPING_STALE = 30_000;

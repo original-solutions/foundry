@@ -934,6 +934,26 @@ pub(in crate::factory::runs::gating::tests) mod gate_a_failed_attempt_goes_back_
     }
 
     #[test]
+    fn the_attempt_shown_is_the_one_the_gate_is_on_and_once_ready_the_one_that_passed() {
+        let (mut rig, run, hub) = built();
+        let shown = |rig: &Rig| {
+            let events = rig.events(&run);
+            gate_attempt(&events, &read_progress(&events))
+        };
+        assert_eq!(shown(&rig), Some(1));
+        gated(&mut rig, &run, 101, FAIL_TAIL);
+        assert_eq!(shown(&rig), Some(2));
+        reported_again(&mut rig, &run, &hub, 2);
+        place(&mut rig, &run, 2, 2);
+        assert_eq!(shown(&rig), Some(2));
+        assert_eq!(
+            ends(&mut rig, &run, 2, 2, 0, PASS_TAIL),
+            GateStep::Passed { pr: 12 }
+        );
+        assert_eq!(shown(&rig), Some(2));
+    }
+
+    #[test]
     fn a_timed_out_command_counts_as_a_failure_and_the_message_says_so() {
         let (mut rig, run, _hub) = built();
         let tail = "$ cargo test\nsetup failed: cargo test ran past 1800 s and was stopped\n";

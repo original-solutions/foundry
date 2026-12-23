@@ -51,6 +51,8 @@ pub mod update;
 pub mod usage;
 pub mod wall;
 #[cfg(test)]
+mod web_gate_steps;
+#[cfg(test)]
 mod web_limits;
 #[cfg(test)]
 mod web_types;

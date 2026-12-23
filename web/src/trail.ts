@@ -78,6 +78,11 @@ const untilDate = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "num
 
 export const untilText = (at: number): string => untilDate.format(at);
 
+export function clock(ms: number): string {
+  const at = new Date(ms);
+  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+}
+
 export function agoText(at: number, now: number): string {
   const short = ago(at, now);
   return short === "now" ? short : `${short} ago`;
