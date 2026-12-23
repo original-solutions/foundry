@@ -6723,6 +6723,7 @@ impl Setup {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         });
         store.apply(&record, self.me).unwrap();
@@ -8168,6 +8169,7 @@ mod tidy_workspaces {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -8911,6 +8913,7 @@ mod settled_expiry {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             }
         }
 
@@ -9245,6 +9248,7 @@ mod widened_archive {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             });
             store.apply(&record, self.setup.me).unwrap();
@@ -9834,6 +9838,7 @@ mod widened_archive {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             });
             store.apply(&ended, t.setup.me).unwrap();

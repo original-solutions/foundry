@@ -172,11 +172,15 @@ pub(super) enum Worker {
     Resumed(SessionId),
     /// A read of a terminal's tail.
     Tail(TerminalId),
+    ThreadStart(MachineId),
+    ThreadSend(MachineId),
+    ThreadRead(MachineId),
+    ThreadEnd(MachineId),
 }
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 19] = [
+pub(super) const WORKER_ROUTES: [&str; 23] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -196,6 +200,10 @@ pub(super) const WORKER_ROUTES: [&str; 19] = [
     "/api/sessions/{id}/factory/resume",
     "/api/sessions/{id}/factory/resumed",
     "/api/terminals/{id}/tail",
+    "/api/machines/{id}/director-thread/start",
+    "/api/machines/{id}/director-thread/send",
+    "/api/machines/{id}/director-thread/read",
+    "/api/machines/{id}/director-thread/end",
 ];
 
 /// Whether a `POST` to `path` is a route a carried call may name: one this layer carries, a
@@ -286,6 +294,18 @@ fn target(path: &str) -> Option<Target> {
         ["workspaces", id, "factory", "council", "stop"] => Some(Target::Worker(
             Worker::CouncilStop(WorkspaceId(id.parse().ok()?)),
         )),
+        ["machines", id, "director-thread", "start"] => Some(Target::Worker(Worker::ThreadStart(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "send"] => Some(Target::Worker(Worker::ThreadSend(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "read"] => Some(Target::Worker(Worker::ThreadRead(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "end"] => Some(Target::Worker(Worker::ThreadEnd(
+            MachineId(id.parse().ok()?),
+        ))),
         ["workspaces", id, "factory", "director"] => Some(Target::Worker(Worker::Director(
             WorkspaceId(id.parse().ok()?),
         ))),
@@ -593,6 +613,10 @@ pub(super) async fn worker_owner(
         Worker::Tail(id) => on_store(&api.store, move |store| store.terminal(id))
             .await?
             .map(|record| (record.owner, record.deleted)),
+        Worker::ThreadStart(machine)
+        | Worker::ThreadSend(machine)
+        | Worker::ThreadRead(machine)
+        | Worker::ThreadEnd(machine) => Some((machine, false)),
     };
     Ok(Owner::of(found, me))
 }
@@ -988,7 +1012,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 19);
+        assert_eq!(WORKER_ROUTES.len(), 23);
     }
 
     #[test]
@@ -1166,7 +1190,7 @@ mod tests {
         fn the_resume_route_is_mounted_and_read_as_a_resume_of_the_session_it_names() {
             let id = uuid::Uuid::new_v4();
             assert!(WORKER_ROUTES.contains(&"/api/sessions/{id}/factory/resume"));
-            assert_eq!(WORKER_ROUTES.len(), 19);
+            assert_eq!(WORKER_ROUTES.len(), 23);
             let path = format!("/api/sessions/{id}/factory/resume");
             assert!(carries(&path));
             assert_eq!(worker(&path), Some(Worker::Resume(SessionId(id))));
@@ -2481,7 +2505,7 @@ mod tests {
         fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
-            assert_eq!(WORKER_ROUTES.len(), 19);
+            assert_eq!(WORKER_ROUTES.len(), 23);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/arbiter")),
@@ -2520,7 +2544,7 @@ mod tests {
             ] {
                 assert!(WORKER_ROUTES.contains(&route), "{route}");
             }
-            assert_eq!(WORKER_ROUTES.len(), 19);
+            assert_eq!(WORKER_ROUTES.len(), 23);
             let id = uuid::Uuid::new_v4();
             assert!(carries(&format!("/api/workspaces/{id}/factory/council")));
             assert_eq!(
@@ -2542,6 +2566,56 @@ mod tests {
                 format!("/api/workspaces/{id}/factory/council?token=x"),
             ] {
                 assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
+    mod director_thread_calls {
+        use super::super::*;
+
+        #[test]
+        fn the_director_thread_routes_are_mounted_and_read_as_their_workers() {
+            let machine = MachineId::random();
+            for (call, wanted) in [
+                ("start", Worker::ThreadStart(machine)),
+                ("send", Worker::ThreadSend(machine)),
+                ("read", Worker::ThreadRead(machine)),
+                ("end", Worker::ThreadEnd(machine)),
+            ] {
+                let route = format!("/api/machines/{{id}}/director-thread/{call}");
+                assert!(WORKER_ROUTES.contains(&route.as_str()), "{route}");
+                let path = route.replace("{id}", &machine.to_string());
+                assert_eq!(worker(&path), Some(wanted));
+                assert!(!carries(&format!("{path}/more")), "{path}");
+                assert!(!carries(&format!("{path}?x=1")), "{path}");
+            }
+            assert!(!carries("/api/machines/not-an-id/director-thread/start"));
+            assert!(!carries(&format!(
+                "/api/machines/{machine}/director-thread/other"
+            )));
+        }
+
+        #[tokio::test]
+        async fn a_director_thread_call_is_answered_by_the_machine_its_path_names() {
+            let dir = tempfile::tempdir().unwrap();
+            let api = crate::api::factory::review_session::api(dir.path());
+            let me = api.peers.me();
+            let there = MachineId::random();
+            let body = Bytes::from_static(b"{}");
+            for on in [me, there] {
+                for worker in [
+                    Worker::ThreadStart(on),
+                    Worker::ThreadSend(on),
+                    Worker::ThreadRead(on),
+                    Worker::ThreadEnd(on),
+                ] {
+                    let owner = worker_owner(&api, worker, &body).await.unwrap();
+                    match owner {
+                        Owner::Here => assert_eq!(on, me),
+                        Owner::There(machine) => assert_eq!((machine, on), (there, there)),
+                        Owner::Unknown => panic!("{worker:?} has no owner"),
+                    }
+                }
             }
         }
     }
@@ -2582,7 +2656,7 @@ mod tests {
         fn the_director_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director/state"));
-            assert_eq!(WORKER_ROUTES.len(), 19);
+            assert_eq!(WORKER_ROUTES.len(), 23);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/director")),

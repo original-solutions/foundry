@@ -725,6 +725,7 @@ mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         })
     }

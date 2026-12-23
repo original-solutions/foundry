@@ -771,9 +771,11 @@ impl Inner {
             let data = self.data.clone();
             let skills_folder = crate::skills::folder(&self.data, id);
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
-            let council = factory.is_some_and(|f| f.args == factory::FactoryArgs::Council);
+            let checked = factory.map(|f| f.args).filter(|args| args.reads_checked());
             let sandboxed = factory.is_some_and(|f| f.args == factory::FactoryArgs::Local);
-            let clone = factory.map(|f| crate::workspaces::clone_path(&self.data, f.project));
+            let clone = factory
+                .and_then(|f| f.mark.project())
+                .map(|project| crate::workspaces::clone_path(&self.data, project));
             let refusals = factory::seat_refusals(&factory::folder(&self.dir, id));
             let listed = factory.and_then(|f| f.hub.clone());
             let hub_home = self.hub_home();
@@ -823,7 +825,9 @@ impl Inner {
                     Some(bounds) if sandboxed => Some(claude::sandbox(bounds)?),
                     _ => None,
                 };
-                let mut json = if council {
+                let mut json = if checked == Some(factory::FactoryArgs::Thread) {
+                    claude::thread_settings_json(&curl, &refusals)
+                } else if checked.is_some() {
                     claude::council_settings_json(&curl, &refusals)
                 } else if marked.is_some() {
                     claude::factory_settings_json(&curl, sandbox.as_ref())
@@ -857,7 +861,7 @@ impl Inner {
                     claude::allow_lessons(&mut json, &resolved);
                     lessons_prompt = Some(crate::lessons::lessons_prompt(&resolved));
                 }
-                if let Some(bounds) = bounds.as_ref().filter(|_| !council) {
+                if let Some(bounds) = bounds.as_ref().filter(|_| checked.is_none()) {
                     let reach = claude::reach(bounds, sandbox.as_ref());
                     claude::write_reach(bounds.folder, &reach)?;
                 }
@@ -880,7 +884,7 @@ impl Inner {
                         if let Some(comment) = comment {
                             factory::write_asking_comment(&folder, comment)?;
                         }
-                        if council {
+                        if checked.is_some() {
                             factory::write_seat(&folder, &worktree)?;
                         }
                         Ok((body_path, stage, lessons_prompt))
@@ -953,6 +957,7 @@ impl Inner {
                 account: bound,
                 run: factory.and_then(|f| f.run.clone()),
                 origin: choice.origin,
+                director_thread: factory.is_some_and(|f| f.mark.project().is_none()),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -983,7 +988,7 @@ impl Inner {
                     if gate {
                         state.gate.insert(id);
                     }
-                    if factory.args == factory::FactoryArgs::Council {
+                    if factory.args.reads_checked() {
                         state
                             .seats
                             .insert(id, factory::Seat::new(worktree.to_path_buf()));
@@ -1625,6 +1630,7 @@ impl Inner {
                 factory::FactoryArgs::Watching => claude::watching_factory_args(&factory.effort),
                 factory::FactoryArgs::Arbiter => claude::arbiter_factory_args(&factory.effort),
                 factory::FactoryArgs::Council => claude::council_factory_args(&factory.effort),
+                factory::FactoryArgs::Thread => claude::thread_factory_args(&factory.effort),
             });
             env.extend(factory.env.iter().cloned());
         }
@@ -2921,6 +2927,7 @@ mod adopt_tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         }));
         for record in &records {
@@ -3311,6 +3318,7 @@ mod adopt_tests {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             });
             store.apply(&session, me).unwrap();

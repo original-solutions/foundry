@@ -33,7 +33,7 @@ Status: accepted, 2026-12-23
 - `SANDBOX_SINCE` is above every other protocol a need asks for, so a machine too old for both shows two reasons.
 - The path is checked, then Claude Code opens it. A command the session runs in between could swap a link in the worktree and get past the check. The spec accepts that.
 - A name can give WebFetch a different address from the one the daemon looked up.
-- The council seat keeps its own, narrower check and its count of refusals. No other session's refusals are counted.
+- The council seat keeps its own, narrower check and its count of refusals. A Director session with no project uses the same check and count ([ADR 0146](0146-a-director-session-with-no-project-is-known-by-its-folder.md)). No other session's refusals are counted.
 
 ## Code
 
