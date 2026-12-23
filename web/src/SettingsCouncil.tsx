@@ -15,13 +15,15 @@ import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { CodexControl, DefaultHelp, Locked, UseDefault } from "./SettingsFactory";
-import { councilLenses, councilShown, councilTexts, everyCouncilField, FACTORYS, spotOn, type CouncilKey, type CouncilTexts } from "./settingSpots";
+import { councilLenses, councilShown, councilTexts, everyCouncilField, FACTORYS, ofCodex, seatOnCodex, spotOn, type CouncilKey, type CouncilTexts } from "./settingSpots";
 import { Page, Row, Section, type PageProps } from "./SettingsRow";
 
 type Lens = (typeof councilLenses)[number]["lens"];
 type SeatSent = Omit<CouncilSeat, "codex"> & { codex?: AgentModel | null };
 
-const fields: Field<CouncilTexts>[] = everyCouncilField.map((f) => ({ key: f.key, label: f.label, show: (v) => councilShown(f.part, v) }));
+const fields = everyCouncilField.map((f) => ({ ...f, show: (v: string | undefined) => councilShown(f.part, v) }) satisfies Field<CouncilTexts>);
+
+const HALF = "Choose a Codex model and an effort for this seat.";
 
 const refusable: Record<string, CouncilKey> = {
   ...Object.fromEntries(everyCouncilField.map((f) => [f.key, f.key])),
@@ -77,7 +79,7 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
   const now = councilTexts(saved);
   const draft = useReviewDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
   const { values } = draft;
-  const changes = diff(now, values, fields).filter(({ key }) => !councilLenses.some(({ lens }) => key.startsWith(`${lens}_codex_`) && values[`${lens}_agent`] !== "codex"));
+  const changes = diff(now, values, fields.filter((f) => !ofCodex(f.part) || seatOnCodex(values, f.lens)));
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
 
@@ -102,11 +104,11 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
   const save = async (): Promise<Refusal[]> => {
     const half = councilLenses.flatMap(({ lens }) => {
       const missing = CODEX_OPEN.seats ? codexMissing(seatCodex(values, lens)) : undefined;
-      return missing ? [{ key: `${lens}_${missing}`, message: "Choose a Codex model and an effort for this seat." }] : [];
+      return missing ? [{ key: `${lens}_${missing}`, message: HALF }] : [];
     });
     if (half.length > 0) {
       setRefusals(half);
-      return half;
+      return [{ message: HALF }];
     }
     const sent = Object.keys(draft.edits) as CouncilKey[];
     const settle = draft.send(sent);
@@ -132,7 +134,7 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
     return {
       changed: changes.some((c) => c.key === key),
       stale: isStale,
-      note: (note || isStale) && <p className={`mt-1 text-xs ${note ? "text-red-400" : "text-amber-300"}`}>{note ? note.message : `This changed elsewhere, to ${fields.find((f) => f.key === key)!.show!(now[key]) || "empty"}, since you edited it.`}</p>,
+      note: (note || isStale) && <p className={`mt-1 text-xs ${note ? "text-red-400" : "text-amber-300"}`}>{note ? note.message : `This changed elsewhere, to ${fields.find((f) => f.key === key)!.show(now[key]) || "empty"}, since you edited it.`}</p>,
     };
   };
 
@@ -153,7 +155,7 @@ function Form({ saved, access, models, factoryModel, factoryEffort, onSaved }: {
     <>
       {oneVendor && <p className="mb-4 text-[13px] text-amber-300">One vendor: these seats can share blind spots.</p>}
       {councilLenses.map((lens) => {
-        const onCodex = CODEX_OPEN.seats && values[`${lens.lens}_agent`] === "codex";
+        const onCodex = seatOnCodex(values, lens.lens);
         const modelKey = `${lens.lens}_model` as const;
         const effortKey = `${lens.lens}_effort` as const;
         const modelControl = `${id}-${modelKey}`;

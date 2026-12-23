@@ -120,8 +120,11 @@ export function councilShown(part: CouncilPart, value: string | undefined): stri
 
 const councilSpots = () => everyCouncilField.filter((f) => CODEX_OPEN.seats || f.part === "model" || f.part === "effort");
 
-const councilFields = (texts: CouncilTexts) =>
-  councilSpots().filter((f) => f.part === "agent" || !CODEX_OPEN.seats || f.part.startsWith("codex_") === (texts[`${f.lens}_agent`] === "codex"));
+export const seatOnCodex = (texts: CouncilTexts, lens: CouncilLens) => CODEX_OPEN.seats && texts[`${lens}_agent`] === "codex";
+
+export const ofCodex = (part: CouncilPart) => part === "codex_model" || part === "codex_effort";
+
+const councilFields = (texts: CouncilTexts) => councilSpots().filter((f) => f.part === "agent" || ofCodex(f.part) === seatOnCodex(texts, f.lens));
 
 const directorKeys = Object.keys(directorCopy) as (keyof typeof directorCopy)[];
 const directorModeKeys: (keyof typeof directorCopy)[] = ["needs_info", "stuck_retry", "disputed_finding"];

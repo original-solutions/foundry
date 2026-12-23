@@ -81,7 +81,7 @@ export const POOL_OPTIONS: { value: PoolMode; text: string }[] = [
 export interface FactoryField extends Field<FactoryTexts> {
   name?: string;
   help: string;
-  kind?: "switch" | "select" | "model" | "effort" | "agent" | "codex-model" | "codex-effort";
+  kind?: "switch" | "select" | "model" | "effort";
   required?: true;
   step?: number;
   reads?: "slots" | "every";
@@ -100,9 +100,9 @@ export const everyFactoryField: FactoryField[] = [
   },
   { key: "model", label: "Model", help: "Factory runs build, review and gate on this model and effort. The Director always uses fable, at this effort. Manual sessions and schedules start with the defaults in Settings → AI accounts.", kind: "model" },
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "effort" },
-  { key: "agent", label: "Build agent", help: "The agent a build session runs on. Review and gate sessions stay on Claude.", kind: "agent", show: agentText },
-  { key: "codex_model", label: "Codex model", help: "The model a build starts with on Codex.", kind: "codex-model", required: true },
-  { key: "codex_effort", label: "Codex effort", help: "The effort a build starts with on Codex.", kind: "codex-effort", required: true },
+  { key: "agent", label: "Build agent", help: "The agent a build session runs on. Review and gate sessions stay on Claude.", show: agentText },
+  { key: "codex_model", label: "Codex model", help: "The model a build starts with on Codex.", required: true },
+  { key: "codex_effort", label: "Codex effort", help: "The effort a build starts with on Codex.", required: true },
   { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time.", numeric: true, step: 1, reads: "slots" },
   { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true, step: 1, reads: "slots" },
   { key: "poll_seconds", label: "Poll interval", name: "Poll seconds", help: `How often it looks for issues to claim, from ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true, step: 5, reads: "every" },
