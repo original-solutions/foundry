@@ -5,15 +5,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::away::{ScheduleEvent, TrailEvent};
-use foundry_proto::factory::FactoryBody;
-use foundry_proto::ids::{ScheduleId, SessionId, TerminalId};
+use foundry_proto::ids::{ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{Origin, Session};
 use foundry_proto::settings::{OnLimit, SharedSettings};
 use foundry_proto::state::SessionState;
 use foundry_proto::units::EpochMs;
 use tokio::task::AbortHandle;
 
-use super::{Inner, Live};
+use super::{Inner, Live, is_busy};
 use crate::lock::lock;
 
 const LIMIT_EVERY: Duration = Duration::from_secs(30);
@@ -25,11 +24,16 @@ pub(super) struct LimitState {
     pub(super) task: Mutex<Option<AbortHandle>>,
     tries: Mutex<HashMap<SessionId, u32>>,
     given_up: Mutex<HashSet<SessionId>>,
+    seen_standing: Mutex<HashSet<WorkspaceId>>,
+    settled: Mutex<HashSet<SessionId>>,
+    unreadable: Mutex<HashSet<SessionId>>,
     pass: tokio::sync::Mutex<()>,
     #[cfg(test)]
     pub(super) fail_stop: AtomicBool,
     #[cfg(test)]
     pub(super) tried: AtomicU32,
+    #[cfg(test)]
+    pub(super) workspace_reads: Arc<AtomicU32>,
     #[cfg(test)]
     pub(super) after_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
@@ -38,6 +42,7 @@ pub(super) struct LimitState {
 
 struct Owned {
     body: Session,
+    deleted: bool,
     schedule: ScheduleId,
     slot: EpochMs,
     trail: Vec<ScheduleEvent>,
@@ -155,34 +160,65 @@ impl Inner {
         let _one_pass = self.limit.pass.lock().await;
         let live: HashMap<SessionId, Arc<Live>> = lock(&self.live).clone();
         let me = self.me;
+        let settled = lock(&self.limit.settled).clone();
+        #[cfg(test)]
+        let workspace_reads = self.limit.workspace_reads.clone();
         let read = self
             .on_store(move |store| {
                 let settings = store.settings_shared()?;
                 let mut owned = Vec::new();
-                for record in store.sessions_of(me)? {
+                let mut standing = Vec::new();
+                let mut unreadable = Vec::new();
+                let mut gone: HashMap<WorkspaceId, bool> = HashMap::new();
+                for record in store.sessions_and_deleted_of(me)? {
                     let Some((schedule, slot)) = scheduled(&record.body) else {
                         continue;
                     };
+                    if record.deleted && settled.contains(&record.body.id) {
+                        continue;
+                    }
+                    let workspace_gone = match gone.get(&record.body.workspace) {
+                        Some(known) => *known,
+                        None => {
+                            #[cfg(test)]
+                            workspace_reads.fetch_add(1, Ordering::SeqCst);
+                            let workspace = match store.workspace(record.body.workspace) {
+                                Err(error) if record.deleted && !is_busy(&error) => {
+                                    unreadable.push((record.body.id, error));
+                                    continue;
+                                }
+                                read => read?,
+                            };
+                            let deleted = workspace.is_some_and(|workspace| workspace.deleted);
+                            gone.insert(record.body.workspace, deleted);
+                            deleted
+                        }
+                    };
+                    if !workspace_gone {
+                        standing.push(record.body.workspace);
+                        if record.deleted {
+                            continue;
+                        }
+                    }
                     let trail = store
                         .readable_slot_events(schedule, slot)?
                         .into_iter()
                         .map(|stored| stored.body)
                         .collect();
-                    let workspace_gone = store
-                        .workspace(record.body.workspace)?
-                        .is_some_and(|workspace| workspace.deleted);
                     owned.push(Owned {
                         body: record.body,
+                        deleted: record.deleted,
                         schedule,
                         slot,
                         trail,
                         workspace_gone,
                     });
                 }
-                Ok((settings, owned))
+                owned.sort_by_key(|one| one.deleted);
+                Ok((settings, owned, standing, unreadable))
             })
             .await;
-        let (settings, owned) = match read {
+        let (settings, owned, standing, unreadable) = match read {
             Ok(read) => read,
             Err(error) => {
                 tracing::warn!(%error, "the time limit pass could not read the store");
@@ -196,19 +232,31 @@ impl Inner {
                 after_read();
             }
         }
+        for (session, error) in unreadable {
+            if lock(&self.limit.unreadable).insert(session) {
+                tracing::warn!(%session, %error, "the workspace of a deleted scheduled session cannot be read, so its slot is not marked archived");
+            }
+        }
+        lock(&self.limit.seen_standing).extend(standing);
+        let mut archived = HashSet::new();
         for one in owned {
-            if one.workspace_gone
-                && started(&one.trail, one.body.id).is_some()
-                && !holds(&one.trail, |e| matches!(e, TrailEvent::Archived))
-            {
-                self.note(one.schedule, one.slot, TrailEvent::Archived)
-                    .await;
+            let begun = started(&one.trail, one.body.id).is_some();
+            let marked = holds(&one.trail, |e| matches!(e, TrailEvent::Archived));
+            if one.workspace_gone && begun && !marked && archived.insert((one.schedule, one.slot)) {
+                let at = self.archived_at(&one);
+                self.note(one.body.origin, at, TrailEvent::Archived).await;
+            }
+            if one.deleted {
+                if marked || !begun {
+                    lock(&self.limit.settled).insert(one.body.id);
+                }
+                continue;
             }
             match live.get(&one.body.id) {
                 Some(live) => self.limit_live(live, &one, &settings).await,
                 None => {
                     if let Some(action) = owed(&one.trail, one.body.state.is_ended()) {
-                        self.note(one.schedule, one.slot, TrailEvent::LimitDone { action })
+                        self.note_limit(one.schedule, one.slot, TrailEvent::LimitDone { action })
                             .await;
                     }
                 }
@@ -216,12 +264,21 @@ impl Inner {
         }
     }
 
+    fn archived_at(&self, one: &Owned) -> EpochMs {
+        let now = EpochMs(self.wall_now());
+        if !one.deleted || lock(&self.limit.seen_standing).contains(&one.body.workspace) {
+            return now;
+        }
+        let newest = one.trail.iter().map(|event| event.at.0).max();
+        newest.map_or(now, EpochMs)
+    }
+
     async fn limit_live(&self, live: &Live, one: &Owned, settings: &SharedSettings) {
         let trail = &one.trail;
         match over_limit(trail) {
             Some(OnLimit::Notify) => {
                 if !limit_done(trail) {
-                    self.note(
+                    self.note_limit(
                         one.schedule,
                         one.slot,
                         TrailEvent::LimitDone {
@@ -258,14 +315,14 @@ impl Inner {
                     action,
                     limit_minutes,
                 };
-                let noted = self.note(one.schedule, one.slot, over).await;
+                let noted = self.note_limit(one.schedule, one.slot, over).await;
                 drop(body);
                 if !noted {
                     return;
                 }
                 match action {
                     OnLimit::Notify => {
-                        self.note(
+                        self.note_limit(
                             one.schedule,
                             one.slot,
                             TrailEvent::LimitDone {
@@ -320,7 +377,7 @@ impl Inner {
         if tries >= STOP_TRIES {
             let failed = holds(&trail, |e| matches!(e, TrailEvent::StopFailed))
                 || self
-                    .note(one.schedule, one.slot, TrailEvent::StopFailed)
+                    .note_limit(one.schedule, one.slot, TrailEvent::StopFailed)
                     .await;
             if failed {
                 lock(&self.limit.given_up).insert(id);
@@ -384,28 +441,13 @@ impl Inner {
             }
         };
         if let Some(action) = owed(&trail, true) {
-            self.note(schedule, slot, TrailEvent::LimitDone { action })
+            self.note_limit(schedule, slot, TrailEvent::LimitDone { action })
                 .await;
         }
     }
 
-    async fn note(&self, schedule: ScheduleId, slot: EpochMs, event: TrailEvent) -> bool {
-        let body = FactoryBody::ScheduleEvent(ScheduleEvent {
-            schedule,
-            slot,
-            at: EpochMs(self.wall_now()),
-            event,
-        });
-        let me = self.me;
-        match self
-            .on_store(move |store| store.write_own_factory(me, body))
-            .await
-        {
-            Ok(_) => true,
-            Err(error) => {
-                tracing::warn!(%error, "a time limit event was not written");
-                false
-            }
-        }
+    async fn note_limit(&self, schedule: ScheduleId, slot: EpochMs, event: TrailEvent) -> bool {
+        let origin = Some(Origin::Scheduled { schedule, slot });
+        self.note(origin, EpochMs(self.wall_now()), event).await
     }
 }

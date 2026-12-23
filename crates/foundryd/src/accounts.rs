@@ -29,7 +29,12 @@ pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey>
 }
 
 pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
-    move |record| record.owner == me && record.provider == Provider::Claude && !record.removed
+    move |record| {
+        record.owner == me
+            && record.provider == Provider::Claude
+            && record.kind.is_subscription()
+            && !record.removed
+    }
 }
 
 pub const WHICH_ACCOUNT: &str = "Anthropic signs in the account your browser is signed in to. To add a different account, open the sign-in link in a private window.";
@@ -544,6 +549,7 @@ impl Inner {
 
     fn fresh(&self, id: AccountId, dir: &Path, sign_in: &SignIn) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner: self.me,
             provider: Provider::Claude,
@@ -1150,6 +1156,7 @@ mod tests {
             let directory = self.accounts().join(id.to_string());
             std::fs::create_dir_all(&directory).unwrap();
             AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id,
                 owner: self.me,
                 provider: Provider::Claude,
@@ -3806,5 +3813,41 @@ mod tests {
                 assert!(!reason.contains("sessions cannot start"), "{reason}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_providers {
+    use foundry_proto::factory::AccountKind;
+
+    use super::*;
+
+    #[test]
+    fn only_a_claude_subscription_of_this_machine_is_live_here() {
+        let me = MachineId::random();
+        let record = |provider: &str, kind: &str| -> AccountRecord {
+            serde_json::from_value(serde_json::json!({
+                "owner": me,
+                "id": foundry_proto::ids::AccountId::random(),
+                "provider": provider,
+                "kind": kind,
+                "identity": "acme/dev1@acme.dev",
+                "email": "dev1@acme.dev",
+                "directory": "accounts/one",
+                "status": "ready",
+            }))
+            .unwrap()
+        };
+        let live = live_here(me);
+        assert!(live(&record("claude", "subscription")));
+        for kind in ["api_key", "endpoint", "of_a_later_build"] {
+            assert!(!live(&record("claude", kind)), "{kind}");
+        }
+        assert_eq!(
+            record("claude", "of_a_later_build").kind,
+            AccountKind::Unknown
+        );
+        assert!(!live(&record("codex", "subscription")));
+        assert!(!live(&record("of_a_later_build", "subscription")));
     }
 }

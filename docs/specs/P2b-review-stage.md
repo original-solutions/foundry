@@ -81,7 +81,7 @@ factory:
 
 The coordinator reads both from the default branch's `.dw/config.yml`, like every other key, so a pull request cannot turn the stage off. Without `review_gate` nothing changes. With it, every launch message (a new run, a resume and a feedback round) gains this line, and the session reads that line, not the worktree's config:
 
-> The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.
+> The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`. Merge the base branch only when your branch conflicts with it, when a required check failed because of a change on it, or when you need code that landed there, not each time it moves. Check for a conflict once, just before you report. After a merge, compile and run only the tests that cover the files the merge conflicted in and the files you changed. This replaces any rule in the skill to merge whenever the base moves.
 
 The line tells the session to skip the persona panel and the `factory.gate` list. The gate session checks the acceptance criteria instead (`gate-session.md`, "The build session").
 

@@ -466,7 +466,7 @@ const STAY_ON_BRANCH: &str = "Stay on the branch the worktree was launched on: n
 
 const GATE_SENTENCE: &str = "runs its own gate after your draft PR.";
 
-const REVIEW_LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+const REVIEW_LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`. Merge the base branch only when your branch conflicts with it, when a required check failed because of a change on it, or when you need code that landed there, not each time it moves. Check for a conflict once, just before you report. After a merge, compile and run only the tests that cover the files the merge conflicted in and the files you changed. This replaces any rule in the skill to merge whenever the base moves.";
 
 pub fn reviewed(message: Message, review_gate: bool) -> Message {
     let Some(body) = message.body.as_deref().filter(|_| review_gate) else {
@@ -611,12 +611,57 @@ pub fn feedback(
     items: &[Feedback],
     body_path: &str,
 ) -> Message {
+    feedback_within(
+        BODY_LIMIT, repo, issue, login, branch, pr_url, items, body_path,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reviewed_feedback(
+    repo: &str,
+    issue: u64,
+    login: &str,
+    branch: &str,
+    pr_url: &str,
+    items: &[Feedback],
+    body_path: &str,
+    review_gate: bool,
+) -> Message {
+    let line = if review_gate {
+        REVIEW_LINE.len() + 1
+    } else {
+        0
+    };
+    let first = feedback_within(
+        BODY_LIMIT - line,
+        repo,
+        issue,
+        login,
+        branch,
+        pr_url,
+        items,
+        body_path,
+    );
+    reviewed(first, review_gate)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn feedback_within(
+    limit: usize,
+    repo: &str,
+    issue: u64,
+    login: &str,
+    branch: &str,
+    pr_url: &str,
+    items: &[Feedback],
+    body_path: &str,
+) -> Message {
     let pr_url = &one_line(pr_url, NAME_LIMIT);
     let head = format!(
         "{}\n\n{END_WITH_DONE}\n\n",
         launch_body(login, Some(feedback_paragraph(branch, pr_url)), None, None)
     );
-    let room = BODY_LIMIT.saturating_sub(head.len());
+    let room = limit.saturating_sub(head.len());
     let mut text = feedback_text_at(pr_url, items, INSTRUCTION_LIMIT);
     if text.len() > room {
         // The text only grows with the limit: the largest limit that fits, by halving the range.
@@ -1384,7 +1429,7 @@ pub fn gate_session_first(body_path: &str, criteria: &[String], runs: &GateRuns)
     Message::new(
         format!("Read {}", on_the_line(body_path)),
         format!(
-            "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write {RECEIPT_PATH} before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run.\n\n\
+            "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write {RECEIPT_PATH} before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run. A receipt file already there is from an earlier turn that the factory did not accept: write the whole file again, and keep nothing of what is in it.\n\n\
              The acceptance criteria of the issue, each as the line its block starts with:\n\n{listed}\n{runs}Write the acceptance receipt to {RECEIPT_PATH}, one block per acceptance criterion of the issue, blocks separated by a blank line, then stop. Do not edit anything else. Each block is one line above, copied exactly, then these lines:\n\n\
              test: <path in the git tree at this commit>\n\
              implementation: <path in the git tree at this commit>\n\
@@ -1756,7 +1801,7 @@ mod tests {
     mod review_line {
         use super::*;
 
-        const LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`.";
+        const LINE: &str = "The factory's gate session checks the acceptance criteria. The suite and the factory review run outside your session. Do not run `factory.gate`. Do not run the persona panel. Never settle a finding, and never edit `.review.md` or `.dw/config.yml`. Merge the base branch only when your branch conflicts with it, when a required check failed because of a change on it, or when you need code that landed there, not each time it moves. Check for a conflict once, just before you report. After a merge, compile and run only the tests that cover the files the merge conflicted in and the files you changed. This replaces any rule in the skill to merge whenever the base moves.";
 
         fn firsts() -> Vec<Message> {
             vec![
@@ -4308,7 +4353,7 @@ mod tests {
             let body = body();
             assert!(
                 body.contains(
-                    "Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run.\n\n"
+                    "Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run. A receipt file already there is from an earlier turn that the factory did not accept: write the whole file again, and keep nothing of what is in it.\n\n"
                 ),
                 "{body}"
             );
@@ -4332,7 +4377,7 @@ mod tests {
             assert_eq!(
                 message.body.as_deref(),
                 Some(
-                    "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run.\n\n\
+                    "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run. A receipt file already there is from an earlier turn that the factory did not accept: write the whole file again, and keep nothing of what is in it.\n\n\
                      The acceptance criteria of the issue, each as the line its block starts with:\n\n\
                      criterion: Tests first.\n\
                      criterion: The page says hello.\n\n\
@@ -4366,6 +4411,27 @@ mod tests {
             assert!(
                 body.contains(
                     "The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed."
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    mod a_receipt_file_already_there {
+        use super::*;
+
+        #[test]
+        fn the_first_message_says_it_is_from_an_earlier_turn_and_the_whole_file_is_written_again() {
+            let body = gate_session_first(
+                ".factory/issue.md",
+                &["Tests first.".to_owned()],
+                &GateRuns::Checks(vec!["lint".to_owned()]),
+            )
+            .body
+            .expect("the first message has a body");
+            assert!(
+                body.contains(
+                    "a `.factory` folder made anywhere else stops the run. A receipt file already there is from an earlier turn that the factory did not accept: write the whole file again, and keep nothing of what is in it.\n\n"
                 ),
                 "{body}"
             );

@@ -4,11 +4,12 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use foundry_proto::factory::CODEX_OPEN;
 use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, Edit, is_effort};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::factory::{known_efforts, one_word};
+use super::factory::{codex_sent, known_efforts, one_word};
 use super::{ApiError, Body, edit_status, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
@@ -42,6 +43,7 @@ fn read_seat(
     lens: CouncilLens,
     sent: &Value,
     stored: &CouncilSeat,
+    codex_open: bool,
 ) -> Result<CouncilSeat, ApiError> {
     let name = lens.as_str();
     let Value::Object(seat) = sent else {
@@ -51,10 +53,10 @@ fn read_seat(
     };
     if let Some(key) = seat
         .keys()
-        .find(|key| !matches!(key.as_str(), "model" | "effort"))
+        .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex"))
     {
         return Err(unprocessable(format!(
-            "a council seat takes model and effort only; {name} sends \"{key}\""
+            "a council seat takes model, effort and codex only; {name} sends \"{key}\""
         )));
     }
     let model_field = format!("{name}_model");
@@ -77,7 +79,18 @@ fn read_seat(
     {
         return Err(unprocessable_field(known_efforts(), &effort_field));
     }
-    Ok(CouncilSeat { model, effort })
+    let codex = codex_sent(
+        seat.get("codex"),
+        stored.codex.as_ref(),
+        "Choose a Codex model and an effort for this seat.",
+        &format!("{name}_codex"),
+        codex_open,
+    )?;
+    Ok(CouncilSeat {
+        codex,
+        model,
+        effort,
+    })
 }
 
 async fn save(
@@ -109,7 +122,9 @@ async fn save(
     let stored = on_store(&held.store, |store| store.settings())
         .await?
         .council;
-    let seat = |lens: CouncilLens| read_seat(lens, &sent[lens.as_str()], stored.seat(lens));
+    let codex_open = CODEX_OPEN.seats;
+    let seat =
+        |lens: CouncilLens| read_seat(lens, &sent[lens.as_str()], stored.seat(lens), codex_open);
     let settings = CouncilSettings {
         correctness: seat(CouncilLens::Correctness)?,
         shipping_risk: seat(CouncilLens::ShippingRisk)?,
@@ -133,6 +148,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use foundry_proto::factory::AgentModel;
     use foundry_proto::hex::Hex;
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::{CouncilSeat, CouncilSettings, Machine, SharedSettings};
@@ -280,10 +296,12 @@ mod tests {
                 after.council,
                 CouncilSettings {
                     correctness: CouncilSeat {
+                        codex: None,
                         model: Some("opus".into()),
                         effort: Some("xhigh".into()),
                     },
                     shipping_risk: CouncilSeat {
+                        codex: None,
                         model: None,
                         effort: Some("low".into()),
                     },
@@ -299,6 +317,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: Some("opus".into()),
                     effort: None,
                 },
@@ -338,6 +357,98 @@ mod tests {
             assert_eq!(error, "the council settings have no seat \"fourth\"");
         }
 
+        fn on_codex() -> CouncilSeat {
+            CouncilSeat {
+                codex: Some(AgentModel {
+                    model: "gpt-5.5".into(),
+                    effort: "high".into(),
+                }),
+                model: Some("opus".into()),
+                effort: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_save_with_no_codex_keeps_the_seats_stored_one_and_null_clears_it() {
+            let served = Served::new().await;
+            served.hold(CouncilSettings {
+                intent: on_codex(),
+                ..CouncilSettings::default()
+            });
+            let mut body = whole();
+            body["intent"] = serde_json::json!({ "model": "sonnet" });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                served.settings().council.intent,
+                CouncilSeat {
+                    model: Some("sonnet".into()),
+                    ..on_codex()
+                }
+            );
+
+            body["intent"] = serde_json::json!({ "model": "sonnet", "codex": null });
+            let (status, answer) = served.post(&body).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                served.settings().council.intent,
+                CouncilSeat {
+                    codex: None,
+                    model: Some("sonnet".into()),
+                    effort: None,
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_save_that_sets_a_seats_codex_is_refused_and_stores_nothing() {
+            let served = Served::new().await;
+            let mut body = whole();
+            body["intent"] =
+                serde_json::json!({ "codex": { "model": "gpt-5.5", "effort": "high" } });
+            let (error, _) = served.refused(body).await;
+            assert_eq!(error, "This build cannot run Codex yet.");
+        }
+
+        #[test]
+        fn a_seats_codex_needs_a_model_and_an_effort_and_is_taken_once_seats_are_open() {
+            let stored = CouncilSeat::default();
+            let read = |codex: Value, open: bool| {
+                let sent = serde_json::json!({ "effort": "low", "codex": codex });
+                read_seat(CouncilLens::Intent, &sent, &stored, open)
+            };
+            for codex in [
+                serde_json::json!({}),
+                serde_json::json!({ "model": "gpt-5.5" }),
+                serde_json::json!({ "effort": "high" }),
+                serde_json::json!({ "model": " ", "effort": "high" }),
+                serde_json::json!({ "model": "gpt-5.5", "effort": "" }),
+                serde_json::json!("gpt-5.5"),
+            ] {
+                match read(codex.clone(), true) {
+                    Err(ApiError::Refused { message, field, .. }) => {
+                        assert_eq!(message, "Choose a Codex model and an effort for this seat.");
+                        assert_eq!(field.as_deref(), Some("intent_codex"));
+                    }
+                    _ => panic!("{codex} is not refused with its field"),
+                }
+            }
+            let taken = read(
+                serde_json::json!({ "model": "gpt-5.5", "effort": "high" }),
+                true,
+            )
+            .ok()
+            .unwrap();
+            assert_eq!(
+                taken,
+                CouncilSeat {
+                    model: None,
+                    effort: Some("low".into()),
+                    ..on_codex()
+                }
+            );
+        }
+
         #[tokio::test]
         async fn a_key_in_a_seat_other_than_model_and_effort_is_422_and_names_the_lens_and_key() {
             let served = Served::new().await;
@@ -346,7 +457,7 @@ mod tests {
             let (error, _) = served.refused(body).await;
             assert_eq!(
                 error,
-                "a council seat takes model and effort only; shipping_risk sends \"budget\""
+                "a council seat takes model, effort and codex only; shipping_risk sends \"budget\""
             );
         }
 
@@ -386,6 +497,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: Some("opus".into()),
                     effort: Some("high".into()),
                 },
@@ -404,6 +516,7 @@ mod tests {
                 served.settings().council,
                 CouncilSettings {
                     correctness: CouncilSeat {
+                        codex: None,
                         model: Some("sonnet".into()),
                         effort: None,
                     },
@@ -457,6 +570,7 @@ mod tests {
             let served = Served::new().await;
             served.hold(CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: None,
                     effort: Some("ultra".into()),
                 },

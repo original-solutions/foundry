@@ -6,8 +6,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::factory::{
-    FactorySettings, HostKind, HostSettings, IdentityKey, Priority, ProjectFactory, ProjectHost,
-    Provider,
+    AgentModel, FactorySettings, HostKind, HostSettings, IdentityKey, Priority, ProjectFactory,
+    ProjectHost, Provider,
 };
 use crate::hex::Hex;
 use crate::ids::{LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
@@ -174,6 +174,12 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub away_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub codex_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,11 +463,14 @@ pub struct CouncilSeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub codex: Option<AgentModel>,
 }
 
 impl CouncilSeat {
     fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none()
+        self.model.is_none() && self.effort.is_none() && self.codex.is_none()
     }
 }
 
@@ -971,6 +980,7 @@ impl SharedSettings {
             Family::Pause => &self.pause_seen,
             Family::Council => &self.council_seen,
             Family::Away => &self.away_seen,
+            Family::Codex => &self.codex_seen,
         }
     }
 
@@ -987,6 +997,7 @@ impl SharedSettings {
             Family::Pause => &mut self.pause_seen,
             Family::Council => &mut self.council_seen,
             Family::Away => &mut self.away_seen,
+            Family::Codex => &mut self.codex_seen,
         }
     }
 
@@ -1004,12 +1015,20 @@ impl SharedSettings {
             Family::Schedule => self.schedules.clear(),
             Family::Skill => self.skills.clear(),
             Family::Lesson => self.lessons.clear(),
-            Family::Account => self.accounts = AccountSettings::default(),
+            Family::Account => {
+                self.accounts.defaults = None;
+                self.accounts
+                    .providers
+                    .retain(|provider, _| *provider == Provider::Codex);
+            }
             Family::Director => self.director = DirectorSettings::default(),
             Family::Learning => self.learnings.clear(),
             Family::Pause => self.paused.clear(),
             Family::Council => self.council = CouncilSettings::default(),
             Family::Away => self.away = None,
+            Family::Codex => {
+                self.accounts.providers.remove(&Provider::Codex);
+            }
         }
         self.seen_mut(family).clear();
     }
@@ -1071,11 +1090,26 @@ pub enum Outcome {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         runs: Vec<crate::factory::UnendedRun>,
     },
+    RefusedInFull {
+        sentence: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        conflict: bool,
+    },
 }
 
 impl Outcome {
     pub fn for_protocol(self, protocol: u16) -> Outcome {
         match self {
+            Outcome::RefusedInFull { sentence, conflict }
+                if protocol < crate::messages::AGENT_PROVIDERS_SINCE =>
+            {
+                Outcome::Refused {
+                    reason: sentence,
+                    conflict,
+                    field: None,
+                    runs: Vec::new(),
+                }
+            }
             Outcome::Refused {
                 reason, conflict, ..
             } if protocol < crate::messages::REFUSED_FIELDS_SINCE => Outcome::Refused {
@@ -1129,6 +1163,12 @@ pub enum SettingKey {
     Away,
 }
 
+pub const CODEX_KEYS: [SettingKey; 3] = [
+    SettingKey::AccountOrder(Provider::Codex),
+    SettingKey::AccountDisabled(Provider::Codex),
+    SettingKey::AccountRemoved(Provider::Codex),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Family {
     Factory,
@@ -1142,10 +1182,11 @@ pub enum Family {
     Pause,
     Council,
     Away,
+    Codex,
 }
 
 impl Family {
-    pub const ALL: [Family; 11] = [
+    pub const ALL: [Family; 12] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -1157,6 +1198,7 @@ impl Family {
         Family::Pause,
         Family::Council,
         Family::Away,
+        Family::Codex,
     ];
 
     pub fn since(self) -> u16 {
@@ -1172,6 +1214,7 @@ impl Family {
             Family::Pause => crate::messages::MACHINE_PAUSE_SINCE,
             Family::Council => crate::messages::COUNCIL_SETTINGS_SINCE,
             Family::Away => crate::messages::AWAY_SINCE,
+            Family::Codex => crate::messages::AGENT_PROVIDERS_SINCE,
         }
     }
 
@@ -1188,6 +1231,7 @@ impl Family {
             Family::Pause => "machine pause",
             Family::Council => "council",
             Family::Away => "away",
+            Family::Codex => "Codex account",
         }
     }
 }
@@ -1201,6 +1245,9 @@ impl SettingKey {
             Self::Schedule(_) => Some(Family::Schedule),
             Self::Skill(_) => Some(Family::Skill),
             Self::Lesson(_) => Some(Family::Lesson),
+            Self::AccountOrder(Provider::Codex)
+            | Self::AccountDisabled(Provider::Codex)
+            | Self::AccountRemoved(Provider::Codex) => Some(Family::Codex),
             Self::AccountOrder(_)
             | Self::AccountDisabled(_)
             | Self::AccountRemoved(_)
@@ -1234,7 +1281,7 @@ impl SettingKey {
     }
 
     pub fn is_account(&self) -> bool {
-        self.family() == Some(Family::Account)
+        matches!(self.family(), Some(Family::Account | Family::Codex))
     }
 
     pub fn is_director(&self) -> bool {
@@ -1896,6 +1943,8 @@ pub struct Schedule {
 
 impl Schedule {
     pub const DEFAULT_LIMIT_MINUTES: u32 = 120;
+    pub const LIMIT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+    pub const LIMIT_OUT_OF_RANGE: &str = "a schedule's limit is 1 to 1440 minutes";
 
     pub fn limit_minutes(&self) -> u32 {
         self.limit_minutes.unwrap_or(Self::DEFAULT_LIMIT_MINUTES)
@@ -2323,9 +2372,9 @@ pub(crate) mod tests {
 
         use super::*;
         use crate::messages::{
-            ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE,
-            HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL,
-            PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
+            ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
+            DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
+            MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE,
         };
 
         fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
@@ -2341,8 +2390,15 @@ pub(crate) mod tests {
                 SettingKey::Schedule(_) => ("schedule", Some(Family::Schedule)),
                 SettingKey::Skill(_) => ("skill", Some(Family::Skill)),
                 SettingKey::Lesson(_) => ("lesson", Some(Family::Lesson)),
+                SettingKey::AccountOrder(Provider::Codex) => ("codex_order", Some(Family::Codex)),
                 SettingKey::AccountOrder(_) => ("account_order", Some(Family::Account)),
+                SettingKey::AccountDisabled(Provider::Codex) => {
+                    ("codex_disabled", Some(Family::Codex))
+                }
                 SettingKey::AccountDisabled(_) => ("account_disabled", Some(Family::Account)),
+                SettingKey::AccountRemoved(Provider::Codex) => {
+                    ("codex_removed", Some(Family::Codex))
+                }
                 SettingKey::AccountRemoved(_) => ("account_removed", Some(Family::Account)),
                 SettingKey::AccountDefaults => ("account_defaults", Some(Family::Account)),
                 SettingKey::Director => ("director", Some(Family::Director)),
@@ -2353,7 +2409,13 @@ pub(crate) mod tests {
             }
         }
 
-        const VARIANTS: usize = 20;
+        const VARIANTS: usize = 23;
+
+        fn account_values(held: &ProviderAccounts) -> usize {
+            usize::from(!held.order.is_empty())
+                + usize::from(!held.disabled.is_empty())
+                + usize::from(!held.removed.is_empty())
+        }
 
         fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId, u64>) {
             let (values, seen) = match family {
@@ -2372,12 +2434,9 @@ pub(crate) mod tests {
                     settings
                         .accounts
                         .providers
-                        .values()
-                        .map(|held| {
-                            usize::from(!held.order.is_empty())
-                                + usize::from(!held.disabled.is_empty())
-                                + usize::from(!held.removed.is_empty())
-                        })
+                        .iter()
+                        .filter(|(provider, _)| **provider != Provider::Codex)
+                        .map(|(_, held)| account_values(held))
                         .sum::<usize>()
                         + usize::from(settings.accounts.defaults.is_some()),
                     &settings.account_seen,
@@ -2396,12 +2455,21 @@ pub(crate) mod tests {
                     &settings.council_seen,
                 ),
                 Family::Away => (usize::from(settings.away.is_some()), &settings.away_seen),
+                Family::Codex => (
+                    settings
+                        .accounts
+                        .providers
+                        .get(&Provider::Codex)
+                        .map_or(0, account_values),
+                    &settings.codex_seen,
+                ),
             };
             (values, (**seen).clone())
         }
 
         fn every_key_and_family() -> SharedSettings {
             let mut settings = super::away::settings_with_away();
+            super::account_setting::hold_codex(&mut settings);
             let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
             let project = settings.projects[0].id;
             let plain = [
@@ -2475,7 +2543,11 @@ pub(crate) mod tests {
                 assert_eq!(key.is_schedule(), family == Some(Family::Schedule), "{key}");
                 assert_eq!(key.is_skill(), family == Some(Family::Skill), "{key}");
                 assert_eq!(key.is_lesson(), family == Some(Family::Lesson), "{key}");
-                assert_eq!(key.is_account(), family == Some(Family::Account), "{key}");
+                assert_eq!(
+                    key.is_account(),
+                    matches!(family, Some(Family::Account | Family::Codex)),
+                    "{key}"
+                );
                 assert_eq!(key.is_director(), family == Some(Family::Director), "{key}");
                 assert_eq!(key.is_learning(), family == Some(Family::Learning), "{key}");
                 assert_eq!(key.is_pause(), family == Some(Family::Pause), "{key}");
@@ -2505,6 +2577,7 @@ pub(crate) mod tests {
                     Family::Pause,
                     Family::Council,
                     Family::Away,
+                    Family::Codex,
                 ]
             );
             assert_eq!(
@@ -2521,6 +2594,7 @@ pub(crate) mod tests {
                     MACHINE_PAUSE_SINCE,
                     COUNCIL_SETTINGS_SINCE,
                     AWAY_SINCE,
+                    AGENT_PROVIDERS_SINCE,
                 ]
             );
             assert_eq!(
@@ -2536,7 +2610,8 @@ pub(crate) mod tests {
                     "learning",
                     "machine pause",
                     "council",
-                    "away"
+                    "away",
+                    "Codex account"
                 ]
             );
             for family in Family::ALL {
@@ -2625,6 +2700,7 @@ pub(crate) mod tests {
             assert_eq!(settings.director_seen.get(&mac), Some(&106));
             assert_eq!(settings.learning_seen.get(&mac), Some(&107));
             assert_eq!(settings.council_seen.get(&mac), Some(&109));
+            assert_eq!(settings.codex_seen.get(&mac), Some(&111));
         }
     }
 
@@ -2790,6 +2866,7 @@ pub(crate) mod tests {
             council_seen: Box::default(),
             away: None,
             away_seen: Box::default(),
+            codex_seen: Box::default(),
         }
     }
 
@@ -3225,6 +3302,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refusal_in_full_is_a_plain_refusal_on_a_link_below_agent_providers() {
+        for conflict in [false, true] {
+            let refused = Outcome::RefusedInFull {
+                sentence: "Update it.".into(),
+                conflict,
+            };
+            let json = serde_json::to_string(&refused).unwrap();
+            assert_eq!(serde_json::from_str::<Outcome>(&json).unwrap(), refused);
+            assert_eq!(
+                refused
+                    .clone()
+                    .for_protocol(crate::messages::AGENT_PROVIDERS_SINCE),
+                refused
+            );
+            for protocol in [0, crate::messages::AGENT_PROVIDERS_SINCE - 1] {
+                assert_eq!(
+                    refused.clone().for_protocol(protocol),
+                    Outcome::Refused {
+                        reason: "Update it.".into(),
+                        conflict,
+                        field: None,
+                        runs: Vec::new(),
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_refusal_names_its_field_only_on_a_link_at_protocol_10_or_later() {
         let refused = Outcome::Refused {
             reason: "no".into(),
@@ -3283,6 +3389,7 @@ pub(crate) mod tests {
 
     pub(crate) fn factory_settings() -> FactorySettings {
         FactorySettings {
+            codex: None,
             paused: true,
             poll_seconds: 15,
             feedback_seconds: 300,
@@ -3351,6 +3458,7 @@ pub(crate) mod tests {
         assert_eq!(
             defaults,
             FactorySettings {
+                codex: None,
                 paused: false,
                 poll_seconds: 30,
                 feedback_seconds: 600,
@@ -6081,7 +6189,7 @@ pub(crate) mod tests {
                 "account_order",
                 "account_order:",
                 "account_order:unknown",
-                "account_order:codex",
+                "account_order:gemini",
                 "account_order:Claude",
                 "account_disabled:",
                 "account_removed:openai",
@@ -6100,6 +6208,91 @@ pub(crate) mod tests {
             ] {
                 assert!(!key.is_account(), "{key}");
             }
+        }
+
+        fn read_before_agent_providers(key: &str) -> Result<(), String> {
+            let key = key.strip_prefix("overwritten:").unwrap_or(key);
+            match key.split_once(':') {
+                Some(("account_order" | "account_disabled" | "account_removed", "claude")) => {
+                    Ok(())
+                }
+                Some(("account_order" | "account_disabled" | "account_removed", _)) => {
+                    Err(format!("`{key}` names no setting"))
+                }
+                _ => Ok(()),
+            }
+        }
+
+        pub(super) fn hold_codex(settings: &mut SharedSettings) {
+            let claude = settings.accounts.providers[&Provider::Claude].clone();
+            settings.accounts.providers.insert(Provider::Codex, claude);
+            let by = settings.machines[0].id;
+            for key in CODEX_KEYS {
+                for stamped in [
+                    StampKey::Setting(key.clone()),
+                    StampKey::Overwritten(key.clone()),
+                ] {
+                    settings.stamps.insert(stamped, Stamp { seq: 90, by });
+                }
+                settings.overwritten.insert(
+                    key,
+                    Overwritten {
+                        kept: None,
+                        lost: None,
+                        lost_stamp: Stamp { seq: 1, by },
+                    },
+                );
+            }
+            *settings.codex_seen = [(by, 90)].into();
+        }
+
+        fn holding_codex() -> SharedSettings {
+            let mut settings = settings_with_accounts();
+            hold_codex(&mut settings);
+            settings
+        }
+
+        #[test]
+        fn a_copy_below_agent_providers_holds_no_key_an_older_peer_cannot_read() {
+            let settings = holding_codex();
+            let read = |copy: &SharedSettings| -> Result<(), String> {
+                copy.stamps
+                    .keys()
+                    .map(ToString::to_string)
+                    .chain(copy.overwritten.keys().map(ToString::to_string))
+                    .try_for_each(|key| read_before_agent_providers(&key))
+            };
+            assert!(read(&settings).is_err());
+            for protocol in ACCOUNTS_SINCE..crate::messages::AGENT_PROVIDERS_SINCE {
+                let copy = settings.for_protocol(protocol);
+                assert_eq!(read(&copy), Ok(()), "protocol {protocol}");
+                assert!(!copy.accounts.providers.contains_key(&Provider::Codex));
+                assert!(copy.codex_seen.is_empty(), "protocol {protocol}");
+                assert!(!copy.account_seen.is_empty(), "protocol {protocol}");
+                assert_eq!(copy.account_seen, settings.account_seen);
+                assert!(copy.accounts.providers.contains_key(&Provider::Claude));
+                assert!(
+                    copy.stamps
+                        .contains_key(&StampKey::Setting(SettingKey::AccountOrder(
+                            Provider::Claude
+                        )))
+                );
+            }
+            assert_eq!(
+                settings.for_protocol(crate::messages::AGENT_PROVIDERS_SINCE),
+                settings
+            );
+        }
+
+        #[test]
+        fn codex_seen_is_written_by_that_name_and_only_when_it_holds_a_mark() {
+            let settings = holding_codex();
+            let by = settings.machines[0].id;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["codex_seen"][by.to_string()], 90, "{json}");
+            assert_round_trip(&settings);
+            let bare = serde_json::to_value(settings_with_accounts()).unwrap();
+            assert!(bare.get("codex_seen").is_none(), "{bare}");
         }
 
         #[test]
@@ -6320,7 +6513,7 @@ pub(crate) mod tests {
             let json = serde_json::json!({
                 "providers": {
                     "claude": {"order": [identity(1)]},
-                    "codex": {"order": [identity(2)]},
+                    "grok": {"order": [identity(2)]},
                     "gemini": {"removed": [identity(3)]},
                 },
             });
@@ -6335,7 +6528,7 @@ pub(crate) mod tests {
         #[test]
         fn defaults_naming_a_provider_this_build_does_not_know_are_written_as_they_were_read() {
             let defaults =
-                serde_json::json!({"provider": "codex", "model": "gpt", "effort": "low"});
+                serde_json::json!({"provider": "gemini", "model": "gpt", "effort": "low"});
             let json = serde_json::json!({"defaults": defaults});
             let read: AccountSettings = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(serde_json::to_value(&read).unwrap(), json);
@@ -6349,7 +6542,7 @@ pub(crate) mod tests {
 
         #[test]
         fn defaults_naming_a_provider_this_build_does_not_know_read_as_claude_opus_high() {
-            for provider in ["codex", "unknown", "Claude", ""] {
+            for provider in ["gemini", "unknown", "Claude", ""] {
                 let json = serde_json::json!({
                     "defaults": {"provider": provider, "model": "gpt", "effort": "low"},
                 });
@@ -6368,7 +6561,7 @@ pub(crate) mod tests {
             let wire = serde_json::to_value(provider).unwrap();
             assert_eq!(wire, provider.as_str());
             assert_eq!(known_provider(provider.as_str()), Some(provider));
-            for text in ["unknown", "codex", "Claude", ""] {
+            for text in ["unknown", "gemini", "Claude", ""] {
                 assert_eq!(known_provider(text), None, "{text}");
             }
         }
@@ -7628,7 +7821,7 @@ pub(crate) mod tests {
         #[test]
         fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
             assert_eq!(Family::ALL[8], Family::Pause);
-            assert_eq!(Family::ALL.len(), 11);
+            assert_eq!(Family::ALL.len(), 12);
             assert_eq!(Family::Pause.name(), "machine pause");
             assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
             assert!(Family::Learning.since() < Family::Pause.since());
@@ -7753,10 +7946,12 @@ pub(crate) mod tests {
         pub(crate) fn council_set() -> CouncilSettings {
             CouncilSettings {
                 correctness: CouncilSeat {
+                    codex: None,
                     model: Some("opus".into()),
                     effort: None,
                 },
                 shipping_risk: CouncilSeat {
+                    codex: None,
                     model: None,
                     effort: Some("high".into()),
                 },
@@ -7845,6 +8040,7 @@ pub(crate) mod tests {
             assert_eq!(
                 read.intent,
                 CouncilSeat {
+                    codex: None,
                     model: Some("sonnet".into()),
                     effort: None,
                 }
@@ -7853,6 +8049,28 @@ pub(crate) mod tests {
             assert_eq!(read.shipping_risk, CouncilSeat::default());
             assert!(!read.is_default());
             assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+        }
+
+        #[test]
+        fn a_seat_with_only_codex_is_written_and_one_without_it_writes_no_codex() {
+            let codex = AgentModel {
+                model: "gpt-5.5-codex".into(),
+                effort: "high".into(),
+            };
+            let settings = CouncilSettings {
+                intent: CouncilSeat {
+                    codex: Some(codex),
+                    ..CouncilSeat::default()
+                },
+                ..council_set()
+            };
+            assert_round_trip(&settings);
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(
+                json["intent"],
+                serde_json::json!({ "codex": { "model": "gpt-5.5-codex", "effort": "high" } })
+            );
+            assert!(json["correctness"].get("codex").is_none(), "{json}");
         }
 
         #[test]
@@ -7986,6 +8204,7 @@ pub(crate) mod tests {
             );
             let both = CouncilSettings {
                 intent: CouncilSeat {
+                    codex: None,
                     model: Some("haiku".into()),
                     effort: Some("low".into()),
                 },
@@ -8196,7 +8415,7 @@ pub(crate) mod tests {
             assert_eq!(key.since(), AWAY_SINCE);
             assert_eq!(Family::Away.since(), AWAY_SINCE);
             assert_eq!(Family::Away.name(), "away");
-            assert_eq!(Family::ALL.last(), Some(&Family::Away));
+            assert_eq!(Family::ALL[10], Family::Away);
             assert_eq!(
                 "overwritten:away".parse::<StampKey>().unwrap(),
                 StampKey::Overwritten(key)

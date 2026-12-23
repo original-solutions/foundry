@@ -125,19 +125,30 @@ A machine that later shows the tag refused or rolled back: `docs/install.md`, "U
 
 ## 6. Bump `main`
 
-Only after a green publish. Up to 3 attempts, each one from the top:
+Only after a green publish. `main` takes changes only through a pull request with green checks, so the bump is one:
 
 ```bash
-cd <wt> && git fetch -q origin main && git reset -q --hard origin/main || exit 1
+cd <wt> && git fetch -q origin main && git checkout -q --detach origin/main || exit 1
 now=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
 if [ "$(printf '%s\n' "$now" X.Y.Z | sort -V | tail -1)" = "$now" ]; then echo "main already at $now"; exit 0; fi
 perl -pi -e 's/^version = "[^"]*"/version = "X.Y.Z"/ if /^\[workspace\.package\]/ ... /^\[/' Cargo.toml
 cargo update --workspace --offline || cargo update --workspace
 git diff --numstat
-git commit -qam "chore(release): vX.Y.Z [skip ci]" && git push origin HEAD:main && git rev-parse --short HEAD
+git commit -qam "chore(release): vX.Y.Z" && git push -q origin HEAD:refs/heads/release-bump-vX.Y.Z || exit 1
+git rev-parse HEAD
+gh pr create -R original-solutions/foundry --base main --head release-bump-vX.Y.Z --title "chore(release): vX.Y.Z" --body "$(printf '%s\n' 'Sets the workspace version on main to the published release.' '' '## Testing' '`git diff` shows only the version in Cargo.toml and Cargo.lock. The checks are green.' '' '## Risk: 0/5' '' '## How to revert' 'Revert this commit. The published release is not affected.')"
 ```
 
-`main` already at `X.Y.Z` or higher is done; nothing is written. The same `git diff --numstat` check as step 3 applies before the commit. `[skip ci]` avoids spawning 16 redundant `check.yml` jobs (including a 17-minute `macos-check`) for a post-publish bookkeeping bump, keeping the 5-slot macOS runner pool clear for the next release or hotfix. Step 1 skips commits without a green `check.yml` run, so the next release always picks the latest green code commit on `main`. A push refused as non-fast-forward (`main` moved) is the only case to retry. Any other refusal, or three non-fast-forward refusals, stops here: report that `vX.Y.Z` is published and `main` was not bumped. That is bookkeeping, not a failed release: the next release takes its version from the highest tag and bumps `main` then.
+`main` already at `X.Y.Z` or higher is done; nothing is written. The same `git diff --numstat` check as step 3 applies before the commit. The branch commit carries no `[skip ci]`: with it the required checks never report and the pull request cannot merge.
+
+Give the user the report now, with the pull request as `main`'s line: the release is out and does not wait for the bump. Then run this in the background and say how it ended:
+
+```bash
+gh pr checks <pr> -R original-solutions/foundry --watch --fail-fast >/dev/null &&
+gh pr merge <pr> -R original-solutions/foundry --squash --match-head-commit <bump sha> --subject "chore(release): vX.Y.Z [skip ci]" --body ""
+```
+
+`[skip ci]` on the merge commit spares `main` a second run of checks the pull request just passed. Step 1 skips commits without a green `check.yml` run, so the next release still picks the latest green code commit. A failed check or a refused merge stops here: report that `vX.Y.Z` is published and `main` was not bumped. That is bookkeeping, not a failed release: the next release takes its version from the highest tag and bumps `main` then. Close a bump pull request that a newer release has overtaken.
 
 Then remove the worktree and its temporary parent:
 
@@ -159,7 +170,7 @@ Released vX.Y.Z in <session seconds>s (target 354s: 80% under the old 29.5 min)
   stages:  <the line above>
   base:    <short sha> on main, check.yml green (<n> newer main commits not in it)
   release: https://github.com/original-solutions/foundry/releases/tag/vX.Y.Z (8 assets)
-  main:    bumped to X.Y.Z in <short sha>   (or: already at <version>; or: not bumped after 3 tries, next release bumps it)
+  main:    bump in #<pr>, merges when its checks pass   (or: already at <version>; or: not bumped, the next release bumps it)
   machines: hold it ready within 10 minutes; install from Settings → Machines
 ```
 

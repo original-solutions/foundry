@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::factory::{IdentityKey, RunId};
+use crate::factory::{IdentityKey, Provider, RunId};
 use crate::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use crate::state::{SessionState, TerminalState};
 use crate::units::{Bytes, EpochMs};
@@ -82,6 +82,12 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub origin: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Provider::is_claude")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Provider>"))]
+    pub provider: Provider,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub director_thread: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +334,7 @@ pub(crate) mod tests {
             version: 12,
             deleted: true,
             body: Session {
+                provider: Provider::Claude,
                 id: SessionId::random(),
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
@@ -342,6 +349,7 @@ pub(crate) mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         }
     }
@@ -612,6 +620,21 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_session_record_says_it_is_a_director_threads_only_when_it_is() {
+            let mut record = session();
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert!(json.get("director_thread").is_none(), "{json}");
+            let read: Session = serde_json::from_value(json).unwrap();
+            assert!(!read.director_thread);
+
+            record.body.director_thread = true;
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert_eq!(json["director_thread"], true);
+            let read: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(read, record.body);
+        }
+
+        #[test]
         fn a_session_without_an_origin_round_trips_and_writes_no_origin_key() {
             let record = session();
             assert_eq!(record.body.origin, None);
@@ -851,6 +874,7 @@ pub(crate) mod tests {
                     version: 5,
                     deleted: false,
                     body: Session {
+                        provider: Provider::Claude,
                         id: SessionId(id(a)),
                         workspace: WorkspaceId(id(b)),
                         terminal: TerminalId(id(c)),
@@ -865,6 +889,7 @@ pub(crate) mod tests {
                         account: None,
                         run: None,
                         origin: None,
+                        director_thread: false,
                     },
                 }),
             ),
@@ -1072,6 +1097,7 @@ pub(crate) mod tests {
                 version: 1,
                 deleted,
                 body: Session {
+                    provider: Provider::Claude,
                     id: SessionId::random(),
                     workspace,
                     terminal: TerminalId::random(),
@@ -1086,6 +1112,7 @@ pub(crate) mod tests {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             }
         }
@@ -1118,5 +1145,36 @@ pub(crate) mod tests {
             assert!(elsewhere.runs_on(me));
             assert!(!elsewhere.runs_in(me, workspace));
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_providers_tests {
+    use super::tests::session;
+    use super::*;
+    use crate::assert_round_trip;
+
+    #[test]
+    fn a_session_with_no_provider_is_claude_s_and_a_claude_session_writes_none() {
+        let session = session();
+        assert_eq!(session.body.provider, Provider::Claude);
+        let json = serde_json::to_value(&session).unwrap();
+        assert!(json["body"].get("provider").is_none(), "{json}");
+        assert_eq!(
+            serde_json::from_value::<Record<Session>>(json).unwrap(),
+            session
+        );
+    }
+
+    #[test]
+    fn a_codex_session_round_trips_and_a_later_provider_reads_as_unknown() {
+        let mut codex = session();
+        codex.body.provider = Provider::Codex;
+        assert_round_trip(&codex);
+        let mut json = serde_json::to_value(&codex).unwrap();
+        assert_eq!(json["body"]["provider"], "codex", "{json}");
+        json["body"]["provider"] = "gemini".into();
+        let read: Record<Session> = serde_json::from_value(json).unwrap();
+        assert_eq!(read.body.provider, Provider::Unknown);
     }
 }

@@ -43,6 +43,8 @@ const DIRECTOR_OWNER: &str = "director";
 pub(super) const WORKSPACE: &str = "workspace";
 pub(super) const GATE: &str = "gate";
 pub(super) const COUNCIL: &str = "council";
+pub(super) const TRANSCRIPT: &str = "transcript";
+pub(super) const DONE: &str = "done";
 pub(super) const ASKED_BY: &str = "asked-by-comment";
 pub(super) const SEAT_REFUSALS: &str = "council-refused";
 pub(super) const SEAT_REFUSAL: &str = "x\n";
@@ -80,6 +82,27 @@ pub struct FactoryStart {
 pub struct GateStart {
     pub project: ProjectId,
     pub model: String,
+    pub effort: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadSessionKind {
+    Conversation,
+    HandOff,
+}
+
+impl ThreadSessionKind {
+    fn mark(self) -> MarkKind {
+        match self {
+            Self::Conversation => MarkKind::Conversation,
+            Self::HandOff => MarkKind::HandOff,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ThreadSessionStart {
+    pub kind: ThreadSessionKind,
     pub effort: String,
 }
 
@@ -254,6 +277,13 @@ pub(super) enum FactoryArgs {
     Watching,
     Arbiter,
     Council,
+    Thread,
+}
+
+impl FactoryArgs {
+    pub fn reads_checked(self) -> bool {
+        matches!(self, Self::Council | Self::Thread)
+    }
 }
 
 /// The factory sessions, live or ended, and the mark each has, and how many times each
@@ -274,6 +304,7 @@ pub(super) struct FactoryState {
     pub counts: HashMap<SessionId, turns::Tally>,
     /// The workspaces of `workspaces` that were archived, until their sessions are swept.
     pub archived: HashSet<WorkspaceId>,
+    pub done_with: HashSet<SessionId>,
     /// The sweeper task, once started. It holds the daemon's state, so dropping the sessions
     /// aborts it.
     pub sweeper: Option<tokio::task::AbortHandle>,
@@ -287,6 +318,30 @@ pub(super) struct Seat {
 impl Seat {
     pub fn new(worktree: PathBuf) -> Self {
         Self { worktree }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadStanding {
+    Working,
+    Rest,
+    Ended(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadLook {
+    pub standing: ThreadStanding,
+    pub turn: u64,
+    pub text: Option<String>,
+}
+
+impl ThreadLook {
+    fn over(reason: &str) -> Self {
+        Self {
+            standing: ThreadStanding::Ended(reason.to_owned()),
+            turn: 0,
+            text: None,
+        }
     }
 }
 
@@ -305,7 +360,6 @@ impl FactoryState {
 /// What [`Inner::start`] adds for a factory session. It holds the token, so it has no `Debug`.
 pub(super) struct FactoryLaunch {
     pub id: SessionId,
-    pub project: ProjectId,
     pub mark: Mark,
     pub effort: String,
     /// The child's extra environment: the token and the askpass.
@@ -334,6 +388,13 @@ pub(super) fn remove_folder(folder: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+fn keep_in(folder: &Path, name: &str, text: &str) -> Result<(), SessionError> {
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    turns::write_text(&folder.join(name), text)
 }
 
 pub(super) fn seat_refusals(folder: &Path) -> PathBuf {
@@ -1128,7 +1189,6 @@ async fn local_launch(
     .await??;
     Ok(FactoryLaunch {
         id,
-        project: start.project,
         mark: Mark::of(start.project, MarkKind::Build),
         effort: start.effort,
         env,
@@ -1374,6 +1434,195 @@ impl Sessions {
         }
     }
 
+    pub async fn start_thread_session(
+        &self,
+        workspace: WorkspaceId,
+        own_folder: &Path,
+        start: ThreadSessionStart,
+        line: &str,
+    ) -> Result<SessionId, SessionError> {
+        let generation = self.ends_so_far(workspace);
+        let inner = self.inner.clone();
+        let own_folder = own_folder.to_path_buf();
+        let prompt = super::first_prompt(line);
+        tokio::spawn(async move {
+            let mut env = git_auth::helpers_off_env();
+            env.push((claude::NO_AUTO_COMPACT_VAR.into(), "1".into()));
+            let launch = FactoryLaunch {
+                id: SessionId::random(),
+                mark: Mark {
+                    owner: MarkOwner::Director,
+                    kind: Some(start.kind.mark()),
+                },
+                effort: start.effort,
+                env,
+                generation,
+                first_body: None,
+                args: FactoryArgs::Thread,
+                hub: None,
+                run: None,
+                comment: None,
+            };
+            inner
+                .start_kind(
+                    workspace,
+                    &own_folder,
+                    claude::ARBITER_MODEL,
+                    prompt.as_deref(),
+                    super::Kind::Gate(&launch),
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub async fn end_thread_session(&self, session: SessionId) -> Result<(), SessionError> {
+        self.end_factory_session(session).await?;
+        let of_a_thread = lock(&self.inner.factory)
+            .marks
+            .get(&session)
+            .is_some_and(|mark| mark.project().is_none());
+        if of_a_thread {
+            self.inner.be_done_with(vec![session]).await;
+        }
+        Ok(())
+    }
+
+    pub async fn end_threads_in(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
+        self.end_factory(workspace).await?;
+        let over: Vec<SessionId> = {
+            let state = lock(&self.inner.factory);
+            state
+                .workspaces
+                .iter()
+                .filter(|(id, of)| {
+                    **of == workspace
+                        && state
+                            .marks
+                            .get(id)
+                            .is_some_and(|mark| mark.project().is_none())
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        self.inner.be_done_with(over).await;
+        Ok(())
+    }
+
+    pub async fn holds_thread(&self, session: SessionId) -> Result<bool, SessionError> {
+        let marked = lock(&self.inner.factory)
+            .marks
+            .get(&session)
+            .map(|mark| mark.project().is_none());
+        if let Some(of_a_thread) = marked {
+            return Ok(of_a_thread);
+        }
+        let state = match self.inner.live(session) {
+            Some(live) if live.ended_on_purpose.load(Ordering::SeqCst) => return Ok(true),
+            Some(live) => Some(live.body.lock().await.state),
+            None => self.kept_state(session).await?,
+        };
+        Ok(state.is_none_or(SessionState::is_ended))
+    }
+
+    pub async fn thread_look(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<ThreadLook>, SessionError> {
+        let kept_here = {
+            let state = lock(&self.inner.factory);
+            let mark = state.marks.get(&session);
+            if mark.is_some_and(|mark| mark.project().is_some()) {
+                return Ok(None);
+            }
+            mark.is_some() && state.workspaces.contains_key(&session)
+        };
+        let live = self.inner.live(session);
+        let (state, turn) = {
+            let body = match &live {
+                Some(live) => Some(live.body.lock().await),
+                None => None,
+            };
+            let state = match &body {
+                Some(body) => Some(body.state),
+                None => self.kept_state(session).await?,
+            };
+            let turn = if kept_here {
+                self.inner.tally(session).await?.want.turn
+            } else {
+                0
+            };
+            (state, turn)
+        };
+        let Some(state) = state else {
+            return Ok(Some(ThreadLook::over("the session is not here")));
+        };
+        let closed = live.is_some_and(|live| live.ended_on_purpose.load(Ordering::SeqCst));
+        let over = match state {
+            _ if closed => Some("the session ended"),
+            SessionState::Finished => Some("the session ended"),
+            SessionState::Failed => Some("the session failed"),
+            _ => None,
+        };
+        if !kept_here {
+            return Ok(over.map(ThreadLook::over));
+        }
+        let said = if turn == 0 {
+            None
+        } else {
+            self.turn_text(session, turn).await
+        };
+        if turn > 0 && said.is_none() && over.is_none() {
+            return Err(SessionError::Io {
+                what: "the session's last turn".into(),
+                source: std::io::Error::other("its file cannot be read"),
+            });
+        }
+        let api_error = said.as_ref().and_then(|said| said.api_error.clone());
+        let standing = match (over, state, api_error) {
+            (Some(reason), _, _) => ThreadStanding::Ended(reason.to_owned()),
+            (None, SessionState::Idle, Some(api_error)) => {
+                ThreadStanding::Ended(format!("the turn ended in an API error: {api_error}"))
+            }
+            (None, SessionState::Idle, None) if turn > 0 => ThreadStanding::Rest,
+            _ => ThreadStanding::Working,
+        };
+        Ok(Some(ThreadLook {
+            standing,
+            turn,
+            text: said.map(|said| said.message),
+        }))
+    }
+
+    async fn kept_state(&self, session: SessionId) -> Result<Option<SessionState>, SessionError> {
+        let me = self.inner.me;
+        let record = self
+            .inner
+            .on_store(move |store| store.session(session))
+            .await?;
+        Ok(record
+            .filter(|record| record.owner == me && !record.deleted)
+            .map(|record| record.body.state))
+    }
+
+    pub async fn hidden_texts(&self, texts: Vec<String>) -> Result<Vec<String>, SessionError> {
+        let hider = self.inner.hider();
+        blocking(move || texts.iter().map(|text| hider.hide_body(text)).collect()).await?
+    }
+
+    pub fn hides(&self) -> impl Fn(&str) -> String + Send + 'static {
+        let hider = self.inner.hider();
+        move |text| hider.hide(text)
+    }
+
+    fn ends_so_far(&self, workspace: WorkspaceId) -> u64 {
+        lock(&self.inner.factory)
+            .ended
+            .get(&workspace)
+            .copied()
+            .unwrap_or(0)
+    }
+
     async fn start_gate_kind(
         &self,
         workspace: WorkspaceId,
@@ -1384,11 +1633,7 @@ impl Sessions {
         args: FactoryArgs,
     ) -> Result<SessionId, SessionError> {
         check_body(&first)?;
-        let generation = lock(&self.inner.factory)
-            .ended
-            .get(&workspace)
-            .copied()
-            .unwrap_or(0);
+        let generation = self.ends_so_far(workspace);
         let inner = self.inner.clone();
         let worktree = worktree.to_path_buf();
         let prompt = super::first_prompt(&first.line);
@@ -1410,7 +1655,6 @@ impl Sessions {
             }
             let launch = FactoryLaunch {
                 id,
-                project: start.project,
                 mark,
                 effort: start.effort,
                 env,
@@ -1519,11 +1763,7 @@ impl Sessions {
 
     #[cfg(test)]
     pub(crate) fn factory_ends(&self, workspace: WorkspaceId) -> u64 {
-        lock(&self.inner.factory)
-            .ended
-            .get(&workspace)
-            .copied()
-            .unwrap_or(0)
+        self.ends_so_far(workspace)
     }
 
     pub async fn cut_off_factory(&self, workspace: WorkspaceId) -> Result<(), SessionError> {
@@ -1579,22 +1819,58 @@ impl Sessions {
 }
 
 impl Inner {
-    pub(super) fn keep_transcript(&self, id: SessionId, path: &str) {
-        let mut state = lock(&self.factory);
-        if state
-            .marks
-            .get(&id)
-            .is_some_and(|mark| mark.keeps_transcript())
+    pub(super) async fn keep_transcript(&self, id: SessionId, path: &str) {
         {
-            state.transcripts.insert(id, path.to_owned());
+            let mut state = lock(&self.factory);
+            let Some(mark) = state.marks.get(&id).copied() else {
+                return;
+            };
+            if !mark.keeps_transcript() {
+                return;
+            }
+            let before = state.transcripts.insert(id, path.to_owned());
+            if mark.project().is_some() || before.as_deref() == Some(path) {
+                return;
+            }
+        }
+        let own = folder(&self.dir, id);
+        let text = path.to_owned();
+        let kept = blocking(move || keep_in(&own, TRANSCRIPT, &text)).await;
+        if let Err(error) = kept.and_then(|kept| kept) {
+            tracing::warn!(session = %id, %error, "the place of a session's transcript was not kept");
         }
     }
 
-    pub(super) fn seat_worktree(&self, id: SessionId) -> Option<PathBuf> {
-        lock(&self.factory)
-            .seats
+    async fn be_done_with(&self, over: Vec<SessionId>) {
+        let over: Vec<SessionId> = {
+            let state = lock(&self.factory);
+            over.into_iter()
+                .filter(|id| state.workspaces.contains_key(id) && !state.done_with.contains(id))
+                .collect()
+        };
+        for id in &over {
+            let own = folder(&self.dir, *id);
+            let kept = blocking(move || keep_in(&own, DONE, "")).await;
+            if let Err(error) = kept.and_then(|kept| kept) {
+                tracing::warn!(session = %id, %error, "that a session is done with was not kept");
+            }
+        }
+        lock(&self.factory).done_with.extend(over);
+    }
+
+    pub(super) fn seat_roots(&self, id: SessionId) -> Option<(PathBuf, PathBuf)> {
+        let state = lock(&self.factory);
+        let worktree = state.seats.get(&id)?.worktree.clone();
+        let of_the_director = state
+            .marks
             .get(&id)
-            .map(|seat| seat.worktree.clone())
+            .is_some_and(|mark| mark.project().is_none());
+        let second = if of_the_director {
+            worktree.clone()
+        } else {
+            folder(&self.dir, id)
+        };
+        Some((worktree, second))
     }
 
     pub(super) fn seat_read_refused(&self, id: SessionId) {
@@ -1602,7 +1878,7 @@ impl Inner {
             return;
         }
         if let Err(error) = note_refusal(&seat_refusals(&folder(&self.dir, id))) {
-            tracing::warn!(session = %id, %error, "a council seat's refused read was not noted");
+            tracing::warn!(session = %id, %error, "a session's refused read was not noted");
         }
     }
 
@@ -1790,7 +2066,8 @@ impl Inner {
             state
                 .workspaces
                 .iter()
-                .filter(|(id, ws)| state.archived.contains(ws) && self.live(**id).is_none())
+                .filter(|(id, ws)| state.archived.contains(ws) || state.done_with.contains(id))
+                .filter(|(id, _)| self.live(**id).is_none())
                 .filter(|(id, _)| {
                     let projects = state.marks.get(id).is_none_or(|m| m.project().is_some());
                     !projects
@@ -1838,6 +2115,7 @@ impl Inner {
                     state.workspaces.remove(&session);
                     state.counts.remove(&session);
                     state.transcripts.remove(&session);
+                    state.done_with.remove(&session);
                     if !state.workspaces.values().any(|ws| *ws == workspace) {
                         state.archived.remove(&workspace);
                     }
@@ -1937,7 +2215,20 @@ impl Inner {
                         let seat = std::fs::read(entry.path().join(COUNCIL))
                             .ok()
                             .map(|bytes| PathBuf::from(OsString::from_vec(bytes)));
-                        found.push((session, mark, workspace, gate, seat));
+                        let transcript = mark
+                            .project()
+                            .is_none()
+                            .then(|| std::fs::read_to_string(entry.path().join(TRANSCRIPT)).ok())
+                            .flatten();
+                        found.push(Adopted {
+                            session,
+                            mark,
+                            workspace,
+                            gate,
+                            seat,
+                            transcript,
+                            done: entry.path().join(DONE).is_file(),
+                        });
                     }
                     _ => tracing::warn!(
                         folder = %name,
@@ -1951,7 +2242,16 @@ impl Inner {
         .unwrap_or_default();
         let any = !found.is_empty();
         let mut state = lock(&self.factory);
-        for (session, mark, workspace, gate, seat) in found {
+        for Adopted {
+            session,
+            mark,
+            workspace,
+            gate,
+            seat,
+            transcript,
+            done,
+        } in found
+        {
             state.marks.insert(session, mark);
             if let Some(worktree) = seat {
                 state.seats.insert(session, Seat::new(worktree));
@@ -1962,9 +2262,25 @@ impl Inner {
             if let Some(workspace) = workspace {
                 state.workspaces.insert(session, workspace);
             }
+            if let Some(transcript) = transcript {
+                state.transcripts.insert(session, transcript);
+            }
+            if done {
+                state.done_with.insert(session);
+            }
         }
         any
     }
+}
+
+struct Adopted {
+    session: SessionId,
+    mark: Mark,
+    workspace: Option<WorkspaceId>,
+    gate: bool,
+    seat: Option<PathBuf>,
+    transcript: Option<String>,
+    done: bool,
 }
 
 /// The sweeper: looks every [`SWEEP_EVERY`], for as long as the sessions live. It also stores
@@ -2112,6 +2428,7 @@ exec "$agent" "$@""#;
             let port = listener.local_addr().unwrap().port();
             let home = tempfile::tempdir().unwrap();
             let config = Config {
+                codex: vec!["codex".into()],
                 claude: [
                     "sh",
                     "-c",
@@ -6510,6 +6827,7 @@ exec "$agent" "$@""#;
             )
             .unwrap();
             let record = AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id,
                 owner: f.me,
                 provider: Provider::Claude,
@@ -8000,6 +8318,668 @@ exec "$agent" "$@""#;
             state.forget(id);
 
             assert!(state.transcripts.is_empty());
+        }
+    }
+
+    mod thread_start {
+        use super::*;
+
+        const SCRIPT: &str = r"
+- print_env: GH_TOKEN
+- print_env: GITHUB_TOKEN
+- print_env: FOUNDRY_GIT_TOKEN
+- print_env: DISABLE_AUTO_COMPACT
+- hook: {event: SessionStart}
+- wait_prompt
+- wait_input
+";
+        const READS: &str = r#"
+- hook: {event: SessionStart}
+- wait_prompt
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: record.md}}
+- print: inside-done
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: /etc/passwd}}
+- print: outside-done
+- wait_input
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: /etc/passwd}}
+- print: refused-again
+- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: record.md}}
+- print: after-restart
+- wait_input
+"#;
+        const TURN: &str = "
+- hook: {event: SessionStart, session_id: conv-a, transcript_path: /t/a.jsonl}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
+- hook: {event: Stop, last_assistant_message: the answer}
+- wait_input
+";
+        const LINE: &str = "Read record.md and answer.";
+        const ALLOW: &str = r#""permissionDecision":"allow""#;
+        const DENY: &str = r#""permissionDecision":"deny""#;
+
+        fn thread(kind: ThreadSessionKind) -> ThreadSessionStart {
+            ThreadSessionStart {
+                kind,
+                effort: EFFORT.into(),
+            }
+        }
+
+        fn own_folder(f: &Fx) -> PathBuf {
+            let folder = f.data.path().join("director/conversation");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("record.md"), "a record").unwrap();
+            folder
+        }
+
+        async fn start(f: &Fx, workspace: WorkspaceId, kind: ThreadSessionKind) -> SessionId {
+            f.sessions
+                .start_thread_session(workspace, &own_folder(f), thread(kind), LINE)
+                .await
+                .unwrap()
+        }
+
+        fn flag(args: &[String], name: &str) -> Option<String> {
+            args.iter()
+                .position(|a| a == name)
+                .map(|i| args[i + 1].clone())
+        }
+
+        fn held(f: &Fx, id: SessionId) -> Option<Mark> {
+            crate::sessions::lock(&f.sessions.inner.factory)
+                .marks
+                .get(&id)
+                .copied()
+        }
+
+        #[tokio::test]
+        async fn it_starts_read_only_on_the_arbiters_model_with_no_autocompact_and_no_token() {
+            let f = Fx::new(SCRIPT).await;
+
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+
+            let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let args = args(&seen);
+            for (name, wanted) in [
+                ("--model", claude::ARBITER_MODEL),
+                ("--effort", EFFORT),
+                ("--tools", "Read,Grep,Glob"),
+                ("--setting-sources", ""),
+            ] {
+                assert_eq!(flag(&args, name).as_deref(), Some(wanted), "{args:?}");
+            }
+            for absent in [
+                "--autocompact",
+                "--add-dir",
+                "--plugin-dir",
+                "--append-system-prompt",
+            ] {
+                assert!(!args.iter().any(|a| a == absent), "{absent}: {args:?}");
+            }
+            for name in ["GH_TOKEN=", "GITHUB_TOKEN="] {
+                assert_eq!(value(&seen, name).as_deref(), Some(""), "{seen}");
+            }
+            assert!(
+                value(&seen, "FOUNDRY_GIT_TOKEN=").is_none_or(|v| v.is_empty()),
+                "{seen}"
+            );
+            assert_eq!(
+                value(&seen, "DISABLE_AUTO_COMPACT=").as_deref(),
+                Some("1"),
+                "{seen}"
+            );
+            assert!(!seen.contains(TOKEN), "{seen}");
+            let typed: String = serde_json::from_str(&value(&seen, "PROMPT=").unwrap()).unwrap();
+            assert_eq!(typed, LINE);
+
+            let settings: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(f.settings_file(id)).unwrap()).unwrap();
+            assert_eq!(settings["autoCompactEnabled"], false, "{settings}");
+            assert_eq!(
+                settings["hooks"],
+                claude::thread_settings_json(
+                    &f.sessions_dir().join(format!("{id}.curl")),
+                    &seat_refusals(&folder(&f.sessions_dir(), id))
+                )["hooks"],
+                "{settings}"
+            );
+        }
+
+        #[tokio::test]
+        async fn its_mark_names_the_director_and_its_kind_and_it_is_a_gate_session_of_no_project() {
+            let f = Fx::new("- wait_input\n").await;
+            for (kind, mark, word) in [
+                (
+                    ThreadSessionKind::Conversation,
+                    MarkKind::Conversation,
+                    "conversation",
+                ),
+                (ThreadSessionKind::HandOff, MarkKind::HandOff, "hand-off"),
+            ] {
+                let id = start(&f, WorkspaceId::random(), kind).await;
+
+                assert_eq!(
+                    std::fs::read_to_string(f.mark_file(id)).unwrap(),
+                    format!("director\n{word}\n")
+                );
+                assert_eq!(
+                    held(&f, id),
+                    Some(Mark {
+                        owner: MarkOwner::Director,
+                        kind: Some(mark),
+                    })
+                );
+                assert_eq!(f.sessions.is_factory(id), None);
+                assert!(f.sessions.is_gate_session(id));
+            }
+        }
+
+        #[tokio::test]
+        async fn it_starts_where_an_owners_git_setup_refuses_a_projects_session() {
+            let f = Fx::new("- wait_input\n").await;
+            std::fs::write(
+                f.git_home.path().join(".netrc"),
+                "machine github.com login someone password x\n",
+            )
+            .unwrap();
+            let refused = f
+                .sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    ArbiterStart {
+                        project: ProjectId::random(),
+                        effort: EFFORT.into(),
+                    },
+                    Fx::message(LINE),
+                )
+                .await;
+            assert!(refused.is_err(), "{refused:?}");
+
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::HandOff).await;
+
+            assert_eq!(f.sessions.all_factory_sessions(), [id]);
+        }
+
+        #[tokio::test]
+        async fn it_reads_its_own_folder_and_nothing_else_before_and_after_a_restart() {
+            let mut f = Fx::new(READS).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+
+            let seen = f.shown(id, |t| t.contains("outside-done")).await;
+            let (inside, outside) = seen.split_once("inside-done").unwrap();
+            assert!(inside.contains(ALLOW), "{seen}");
+            assert!(!inside.contains(DENY), "{seen}");
+            assert!(outside.contains("/etc/passwd is outside"), "{seen}");
+
+            f.restart().await;
+            f.type_keys(id, b"\n".to_vec()).await;
+
+            let seen = f.shown(id, |t| t.contains("after-restart")).await;
+            let (_, later) = seen.split_once("outside-done").unwrap();
+            let (refused, read) = later.split_once("refused-again").unwrap();
+            assert!(refused.contains("/etc/passwd is outside"), "{seen}");
+            assert!(read.contains(ALLOW), "{seen}");
+            assert!(!read.contains(DENY), "{seen}");
+        }
+
+        #[tokio::test]
+        async fn its_session_folder_is_no_second_place_it_may_read() {
+            let f = Fx::new(SCRIPT).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let own = folder(&f.sessions_dir(), id);
+            let mark = f.mark_file(id);
+            let ask = |path: PathBuf| {
+                let inner = f.sessions.inner.clone();
+                async move {
+                    let live = inner.live(id).unwrap();
+                    let call = serde_json::json!({
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "Read",
+                        "tool_input": {"file_path": path},
+                    });
+                    let answer = crate::sessions::hooks::answered(
+                        inner,
+                        live,
+                        crate::sessions::state::Hook::PreToolUse,
+                        call,
+                        Instant::now(),
+                    )
+                    .await;
+                    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    String::from_utf8(body.to_vec()).unwrap()
+                }
+            };
+
+            assert!(own.is_dir());
+            assert!(ask(mark).await.contains(DENY));
+            assert!(ask(own.join("messages/x.md")).await.contains(DENY));
+            let record = f.data.path().join("director/conversation/record.md");
+            assert!(ask(record).await.contains(ALLOW));
+        }
+
+        #[tokio::test]
+        async fn a_skills_inline_command_is_refused_and_it_keeps_no_roots_of_a_project() {
+            let f = Fx::new(SCRIPT).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::HandOff).await;
+            f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+            let inner = f.sessions.inner.clone();
+            let live = inner.live(id).unwrap();
+            let call = serde_json::json!({
+                "hook_event_name": "PreSkillShellCommand",
+                "tool_name": "Bash",
+                "tool_input": {"command": "git status"},
+            });
+
+            let answer = crate::sessions::hooks::answered(
+                inner,
+                live,
+                crate::sessions::state::Hook::PreSkillShellCommand,
+                call,
+                Instant::now(),
+            )
+            .await;
+
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let said = String::from_utf8(body.to_vec()).unwrap();
+            assert!(said.contains(DENY), "{said}");
+            let own = folder(&f.sessions_dir(), id);
+            assert_eq!(claude::read_reach(&own).unwrap(), None);
+        }
+
+        #[tokio::test]
+        async fn its_turns_are_files_and_no_record_and_a_projects_session_still_gets_one() {
+            let f = Fx::new(TURN).await;
+            let project = ProjectId::random();
+            let theirs = f
+                .sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    ArbiterStart {
+                        project,
+                        effort: EFFORT.into(),
+                    },
+                    Fx::message(LINE),
+                )
+                .await
+                .unwrap();
+            f.until_turn(theirs, 1, 1).await;
+
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the turn's file", || f.turn_file(id, 1).is_file()).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+
+            assert_eq!(
+                f.sessions.turn_text(id, 1).await.unwrap().message,
+                "the answer"
+            );
+            assert_eq!(f.turn_of(id), None);
+            assert_eq!(f.turn_of(theirs).unwrap().project, project);
+            assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/a.jsonl"));
+        }
+
+        #[tokio::test]
+        async fn end_factory_ends_it_by_its_workspace() {
+            let f = Fx::new("- wait_input\n").await;
+            let workspace = WorkspaceId::random();
+            let id = start(&f, workspace, ThreadSessionKind::HandOff).await;
+            assert_eq!(
+                crate::sessions::lock(&f.sessions.inner.factory).workspaces[&id],
+                workspace
+            );
+
+            f.sessions.end_factory(workspace).await.unwrap();
+
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            assert_eq!(f.sessions.factory_ends(workspace), 1);
+        }
+
+        #[tokio::test]
+        async fn a_forgotten_ones_own_folder_goes_once_it_has_ended_and_another_ones_stays() {
+            let f = Fx::new("- wait_input\n").await;
+            let workspace = WorkspaceId::random();
+            let (gone, kept) = (
+                start(&f, workspace, ThreadSessionKind::Conversation).await,
+                start(&f, workspace, ThreadSessionKind::Conversation).await,
+            );
+            let own = |id: SessionId| f.sessions_dir().join(id.to_string());
+
+            f.sessions.end_thread_session(gone).await.unwrap();
+
+            until("the folder to go", || !own(gone).exists()).await;
+            assert!(own(kept).is_dir());
+            assert!(f.state(kept).is_some_and(|state| !state.is_ended()));
+        }
+
+        #[tokio::test]
+        async fn the_end_of_a_workspace_forgets_its_sessions_and_leaves_another_workspaces() {
+            let f = Fx::new("- wait_input\n").await;
+            let (ending, other) = (WorkspaceId::random(), WorkspaceId::random());
+            let gone = [
+                start(&f, ending, ThreadSessionKind::HandOff).await,
+                start(&f, ending, ThreadSessionKind::HandOff).await,
+            ];
+            let kept = start(&f, other, ThreadSessionKind::HandOff).await;
+            let own = |id: SessionId| f.sessions_dir().join(id.to_string());
+
+            f.sessions.end_threads_in(ending).await.unwrap();
+
+            until("both folders to go", || {
+                gone.iter().all(|id| !own(*id).exists())
+            })
+            .await;
+            assert!(own(kept).is_dir());
+            assert!(f.state(kept).is_some_and(|state| !state.is_ended()));
+        }
+
+        #[tokio::test]
+        async fn one_ended_again_after_its_folder_went_brings_no_folder_back() {
+            let f = Fx::new("- wait_input\n").await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            let own = folder(&f.sessions_dir(), id);
+            let forgotten = || {
+                let state = crate::sessions::lock(&f.sessions.inner.factory);
+                !state.workspaces.contains_key(&id) && !state.done_with.contains(&id)
+            };
+            f.sessions.end_thread_session(id).await.unwrap();
+            until("the session to be swept", || !own.exists() && forgotten()).await;
+            assert!(f.sessions.holds_thread(id).await.unwrap());
+
+            f.sessions.end_thread_session(id).await.unwrap();
+
+            assert!(!own.exists());
+            assert!(forgotten());
+        }
+
+        #[tokio::test]
+        async fn nothing_is_kept_for_one_whose_folder_is_gone() {
+            let f = Fx::new("- wait_input\n").await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            f.sessions.end_factory_session(id).await.unwrap();
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            let own = folder(&f.sessions_dir(), id);
+            std::fs::remove_dir_all(&own).unwrap();
+
+            f.sessions.inner.keep_transcript(id, "/t/late.jsonl").await;
+            assert!(!own.exists());
+
+            f.sessions.end_thread_session(id).await.unwrap();
+            assert!(!own.exists());
+        }
+
+        #[tokio::test]
+        async fn one_forgotten_before_a_restart_is_still_forgotten_after_it() {
+            let mut f = Fx::new("- wait_input\n").await;
+            let (alone, together) = (WorkspaceId::random(), WorkspaceId::random());
+            let by_itself = start(&f, alone, ThreadSessionKind::Conversation).await;
+            let by_workspace = start(&f, together, ThreadSessionKind::HandOff).await;
+            f.sessions.end_thread_session(by_itself).await.unwrap();
+            f.sessions.end_threads_in(together).await.unwrap();
+            crate::sessions::lock(&f.sessions.inner.factory)
+                .done_with
+                .clear();
+
+            f.restart().await;
+
+            until("both folders to go", || {
+                [by_itself, by_workspace]
+                    .iter()
+                    .all(|id| !folder(&f.sessions_dir(), *id).exists())
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_restarted_daemon_still_knows_its_transcript() {
+            let mut f = Fx::new(TURN).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/a.jsonl"));
+
+            f.restart().await;
+
+            assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/a.jsonl"));
+        }
+
+        #[tokio::test]
+        async fn a_newer_transcript_is_the_one_a_restart_finds() {
+            let mut f = Fx::new(TURN).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the turn's file", || f.turn_file(id, 1).is_file()).await;
+            f.sessions.inner.keep_transcript(id, "/t/b.jsonl").await;
+
+            f.restart().await;
+
+            assert_eq!(f.sessions.transcript(id).as_deref(), Some("/t/b.jsonl"));
+        }
+
+        #[tokio::test]
+        async fn only_a_session_with_no_project_says_so_in_its_record() {
+            let f = Fx::new(TURN).await;
+            let ours = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            let theirs = f
+                .sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    ArbiterStart {
+                        project: ProjectId::random(),
+                        effort: EFFORT.into(),
+                    },
+                    Fx::message(LINE),
+                )
+                .await
+                .unwrap();
+            until("both to rest", || {
+                [ours, theirs]
+                    .iter()
+                    .all(|id| f.state(*id) == Some(SessionState::Idle))
+            })
+            .await;
+
+            let says_so = |id| {
+                let kept = f.store.lock().unwrap().session(id).unwrap();
+                kept.unwrap().body.director_thread
+            };
+            assert!(says_so(ours));
+            assert!(!says_so(theirs));
+        }
+
+        async fn look(f: &Fx, id: SessionId) -> ThreadLook {
+            f.sessions.thread_look(id).await.unwrap().unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_running_turn_is_working_and_a_finished_one_rests_with_its_number_and_text() {
+            let f = Fx::new(
+                "- hook: {event: SessionStart}\n\
+                 - hook: {event: UserPromptSubmit}\n\
+                 - wait_input\n\
+                 - hook: {event: Stop, last_assistant_message: the answer}\n\
+                 - wait_input\n\
+                 - hook: {event: UserPromptSubmit}\n\
+                 - wait_input\n",
+            )
+            .await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the turn to run", || {
+                f.state(id) == Some(SessionState::Working)
+            })
+            .await;
+            assert_eq!(
+                look(&f, id).await,
+                ThreadLook {
+                    standing: ThreadStanding::Working,
+                    turn: 0,
+                    text: None,
+                }
+            );
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            until("the session to rest", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(
+                look(&f, id).await,
+                ThreadLook {
+                    standing: ThreadStanding::Rest,
+                    turn: 1,
+                    text: Some("the answer".into()),
+                }
+            );
+
+            f.type_keys(id, b"\n".to_vec()).await;
+            until("the next turn to run", || {
+                f.state(id) == Some(SessionState::Working)
+            })
+            .await;
+            assert_eq!(
+                look(&f, id).await,
+                ThreadLook {
+                    standing: ThreadStanding::Working,
+                    turn: 1,
+                    text: Some("the answer".into()),
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn a_live_sessions_last_turn_that_cannot_be_read_is_an_error_and_it_can_still_end() {
+            let f = Fx::new(TURN).await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while look(&f, id).await.turn == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            std::fs::remove_file(f.turn_file(id, 1)).unwrap();
+
+            assert!(f.sessions.thread_look(id).await.is_err());
+            assert!(f.sessions.holds_thread(id).await.unwrap());
+        }
+
+        #[tokio::test]
+        async fn a_session_that_waits_for_its_first_turn_is_working() {
+            let f = Fx::new("- hook: {event: SessionStart}\n- wait_input\n").await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            until("the session to be idle", || {
+                f.state(id) == Some(SessionState::Idle)
+            })
+            .await;
+            assert_eq!(look(&f, id).await.standing, ThreadStanding::Working);
+        }
+
+        #[tokio::test]
+        async fn a_turn_that_failed_is_ended_with_its_error() {
+            let f = Fx::new(
+                "- hook: {event: SessionStart}\n\
+                 - hook: {event: UserPromptSubmit}\n\
+                 - hook: {event: StopFailure, last_assistant_message: \"API Error: Request rejected (429)\", error: rate_limit}\n\
+                 - wait_input\n",
+            )
+            .await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            let deadline = Instant::now() + WAIT;
+            let mut seen = look(&f, id).await;
+            while seen.standing == ThreadStanding::Working && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                seen = look(&f, id).await;
+            }
+            let ThreadStanding::Ended(reason) = &seen.standing else {
+                panic!("{seen:?}");
+            };
+            assert!(reason.contains("rate_limit"), "{reason}");
+            assert_eq!(seen.turn, 1);
+        }
+
+        #[tokio::test]
+        async fn a_session_that_exited_is_ended_and_stays_so_once_it_is_forgotten() {
+            let f = Fx::new(
+                "- hook: {event: SessionStart}\n\
+                 - hook: {event: UserPromptSubmit}\n\
+                 - hook: {event: Stop, last_assistant_message: the answer}\n\
+                 - exit: 0\n",
+            )
+            .await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::HandOff).await;
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            assert_eq!(
+                look(&f, id).await,
+                ThreadLook {
+                    standing: ThreadStanding::Ended("the session ended".into()),
+                    turn: 1,
+                    text: Some("the answer".into()),
+                }
+            );
+
+            f.sessions.end_thread_session(id).await.unwrap();
+            until("the session's folder to go", || {
+                !f.sessions_dir().join(id.to_string()).exists()
+            })
+            .await;
+            until("the session to be forgotten", || {
+                !crate::sessions::lock(&f.sessions.inner.factory)
+                    .workspaces
+                    .contains_key(&id)
+            })
+            .await;
+            let after = look(&f, id).await;
+            assert_eq!(
+                after.standing,
+                ThreadStanding::Ended("the session ended".into())
+            );
+            assert_eq!(after.text, None);
+        }
+
+        #[tokio::test]
+        async fn a_session_of_a_project_is_never_looked_at_as_one_with_no_project() {
+            let f = Fx::new(TURN).await;
+            let theirs = f
+                .sessions
+                .start_director_session(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    ArbiterStart {
+                        project: ProjectId::random(),
+                        effort: EFFORT.into(),
+                    },
+                    Fx::message(LINE),
+                )
+                .await
+                .unwrap();
+            assert_eq!(f.sessions.thread_look(theirs).await.unwrap(), None);
+            let ended = SessionId::random();
+            assert_eq!(
+                f.sessions.thread_look(ended).await.unwrap(),
+                Some(ThreadLook {
+                    standing: ThreadStanding::Ended("the session is not here".into()),
+                    turn: 0,
+                    text: None,
+                })
+            );
         }
     }
 
@@ -9553,6 +10533,29 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn a_seat_reads_its_own_message_files_in_its_session_folder() {
+            let f = Fx::new(IDLE_SEAT).await;
+            let id = idle_seat(&f).await;
+            let messages = folder(&f.sessions_dir(), id).join(MESSAGES);
+            std::fs::create_dir_all(&messages).unwrap();
+            let file = messages.join("brief.md");
+            std::fs::write(&file, "the brief").unwrap();
+
+            let answer = asked(
+                &f,
+                id,
+                "Read",
+                serde_json::json!({"file_path": file}),
+                Duration::ZERO,
+            )
+            .await;
+
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            assert!(answer.body.contains(ALLOW), "{}", answer.body);
+            assert_eq!(f.sessions.seat_reads_refused(id), 0);
+        }
+
+        #[tokio::test]
         async fn a_daemon_that_adopts_a_seat_still_answers_its_reads() {
             let mut f = Fx::new(AFTER_RESTART).await;
             let id = start_seat(&f, WorkspaceId::random(), ProjectId::random()).await;
@@ -9888,6 +10891,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.shipping_risk = CouncilSeat {
+                codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
             };
@@ -9909,6 +10913,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.intent = CouncilSeat {
+                codex: None,
                 model: Some("sonnet".into()),
                 effort: None,
             };
@@ -9929,6 +10934,7 @@ exec "$agent" "$@""#;
                 ..SharedSettings::default()
             };
             settings.council.shipping_risk = CouncilSeat {
+                codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
             };

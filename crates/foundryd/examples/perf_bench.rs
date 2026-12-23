@@ -212,6 +212,8 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         credential: None,
         pool: None,
         typical_minutes: None,
+        typical_build_minutes: None,
+        typical_ready_minutes: None,
         unreadable: vec![],
         gate_infra_detail: vec![],
         director_token_missing: vec![],
@@ -316,6 +318,7 @@ fn build_heavy_fleet(
             })
             .collect(),
         factory: Some(FactorySettings {
+            codex: None,
             paused: false,
             poll_seconds: 30,
             feedback_seconds: 30,
@@ -431,6 +434,7 @@ fn build_heavy_fleet(
                 version: sv,
                 deleted,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: sid,
                     workspace: wid,
                     terminal: tid,
@@ -445,6 +449,7 @@ fn build_heavy_fleet(
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             }));
         }
@@ -744,6 +749,7 @@ async fn start_api_server(
             terminals.clone(),
             dir,
             sessions::Config {
+                codex: vec!["codex".into()],
                 claude: vec!["claude".to_owned()],
                 claude_json: dir.join("claude.json"),
                 hook_port: 0,
@@ -922,6 +928,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                 version: v,
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: sid,
                     workspace: wid,
                     terminal: tid,
@@ -936,6 +943,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             });
             st.apply(&rec, me).expect("apply sentinel");
@@ -1304,6 +1312,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             repo: remote.to_str().unwrap().to_owned(),
         }],
         factory: Some(FactorySettings {
+            codex: None,
             paused: false,
             poll_seconds: 30,
             feedback_seconds: 30,
@@ -1523,6 +1532,7 @@ async fn bench_s4_session_skills_startup(scale: usize) -> BenchResult {
             terminals.clone(),
             &data,
             sessions::Config {
+                codex: vec!["codex".into()],
                 claude: vec![
                     release_bin("foundry-fake-agent").display().to_string(),
                     "--script".to_owned(),

@@ -32,7 +32,9 @@ use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 use crate::terminals::HELD;
 
-use super::factory::{ASKED_BY, COUNCIL, FactoryArgs, GATE, MARK, SEAT_REFUSALS, WORKSPACE};
+use super::factory::{
+    ASKED_BY, COUNCIL, DONE, FactoryArgs, GATE, MARK, SEAT_REFUSALS, TRANSCRIPT, WORKSPACE,
+};
 use super::state::Hook;
 use super::{GIVEN, KEYCURL, SessionError};
 
@@ -309,6 +311,8 @@ fn foundry_machinery() -> Vec<String> {
         SEAT_REFUSALS,
         REACH,
         ASKED_BY,
+        TRANSCRIPT,
+        DONE,
     ];
     [
         "/sessions/*.json",
@@ -327,6 +331,7 @@ fn foundry_machinery() -> Vec<String> {
         "/relay/**",
         "/reviews/**",
         "/councils/**",
+        "/director/**",
         "/removing/**",
         "/reads/**",
         "/update.json*",
@@ -554,7 +559,12 @@ pub(super) fn hub_flag(args: Option<FactoryArgs>, other_account: bool) -> bool {
     match args {
         Some(FactoryArgs::Local) => true,
         None => other_account,
-        Some(FactoryArgs::Watching | FactoryArgs::Arbiter | FactoryArgs::Council) => false,
+        Some(
+            FactoryArgs::Watching
+            | FactoryArgs::Arbiter
+            | FactoryArgs::Council
+            | FactoryArgs::Thread,
+        ) => false,
     }
 }
 
@@ -1061,12 +1071,29 @@ pub fn council_factory_args(effort: &str) -> Vec<String> {
     arbiter_factory_args(effort)
 }
 
+pub const NO_AUTO_COMPACT_VAR: &str = "DISABLE_AUTO_COMPACT";
+
+pub fn thread_factory_args(effort: &str) -> Vec<String> {
+    [
+        "--dangerously-skip-permissions",
+        "--effort",
+        effort,
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--tools",
+        "Read,Grep,Glob",
+    ]
+    .map(str::to_owned)
+    .into()
+}
+
 pub const UNANSWERED: &str = "Foundry's daemon did not answer, so this call was refused \
      unchecked and did not run. This is not a refusal of the path, the host or the tool. Wait a \
      few seconds, then make the same call again; do not stop for it.";
 
-pub const SEAT_UNCHECKED: &str = "Foundry could not check this read, so it was refused. A \
-     council seat reads only its workspace and its own message files.";
+pub const SEAT_UNCHECKED: &str = "Foundry could not check this read, so it was refused. This \
+     session reads only inside the folders Foundry gave it.";
 
 pub(super) fn tool_allow(hook: Hook) -> Value {
     json!({"hookSpecificOutput": {
@@ -1124,6 +1151,12 @@ pub fn council_settings_json(curl_config: &Path, refusals: &Path) -> Value {
         SEAT_UNCHECKED,
         Some(refusals),
     ));
+    settings
+}
+
+pub fn thread_settings_json(curl_config: &Path, refusals: &Path) -> Value {
+    let mut settings = council_settings_json(curl_config, refusals);
+    settings["autoCompactEnabled"] = json!(false);
     settings
 }
 
@@ -1549,6 +1582,7 @@ impl Held {
                     ..kept
                 },
                 None => AccountRecord {
+                    kind: foundry_proto::factory::AccountKind::Subscription,
                     id: AccountId::random(),
                     owner: me,
                     provider: Provider::Claude,
@@ -2517,6 +2551,35 @@ mod tests {
         }
     }
 
+    mod thread_start {
+        use super::*;
+
+        #[test]
+        fn a_thread_session_runs_with_the_arbiters_flags_but_no_autocompact() {
+            let mut arbiter = arbiter_factory_args("high");
+            let at = arbiter.iter().position(|a| a == "--autocompact").unwrap();
+            arbiter.drain(at..at + 2);
+            assert_eq!(thread_factory_args("high"), arbiter);
+        }
+
+        #[test]
+        fn a_thread_session_sees_no_hub() {
+            use FactoryArgs::Thread;
+            assert!(!sees_hub(Some(Thread)));
+            assert!(!hub_flag(Some(Thread), false));
+            assert!(!hub_flag(Some(Thread), true));
+        }
+
+        #[test]
+        fn its_settings_are_a_seats_with_automatic_compaction_off() {
+            let (curl, refusals) = (Path::new(CURL), Path::new("/s/refused"));
+            let mut wanted = council_settings_json(curl, refusals);
+            assert_eq!(wanted.get("autoCompactEnabled"), None);
+            wanted["autoCompactEnabled"] = json!(false);
+            assert_eq!(thread_settings_json(curl, refusals), wanted);
+        }
+    }
+
     mod tool_check {
         use std::io::Read as _;
 
@@ -3093,9 +3156,18 @@ mod tests {
         }
 
         #[test]
-        fn the_unchecked_reason_says_what_a_seat_may_read() {
+        fn the_unchecked_reason_is_true_of_a_seat_and_of_a_director_session() {
             assert!(SEAT_UNCHECKED.contains("refused"), "{SEAT_UNCHECKED}");
-            assert!(SEAT_UNCHECKED.contains("workspace"), "{SEAT_UNCHECKED}");
+            assert!(
+                SEAT_UNCHECKED.contains("only inside the folders Foundry gave it"),
+                "{SEAT_UNCHECKED}"
+            );
+            for of_a_seat_alone in ["council", "seat", "message"] {
+                assert!(
+                    !SEAT_UNCHECKED.contains(of_a_seat_alone),
+                    "{SEAT_UNCHECKED}"
+                );
+            }
         }
     }
 
@@ -4065,6 +4137,8 @@ mod tests {
                 "sessions/*/council-refused",
                 "sessions/*/reach.json",
                 "sessions/*/asked-by-comment",
+                "sessions/*/transcript",
+                "sessions/*/done",
                 "clones/*/config*",
                 "clones/*/commondir",
                 "clones/*/hooks/**",
@@ -4080,6 +4154,7 @@ mod tests {
                 "relay/**",
                 "reviews/**",
                 "councils/**",
+                "director/**",
                 "removing/**",
                 "reads/**",
                 "update.json*",
@@ -5415,6 +5490,7 @@ mod account_checks {
             let directory = self.root.path().join("accounts").join(id.to_string());
             std::fs::create_dir_all(&directory).unwrap();
             AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id,
                 owner: self.me,
                 provider: Provider::Claude,
@@ -6307,6 +6383,7 @@ mod account_at_start {
 
     fn record(owner: MachineId, email: &str, status: AccountStatus) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id: AccountId::random(),
             owner,
             provider: Provider::Claude,
@@ -6615,6 +6692,7 @@ mod after_a_turn {
 
     fn record(email: &str, status: AccountStatus) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id: AccountId::random(),
             owner: MachineId::random(),
             provider: Provider::Claude,

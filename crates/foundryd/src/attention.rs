@@ -341,7 +341,7 @@ impl FactoryWork {
     }
 
     fn session(&self, session: &Session) -> bool {
-        self.sessions.contains(&session.id)
+        session.director_thread || self.sessions.contains(&session.id)
     }
 
     fn workspace(&self, workspace: WorkspaceId) -> bool {
@@ -2272,6 +2272,7 @@ mod tests {
             let terminal = TerminalId::random();
             self.terminal(owner, terminal, workspace, None, false);
             let body = Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace,
                 terminal,
@@ -2286,6 +2287,7 @@ mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             };
             self.put_session(owner, body.clone(), false);
             body
@@ -3644,6 +3646,7 @@ mod tests {
             let mut world = World::new();
             let by = world.peer;
             let seat = |model: Option<&str>, effort: Option<&str>| CouncilSeat {
+                codex: None,
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
             };
@@ -5986,6 +5989,7 @@ mod tests {
             stop_requested: false,
             gate_machine: None,
             conflict: false,
+            gate_attempt: None,
         });
         status
     }
@@ -6214,6 +6218,7 @@ mod tests {
         let workspace = world.workspace(me, Some(setup));
         world.terminal(me, setup, workspace, Some(Some(1)), false);
         let session = Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace,
             terminal: TerminalId::random(),
@@ -6228,6 +6233,7 @@ mod tests {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         };
         world.put_session(me, session.clone(), false);
         assert_eq!(world.of(Kind::SetupFailed).len(), 1);
@@ -6244,6 +6250,30 @@ mod tests {
         world.marked.sessions.insert(session.id, project);
         world.marked.workspaces.insert(session.workspace, project);
         assert_eq!(world.of(Kind::SessionStuck).len(), 1, "{:?}", world.items());
+    }
+
+    #[test]
+    fn a_director_session_with_no_project_raises_no_item_on_its_machine_or_another() {
+        let mut world = World::new();
+        for owner in [world.me, world.peer] {
+            for state in [
+                SessionState::Stuck,
+                SessionState::WaitingForYou,
+                SessionState::Failed,
+            ] {
+                let mut session = world.session(owner, state);
+                session.workspace = WorkspaceId::random();
+                world.put_session(owner, session.clone(), false);
+                let id = session.id.to_string();
+                let named = |world: &World| world.items().iter().any(|i| i.id.ends_with(&id));
+                assert!(named(&world), "{state:?}");
+
+                session.director_thread = true;
+                world.put_session(owner, session, false);
+
+                assert!(!named(&world), "{state:?}: {:?}", world.items());
+            }
+        }
     }
 
     #[test]
@@ -6669,6 +6699,7 @@ mod tests {
             stop_requested: false,
             gate_machine: None,
             conflict: false,
+            gate_attempt: None,
         });
         let record = FactoryRecord {
             owner: served.me,
@@ -6681,6 +6712,7 @@ mod tests {
             version: 1,
             deleted: false,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: session,
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
@@ -6695,6 +6727,7 @@ mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         });
         {
@@ -6725,6 +6758,7 @@ mod tests {
         store.apply_settings(held).unwrap();
         // A stuck session of this machine that it marks as factory.
         let session = Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
@@ -6739,6 +6773,7 @@ mod tests {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         };
         let record = AnyRecord::Session(Record {
             owner: me,
@@ -7628,6 +7663,20 @@ mod tests {
                     field: None,
                 },
                 502,
+            ),
+            (
+                CoordinatorError::RefusedInFull {
+                    sentence: "no".into(),
+                    conflict: false,
+                },
+                502,
+            ),
+            (
+                CoordinatorError::RefusedInFull {
+                    sentence: "no".into(),
+                    conflict: true,
+                },
+                409,
             ),
             (CoordinatorError::NoAnswer { acting: id }, 504),
             (
@@ -9614,6 +9663,7 @@ mod tests {
                 version: 1,
                 deleted: false,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: SessionId::random(),
                     workspace: WorkspaceId::random(),
                     terminal: TerminalId::random(),
@@ -9628,6 +9678,7 @@ mod tests {
                     account: None,
                     run: None,
                     origin: Some(Origin::Scheduled { schedule, slot }),
+                    director_thread: false,
                 },
             })
         }
@@ -10077,6 +10128,9 @@ mod tests {
                     model: "opus".into(),
                     prompt: None,
                     effort: None,
+                    origin: None,
+                    limit_minutes: None,
+                    on_limit: None,
                 },
                 vec![],
             );

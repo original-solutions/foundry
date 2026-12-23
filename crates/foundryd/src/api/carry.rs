@@ -36,9 +36,9 @@
 //! from another machine: it runs here, where a handler refuses what this machine does not own, and
 //! is never carried on. Any other request runs here.
 //!
-//! Nine Factory view routes are taken from a peer too, and carried by their own handlers, never
+//! Ten Factory view routes are taken from a peer too, and carried by their own handlers, never
 //! by this layer ([`super::factory::view_router`], [`super::attention`], [`super::projects`]):
-//! `POST /api/factory/runs/{id}/stop` and `.../merge`, to the machine believed to hold the run's lease, and to
+//! `POST /api/factory/runs/{id}/stop`, `.../merge` and `.../pull`, to the machine believed to hold the run's lease, and to
 //! the acting coordinator `POST /api/projects/{id}/factory` when it must fill in its default
 //! login, `POST /api/projects/{id}/host`, which writes the host's login, and, as they need the project's
 //! login, `POST /api/attention/run_stuck:{run}/retry`, a drafted answer's `POST /api/attention/{kind}:{run}/send`
@@ -60,8 +60,9 @@ use axum::http::uri::PathAndQuery;
 use axum::http::{Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use foundry_proto::factory::Provider;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::ACCOUNTS_SINCE;
+use foundry_proto::messages::{ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE};
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
@@ -172,11 +173,15 @@ pub(super) enum Worker {
     Resumed(SessionId),
     /// A read of a terminal's tail.
     Tail(TerminalId),
+    ThreadStart(MachineId),
+    ThreadSend(MachineId),
+    ThreadRead(MachineId),
+    ThreadEnd(MachineId),
 }
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
 /// own [`Worker`].
-pub(super) const WORKER_ROUTES: [&str; 19] = [
+pub(super) const WORKER_ROUTES: [&str; 23] = [
     "/api/factory/workspaces",
     "/api/workspaces/{id}/factory/session",
     "/api/workspaces/{id}/factory/end",
@@ -196,6 +201,10 @@ pub(super) const WORKER_ROUTES: [&str; 19] = [
     "/api/sessions/{id}/factory/resume",
     "/api/sessions/{id}/factory/resumed",
     "/api/terminals/{id}/tail",
+    "/api/machines/{id}/director-thread/start",
+    "/api/machines/{id}/director-thread/send",
+    "/api/machines/{id}/director-thread/read",
+    "/api/machines/{id}/director-thread/end",
 ];
 
 /// Whether a `POST` to `path` is a route a carried call may name: one this layer carries, a
@@ -286,6 +295,18 @@ fn target(path: &str) -> Option<Target> {
         ["workspaces", id, "factory", "council", "stop"] => Some(Target::Worker(
             Worker::CouncilStop(WorkspaceId(id.parse().ok()?)),
         )),
+        ["machines", id, "director-thread", "start"] => Some(Target::Worker(Worker::ThreadStart(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "send"] => Some(Target::Worker(Worker::ThreadSend(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "read"] => Some(Target::Worker(Worker::ThreadRead(
+            MachineId(id.parse().ok()?),
+        ))),
+        ["machines", id, "director-thread", "end"] => Some(Target::Worker(Worker::ThreadEnd(
+            MachineId(id.parse().ok()?),
+        ))),
         ["workspaces", id, "factory", "director"] => Some(Target::Worker(Worker::Director(
             WorkspaceId(id.parse().ok()?),
         ))),
@@ -311,7 +332,7 @@ fn target(path: &str) -> Option<Target> {
             "factory",
             "runs",
             run,
-            "stop" | "merge" | "resolve-conflicts" | "resume" | "settle",
+            "stop" | "merge" | "pull" | "resolve-conflicts" | "resume" | "settle",
         ] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
@@ -338,6 +359,12 @@ fn target(path: &str) -> Option<Target> {
                 .or_else(|| id.strip_prefix("run_stuck:"))?
                 .parse::<foundry_proto::factory::RunId>()
                 .ok()?;
+            Some(Target::View)
+        }
+        ["director", "summaries", seq, by, "learnings", index, "save"] => {
+            seq.parse::<u64>().ok()?;
+            by.parse::<uuid::Uuid>().ok()?;
+            index.parse::<u32>().ok()?;
             Some(Target::View)
         }
         _ => None,
@@ -385,7 +412,20 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
-    let body = if starts(parts.uri.path()) && older(api.peers.protocols().get(&owner).copied()) {
+    let speaks = api.peers.protocols().get(&owner).copied();
+    let body = if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE) {
+        if names_codex(parts.uri.path(), &body) {
+            return older_for_codex(&machine_name(&api, owner).await);
+        }
+        if starts(parts.uri.path()) {
+            claude_left_out(body)
+        } else {
+            body
+        }
+    } else {
+        body
+    };
+    let body = if starts(parts.uri.path()) && older(speaks) {
         if chooses(parts.uri.path(), &body) {
             return older_for_choice(&machine_name(&api, owner).await);
         }
@@ -444,6 +484,23 @@ fn starts(path: &str) -> bool {
     )
 }
 
+fn signs_in(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/machines/")
+            .map(|rest| rest.split('/').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "accounts", "sign-in"])
+    )
+}
+
+fn names_codex(path: &str, body: &[u8]) -> bool {
+    (starts(path) || signs_in(path))
+        && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|body| {
+            body.get("provider")
+                .is_some_and(|provider| provider == Provider::Codex.as_str())
+        })
+}
+
 fn chooses(path: &str, body: &[u8]) -> bool {
     if !starts(path) {
         return false;
@@ -454,6 +511,7 @@ fn chooses(path: &str, body: &[u8]) -> bool {
     let set = |name: &str| fields.get(name).is_some_and(|value| !value.is_null());
     set("account")
         || set("effort")
+        || set("provider")
         || fields.get("try_again") == Some(&serde_json::Value::Bool(true))
 }
 
@@ -480,6 +538,13 @@ fn older(speaks: Option<u16>) -> bool {
     speaks.is_some_and(|speak| speak < ACCOUNTS_SINCE)
 }
 
+fn older_for_codex(name: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("{name} runs an older Foundry, which cannot run Codex. Update it first."),
+    )
+}
+
 fn older_for_choice(name: &str) -> Response {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -487,6 +552,20 @@ fn older_for_choice(name: &str) -> Response {
             "{name} runs an older Foundry, which cannot start a session on a chosen account, try again at a limit or set its effort: start it without them, or update {name}"
         ),
     )
+}
+
+fn claude_left_out(body: Bytes) -> Bytes {
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_slice(&body) else {
+        return body;
+    };
+    if !fields
+        .get("provider")
+        .is_some_and(|provider| provider.is_null() || provider == Provider::Claude.as_str())
+    {
+        return body;
+    }
+    fields.remove("provider");
+    serde_json::to_vec(&fields).map_or(body, Bytes::from)
 }
 
 fn unchosen_left_out(body: Bytes) -> Bytes {
@@ -587,6 +666,10 @@ pub(super) async fn worker_owner(
         Worker::Tail(id) => on_store(&api.store, move |store| store.terminal(id))
             .await?
             .map(|record| (record.owner, record.deleted)),
+        Worker::ThreadStart(machine)
+        | Worker::ThreadSend(machine)
+        | Worker::ThreadRead(machine)
+        | Worker::ThreadEnd(machine) => Some((machine, false)),
     };
     Ok(Owner::of(found, me))
 }
@@ -982,7 +1065,7 @@ mod tests {
     fn the_review_routes_are_mounted_and_read_as_their_workers() {
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review"));
         assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/review/state"));
-        assert_eq!(WORKER_ROUTES.len(), 19);
+        assert_eq!(WORKER_ROUTES.len(), 23);
     }
 
     #[test]
@@ -1041,6 +1124,7 @@ mod tests {
         for path in [
             "/api/factory/runs/rawphp__softfac__8__1/stop".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1/merge".to_owned(),
+            "/api/factory/runs/rawphp__softfac__8__1/pull".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1/resolve-conflicts".to_owned(),
             format!("/api/projects/{project}/factory"),
             format!("/api/projects/{project}/host"),
@@ -1053,6 +1137,7 @@ mod tests {
         for path in [
             "/api/factory/runs/not-a-run/stop".to_owned(),
             "/api/factory/runs/not-a-run/merge".to_owned(),
+            "/api/factory/runs/not-a-run/pull".to_owned(),
             "/api/factory/runs/not-a-run/resolve-conflicts".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1".to_owned(),
             "/api/projects/not-an-id/factory".to_owned(),
@@ -1160,7 +1245,7 @@ mod tests {
         fn the_resume_route_is_mounted_and_read_as_a_resume_of_the_session_it_names() {
             let id = uuid::Uuid::new_v4();
             assert!(WORKER_ROUTES.contains(&"/api/sessions/{id}/factory/resume"));
-            assert_eq!(WORKER_ROUTES.len(), 19);
+            assert_eq!(WORKER_ROUTES.len(), 23);
             let path = format!("/api/sessions/{id}/factory/resume");
             assert!(carries(&path));
             assert_eq!(worker(&path), Some(Worker::Resume(SessionId(id))));
@@ -1432,6 +1517,8 @@ mod tests {
                 r#"{"try_again":true}"#,
                 r#"{"effort":"high"}"#,
                 r#"{"prompt":"go","effort":"low","account":null}"#,
+                r#"{"prompt":"go","provider":"codex"}"#,
+                r#"{"prompt":"go","provider":"claude"}"#,
             ] {
                 assert!(chooses(&start, body.as_bytes()), "{body}");
             }
@@ -1441,6 +1528,7 @@ mod tests {
                 "not json",
                 r#"{"prompt":"go","model":"m"}"#,
                 r#"{"account":null,"try_again":false,"effort":null}"#,
+                r#"{"provider":null}"#,
             ] {
                 assert!(!chooses(&start, body.as_bytes()), "{body}");
             }
@@ -1643,6 +1731,7 @@ mod tests {
                 terminals.clone(),
                 dir.path(),
                 sessions::Config {
+                    codex: vec!["codex".into()],
                     claude: vec!["claude".into()],
                     claude_json: dir.path().join(".claude.json"),
                     hook_port: 9,
@@ -2181,6 +2270,103 @@ mod tests {
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
             }
 
+            mod agent_providers {
+                use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
+
+                use super::*;
+
+                const START: &str = r#"{"model":"m","prompt":"go","provider":"codex"}"#;
+                const SIGN_IN: &str = r#"{"provider":"codex","label":"work"}"#;
+
+                async fn sent(
+                    protocol: u16,
+                    calls: &[(bool, &str)],
+                ) -> (Vec<(u16, serde_json::Value)>, Vec<serde_json::Value>) {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    let workspace = manual(owner);
+                    let start = format!("/api/workspaces/{}/sessions", workspace.workspace);
+                    let sign_in = format!("/api/machines/{owner}/accounts/sign-in");
+                    hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                    let mut answers = Vec::new();
+                    for (starts, body) in calls {
+                        let path = if *starts { &start } else { &sign_in };
+                        answers.push(start_on(&calling, path, body).await);
+                    }
+                    assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+                    let heard = heard.lock().unwrap().clone();
+                    (answers, heard)
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_codex_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ACCOUNTS_SINCE - 1, AGENT_PROVIDERS_SINCE - 1] {
+                        let (answers, heard) =
+                            sent(protocol, &[(true, START), (false, SIGN_IN)]).await;
+                        for answer in answers {
+                            assert_eq!(
+                                answer,
+                                (
+                                    503,
+                                    serde_json::json!({
+                                        "error": "vps runs an older Foundry, which cannot run Codex. Update it first."
+                                    })
+                                ),
+                                "protocol {protocol}"
+                            );
+                        }
+                        assert_eq!(heard, Vec::<serde_json::Value>::new(), "{protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_codex_is_sent_to_an_owner_at_the_constant() {
+                    let (answers, heard) =
+                        sent(AGENT_PROVIDERS_SINCE, &[(true, START), (false, SIGN_IN)]).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(
+                        heard,
+                        [START, SIGN_IN]
+                            .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_start_that_names_claude_or_no_provider_reaches_an_older_owner_without_it()
+                 {
+                    let calls = [
+                        (true, r#"{"prompt":"go","provider":"claude"}"#),
+                        (true, r#"{"prompt":"go","provider":null}"#),
+                    ];
+                    for protocol in [ACCOUNTS_SINCE - 1, AGENT_PROVIDERS_SINCE - 1] {
+                        let (answers, heard) = sent(protocol, &calls).await;
+                        assert!(
+                            answers.iter().all(|(status, _)| *status == 202),
+                            "protocol {protocol}: {answers:?}"
+                        );
+                        let bare = serde_json::json!({ "prompt": "go" });
+                        assert_eq!(heard, [bare.clone(), bare], "protocol {protocol}");
+                    }
+                    let (_, heard) = sent(AGENT_PROVIDERS_SINCE, &calls).await;
+                    assert_eq!(
+                        heard,
+                        calls.map(|(_, body)| {
+                            serde_json::from_str::<serde_json::Value>(body).unwrap()
+                        })
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_no_codex_is_sent_to_an_older_owner() {
+                    let calls = [
+                        (true, r#"{"prompt":"codex","effort":"high"}"#),
+                        (false, r#"{"provider":"claude"}"#),
+                    ];
+                    let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(heard.len(), 2);
+                }
+            }
+
             mod machine_storage {
                 use foundry_proto::messages::STORAGE_SINCE;
 
@@ -2280,6 +2466,17 @@ mod tests {
                 use super::*;
 
                 async fn heard_from_a_placed_start(protocol: u16) -> Vec<serde_json::Value> {
+                    heard_from_a_start_placed_with(
+                        protocol,
+                        crate::placement::Scheduling::default(),
+                    )
+                    .await
+                }
+
+                async fn heard_from_a_start_placed_with(
+                    protocol: u16,
+                    scheduling: crate::placement::Scheduling,
+                ) -> Vec<serde_json::Value> {
                     let (calling, owner, heard) = pair_speaking(protocol).await;
                     let _ = tokio::time::timeout(
                         WAIT,
@@ -2290,6 +2487,7 @@ mod tests {
                             "sonnet",
                             Some("go"),
                             Some("high"),
+                            scheduling,
                         ),
                     )
                     .await
@@ -2303,6 +2501,29 @@ mod tests {
                     assert_eq!(
                         heard_from_a_placed_start(ACCOUNTS_SINCE - 1).await,
                         vec![serde_json::json!({ "model": "sonnet", "prompt": "go" })]
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_placed_scheduled_start_carries_its_origin_limit_and_action_to_the_peer()
+                {
+                    let schedule = foundry_proto::ids::ScheduleId(uuid::Uuid::from_u128(7));
+                    let slot = foundry_proto::units::EpochMs(1_766_400_000_000);
+                    let scheduling = crate::placement::Scheduling {
+                        origin: Some(foundry_proto::record::Origin::Scheduled { schedule, slot }),
+                        limit_minutes: Some(45),
+                        on_limit: Some(foundry_proto::settings::OnLimit::Stop),
+                    };
+                    assert_eq!(
+                        heard_from_a_start_placed_with(PROTOCOL, scheduling).await,
+                        vec![serde_json::json!({
+                            "model": "sonnet",
+                            "prompt": "go",
+                            "effort": "high",
+                            "origin": { "kind": "scheduled", "schedule": schedule, "slot": slot },
+                            "limit_minutes": 45,
+                            "on_limit": "stop",
+                        })]
                     );
                 }
 
@@ -2440,7 +2661,7 @@ mod tests {
         fn the_arbiter_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/arbiter/state"));
-            assert_eq!(WORKER_ROUTES.len(), 19);
+            assert_eq!(WORKER_ROUTES.len(), 23);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/arbiter")),
@@ -2479,7 +2700,7 @@ mod tests {
             ] {
                 assert!(WORKER_ROUTES.contains(&route), "{route}");
             }
-            assert_eq!(WORKER_ROUTES.len(), 19);
+            assert_eq!(WORKER_ROUTES.len(), 23);
             let id = uuid::Uuid::new_v4();
             assert!(carries(&format!("/api/workspaces/{id}/factory/council")));
             assert_eq!(
@@ -2501,6 +2722,56 @@ mod tests {
                 format!("/api/workspaces/{id}/factory/council?token=x"),
             ] {
                 assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+
+    mod director_thread_calls {
+        use super::super::*;
+
+        #[test]
+        fn the_director_thread_routes_are_mounted_and_read_as_their_workers() {
+            let machine = MachineId::random();
+            for (call, wanted) in [
+                ("start", Worker::ThreadStart(machine)),
+                ("send", Worker::ThreadSend(machine)),
+                ("read", Worker::ThreadRead(machine)),
+                ("end", Worker::ThreadEnd(machine)),
+            ] {
+                let route = format!("/api/machines/{{id}}/director-thread/{call}");
+                assert!(WORKER_ROUTES.contains(&route.as_str()), "{route}");
+                let path = route.replace("{id}", &machine.to_string());
+                assert_eq!(worker(&path), Some(wanted));
+                assert!(!carries(&format!("{path}/more")), "{path}");
+                assert!(!carries(&format!("{path}?x=1")), "{path}");
+            }
+            assert!(!carries("/api/machines/not-an-id/director-thread/start"));
+            assert!(!carries(&format!(
+                "/api/machines/{machine}/director-thread/other"
+            )));
+        }
+
+        #[tokio::test]
+        async fn a_director_thread_call_is_answered_by_the_machine_its_path_names() {
+            let dir = tempfile::tempdir().unwrap();
+            let api = crate::api::factory::review_session::api(dir.path());
+            let me = api.peers.me();
+            let there = MachineId::random();
+            let body = Bytes::from_static(b"{}");
+            for on in [me, there] {
+                for worker in [
+                    Worker::ThreadStart(on),
+                    Worker::ThreadSend(on),
+                    Worker::ThreadRead(on),
+                    Worker::ThreadEnd(on),
+                ] {
+                    let owner = worker_owner(&api, worker, &body).await.unwrap();
+                    match owner {
+                        Owner::Here => assert_eq!(on, me),
+                        Owner::There(machine) => assert_eq!((machine, on), (there, there)),
+                        Owner::Unknown => panic!("{worker:?} has no owner"),
+                    }
+                }
             }
         }
     }
@@ -2541,7 +2812,7 @@ mod tests {
         fn the_director_routes_are_mounted_and_read_as_their_workers() {
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director"));
             assert!(WORKER_ROUTES.contains(&"/api/workspaces/{id}/factory/director/state"));
-            assert_eq!(WORKER_ROUTES.len(), 19);
+            assert_eq!(WORKER_ROUTES.len(), 23);
             let id = uuid::Uuid::new_v4();
             assert_eq!(
                 worker(&format!("/api/workspaces/{id}/factory/director")),
@@ -2587,6 +2858,32 @@ mod tests {
                 "/api/projects/not-an-id/issues/12/labels".to_owned(),
                 format!("/api/projects/{project}/issues/twelve/labels"),
                 format!("/api/projects/{project}/issues/12/labels/more"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+    mod hand_off {
+        use super::*;
+
+        #[test]
+        fn a_save_of_a_proposed_learning_is_a_view_target() {
+            let by = uuid::Uuid::new_v4();
+            let path = format!("/api/director/summaries/42/{by}/learnings/2/save");
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::View)), "{path}");
+            assert!(worker(&path).is_none(), "{path}");
+        }
+
+        #[test]
+        fn a_bad_count_a_bad_machine_a_bad_number_or_an_extra_segment_is_not() {
+            let by = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/director/summaries/last/{by}/learnings/2/save"),
+                "/api/director/summaries/42/not-an-id/learnings/2/save".to_owned(),
+                format!("/api/director/summaries/42/{by}/learnings/two/save"),
+                format!("/api/director/summaries/42/{by}/learnings/2/save/more"),
+                format!("/api/director/summaries/42/{by}/learnings/2"),
             ] {
                 assert!(!carries(&path), "{path}");
             }

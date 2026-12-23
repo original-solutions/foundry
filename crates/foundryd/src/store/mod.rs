@@ -167,6 +167,13 @@ const MIGRATIONS: &[&str] = &[
              CASE WHEN json_valid(record) THEN json_extract(record, '$.body.at') END
          )
          WHERE kind = 'schedule_event';",
+    "CREATE TABLE director_covered (
+         entry TEXT PRIMARY KEY NOT NULL
+     );
+     CREATE TABLE director_covers_read (
+         summary TEXT PRIMARY KEY NOT NULL,
+         version INTEGER NOT NULL
+     );",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -334,9 +341,11 @@ impl From<Arc<Mutex<Store>>> for SharedStore {
 pub(crate) enum Op {
     Apply(&'static str),
     ApplyFactory,
+    DirectorThread,
     SessionTurn,
     SessionsOf,
     Since,
+    SlotEvents,
     ThreadEntry,
     Workspace,
 }
@@ -483,15 +492,7 @@ impl Store {
         &mut self,
         make: impl FnOnce(u64) -> AnyRecord,
     ) -> Result<(u64, Applied), StoreError> {
-        #[cfg(test)]
-        let faults = &self.faults;
-        self.db.write(Touched::Fleet, |tx| {
-            let version = next_own_version(tx)?;
-            let record = make(version);
-            #[cfg(test)]
-            fault_on(faults, Op::Apply(key(&record).0))?;
-            Ok((version, apply_in_tx(tx, &record, record.owner())?))
-        })
+        self.write_own_with_trail(make, None)
     }
 
     /// Every record held from `owner` with a version above `version`, lowest version first.
@@ -667,6 +668,15 @@ impl Store {
     /// session rows of `owner` are read, and one this build cannot parse, such as a newer
     /// build's, is left out with a warning, so it does not hide the rest.
     pub fn sessions_of(&self, owner: MachineId) -> Result<Vec<Record<Session>>, StoreError> {
+        let mut records = self.sessions_and_deleted_of(owner)?;
+        records.retain(|record| !record.deleted);
+        Ok(records)
+    }
+
+    pub fn sessions_and_deleted_of(
+        &self,
+        owner: MachineId,
+    ) -> Result<Vec<Record<Session>>, StoreError> {
         #[cfg(test)]
         self.fault(Op::SessionsOf)?;
         let mut query = self.db.read(
@@ -680,7 +690,7 @@ impl Store {
         for row in rows {
             let (version, json) = row?;
             match serde_json::from_str(&json) {
-                Ok(AnyRecord::Session(record)) if !record.deleted => records.push(record),
+                Ok(AnyRecord::Session(record)) => records.push(record),
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%owner, version, %error, "a session record this build cannot read is left out");

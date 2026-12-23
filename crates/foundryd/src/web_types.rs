@@ -6,12 +6,14 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::api::away_settings::AwaySaved;
 use crate::api::council_settings::CouncilSaved;
+use crate::api::director_save::DirectorProposalSaved;
 use crate::api::director_settings::{
     DirectorCounts, DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
 };
 use crate::api::director_thread::{DirectorThreadList, DirectorWorkShown};
 use crate::api::factory::{
-    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, RunFindings, Written,
+    FactoryOverview, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, ReadyPull, RunFindings,
+    Written,
 };
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
@@ -83,6 +85,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<ProjectFactorySaved>();
     collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<RunFindings>();
+    collect.visit::<ReadyPull>();
     collect.visit::<MachineList>();
     collect.visit::<Made>();
     collect.visit::<Chosen<Made>>();
@@ -96,6 +99,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<Listed>();
     collect.visit::<Preview>();
     collect.visit::<LessonList>();
+    collect.visit::<DirectorProposalSaved>();
     collect.visit::<DirectorSaved>();
     collect.visit::<CouncilSaved>();
     collect.visit::<AwaySaved>();

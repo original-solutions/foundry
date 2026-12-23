@@ -1,6 +1,7 @@
 import { MAX_FILE_BYTES } from "./generated/limits";
 import type {
   ActingAs,
+  AgentModel,
   AnyRecord,
   Capabilities,
   FactorySettings,
@@ -75,6 +76,8 @@ import type {
   RunFinding,
   RunFindings,
   SessionStartAsk,
+  PullFile,
+  ReadyPull,
   Shipping,
   SkippedProject,
   Step,
@@ -143,6 +146,8 @@ export type {
   Room,
   RunFinding,
   RunFindings,
+  PullFile,
+  ReadyPull,
   Shipping,
   SkippedProject,
   Step,
@@ -473,6 +478,7 @@ export async function factoryOverview(): Promise<FactoryOverview> {
 export interface RunEvent {
   event: string;
   generation: number;
+  ms: number;
   data: Record<string, unknown>;
 }
 
@@ -502,6 +508,12 @@ export async function settleFindings(run: string, ids: string[], reason: string)
   return unreadable(json) ? runFindings(run) : findingsOf(json);
 }
 
+export async function runPull(run: string): Promise<ReadyPull> {
+  const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/pull`);
+  if (status !== 200) throw refused(status, json);
+  return json as unknown as ReadyPull;
+}
+
 export async function mergeRun(run: string): Promise<void> {
   const { status, json } = await post(`/api/factory/runs/${encodeURIComponent(run)}/merge`);
   if (status !== 200) throw refused(status, json);
@@ -517,11 +529,15 @@ export async function setIssueLabels(project: string, issue: number, change: { p
   if (status !== 200) throw refused(status, json);
 }
 
-export async function saveFactorySettings(settings: FactorySettings): Promise<FactorySettings> {
+export type FactorySave = Omit<FactorySettings, "codex"> & { codex?: AgentModel | null };
+
+export async function saveFactorySettings(settings: FactorySave, codexRead?: AgentModel): Promise<FactorySettings> {
   const { status, json } = await post("/api/factory/settings", settings);
   if (status !== 200) throw refused(status, json);
   const answered = json.settings as FactorySettings;
-  return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
+  if (!unreadable(json)) return answered;
+  const codex = answered.codex && (settings.codex ?? codexRead ?? answered.codex);
+  return { ...answered, model: settings.model, effort: settings.effort, ...(codex && { codex }) };
 }
 
 export async function setProjectFactory(project: string, factory: Omit<ProjectFactoryAsk, "login">): Promise<Written<ProjectFactorySaved>> {

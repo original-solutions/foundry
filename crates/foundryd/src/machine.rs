@@ -641,6 +641,7 @@ mod tests {
             version,
             deleted,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
@@ -655,6 +656,7 @@ mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         });
         store.apply(&record, owner).unwrap();

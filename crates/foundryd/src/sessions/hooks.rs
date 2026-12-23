@@ -197,9 +197,8 @@ async fn decided(
     if !matches!(hook, Hook::PreToolUse | Hook::PreSkillShellCommand) {
         return None;
     }
-    let folder = super::factory::folder(&inner.dir, live.id);
     let payload = payload.clone();
-    if let Some(worktree) = inner.seat_worktree(live.id) {
+    if let Some((worktree, folder)) = inner.seat_roots(live.id) {
         return Some(
             super::blocking(move || seat_decision(&payload, &worktree, &folder, answer_by))
                 .await
@@ -207,6 +206,7 @@ async fn decided(
         );
     }
     let session = live.id;
+    let folder = super::factory::folder(&inner.dir, session);
     let checked = super::blocking(move || {
         let reach = match claude::read_reach(&folder) {
             Ok(reach) => reach?,
@@ -286,7 +286,7 @@ pub(super) fn seat_decision(
         "Grep" => search("glob", false),
         "Glob" => search("pattern", true),
         _ => Err(Refusal::counted(format!(
-            "A council seat reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
+            "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
         ))),
     }
 }
@@ -1192,9 +1192,12 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
         .to_owned()
 }
 
+const TASK_NOTICE: &str = "<task-notification>";
+
 struct Prompted {
     conversation: String,
     transcript: Option<String>,
+    notice: bool,
 }
 
 struct Said {
@@ -1222,6 +1225,10 @@ fn prompted_of(hook: Hook, payload: &serde_json::Value) -> Option<Prompted> {
     Some(Prompted {
         conversation: conversation.to_owned(),
         transcript: transcript_of(payload).map(str::to_owned),
+        notice: payload
+            .get("prompt")
+            .and_then(|prompt| prompt.as_str())
+            .is_some_and(|prompt| prompt.starts_with(TASK_NOTICE)),
     })
 }
 
@@ -1316,10 +1323,11 @@ async fn apply(
     give_up_at: Instant,
 ) -> StatusCode {
     if let Some(path) = &said.transcript {
-        inner.keep_transcript(live.id, path);
+        inner.keep_transcript(live.id, path).await;
     }
     let mut backoff = Backoff::new();
     let mut prepared = false;
+    let at = super::now();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
     let captured = match &said.prompted {
         Some(prompted) if factory && live.body.lock().await.run.is_some() => Some((
@@ -1344,14 +1352,21 @@ async fn apply(
                     said.api_error.as_deref(),
                     captured,
                     &mut prepared,
+                    at,
                 )
                 .await
         } else if let Some(prompted) = &said.prompted {
             inner
-                .prompted(live, &prompted.conversation, prompted.transcript.as_deref())
+                .prompted(
+                    live,
+                    &prompted.conversation,
+                    prompted.transcript.as_deref(),
+                    prompted.notice,
+                    at,
+                )
                 .await
         } else {
-            inner.event(live, Event::Hook(hook)).await
+            inner.event_at(live, Event::Hook(hook), at).await
         };
         let error = match tried {
             Ok(_) => return StatusCode::NO_CONTENT,
@@ -2464,9 +2479,11 @@ mod council_seat {
     fn any_other_tool_is_refused() {
         let s = seat();
         for tool in ["Bash", "Edit", "Write", "WebFetch", "Task", ""] {
-            assert!(
-                decided(&s, &call(tool, json!({"file_path": "src/main.rs"}))).is_err(),
-                "{tool}"
+            assert_eq!(
+                decided(&s, &call(tool, json!({"file_path": "src/main.rs"}))),
+                Err(format!(
+                    "This session reads with Read, Grep and Glob only, so the tool {tool:?} was refused."
+                ))
             );
         }
         assert!(decided(&s, &json!({"hook_event_name": "PreToolUse"})).is_err());

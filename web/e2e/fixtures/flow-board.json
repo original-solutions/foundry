@@ -2044,6 +2044,9 @@
     "GET /api/placements": {
       "requests": []
     },
+    "POST /api/sessions/5015d61e-f2c1-589e-b280-f024744750e6/trail": {
+      "steps": []
+    },
     "POST /api/workspaces/0aa535af-b664-50f5-9150-5758eb483e0c/changes": {
       "base": "main",
       "commits": [],
@@ -2083,6 +2086,46 @@
           "removed": 0,
           "uncommitted": false,
           "patch": null
+        }
+      ]
+    },
+    "GET /api/factory/runs/example__tally-sheets__2406__1": {
+      "run": "example__tally-sheets__2406__1",
+      "events": [
+        {
+          "run": "example__tally-sheets__2406__1",
+          "generation": 1,
+          "ts": "2026-11-12T03:58:00.000Z",
+          "ms": 1794455880000,
+          "event": "claimed",
+          "data": {
+            "machine": "d6ae6a80-38f4-5267-96c7-0511c193cb10",
+            "github_user": "example-bot"
+          }
+        },
+        {
+          "run": "example__tally-sheets__2406__1",
+          "generation": 1,
+          "ts": "2026-11-12T04:06:00.000Z",
+          "ms": 1794456360000,
+          "event": "pr_opened",
+          "data": {
+            "pr": 2443,
+            "url": "https://github.com/example/tally-sheets/pull/2443"
+          }
+        },
+        {
+          "run": "example__tally-sheets__2406__1",
+          "generation": 1,
+          "ts": "2026-11-12T04:06:00.000Z",
+          "ms": 1794456360000,
+          "event": "gate_checkout",
+          "data": {
+            "attempt": 1,
+            "dir": "gate",
+            "sha": "9f3c1ab000000000000000000000000000000000",
+            "base_sha": "4be0c1d2e3f405162738495a6b7c8d9eaf0b1c2d"
+          }
         }
       ]
     }

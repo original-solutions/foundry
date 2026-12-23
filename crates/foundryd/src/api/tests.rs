@@ -108,6 +108,7 @@ struct Daemon {
     failing: Arc<std::sync::atomic::AtomicBool>,
     reader: Arc<crate::gateway::Reader>,
     addr: SocketAddr,
+    placements: Arc<crate::placement::Queue>,
     ui: Router,
     servers: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -250,6 +251,7 @@ impl Daemon {
             clock: crate::clock::system(),
             sandbox: None,
             seams: crate::daemon::Seams {
+                codex: None,
                 claude: Some(vec![
                     built("foundry-fake-agent").to_string_lossy().into_owned(),
                     "--script".into(),
@@ -295,6 +297,7 @@ impl Daemon {
             failing,
             reader: node.gateway,
             addr,
+            placements: node.api.placements.clone(),
             ui: node.ui,
             servers,
         }
@@ -912,6 +915,7 @@ fn write_held(daemon: &Daemon, held: &foundry_proto::factory::MachineHeld) {
 
 fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
+        agents: Vec::new(),
         writes_lessons: false,
         sandbox: Some(true),
         vims: None,
@@ -3524,6 +3528,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
         version,
         deleted: false,
         body: Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
             workspace: WorkspaceId::random(),
             terminal: TerminalId::random(),
@@ -3538,6 +3543,7 @@ fn peer_session(owner: MachineId, version: u64, state: SessionState) -> AnyRecor
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         },
     })
 }
@@ -6300,7 +6306,7 @@ mod account_sign_in_routes {
             "",
             "not json",
             "{}",
-            r#"{"provider":"codex"}"#,
+            r#"{"provider":"gemini"}"#,
             r#"{"provider":"claude","extra":1}"#,
             r#"{"provider":3}"#,
         ] {
@@ -6309,7 +6315,61 @@ mod account_sign_in_routes {
             texts.push(reply.json()["error"].as_str().unwrap().to_owned());
         }
         assert!(texts.iter().all(|t| t == &texts[0]), "{texts:?}");
-        assert!(!texts[0].contains("codex"), "{}", texts[0]);
+        assert!(!texts[0].contains("gemini"), "{}", texts[0]);
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn a_session_start_on_codex_is_refused_and_starts_nothing_on_claude() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "fix login").await;
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(serde_json::json!({ "model": "gpt-5.5", "provider": "codex" })),
+            )
+            .await;
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        assert_eq!(reply.json()["error"], "This build cannot run Codex yet.");
+        let snapshot = daemon.call("GET", "/api/state", None).await;
+        assert!(!snapshot.body.contains("gpt-5.5"), "{}", snapshot.body);
+    }
+
+    #[tokio::test]
+    async fn a_codex_sign_in_is_refused_while_this_build_cannot_run_codex() {
+        let daemon = Daemon::new(TURN).await;
+        for body in [
+            r#"{"provider":"codex","label":"work"}"#,
+            r#"{"provider":"codex","label":"work","device_auth":true}"#,
+        ] {
+            let reply = daemon.settings(&sign_in_path(&daemon), body, false).await;
+            assert_eq!(reply.status, 422, "{body}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                "This build cannot run Codex yet.",
+                "{body}"
+            );
+        }
+        assert!(!daemon.data.path().join("accounts").exists());
+    }
+
+    #[tokio::test]
+    async fn a_claude_sign_in_that_carries_a_codex_field_is_refused_as_any_other_extra() {
+        let daemon = Daemon::new(TURN).await;
+        for body in [
+            r#"{"provider":"claude","label":"work"}"#,
+            r#"{"provider":"claude","device_auth":true}"#,
+        ] {
+            let reply = daemon.settings(&sign_in_path(&daemon), body, false).await;
+            assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+            assert_eq!(
+                reply.json()["error"],
+                r#"the body must be exactly {"provider": "claude"}"#,
+                "{body}"
+            );
+        }
         assert!(!daemon.data.path().join("accounts").exists());
     }
 
@@ -9082,6 +9142,113 @@ mod skill_placement {
             serde_json::json!(["studio: no bold-ux-loop skill", "peer: offline"])
         );
         assert!(daemon.workspace_named("looped").is_none());
+    }
+}
+
+mod scheduled_start {
+    use foundry_proto::away::TrailEvent;
+    use foundry_proto::ids::ScheduleId;
+    use foundry_proto::record::Origin;
+    use foundry_proto::settings::OnLimit;
+    use foundry_proto::units::EpochMs;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_start_with_an_origin_a_limit_and_an_action_stores_its_origin_on_the_session_record()
+    {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "nightly").await;
+        let origin = Origin::Scheduled {
+            schedule: ScheduleId(uuid::Uuid::from_u128(7)),
+            slot: EpochMs(1_766_400_000_000),
+        };
+        let reply = daemon
+            .call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/sessions"),
+                Some(serde_json::json!({
+                    "model": MODEL,
+                    "prompt": "Tidy the backlog.",
+                    "origin": origin,
+                    "limit_minutes": 45,
+                    "on_limit": "notify",
+                })),
+            )
+            .await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let session: SessionId = reply.id();
+        assert_eq!(session_record(&daemon, session).body.origin, Some(origin));
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_want_placed_on_this_machine_starts_its_session_with_its_origin_and_limit()
+    {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        daemon.list_me("studio");
+        daemon.limit(daemon.me, 4, 1.0);
+        daemon.sample(daemon.me, 0, 0.1);
+        let origin = Origin::Scheduled {
+            schedule: ScheduleId(uuid::Uuid::from_u128(7)),
+            slot: EpochMs(1_766_400_000_000),
+        };
+        daemon.placements.wait(
+            crate::placement::Want {
+                project,
+                base: "main".into(),
+                name: "nightly".into(),
+                model: MODEL.into(),
+                prompt: Some("Tidy the backlog.".into()),
+                effort: None,
+                origin: Some(origin),
+                limit_minutes: Some(45),
+                on_limit: Some(OnLimit::Notify),
+            },
+            Vec::new(),
+        );
+
+        let queued = tokio::time::Instant::now();
+        let session = loop {
+            if let Some(made) = daemon.workspace_named("nightly")
+                && let Some(session) = daemon.sessions_in(made.id).pop()
+            {
+                break session;
+            }
+            assert!(
+                queued.elapsed() < Duration::from_secs(10),
+                "not placed within 10 seconds: {:?}",
+                daemon.placements.list()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(session.origin, Some(origin));
+
+        let started = loop {
+            let held = daemon
+                .store
+                .lock()
+                .unwrap()
+                .schedule_events_since(EpochMs(0))
+                .unwrap();
+            if let Some(started) = held.into_iter().find_map(|e| match e.body.event {
+                TrailEvent::Started {
+                    limit_minutes,
+                    on_limit,
+                    ..
+                } => Some((limit_minutes, on_limit)),
+                _ => None,
+            }) {
+                break started;
+            }
+            assert!(
+                queued.elapsed() < Duration::from_secs(10),
+                "no started within 10 seconds"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(started, (45, OnLimit::Notify));
     }
 }
 

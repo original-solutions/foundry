@@ -296,7 +296,12 @@ fn machine_allows(
     since: u16,
     run: &RunId,
 ) -> Result<(), NotAsked> {
-    if let Some(why) = why_not(store, settings, online, owner)? {
+    let unlimited = SharedSettings {
+        limits: Default::default(),
+        paused: crate::factory::placing::paused(settings),
+        ..settings.clone()
+    };
+    if let Some(why) = why_not(store, &unlimited, online, owner)? {
         return Err(NotAsked::NoRoom(format!(
             "the session's machine is not free ({why}), so run {run} is not resumed; try again \
              once it is"

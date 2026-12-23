@@ -429,6 +429,7 @@ pub(super) fn read_session(
             version: host.generation,
             deleted: false,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: session,
                 workspace,
                 terminal: setup_terminal(run, entry.role),
@@ -443,6 +444,7 @@ pub(super) fn read_session(
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         },
     })

@@ -2597,6 +2597,7 @@ pub(crate) mod testing {
             version: 1,
             deleted: false,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id,
                 workspace,
                 terminal: TerminalId(uuid::Uuid::from_u128(0x5e6)),
@@ -2611,6 +2612,7 @@ pub(crate) mod testing {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         }
     }

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { machineQuery, type AnyRecord, type Briefs } from "./api";
 import { fleet, settledSessions, settledUntil, withFactory, type FleetState, type MachineView } from "./fleet";
+import { type Contact, useContact } from "./contact";
 import { useMemory, type Remembered } from "./memory";
 import { useBriefs } from "./useBriefs";
 import { useFleet, type Link, type TelemetrySnapshot, type TelemetryStore } from "./useFleet";
@@ -18,6 +19,7 @@ export interface FleetViewValue {
   here: string | undefined;
   machines: MachineView[];
   now: number;
+  contact?: Contact;
 }
 
 export const FleetViewContext = createContext<FleetViewValue | undefined>(undefined);
@@ -51,10 +53,11 @@ export function useTelemetry(): TelemetrySnapshot | undefined {
 }
 
 export function FleetViewProvider({ children }: { children: ReactNode }) {
-  const { state: sent, connected, link, telemetry } = useFleet();
+  const { state: sent, sentAt, connected, link, telemetry } = useFleet();
+  const { state: bridged, contact } = useContact(sent, link, sentAt);
   const memory = useMemory(sent, link.lostAt === undefined, telemetry);
   const remembering = !sent.synced && memory !== undefined;
-  const state = useMemo<FleetState>(() => (remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, capabilities: {} } : sent), [remembering, memory, sent]);
+  const state = useMemo<FleetState>(() => (remembering ? { records: memory.records, settings: memory.settings, synced: true, held: {}, capabilities: {} } : bridged), [remembering, memory, bridged]);
   const briefs = useBriefs(state.records);
   const { data: here } = useQuery(machineQuery);
   const now = useSettledNow(state.records);
@@ -64,8 +67,8 @@ export function FleetViewProvider({ children }: { children: ReactNode }) {
   );
   const stale = link.lostAt !== undefined || remembering;
   const value = useMemo(
-    () => ({ sent, state, connected, link, memory, remembering, stale, briefs, here, machines, now }),
-    [sent, state, connected, link, memory, remembering, stale, briefs, here, machines, now],
+    () => ({ sent, state, connected, link, memory, remembering, stale, briefs, here, machines, now, contact }),
+    [sent, state, connected, link, memory, remembering, stale, briefs, here, machines, now, contact],
   );
   return (
     <FleetViewContext.Provider value={value}>

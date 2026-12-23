@@ -2686,6 +2686,80 @@ mod flow_board_fields {
             assert_eq!(rig.status().typical_minutes, Some(15));
         }
 
+        fn passed(rig: &mut Rig, issue: u64, built: Option<u64>, ready: Option<u64>) {
+            let begun = system_ms() - 24 * 60 * 60 * 1000;
+            at(rig, begun);
+            let run = rig.run_in(issue, 1, State::Building);
+            let cause = Cause::new(CauseStep::Start, "test");
+            let opened = |pr: u64| Event::PrOpened {
+                pr,
+                url: format!("https://github.com/{REPO}/pull/{pr}"),
+            };
+            if let Some(ms) = built {
+                at(rig, begun + ms);
+                rig.ledger.write(&run, &opened(issue), &cause).unwrap();
+                at(rig, begun + ms + 600_000);
+                rig.ledger.write(&run, &opened(issue), &cause).unwrap();
+            }
+            if let Some(ms) = ready {
+                at(rig, begun + ms);
+                rig.ledger
+                    .write(
+                        &run,
+                        &Event::StateChanged {
+                            from: State::Building,
+                            to: State::PrOpen,
+                        },
+                        &cause,
+                    )
+                    .unwrap();
+            }
+            at(rig, begun + 20 * 60 * 60 * 1000);
+            rig.ledger
+                .write(
+                    &run,
+                    &Event::Finished {
+                        outcome: Outcome::PrOpen,
+                        total_ms: 0,
+                        gate_attempts: 0,
+                        review_cycles: None,
+                        pr_url: None,
+                        pr_end: None,
+                    },
+                    &cause,
+                )
+                .unwrap();
+            rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+        }
+
+        #[test]
+        fn a_build_runs_to_its_first_pull_request_and_ready_to_the_gate_passing() {
+            let mut rig = Rig::new();
+            passed(&mut rig, 1, Some(1_200_000), Some(3_000_000));
+            passed(&mut rig, 2, Some(1_800_000), Some(3_600_000));
+            passed(&mut rig, 3, Some(2_400_000), Some(5_400_000));
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let status = rig.status();
+            assert_eq!(status.typical_build_minutes, Some(30));
+            assert_eq!(status.typical_ready_minutes, Some(60));
+            assert_eq!(status.typical_minutes, Some(1200));
+        }
+
+        #[test]
+        fn a_run_that_never_got_that_far_takes_no_place_in_that_median() {
+            let mut rig = Rig::new();
+            passed(&mut rig, 1, Some(1_200_000), Some(3_000_000));
+            passed(&mut rig, 2, Some(1_800_000), Some(3_600_000));
+            passed(&mut rig, 3, Some(2_400_000), None);
+            passed(&mut rig, 4, None, None);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            let status = rig.status();
+            assert_eq!(status.typical_build_minutes, Some(30));
+            assert_eq!(status.typical_ready_minutes, None);
+        }
+
         #[test]
         fn a_stuck_or_needs_info_run_is_never_counted() {
             let mut rig = Rig::new();
@@ -3433,6 +3507,7 @@ mod what_a_live_run_holds {
             let runs = rig.status().runs;
             let live = runs.iter().find(|r| r.run == run).expect("the run is live");
             assert_eq!(live.gate_retries_used, used, "{kind}");
+            assert_eq!(live.gate_attempt, Some(2), "{kind}");
         }
     }
 
@@ -4042,7 +4117,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -6924,7 +6999,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -17521,7 +17596,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())
@@ -19471,6 +19546,8 @@ mod one_project_s_passes_and_a_machine_s_session_limit {
         assert_eq!(waiting_for_a_machine(&report, &[9]), vec![9], "{report:?}");
     }
 }
+
+mod the_base_merge_rule_in_the_review_line;
 
 mod the_sweep_that_ends_part_way {
     use super::the_sweep_when_the_store_fails::{

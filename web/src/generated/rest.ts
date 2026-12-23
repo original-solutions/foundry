@@ -1,4 +1,4 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, Provider, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -62,6 +62,8 @@ export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
 export type DirectorMessageEntry = { stamp: Stamp, at: string, id: DirectorMessageId, text: string, };
 
+export type DirectorProposalSaved = { saved: boolean, };
+
 export type DirectorProposedLearning = { project: ProjectId, project_name: string, text: string, events: Array<string>, saved: boolean, };
 
 export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
@@ -112,6 +114,8 @@ export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
 
 export type Measured = { at: number, size: number, free: number, worktrees: number, build_files: number, clones: number, foundry: number, other: number | null, unread: number, };
 
+export type Mergeable = "mergeable" | "conflicting" | "unknown";
+
 export type NamedSize = { name: string, bytes: number, };
 
 export type Phase = "waiting" | "placing" | "failed";
@@ -130,7 +134,11 @@ export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: str
 
 export type ProjectHostAsk = { kind: string, on: boolean, paused: boolean, template: string, gate_template: string, login?: string, };
 
+export type PullFile = { path: string, added: number, removed: number, };
+
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
+
+export type ReadyPull = { gated: boolean, pr: PullRequest, mergeable: Mergeable, base: string, added: number, removed: number, changed: number, files: Array<PullFile>, };
 
 export type Resumed = { terminal: TerminalId, };
 
@@ -142,15 +150,15 @@ export type RunFinding = { id: string, text: string, path?: string, line?: numbe
 
 export type RunFindings = { findings: Array<RunFinding>, council_stop?: boolean, };
 
-export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, };
+export type ScheduleAsk = { project: ProjectId, base?: string, name: string, model: string, prompt: string, when: AskedWhen, zone: string, effort?: string, limit_minutes?: number, on_limit?: string, };
 
-export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, effort?: string, };
+export type ScheduleChange = { model: string, prompt: string, when: AskedWhen, effort?: string, limit_minutes?: number, on_limit?: string, };
 
 export type ScheduleRuns = { slots: Array<ScheduleSlot>, };
 
 export type ScheduleSlot = { slot: EpochMs, events: Array<SlotEvent>, transcript?: TranscriptKept, };
 
-export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, };
+export type SessionStartAsk = { model: string, provider?: Provider, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, origin?: Origin, limit_minutes?: number, on_limit?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
 

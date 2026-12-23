@@ -333,6 +333,7 @@ pub(crate) struct NodeConfig {
 #[derive(Default)]
 pub(crate) struct Seams {
     pub claude: Option<Vec<String>>,
+    pub codex: Option<Vec<String>>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -551,6 +552,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let lessons_hub = crate::skills::hub::path(user_home.clone().map(Into::into));
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
+    let codex = seams.codex.unwrap_or_else(|| vec!["codex".into()]);
     let sessions = Sessions::new(
         me,
         store.clone(),
@@ -558,6 +560,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         &home,
         sessions::Config {
             claude: claude.clone(),
+            codex,
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -751,7 +754,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
-    let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
+    let director_routes = api::director_settings::router(coordinator.clone(), store.clone()).merge(
+        api::director_save::router(coordinator.clone(), store.clone(), peers.clone()),
+    );
     let director_thread_routes =
         api::director_thread::router(store.clone(), me, secrets.clone(), default_claude);
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
@@ -1408,6 +1413,9 @@ mod tests {
                 model: "opus".into(),
                 prompt: None,
                 effort: None,
+                origin: None,
+                limit_minutes: None,
+                on_limit: None,
             },
             Vec::new(),
         );
@@ -2272,6 +2280,25 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_codex_command_is_codex_unless_a_seam_names_another() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(dir.path().join("data")).unwrap();
+            let node = built(dir.path()).await;
+            assert_eq!(node.sessions.codex(), ["codex"]);
+
+            let other = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(other.path().join("data")).unwrap();
+            let named = vec!["fake-codex".to_owned(), "--script".to_owned()];
+            let seams = Seams {
+                codex: Some(named.clone()),
+                ..Seams::default()
+            };
+            let home = other.path();
+            let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+            assert_eq!(node.sessions.codex(), named);
+        }
+
+        #[tokio::test]
         async fn a_built_nodes_factory_build_is_denied_the_names_its_tailscale_gives() {
             use std::os::unix::fs::PermissionsExt as _;
 
@@ -2629,6 +2656,7 @@ mod tests {
             let identity =
                 IdentityKey::new("4c1f0e1a-0000-4000-8000-000000000002", "a@example.com");
             let record = AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id: AccountId::random(),
                 owner: node.me,
                 provider: Provider::Claude,

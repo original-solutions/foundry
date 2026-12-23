@@ -53,7 +53,7 @@ function appUrl(): string {
   return url;
 }
 
-const VERSIONS: Record<Frame, string> = { pipeline: "v5", peek: "v6" };
+const VERSIONS: Record<Frame, string> = { pipeline: "v6", peek: "v7" };
 
 function referenceHtml(frame: Frame): string {
   const html = readFileSync(path.join(references, `${frame}-${VERSIONS[frame]}.html`), "utf8");
@@ -253,7 +253,7 @@ test("a test whose page makes a request the fixture does not answer fails when i
 });
 
 test("the fixture's terminal bytes draw the reference's live tail, line for line and colour for colour", () => {
-  const html = readFileSync(path.join(references, "peek-v6.html"), "utf8");
+  const html = readFileSync(path.join(references, "peek-v7.html"), "utf8");
   const tail = [...html.matchAll(/data-pencil-name="Tail Line"\s+style='[^']*?color: (#[0-9A-Fa-f]{6});[^']*'\s*>\s*([^<]*?)\s*</g)].map(([, color, text]) => ({ color: color.toLowerCase(), text }));
   const css = readFileSync(path.resolve(import.meta.dirname, "../src/flow/flow.css"), "utf8");
   const plain = /--flow-term-text: (#[0-9A-Fa-f]{6});/.exec(css)?.[1].toLowerCase();
@@ -524,7 +524,7 @@ test.describe("on a phone", () => {
     await phoneBoard(page, guard);
     const bar = page.getByRole("navigation", { name: "Foundry" });
     await expect(bar.getByRole("link", { name: "Foundry" })).toBeVisible();
-    for (const name of ["Flow", "Machines", "Settings"]) await expect(bar.getByRole("link", { name, exact: true })).toBeHidden();
+    for (const name of ["Flow", "Machines", "Director", "Settings"]) await expect(bar.getByRole("link", { name, exact: true })).toBeHidden();
     for (const name of ["Jump to", "New task"]) {
       const button = page.getByRole("button", { name, exact: true });
       await expect(button).toBeVisible();
@@ -580,16 +580,64 @@ test.describe("on a phone", () => {
     await expect(page.getByRole("region", { name: "Gate", exact: true })).toBeInViewport();
   });
 
-  test("stacks the columns Need you, Ready for merge, Up next, Building, Gate", async ({ page, guard }) => {
+  test("puts the columns side by side as Need you, Ready for merge, Up next, Building, Gate, and opens on Ready for merge with an edge of each neighbour", async ({ page, guard }) => {
     await phoneBoard(page, guard);
+    const lefts: number[] = [];
     const tops: number[] = [];
     for (const name of PHONE_ORDER) {
       const region = page.getByRole("region", { name, exact: true });
       await expect(region).toBeVisible();
-      tops.push((await box(region)).y);
+      const { x, y } = await box(region);
+      lefts.push(x);
+      tops.push(y);
     }
-    expect(tops).toEqual([...tops].sort((a, b) => a - b));
-    expect(new Set(tops).size).toBe(5);
+    expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+    expect(new Set(lefts).size).toBe(5);
+    expect(new Set(tops).size).toBe(1);
+    await expect(page.getByRole("navigation", { name: "Stages" }).locator("[aria-current=true]")).toHaveAccessibleName(/^Merge, /);
+    const merge = await box(page.getByRole("region", { name: "Ready for merge", exact: true }));
+    const need = await box(page.getByRole("region", { name: "Need you", exact: true }));
+    const next = await box(page.getByRole("region", { name: "Up next", exact: true }));
+    expect(merge.x).toBeGreaterThan(0);
+    expect(merge.x + merge.width).toBeLessThan(390);
+    expect(need.x + need.width).toBeGreaterThan(6);
+    expect(next.x).toBeLessThan(384);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
+
+  test.describe("with a finger", () => {
+    test.use({ hasTouch: true });
+
+    test("a flick goes one column across and keeps each column's own vertical place", async ({ page, guard }) => {
+      await phoneBoard(page, guard);
+      const cdp = await page.context().newCDPSession(page);
+      const drag = async (from: [number, number], to: [number, number]) => {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from[0], y: from[1] }] });
+        for (let i = 1; i <= 10; i++) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from[0] + ((to[0] - from[0]) * i) / 10, y: from[1] + ((to[1] - from[1]) * i) / 10 }] });
+          await page.waitForTimeout(12);
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      const current = page.getByRole("navigation", { name: "Stages" }).locator("[aria-current=true]");
+      const left = async (name: string) => (await box(page.getByRole("region", { name, exact: true }))).x;
+      const top = (id: string) => page.locator(`[data-column=${id}]`).evaluate((el) => el.scrollTop);
+      await drag([80, 500], [330, 505]);
+      await expect(current).toHaveAccessibleName(/^Need you, /);
+      await expect.poll(() => left("Need you")).toBe(22);
+      await drag([200, 700], [200, 500]);
+      await expect.poll(() => top("need")).toBeGreaterThan(50);
+      await expect.poll(async () => (await top("need")) === (await page.waitForTimeout(150).then(() => top("need")))).toBe(true);
+      const kept = await top("need");
+      expect(await left("Need you")).toBe(22);
+      await drag([330, 500], [80, 495]);
+      await expect(current).toHaveAccessibleName(/^Merge, /);
+      await expect.poll(() => left("Ready for merge")).toBe(22);
+      expect(await top("merge")).toBe(0);
+      await drag([80, 500], [330, 505]);
+      await expect.poll(() => left("Need you")).toBe(22);
+      expect(await top("need")).toBe(kept);
+    });
   });
 
   test("Up next lists five unblocked cards and a More row of the rest that are ready", async ({ page, guard }) => {
@@ -601,15 +649,16 @@ test.describe("on a phone", () => {
     await expect(next.getByRole("button", { name: "7 more ready", exact: true })).toBeVisible();
   });
 
-  test("a dashed blocked row follows the last column, and opens the Blocked view grouped by blocker", async ({ page, guard }) => {
+  test("a dashed blocked row ends Up next, and opens the Blocked view grouped by blocker", async ({ page, guard }) => {
     await phoneBoard(page, guard);
     const row = page.getByRole("button", { name: `${blockedTitles.length} blocked, waiting on other issues`, exact: true });
     await expect(row).toBeVisible();
     await expect(row).toContainText(`${blockedTitles.length} blocked`);
     await expect(row).toContainText("waiting on other issues");
     expect(await row.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("dashed");
-    const gate = await box(page.getByRole("region", { name: "Gate", exact: true }));
-    expect((await box(row)).y).toBeGreaterThanOrEqual(gate.y + gate.height);
+    const next = await box(page.getByRole("region", { name: "Up next", exact: true }));
+    expect((await box(row)).y).toBeGreaterThanOrEqual(next.y + next.height);
+    expect(Math.abs((await box(row)).x - next.x)).toBeLessThanOrEqual(1);
     await row.click();
     await expect(page.getByRole("region", { name: "Slots" })).toBeHidden();
     await expect(page.getByRole("navigation", { name: "Stages" })).toBeHidden();
@@ -672,3 +721,52 @@ test.describe("on a phone", () => {
     guard.check();
   });
 });
+
+for (const [where, width] of [
+  ["a 360px phone", 360],
+  ["a 768px tablet", 768],
+] as const) {
+  test(`on ${where}'s terminal page the four links fit beside Jump to and New task with a two-digit needs-you count and the offline and release marks all on`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 780 });
+    const board = structuredClone(fixture);
+    const snapshot = board.snapshot as unknown as { online: string[]; status: Record<string, string>; records: { kind: string; owner: string; version: number; deleted: boolean; body: { id?: string; workspace?: string; update_ready?: string } }[] };
+    const [offline, updating] = snapshot.online;
+    snapshot.online = snapshot.online.filter((id) => id !== offline);
+    snapshot.status[offline] = "offline";
+    const body = { load_per_core: 0.1, free_memory: 8e9, free_disk: 1e11, sessions: 0, update_refused: null, version: "v0.1.0", update_ready: "v0.2.0" };
+    snapshot.records.push({ kind: "machine_sample", owner: updating, version: 1, deleted: false, body });
+    const terminal = snapshot.records.find((record) => record.kind === "terminal" && record.body.id === board.terminal.id);
+    board.api[`POST /api/workspaces/${terminal?.body.workspace}/pr`] = { branch: "main", pushed: true, unpushed: 0, pr: null, unreachable: false };
+    const [{ held_up: stopped }] = board.factory as unknown as { held_up: { run: string; workspaces: string[]; sessions: string[] }[] }[];
+    for (let issue = 9001; issue <= 9009; issue++) stopped.push({ ...stopped[0], run: `example__tally-sheets__${issue}__1`, workspaces: [], sessions: [] });
+    const guard = await own(page, board);
+    await page.goto(`${appUrl()}/terminals/${board.terminal.id}`);
+    const bar = page.getByRole("navigation", { name: "Foundry" });
+    const row = ["Flow, 12 need you", "Machines , 1 offline", "Director", "Settings, release waiting"].map((name) => bar.getByRole("link", { name, exact: true }));
+    for (const link of row) await expect(link).toBeVisible();
+    await settle(page, guard);
+    const links = await Promise.all(row.map(box));
+    const marks = await Promise.all([row[0], row[1], row[3]].map((link) => box(link.locator(":scope > [aria-hidden]"))));
+    const [flow, machines, director, settings] = links;
+    const jump = await box(page.getByRole("banner").getByRole("button", { name: "Jump to", exact: true }));
+    const task = await box(page.getByRole("banner").getByRole("button", { name: "New task", exact: true }));
+    const drawn = [flow, marks[0], machines, marks[1], director, settings, marks[2], jump, task];
+    const right = ({ x, width }: { x: number; width: number }) => x + width;
+    for (const [left, next, what] of [
+      [flow, machines, "Flow and Machines"],
+      [marks[0], machines, "the needs-you count and Machines"],
+      [machines, director, "Machines and Director"],
+      [marks[1], director, "the offline dot and Director"],
+      [director, settings, "Director and Settings"],
+      [settings, jump, "Settings and Jump to"],
+      [marks[2], jump, "the release dot and Jump to"],
+      [jump, task, "Jump to and New task"],
+    ] as const)
+      expect(right(left), `${what} do not overlap`).toBeLessThanOrEqual(next.x);
+    for (const at of drawn) {
+      expect(at.y, "the top edge").toBeGreaterThanOrEqual(0);
+      expect(right(at), "the right edge").toBeLessThanOrEqual(width);
+    }
+    guard.check();
+  });
+}

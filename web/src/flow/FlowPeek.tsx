@@ -1,13 +1,12 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, useRef, useState } from "react";
-import { ApiError, type LiveRun, type Project, runFindings, settleFindings } from "../api";
+import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
-import { stepStage } from "../factory";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
@@ -17,12 +16,11 @@ import { newId } from "../projectApi";
 import { actingCoordinator } from "../settingAccess";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
-import { TerminalPane } from "../TerminalPane";
 import { usePeekEscape } from "../usePeekEscape";
 import { ArbiterPart } from "./ArbiterPart";
 import { cardLinkTargets, StopDialog, useFleetActs } from "./CardMenu";
 import { useCopied } from "./CopyLink";
-import { directorTokenWait, Head, leadOf, liveOf, MergeActions, rowLook, titleOf } from "./FlowCard";
+import { Head, mergeable, MergeActions } from "./FlowCard";
 import {
   LucideArchive,
   LucideCircleStop,
@@ -42,14 +40,17 @@ import {
   LucideX,
 } from "./icons";
 import { look } from "./look";
-import { decidable, DraftFoot, draftHead, draftKind, NeedActions, needOf, TONE, useEditedSend, useShownDraft } from "./NeedYou";
-import { type FlowCard as Placed, type FlowTerminal, stoppable } from "./place";
+import { decidable, DraftFoot, draftHead, draftKind, NeedActions, useEditedSend, useShownDraft } from "./NeedYou";
+import type { RunAhead } from "./ahead";
+import { GatePart, showsGate } from "./GatePart";
+import { MergeBrief } from "./MergeBrief";
+import { PeekStages } from "./PeekStages";
+import { onThis, PeekTerminal } from "./PeekTerminal";
+import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable } from "./place";
 import { Linked, RunMessage } from "./RunMessage";
-import type { MachineView } from "../fleet";
-
-const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
-
-const relayed = (card: Placed, workspace: string) => card.terminals.some((t) => t.kind === "session" && t.relay === true && t.workspace === workspace);
+import { StepsPart } from "./StepsPart";
+import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
+import { needOf, TONE } from "./needText";
 
 const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
 
@@ -136,53 +137,6 @@ function TerminalControls({ id, gating }: { id: string; gating: boolean }) {
   );
 }
 
-const STAGES = ["Claimed", "Built", "Gate", "Merge"] as const;
-
-type Stage = { name: (typeof STAGES)[number]; state: "done" | "current" | "todo"; time?: string };
-
-const clock = (ms: number) => {
-  const at = new Date(ms);
-  return `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
-};
-
-function currentStage(card: Placed, live: LiveRun): number {
-  if (live.gating === true || card.column === "gate") return 2;
-  const stage = stepStage(live);
-  if (stage === "review" || card.column === "merge") return 3;
-  return stage === "triage" ? 0 : 1;
-}
-
-function stagesOf(card: Placed, live: LiveRun): Stage[] {
-  const at = currentStage(card, live);
-  const times = [live.claimed_at, live.built_at, live.gate_at, undefined];
-  return STAGES.map((name, i) => {
-    const state = i < at ? "done" : i === at ? "current" : "todo";
-    if (state === "todo") return { name, state };
-    if (name === "Gate" && state === "current") return { name, state, time: "now" };
-    const ms = times[i];
-    return { name, state, time: ms === undefined ? undefined : clock(ms) };
-  });
-}
-
-function StageTrack({ stages }: { stages: Stage[] }) {
-  return (
-    <ol aria-label="Stages" className="flex items-center gap-1.5 text-[12px] leading-[normal]">
-      {stages.map((stage, i) => (
-        <li key={stage.name} data-stage={stage.name} data-state={stage.state} className="contents">
-          {i > 0 && <span data-line aria-hidden className={`min-w-3 flex-1 ${stages[i - 1].state === "current" ? "h-0.5 border-t-2 border-dashed border-(--flow-warn)" : "h-px bg-(--flow-border)"}`} />}
-          <span data-dot aria-hidden className={`size-2 shrink-0 rounded-full ${stage.state === "done" ? "bg-(--flow-ok)" : stage.state === "current" ? "bg-(--flow-warn)" : "outline-1 outline-offset-[-0.5px] outline-(--flow-dim) outline-solid"}`} />
-          <span className={stage.state === "todo" ? "text-(--flow-dim)" : stage.state === "current" ? "font-semibold text-(--flow-text)" : "text-(--flow-text)"}>{stage.name}</span>
-          {stage.time !== undefined && (
-            <span data-time className="font-flow-mono text-[10px] text-(--flow-dim)">
-              {stage.time}
-            </span>
-          )}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   const look = "size-3.5";
   if (terminal.kind === "shell")
@@ -198,19 +152,16 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   );
 }
 
-function TerminalRows({ card, here, gating }: { card: Placed; here: string | undefined; gating: boolean }) {
+function TerminalRows({ card, here, gating, open, onOpen }: { card: Placed; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
   const now = useNow(30_000);
-  const [chosen, setOpen] = useState<string>();
-  const open = card.terminals.some((t) => t.terminal === chosen) ? chosen : leadOf(card);
   return (
     <ul aria-label="Terminals" className="flex w-full flex-col gap-2.5">
       {card.terminals.map((terminal) => {
         const look = rowLook(terminal, card, now);
         const expanded = terminal.terminal === open;
-        const local = terminal.kind !== "session" || terminal.relay !== true;
         return (
           <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
-            <button type="button" aria-expanded={expanded} onClick={() => setOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
+            <button type="button" aria-expanded={expanded} onClick={() => onOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
               <RowIcon terminal={terminal} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="flex items-center gap-2">
@@ -223,17 +174,8 @@ function TerminalRows({ card, here, gating }: { card: Placed; here: string | und
             </button>
             {expanded && (
               <>
-                <TerminalPane
-                  id={terminal.terminal}
-                  running={terminal.kind === "shell" ? terminal.state === "running" : undefined}
-                  name={look.name}
-                  command={terminal.kind === "shell"}
-                  here={local && onThis(terminal.machine, here)}
-                  workspace={local && terminal.kind === "session" ? terminal.workspace : undefined}
-                  changesOf={local ? terminal.workspace : undefined}
-                  look="flow"
-                  readOnly={gating}
-                />
+                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} />
+                {terminal.kind === "session" && !terminal.settled && <StepsPart key={terminal.session} session={terminal.session} state={terminal.state} />}
                 <TerminalControls id={terminal.terminal} gating={gating} />
               </>
             )}
@@ -306,6 +248,7 @@ function runAsked(draft: HeldDraft | undefined): boolean {
 }
 
 function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
+  const now = useNow(30_000);
   const need = needOf(card);
   const draft = useShownDraft(card);
   const held = card.run?.held;
@@ -322,7 +265,7 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
       )}
       <DirectorPeek card={card} edit={edit} />
       {card.run?.held === "stuck" && <CouncilFindings run={card.run.item.run} retry={card.items.some(retryable)} />}
-      <NeedActions card={card} drafts={false} />
+      <NeedActions card={card} now={now} drafts={false} />
     </div>
   );
 }
@@ -603,7 +546,7 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
   );
 }
 
-export function FlowPeek({ card, projects, here, onClose }: { card: Placed; projects: Project[]; here: string | undefined; onClose: (held: boolean) => void }) {
+export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Placed; projects: Project[]; here: string | undefined; ahead?: RunAhead; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
   const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
   const { connected, machines } = useFleetView();
@@ -612,6 +555,8 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
   const first = card.workspaces[0];
   const shownRows = first ? card.terminals : card.terminals.filter((t) => t.kind === "session" && t.settled);
   const lead = leadOf(card);
+  const [chosen, setChosen] = useState<string>();
+  const open = shownRows.some((t) => t.terminal === chosen) ? chosen : lead;
 
   usePeekEscape(panel, close);
   const shown = useShownDraft(card);
@@ -658,12 +603,14 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
           </button>
         </div>
         <h2 className="font-flow text-[20px] leading-[26px] font-semibold text-(--flow-text)">{title}</h2>
-        {card.kind === "run" && live && <StageTrack stages={stagesOf(card, live)} />}
+        {card.kind === "run" && live && <PeekStages card={card} live={live} ahead={ahead} project={projects.find((p) => p.id === card.project)?.name ?? "This project"} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
         {card.column === "need" && <NeedPart card={card} edit={edit} />}
         {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
-        <MergeActions card={card} />
+        <MergeActions card={card} projects={projects} />
+        {mergeable(card) && <MergeBrief card={card} projects={projects} />}
+        {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="text-[14px] font-semibold text-(--flow-text)">Workspace</h3>
@@ -688,13 +635,13 @@ export function FlowPeek({ card, projects, here, onClose }: { card: Placed; proj
         ) : shownRows.length === 0 ? (
           <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         ) : (
-          <TerminalRows card={first ? card : { ...card, terminals: shownRows }} here={here} gating={live?.gating === true} />
+          <TerminalRows card={first ? card : { ...card, terminals: shownRows }} here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
         )}
         {live?.activity === "waiting_for_director_token" && <p className="text-xs text-(--flow-warn)">{directorTokenWait(machines)}</p>}
         <Glance card={card} projects={projects} changes={first && onThis(first.machine, here) && !relayed(card, first.workspace.id) ? first.workspace.id : undefined} />
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
-      <div data-peek-foot className="flex items-center gap-2 border-t border-(--flow-border) px-5 py-3.5 leading-[normal]">
+      <div data-peek-foot className="sticky bottom-0 z-10 flex items-center gap-2 border-t border-(--flow-border) bg-(--flow-bg) px-5 py-3.5 leading-[normal]">
         {card.column === "need" && !editing && <DraftFoot card={card} edit={openEdit} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>

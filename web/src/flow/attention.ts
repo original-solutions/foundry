@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { allAttention, type AttentionItem } from "../attention/attention";
 import { pollEvery } from "../poll";
 
@@ -14,4 +15,23 @@ export function useFlowAttention(): { items: AttentionItem[] | undefined; error:
     retry: false,
   });
   return { items: data, error: data === undefined ? error : null };
+}
+
+export function useSteadyAttention(steady: boolean): AttentionItem[] | undefined {
+  const { items } = useFlowAttention();
+  const client = useQueryClient();
+  const [held, setHeld] = useState<{ items: AttentionItem[] | undefined }>();
+  if (!steady && held === undefined) setHeld({ items });
+  const holding = held !== undefined;
+  useEffect(() => {
+    if (!steady || !holding) return;
+    let on = true;
+    void client.refetchQueries({ queryKey: flowAttentionKey, exact: true }).then(() => {
+      if (on) setHeld(undefined);
+    });
+    return () => {
+      on = false;
+    };
+  }, [steady, holding, client]);
+  return held === undefined ? items : held.items;
 }

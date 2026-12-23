@@ -183,6 +183,7 @@ impl VimsView {
                             version: host.generation,
                             deleted: false,
                             body: Session {
+                                provider: foundry_proto::factory::Provider::Claude,
                                 id: session,
                                 workspace,
                                 terminal: setup_terminal(&host.run, w.role),
@@ -197,6 +198,7 @@ impl VimsView {
                                 account: None,
                                 run: None,
                                 origin: None,
+                                director_thread: false,
                             },
                         },
                     },

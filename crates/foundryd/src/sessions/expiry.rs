@@ -193,6 +193,7 @@ mod tests {
                         version,
                         deleted: false,
                         body: Session {
+                            provider: foundry_proto::factory::Provider::Claude,
                             id,
                             workspace,
                             terminal,
@@ -207,6 +208,7 @@ mod tests {
                             account: None,
                             run: None,
                             origin: None,
+                            director_thread: false,
                         },
                     })
                 })
