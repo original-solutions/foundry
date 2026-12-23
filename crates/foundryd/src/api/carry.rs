@@ -446,7 +446,7 @@ fn is_github_sign_in(path: &str) -> bool {
         .is_some_and(|(_, rest)| rest == "github/sign-in" || rest.starts_with("github/sign-in/"))
 }
 
-fn untaken(answer: &Answer) -> bool {
+pub(crate) fn untaken(answer: &Answer) -> bool {
     answer.status == 400
         && serde_json::from_slice::<serde_json::Value>(&answer.body).is_ok_and(|body| {
             body.get("reason")
@@ -938,6 +938,17 @@ mod tests {
 
     mod director_thread {
         use super::*;
+
+        #[test]
+        fn a_message_to_the_director_is_carried_and_only_by_its_exact_path() {
+            assert!(matches!(
+                target("/api/director/messages"),
+                Some(Target::View)
+            ));
+            assert!(carries("/api/director/messages"));
+            assert!(target("/api/director/messages/1").is_none());
+            assert!(!carries("/api/director"));
+        }
 
         #[test]
         fn an_entrys_work_is_carried_to_the_machine_it_names() {

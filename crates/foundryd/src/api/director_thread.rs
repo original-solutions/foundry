@@ -15,16 +15,21 @@ use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessageId, DirectorWork,
 };
 use foundry_proto::factory::{FactoryBody, Provider, RunId};
-use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::Stamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::fmt::Hyphenated;
 
 use super::{ApiError, on_store, parse_id};
+use crate::coordinator::Coordinator;
+use crate::factory::director_thread::DirectorThread;
+use crate::factory::director_thread::sessions::ThreadSessions;
 use crate::factory::gate::is_directors;
+use crate::factory::ledger::Hide;
 use crate::secrets::{Hider, Secrets};
 use crate::store::{Store, StoreError};
+use crate::sync::Peers;
 
 const REMOVED_PROJECT: &str = "a removed project";
 const PROJECTS: &str = "projects";
@@ -34,6 +39,8 @@ struct Held {
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     claude: Option<PathBuf>,
+    data: PathBuf,
+    sessions: Arc<dyn ThreadSessions>,
 }
 
 pub fn router(
@@ -41,6 +48,8 @@ pub fn router(
     me: MachineId,
     secrets: Arc<dyn Secrets>,
     claude: Option<PathBuf>,
+    data: PathBuf,
+    sessions: Arc<dyn ThreadSessions>,
 ) -> Router {
     Router::new()
         .route("/api/director/thread", get(thread))
@@ -50,13 +59,67 @@ pub fn router(
             me,
             secrets,
             claude,
+            data,
+            sessions,
         }))
+}
+
+struct Sending {
+    coordinator: Arc<Coordinator>,
+    thread: Arc<DirectorThread>,
+    peers: Peers,
+}
+
+pub fn messages(
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    hide: Hide,
+) -> Router {
+    let wall = Arc::new(crate::wall::system_ms);
+    let thread = Arc::new(DirectorThread::new(store, peers.me(), hide, wall));
+    Router::new()
+        .route("/api/director/messages", post(message))
+        .with_state(Arc::new(Sending {
+            coordinator,
+            thread,
+            peers,
+        }))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorMessageSent {
+    id: DirectorMessageId,
+}
+
+async fn message(State(_): State<Arc<Sending>>) -> StatusCode {
+    StatusCode::NOT_IMPLEMENTED
 }
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct DirectorThreadList {
     entries: Vec<DirectorThreadEntry>,
+    paused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    conversation: Option<DirectorConversation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    replying: Option<DirectorMessageId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    held: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct DirectorConversation {
+    machine: MachineId,
+    workspace: WorkspaceId,
+    terminal: TerminalId,
+    session: SessionId,
 }
 
 #[derive(Serialize)]
@@ -151,7 +214,13 @@ async fn thread(State(held): State<Arc<Held>>) -> Result<Json<DirectorThreadList
         Ok(entries(store.director_thread()?, &names, &saved))
     })
     .await?;
-    Ok(Json(DirectorThreadList { entries }))
+    Ok(Json(DirectorThreadList {
+        entries,
+        paused: false,
+        conversation: None,
+        replying: None,
+        held: None,
+    }))
 }
 
 fn entries(
@@ -562,6 +631,7 @@ mod tests {
 
         use super::super::router;
         use crate::api::test_secrets::Switch;
+        use crate::factory::director_thread::sessions::FakeThreads;
         use crate::secrets::Secrets as _;
         use crate::store::Store;
 
@@ -574,6 +644,7 @@ mod tests {
             dir: tempfile::TempDir,
             store: Arc<Mutex<Store>>,
             secrets: Arc<Switch>,
+            threads: Arc<FakeThreads>,
             me: MachineId,
             addr: std::net::SocketAddr,
             server: tokio::task::JoinHandle<()>,
@@ -595,7 +666,15 @@ mod tests {
                 secrets.set("github:octocat", TOKEN).unwrap();
                 let claude = dir.path().join(".claude");
                 std::fs::create_dir_all(claude.join("projects").join(folder(DRAFT))).unwrap();
-                let app = router(store.clone(), me, secrets.clone(), Some(claude));
+                let threads = Arc::new(FakeThreads::default());
+                let app = router(
+                    store.clone(),
+                    me,
+                    secrets.clone(),
+                    Some(claude),
+                    dir.path().join("data"),
+                    threads.clone(),
+                );
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
                 let server = tokio::spawn(async move {
@@ -605,6 +684,7 @@ mod tests {
                     dir,
                     store,
                     secrets,
+                    threads,
                     me,
                     addr,
                     server,
@@ -1657,6 +1737,546 @@ mod tests {
                 assert_eq!(entries[1]["state"], "answered");
                 assert!(!entries[1].to_string().contains("session.jsonl"));
             }
+        }
+
+        mod conversation {
+            use foundry_proto::ids::{SessionId, TerminalId};
+            use foundry_proto::record::Session;
+            use foundry_proto::state::SessionState;
+
+            use super::*;
+            use crate::factory::director_thread::sessions::{NotPlaced, ThreadCall, ThreadKind};
+
+            const WHY: &str = "every machine that can take it is paused: w1";
+
+            fn runs(served: &Served, version: u64, folder: &str, state: SessionState) {
+                let record = AnyRecord::Session(Record {
+                    owner: machine(2),
+                    version,
+                    deleted: false,
+                    body: Session {
+                        id: SessionId(Uuid::from_u128(0x51)),
+                        workspace: WorkspaceId(Uuid::from_u128(0x52)),
+                        terminal: TerminalId(Uuid::from_u128(0x53)),
+                        model: "fable".into(),
+                        state,
+                        name: None,
+                        since: None,
+                        folder: None,
+                        conversation: None,
+                        transcript: Some(format!("/h/.claude/projects/{folder}/b.jsonl")),
+                        resumed_from: None,
+                        account: None,
+                        run: None,
+                        origin: None,
+                        director_thread: true,
+                    },
+                });
+                let mut store = served.store.lock().unwrap();
+                store.apply(&record, machine(2)).unwrap();
+            }
+
+            fn asks(served: &Served, seq: u64, id: u128) {
+                served.own(FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message_id(id),
+                    place: Stamp { seq, by: served.me },
+                    at: AT.into(),
+                    text: "What is stuck?".into(),
+                }));
+            }
+
+            fn reply(place: Stamp, id: u128, reason: Option<&str>) -> FactoryBody {
+                FactoryBody::DirectorReply(DirectorReply {
+                    message: message_id(id),
+                    place,
+                    at: AT.into(),
+                    answer: match reason {
+                        Some(reason) => DirectorAnswer::Failed {
+                            reason: reason.into(),
+                        },
+                        None => DirectorAnswer::Answered {
+                            text: "Nothing is stuck.".into(),
+                        },
+                    },
+                    work: None,
+                })
+            }
+
+            async fn list(served: &Served) -> Value {
+                let (status, answer) = served.send("GET", "/api/director/thread", "").await;
+                assert_eq!(status, 200, "{answer}");
+                answer
+            }
+
+            fn encoded(folder: &Path) -> String {
+                folder
+                    .canonicalize()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect()
+            }
+
+            #[tokio::test]
+            async fn the_thread_says_where_the_conversation_runs_only_while_it_runs() {
+                let served = Served::new().await;
+                let before = list(&served).await;
+                assert_eq!(before, json!({ "entries": [], "paused": false }));
+
+                runs(&served, 1, "-h-director-conversation", SessionState::Idle);
+                assert_eq!(
+                    list(&served).await["conversation"],
+                    json!({
+                        "machine": machine(2),
+                        "workspace": Uuid::from_u128(0x52),
+                        "terminal": Uuid::from_u128(0x53),
+                        "session": Uuid::from_u128(0x51),
+                    })
+                );
+
+                let ended = SessionState::Finished;
+                runs(&served, 2, "-h-director-conversation", ended);
+                assert_eq!(list(&served).await, before);
+            }
+
+            #[tokio::test]
+            async fn a_hand_offs_session_is_not_the_conversation() {
+                let served = Served::new().await;
+                let folder = "-h-director-hand-off-5";
+                runs(&served, 1, folder, SessionState::Working);
+                asks(&served, 1, 1);
+                let answer = list(&served).await;
+                assert_eq!(answer.get("conversation"), None);
+                assert_eq!(answer.get("replying"), None);
+            }
+
+            #[tokio::test]
+            async fn the_oldest_waiting_message_is_being_answered_while_the_session_works() {
+                let served = Served::new().await;
+                asks(&served, 1, 1);
+                served.own(reply(
+                    Stamp {
+                        seq: 2,
+                        by: served.me,
+                    },
+                    1,
+                    None,
+                ));
+                asks(&served, 3, 2);
+                asks(&served, 4, 3);
+
+                runs(&served, 1, "-h-director-conversation", SessionState::Idle);
+                assert_eq!(list(&served).await.get("replying"), None);
+
+                runs(
+                    &served,
+                    2,
+                    "-h-director-conversation",
+                    SessionState::Working,
+                );
+                let answer = list(&served).await;
+                assert_eq!(answer["replying"], json!(message_id(2)));
+                assert_eq!(answer.get("held"), None);
+            }
+
+            #[tokio::test]
+            async fn a_waiting_message_that_no_machine_can_take_carries_the_reason() {
+                let served = Served::new().await;
+                assert_eq!(list(&served).await.get("held"), None);
+                assert_eq!(served.threads.calls(), []);
+
+                asks(&served, 1, 1);
+                served.threads.on_place(Err(NotPlaced {
+                    reason: WHY.into(),
+                    paused: true,
+                }));
+                assert_eq!(list(&served).await["held"], WHY);
+                assert_eq!(list(&served).await.get("held"), None);
+                assert_eq!(
+                    served.threads.calls(),
+                    [
+                        ThreadCall::Place(ThreadKind::Conversation),
+                        ThreadCall::Place(ThreadKind::Conversation),
+                    ]
+                );
+            }
+
+            #[tokio::test]
+            async fn the_thread_says_the_director_is_paused() {
+                let served = Served::new().await;
+                {
+                    let mut store = served.store.lock().unwrap();
+                    let mut held = store.settings().unwrap();
+                    held.seq += 1;
+                    held.director.paused = true;
+                    store.apply_settings(held).unwrap();
+                }
+                assert_eq!(list(&served).await["paused"], true);
+            }
+
+            #[tokio::test]
+            async fn of_two_replies_a_split_left_only_the_answered_one_is_shown() {
+                let served = Served::new().await;
+                asks(&served, 1, 1);
+                served.own(reply(
+                    Stamp {
+                        seq: 2,
+                        by: served.me,
+                    },
+                    1,
+                    Some("no reply in 10 minutes"),
+                ));
+                let by = machine(2);
+                served.from(by, 1, reply(Stamp { seq: 3, by }, 1, None));
+
+                let entries = served.entries().await;
+                assert_eq!(entries.len(), 2, "{entries:?}");
+                assert_eq!(entries[1]["text"], "Nothing is stuck.");
+            }
+
+            #[tokio::test]
+            async fn the_conversations_turn_is_served_from_its_own_folder_and_no_lookalike() {
+                let served = Served::new().await;
+                let projects = served.dir.path().join(".claude/projects");
+                let folder = served.dir.path().join("data/director/conversation");
+                std::fs::create_dir_all(&folder).unwrap();
+                let own = encoded(&folder);
+                let path = served.transcript_at(
+                    projects.join(&own).join("session.jsonl"),
+                    &[wrote("Read the records")],
+                );
+                let place = Stamp {
+                    seq: 1,
+                    by: machine(2),
+                };
+                served.from(machine(2), 1, worked(place, served.me, &path, None));
+                assert_eq!(served.steps(place).await, json!([said("Read the records")]));
+
+                for (seq, name) in (2..).zip([
+                    "-home-x-director-conversation".to_owned(),
+                    format!("{own}-2"),
+                    format!("-x{own}"),
+                    own.replace("-conversation", "-hand-off-1"),
+                ]) {
+                    let path = served.transcript_at(
+                        projects.join(name).join("session.jsonl"),
+                        &[wrote("Not to be served")],
+                    );
+                    let place = Stamp {
+                        seq,
+                        by: machine(2),
+                    };
+                    served.from(machine(2), seq, worked(place, served.me, &path, None));
+                    let (status, answer) = served.work(place).await;
+                    assert_eq!(status, 404, "{answer}");
+                }
+            }
+        }
+    }
+
+    mod messages {
+        use std::collections::BTreeMap;
+        use std::io;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use foundry_proto::factory::FactoryBody;
+        use foundry_proto::hex::Hex;
+        use foundry_proto::ids::MachineId;
+        use foundry_proto::messages::{PROTOCOL, PeerMessage};
+        use foundry_proto::settings::Machine;
+        use futures::future::BoxFuture;
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        use super::super::messages;
+        use crate::coordinator::Coordinator;
+        use crate::store::Store;
+        use crate::sync::call::CARRIED;
+        use crate::sync::{Conn, Dialer, Peers};
+
+        const PATH: &str = "/api/director/messages";
+        const NOT_REACHED: &str = "The Director cannot be reached. Your message was not sent";
+
+        type Called = Arc<Mutex<Vec<(String, Value)>>>;
+
+        #[derive(Clone)]
+        enum Peer {
+            Answers(u16, Value),
+            Down,
+            Silent,
+        }
+
+        struct Answers {
+            called: Called,
+            peer: Peer,
+        }
+
+        impl Dialer for Answers {
+            fn dial(&self, _: &Machine) -> BoxFuture<'static, io::Result<Conn>> {
+                let (near, far) = Conn::pair();
+                let called = self.called.clone();
+                let answer = match self.peer.clone() {
+                    Peer::Down => {
+                        return Box::pin(async {
+                            Err(io::Error::from(io::ErrorKind::ConnectionRefused))
+                        });
+                    }
+                    Peer::Silent => None,
+                    Peer::Answers(status, body) => Some(json!({
+                        "type": "answer",
+                        "status": status,
+                        "body": Hex::of(body.to_string().as_bytes()),
+                        "version": 0,
+                    })),
+                };
+                tokio::spawn(async move {
+                    let Conn { send, mut recv } = far;
+                    let Some(text) = recv.recv().await else {
+                        return;
+                    };
+                    if let Ok(PeerMessage::Call { call, .. }) = serde_json::from_str(&text) {
+                        let body = serde_json::from_slice(&call.body.bytes()).unwrap();
+                        called.lock().unwrap().push((call.path, body));
+                    }
+                    if let Some(answer) = answer {
+                        let _ = send.send(answer.to_string()).await;
+                    }
+                });
+                Box::pin(async { Ok(near) })
+            }
+        }
+
+        struct Served {
+            _data: tempfile::TempDir,
+            store: Arc<Mutex<Store>>,
+            peers: Peers,
+            called: Called,
+            addr: std::net::SocketAddr,
+            server: tokio::task::JoinHandle<()>,
+        }
+
+        impl Drop for Served {
+            fn drop(&mut self) {
+                self.server.abort();
+            }
+        }
+
+        impl Served {
+            async fn acting() -> Self {
+                Self::with(None).await
+            }
+
+            async fn under(peer: Peer) -> Self {
+                Self::with(Some(peer)).await
+            }
+
+            async fn with(peer: Option<Peer>) -> Self {
+                let data = tempfile::tempdir().unwrap();
+                let me = MachineId::random();
+                let acting = peer.is_some().then(MachineId::random);
+                let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.priority = acting.into_iter().chain([me]).collect();
+                held.machines = held
+                    .priority
+                    .iter()
+                    .map(|id| Machine {
+                        id: *id,
+                        name: id.to_string(),
+                        address: "100.64.0.1".into(),
+                        key: Hex::default(),
+                    })
+                    .collect();
+                store.apply_settings(held).unwrap();
+                let store = Arc::new(Mutex::new(store));
+                let called = Called::default();
+                let peers = Peers::new(
+                    me,
+                    store.clone(),
+                    Arc::new(Answers {
+                        called: called.clone(),
+                        peer: peer.unwrap_or(Peer::Down),
+                    }),
+                );
+                let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+                peers.coordinate(coordinator.clone());
+                let hide = Arc::new(|text: &str| text.replace("hunter2", "[hidden]"));
+                let app = messages(coordinator, store.clone(), peers.clone(), hide);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, app).await.unwrap();
+                });
+                let served = Self {
+                    _data: data,
+                    store,
+                    peers,
+                    called,
+                    addr,
+                    server,
+                };
+                if let Some(peer) = acting {
+                    served.link(peer).await;
+                }
+                served
+            }
+
+            async fn link(&self, peer: MachineId) {
+                let (ours, theirs) = Conn::pair();
+                tokio::spawn({
+                    let peers = self.peers.clone();
+                    async move { peers.accept(ours).await }
+                });
+                let Conn { send, mut recv } = theirs;
+                let hello = PeerMessage::Hello {
+                    protocol: PROTOCOL,
+                    machine: peer,
+                    versions: BTreeMap::new(),
+                    factory_versions: BTreeMap::new(),
+                };
+                let nothing = PeerMessage::Records {
+                    protocol: PROTOCOL,
+                    records: Vec::new(),
+                };
+                for message in [hello, nothing] {
+                    let text = serde_json::to_string(&message).unwrap();
+                    send.send(text).await.unwrap();
+                }
+                tokio::spawn(async move {
+                    let _send = send;
+                    while recv.recv().await.is_some() {}
+                });
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                while !self.peers.online().contains(&peer) {
+                    assert!(tokio::time::Instant::now() < deadline, "no link");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+
+            fn stored(&self) -> Vec<(Value, String)> {
+                let thread = self.store.lock().unwrap().director_thread().unwrap();
+                thread
+                    .into_iter()
+                    .map(|body| match body {
+                        FactoryBody::DirectorMessage(message) => (json!(message.id), message.text),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect()
+            }
+
+            async fn say(&self, text: &str) -> (u16, Value) {
+                self.post(&json!({ "text": text }).to_string(), "").await
+            }
+
+            async fn post(&self, body: &str, marked: &str) -> (u16, Value) {
+                let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+                let request = format!(
+                    "POST {PATH} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n{marked}\
+                     Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    self.addr,
+                    body.len()
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = Vec::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                let response = String::from_utf8(response).unwrap();
+                let (head, body) = response.split_once("\r\n\r\n").unwrap();
+                (
+                    head.split(' ').nth(1).unwrap().parse().unwrap(),
+                    serde_json::from_str(body).unwrap_or(Value::String(body.to_owned())),
+                )
+            }
+        }
+
+        #[tokio::test]
+        async fn a_message_to_the_acting_machine_is_stored_there_with_its_secrets_hidden() {
+            let served = Served::acting().await;
+
+            let (status, answer) = served.say("Is hunter2 the token?").await;
+
+            assert_eq!(status, 200, "{answer}");
+            let text = "Is [hidden] the token?".to_owned();
+            assert_eq!(served.stored(), [(answer["id"].clone(), text)]);
+        }
+
+        #[tokio::test]
+        async fn a_message_of_8000_characters_is_sent_and_a_longer_or_empty_one_is_422() {
+            let served = Served::acting().await;
+            let longest = "é".repeat(8_000);
+            assert_eq!(served.say(&longest).await.0, 200);
+
+            for text in ["é".repeat(8_001), String::new(), " \n".to_owned()] {
+                let (status, answer) = served.say(&text).await;
+                assert_eq!(status, 422, "{answer}");
+                assert!(answer["error"].is_string(), "{answer}");
+            }
+            assert_eq!(served.stored().len(), 1);
+            assert_eq!(served.stored()[0].1, longest);
+
+            let other = Served::under(Peer::Answers(200, json!({}))).await;
+            assert_eq!(other.say(&"a".repeat(8_001)).await.0, 422);
+            assert_eq!(*other.called.lock().unwrap(), []);
+        }
+
+        #[tokio::test]
+        async fn a_body_that_is_not_a_message_is_400() {
+            let served = Served::acting().await;
+            for body in ["", "{}", "hello", r#"{"text":7}"#] {
+                let (status, answer) = served.post(body, "").await;
+                assert_eq!(status, 400, "{body}: {answer}");
+            }
+            assert_eq!(served.stored(), []);
+        }
+
+        #[tokio::test]
+        async fn a_message_is_handed_to_the_acting_machine_and_not_stored_here() {
+            let served = Served::under(Peer::Answers(200, json!({ "id": "kept" }))).await;
+
+            let answer = served.say("What is stuck?").await;
+
+            assert_eq!(answer, (200, json!({ "id": "kept" })));
+            let sent = (PATH.to_owned(), json!({ "text": "What is stuck?" }));
+            assert_eq!(*served.called.lock().unwrap(), [sent]);
+            assert_eq!(served.stored(), []);
+        }
+
+        #[tokio::test]
+        async fn a_message_no_acting_machine_can_take_is_refused_and_kept_nowhere() {
+            let older = json!({ "error": "not taken", "reason": "not_carried" });
+            for peer in [Peer::Down, Peer::Answers(400, older)] {
+                let served = Served::under(peer).await;
+                let answer = served.say("What is stuck?").await;
+                assert_eq!(answer, (503, json!({ "error": NOT_REACHED })));
+                assert_eq!(served.stored(), []);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_message_handed_to_a_machine_that_no_longer_acts_goes_no_further() {
+            let served = Served::under(Peer::Answers(200, json!({}))).await;
+            let marked = format!("{CARRIED}: 1\r\n");
+
+            let answer = served.post(r#"{"text":"What is stuck?"}"#, &marked).await;
+
+            assert_eq!(answer, (503, json!({ "error": NOT_REACHED })));
+            assert_eq!(*served.called.lock().unwrap(), []);
+            assert_eq!(served.stored(), []);
+        }
+
+        #[tokio::test]
+        async fn a_message_the_acting_machine_took_without_an_answer_does_not_claim_it_was_not_sent()
+         {
+            let served = Served::under(Peer::Silent).await;
+            let (status, answer) = served.say("What is stuck?").await;
+            assert_eq!(status, 504, "{answer}");
+            assert_ne!(answer["error"], NOT_REACHED);
         }
     }
 }
