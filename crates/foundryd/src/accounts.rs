@@ -4933,7 +4933,7 @@ pub(crate) mod codex_sign_in {
         }
         impl Orders for OlderOnce {
             fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>> {
-                if self.tries.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
+                if self.tries.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
                     return Box::pin(async { Err(NotOrdered::Older("older".into())) });
                 }
                 self.fleet.edit(edit)
