@@ -249,9 +249,11 @@ fn runs_with_events(store: &Mutex<Store>, repo: &str) -> Result<ListedRuns, Stor
     }))
 }
 
-pub fn runs_in(store: &Store, repo: &str) -> Result<Vec<RunInfo>, StoreError> {
-    let pending = not_finished(store, store.runs_of(repo)?, repo)?;
-    Ok(unfinished(pending, |id| unless_finished(store, id)).runs)
+pub fn unfinished_events(
+    store: &Mutex<Store>,
+    repo: &str,
+) -> Result<Vec<(RunId, Vec<RunEvent>)>, StoreError> {
+    Ok(runs_with_events(store, repo)?.events)
 }
 
 fn not_finished(store: &Store, ids: Vec<RunId>, repo: &str) -> Result<Vec<RunId>, StoreError> {

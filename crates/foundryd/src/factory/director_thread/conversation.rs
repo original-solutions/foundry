@@ -17,12 +17,12 @@ use super::body::{self, Project, Turn};
 use super::hand_off::HandOff;
 use super::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart, ThreadState,
+    names_conversation,
 };
 use super::{DirectorThread, DirectorThreadError, Happened, settled};
 use crate::clock::Clock;
 use crate::factory::ledger::events::Event;
-use crate::factory::ledger::list::runs_in;
-use crate::factory::ledger::read::events;
+use crate::factory::ledger::list::unfinished_events;
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::worker::WorkerError;
@@ -37,11 +37,11 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(2);
 pub const HAND_OFF_EVERY: Duration = Duration::from_secs(60);
 
 const RECORDS_BYTES: usize = 256 * 1024;
+const NOTE_BYTES: usize = 256;
 const BODY_FILE: &str = "conversation.md";
 const PROJECTS_FILE: &str = "projects.md";
 const THREAD_FILE: &str = "thread.jsonl";
 const RECORDS_FILE: &str = "director-records.jsonl";
-const FOLDER: &str = "-director-conversation";
 
 const MOVED: &str = "coordinator moved";
 const RESTARTED: &str = "Foundry restarted";
@@ -53,6 +53,8 @@ const TOO_LONG: &str = "the reply took longer than 10 minutes";
 const TYPED_OVER: &str = "a turn typed in the terminal took the place of the reply";
 const SAID_NOTHING: &str = "the turn ended with no text";
 const STILL_BUSY: &str = "a turn typed in its terminal ran longer than 10 minutes";
+
+type Records = Vec<Vec<String>>;
 
 pub struct Conversation {
     me: MachineId,
@@ -69,6 +71,7 @@ pub struct Conversation {
     left: bool,
     started: bool,
     unplaced: Option<String>,
+    quiet: Option<(u64, i64)>,
 }
 
 struct Live {
@@ -131,6 +134,7 @@ impl Conversation {
             left: false,
             started: false,
             unplaced: None,
+            quiet: None,
         }
     }
 
@@ -148,6 +152,7 @@ impl Conversation {
         self.trying = None;
         self.looked_back = false;
         self.left = self.acted;
+        self.quiet = None;
     }
 
     fn turn(&mut self, sessions: &dyn ThreadSessions) -> Result<(), DirectorThreadError> {
@@ -160,8 +165,13 @@ impl Conversation {
         }
         self.leave_paused(sessions, &settings);
         self.measure(sessions, compact_at);
+        let revision = self.lock().revision()?;
+        if self.quiet == Some(revision) {
+            return Ok(());
+        }
         let thread = settled(self.thread.read()?);
         let Some(message) = waiting(&thread) else {
+            self.quiet = Some(revision);
             return Ok(());
         };
         if self
@@ -338,8 +348,7 @@ impl Conversation {
                 return Ok(true);
             }
             Fit::Unsure(reason) => {
-                let unreachable = matches!(read, Err(WorkerError::Unreachable(_)));
-                if unreachable && self.held_for(Holding::Unsure) < SIZE_GRACE_MS {
+                if self.held_for(Holding::Unsure) < SIZE_GRACE_MS {
                     return Ok(false);
                 }
                 self.leave(sessions, reason);
@@ -399,6 +408,7 @@ impl Conversation {
                     tracing::warn!("a message to the Director waits: {}", unplaced.reason);
                     self.unplaced = Some(unplaced.reason);
                 }
+                self.no_longer_failing();
                 return Ok(());
             }
         };
@@ -412,6 +422,7 @@ impl Conversation {
         self.end_strays(sessions, machine)?;
         match sessions.start(machine, start) {
             Ok(session) => {
+                self.no_longer_failing();
                 self.owed = self.due.take();
                 self.left = false;
                 self.started = true;
@@ -419,6 +430,12 @@ impl Conversation {
                 self.write_owed()
             }
             Err(error) => self.not_started(message.id, now, error.into_reason()),
+        }
+    }
+
+    fn no_longer_failing(&mut self) {
+        if let Some(trying) = &mut self.trying {
+            trying.since = None;
         }
     }
 
@@ -555,36 +572,39 @@ impl Conversation {
         Ok(vec![
             file(BODY_FILE, &built.body),
             file(PROJECTS_FILE, &built.projects),
-            file(THREAD_FILE, &newest(entries)),
-            file(RECORDS_FILE, &newest(records)),
+            file(THREAD_FILE, &cut(&[entries])),
+            file(RECORDS_FILE, &cut(&records)),
         ])
     }
 
-    fn open(&self, settings: &SharedSettings) -> Result<(Vec<Open>, Vec<String>), StoreError> {
-        let store = self.lock();
+    fn open(&self, settings: &SharedSettings) -> Result<(Vec<Open>, Records), StoreError> {
         let mut all = Vec::new();
         let mut records = Vec::new();
         for project in &settings.projects {
             let mut open = Open::default();
             if let Some(repo) = github_repo(&project.repo) {
-                for held in store.director_records(&repo)? {
-                    records.extend(json(&held.record));
+                let mut held = self.lock().director_records(&repo)?;
+                let ruled = unfinished_events(&self.store, &repo)?;
+                open.rulings = ruled
+                    .into_iter()
+                    .filter(|(_, events)| ruling_in_flight(events))
+                    .map(|(run, _)| run)
+                    .collect();
+                for held in &held {
+                    let run = held.record.run.clone();
                     match held.record.state {
                         DirectorState::Waiting | DirectorState::Drafting { .. } => {
-                            open.waiting.push(held.record.run);
+                            open.waiting.push(run);
                         }
                         DirectorState::Drafted
                         | DirectorState::Sending
                         | DirectorState::Held
-                        | DirectorState::LeftForPerson => open.drafts.push(held.record.run),
+                        | DirectorState::LeftForPerson => open.drafts.push(run),
                         _ => {}
                     }
                 }
-                for run in runs_in(&store, &repo)? {
-                    if !run.unreadable && ruling_in_flight(&events(&store, &run.id)?) {
-                        open.rulings.push(run.id);
-                    }
-                }
+                held.sort_by_key(|held| (held.version, held.owner));
+                records.push(held.iter().filter_map(|held| json(&held.record)).collect());
             }
             all.push(open);
         }
@@ -694,7 +714,7 @@ pub(crate) fn in_conversation_folder(session: &Session) -> bool {
             .transcript
             .as_deref()
             .and_then(|path| std::path::Path::new(path).parent()?.file_name()?.to_str())
-            .is_some_and(|folder| folder.ends_with(FOLDER))
+            .is_some_and(names_conversation)
 }
 
 pub(crate) fn running(
@@ -779,19 +799,43 @@ fn json(record: &impl serde::Serialize) -> Option<String> {
     serde_json::to_string(record).ok()
 }
 
-fn newest(lines: Vec<String>) -> String {
-    let mut left = RECORDS_BYTES;
-    let mut kept: Vec<_> = lines
-        .into_iter()
-        .rev()
-        .take_while(|line| {
-            let fits = line.len() < left;
-            left = left.saturating_sub(line.len() + 1);
-            fits
-        })
+fn cut(groups: &[Vec<String>]) -> String {
+    let all: Vec<_> = groups.iter().flatten().map(String::as_str).collect();
+    if bytes(&all) <= RECORDS_BYTES {
+        return lines(&all);
+    }
+    let mut left = RECORDS_BYTES - NOTE_BYTES;
+    let mut taken: Vec<_> = groups.iter().map(|group| (group, group.len(), 0)).collect();
+    let mut open: Vec<_> = (0..groups.len()).collect();
+    while let Some(least) = open.iter().copied().min_by_key(|&at| taken[at].2) {
+        let (group, from, used) = &mut taken[least];
+        match group[..*from].last() {
+            Some(line) if line.len() < left => {
+                *from -= 1;
+                *used += line.len() + 1;
+                left -= line.len() + 1;
+            }
+            _ => open.retain(|&at| at != least),
+        }
+    }
+    let kept: Vec<_> = taken
+        .iter()
+        .flat_map(|(group, from, _)| &group[*from..])
+        .map(String::as_str)
         .collect();
-    kept.reverse();
-    kept.iter().flat_map(|line| [line.as_str(), "\n"]).collect()
+    let note = serde_json::json!({
+        "left_out": all.len() - kept.len(),
+        "why": "the older lines are left out so that this file stays under 256 KB",
+    });
+    format!("{note}\n{}", lines(&kept))
+}
+
+fn bytes(all: &[&str]) -> usize {
+    all.iter().map(|line| line.len() + 1).sum()
+}
+
+fn lines(all: &[&str]) -> String {
+    all.iter().flat_map(|line| [line, "\n"]).collect()
 }
 
 fn line(message: DirectorMessageId) -> String {
@@ -931,17 +975,20 @@ mod tests {
         DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
         DirectorReply, DirectorWork,
     };
-    use foundry_proto::factory::{FactoryBody, FactoryRecord, FactorySettings, RunEvent, RunId};
+    use foundry_proto::factory::{
+        DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, FactorySettings,
+        RunEvent, RunId,
+    };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{AnyRecord, Record, Session};
-    use foundry_proto::settings::{CompactAt, Project, SharedSettings, Stamp};
+    use foundry_proto::settings::{CompactAt, NeedsInfoMode, Project, SharedSettings, Stamp};
     use foundry_proto::state::SessionState;
     use tempfile::TempDir;
     use uuid::Uuid;
 
     use super::{
-        Conversation, Driver, REPLY_LIMIT_MS, SIZE_GRACE_MS, START_RETRY_MS, ruling_in_flight, run,
-        running,
+        Conversation, Driver, RECORDS_BYTES, REPLY_LIMIT_MS, SIZE_GRACE_MS, START_RETRY_MS, cut,
+        ruling_in_flight, run, running,
     };
     use crate::clock::Clock;
     use crate::factory::director_thread::sessions::{
@@ -1076,7 +1123,7 @@ mod tests {
                 settings.projects.push(Project {
                     id: ProjectId(Uuid::from_u128(91)),
                     name: "foundry".into(),
-                    repo: "github.com/tom/foundry".into(),
+                    repo: "https://github.com/tom/foundry".into(),
                 });
                 settings.factory = Some(FactorySettings {
                     effort: "xhigh".into(),
@@ -1537,9 +1584,44 @@ mod tests {
                 at_rest(1, "Answer 1.", None),
                 Err(WorkerError::Failed("no such file".into())),
             ] {
-                let (_, reason) = rebuilds_after_an_answer([read]);
-                assert!(reason.contains("past Compact at"), "{reason}");
+                let mut rig = Rig::new();
+                rig.answered(1, 10);
+                rig.ask(2);
+                rig.reads([again(&read)]);
+                assert_eq!((rig.starts().len(), rig.ends().len()), (1, 0));
+                rig.pass(SIZE_GRACE_MS - 1);
+                rig.reads([again(&read)]);
+                assert_eq!((rig.starts().len(), rig.ends().len()), (1, 0));
+                rig.pass(1);
+                rig.reads([read]);
+                assert_eq!((rig.starts().len(), rig.ends().len()), (2, 1));
+                assert_eq!(rig.sends(), []);
+                assert_eq!(
+                    rig.rebuilt(),
+                    ["its size could not be read, so it counts as past Compact at"]
+                );
             }
+        }
+
+        fn again(read: &Result<ThreadRead, WorkerError>) -> Result<ThreadRead, WorkerError> {
+            match read {
+                Ok(read) => Ok(read.clone()),
+                Err(_) => Err(WorkerError::Failed("no such file".into())),
+            }
+        }
+
+        #[test]
+        fn a_size_that_appears_within_half_a_minute_keeps_the_session() {
+            let mut rig = Rig::new();
+            rig.answered(1, 10);
+            rig.ask(2);
+            rig.reads([at_rest(1, "Answer 1.", None)]);
+            assert_eq!(rig.sends(), []);
+            rig.pass(SIZE_GRACE_MS - 1);
+            rig.reads([at_rest(1, "Answer 1.", Some(10))]);
+            assert_eq!(rig.ends(), []);
+            assert_eq!(rig.sends().len(), 1);
+            assert_eq!(rig.rebuilt(), Vec::<String>::new());
         }
 
         #[test]
@@ -1714,6 +1796,76 @@ mod tests {
                 rig.reply(1),
                 Some(fails("its session did not start: no claude"))
             );
+        }
+
+        #[test]
+        fn a_start_that_waited_for_a_machine_does_not_count_that_wait_as_its_ten_minutes() {
+            let mut rig = Rig::new();
+            rig.ask(1);
+            no_claude(&rig);
+            rig.tick();
+            rig.pass(START_RETRY_MS);
+            rig.sessions.on_place(Err(NotPlaced {
+                reason: "no machine".into(),
+                paused: false,
+            }));
+            rig.tick();
+            rig.pass(REPLY_LIMIT_MS);
+            no_claude(&rig);
+            rig.tick();
+            assert_eq!(rig.starts().len(), 2);
+            assert_eq!(rig.reply(1), None);
+            rig.pass(REPLY_LIMIT_MS);
+            no_claude(&rig);
+            rig.tick();
+            assert!(rig.reply(1).is_some());
+        }
+
+        #[test]
+        fn a_session_that_started_gives_a_later_start_its_own_ten_minutes() {
+            let mut rig = Rig::new();
+            rig.ask(1);
+            no_claude(&rig);
+            rig.tick();
+            rig.pass(START_RETRY_MS);
+            rig.tick();
+            assert_eq!(rig.starts().len(), 2);
+            rig.pass(REPLY_LIMIT_MS - START_RETRY_MS);
+            no_claude(&rig);
+            rig.reads([ended("API error")]);
+            assert_eq!(rig.starts().len(), 3);
+            assert_eq!(rig.reply(1), None);
+        }
+
+        fn no_claude(rig: &Rig) {
+            rig.sessions
+                .on_start(Err(WorkerError::Failed("no claude".into())));
+        }
+
+        #[test]
+        fn a_turn_that_ends_with_no_text_is_tried_once_more_and_then_fails_the_reply() {
+            let mut rig = Rig::new();
+            rig.ask(1);
+            rig.tick();
+            rig.reads([at_rest(1, " \n", Some(10))]);
+            assert_eq!(rig.reply(1), None);
+            assert_eq!(rig.starts().len(), 2);
+            rig.reads([at_rest(1, " ", Some(10))]);
+            assert_eq!(rig.reply(1), Some(fails("the turn ended with no text")));
+        }
+
+        #[test]
+        fn a_machine_out_of_reach_while_it_answers_is_waited_for() {
+            let mut rig = Rig::new();
+            rig.ask(1);
+            rig.tick();
+            rig.reads([Err(WorkerError::Unreachable("off".into()))]);
+            rig.pass(REPLY_LIMIT_MS - 1);
+            rig.reads([Err(WorkerError::Unreachable("off".into()))]);
+            assert_eq!((rig.starts().len(), rig.ends().len()), (1, 0));
+            assert_eq!(rig.reply(1), None);
+            rig.reads([at_rest(1, "One.", Some(10))]);
+            assert_eq!(rig.reply(1), Some(says("One.")));
         }
 
         #[test]
@@ -1905,6 +2057,7 @@ mod tests {
 
     mod driving {
         use foundry_proto::factory::HostRun;
+        use foundry_proto::settings::DaysKept;
 
         use super::*;
         use crate::factory::vims::Vims;
@@ -2078,6 +2231,35 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
+        async fn a_paused_director_starts_no_hand_off_until_it_is_unpaused() {
+            let rig = with_an_old_event();
+            rig.settings(|settings| settings.director.paused = true);
+            let fleet = Fleet::acting(ME, rig);
+            fleet.seconds(300).await;
+            assert_eq!(fleet.placed(ThreadKind::HandOff), 0);
+            assert_eq!(fleet.started(ThreadKind::HandOff), 0);
+            fleet
+                .rig
+                .settings(|settings| settings.director.paused = false);
+            fleet.seconds(70).await;
+            assert_eq!(fleet.started(ThreadKind::HandOff), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_event_younger_than_the_days_kept_setting_starts_no_hand_off() {
+            let rig = with_an_old_event();
+            rig.settings(|settings| settings.director.days_kept = DaysKept::new(9).unwrap());
+            let fleet = Fleet::acting(ME, rig);
+            fleet.seconds(300).await;
+            assert_eq!(fleet.placed(ThreadKind::HandOff), 0);
+            fleet
+                .rig
+                .settings(|settings| settings.director.days_kept = DaysKept::new(8).unwrap());
+            fleet.seconds(70).await;
+            assert_eq!(fleet.started(ThreadKind::HandOff), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
         async fn a_message_is_answered_while_a_hand_off_runs() {
             let rig = with_an_old_event();
             let fleet = Fleet::acting(ME, rig);
@@ -2224,6 +2406,315 @@ mod tests {
             assert!(!steps(&[&asked, saved]));
             assert!(!steps(&[&asked, "ruling-ended 1"]));
             assert!(steps(&[&asked, saved, &asked]));
+        }
+    }
+
+    mod given_records {
+        use super::*;
+
+        const ACME: &str = "tom/acme";
+        const FOUNDRY: &str = "tom/foundry";
+
+        fn two_projects() -> Rig {
+            let rig = Rig::new();
+            rig.settings(|settings| {
+                settings.projects.push(Project {
+                    id: ProjectId(Uuid::from_u128(92)),
+                    name: "acme".into(),
+                    repo: "https://github.com/tom/acme".into(),
+                });
+            });
+            rig
+        }
+
+        fn stopped(repo: &str, issue: u64, state: DirectorState, reason: &str) -> FactoryBody {
+            FactoryBody::Director(DirectorRecord {
+                run: RunId::new(repo, issue, 1).unwrap(),
+                generation: 1,
+                stop: DirectorStop::NeedsInfo {
+                    mode: NeedsInfoMode::Draft,
+                },
+                title_digest: "a".repeat(64),
+                body_digest: "b".repeat(64),
+                approved_at: format_ts(T0),
+                approved_by: "tom".into(),
+                state,
+                reason: Some(reason.into()),
+                draft: None,
+                comment: None,
+                decision: None,
+                decided: None,
+                posted_by: None,
+                apps: vec![],
+                refused_label: None,
+            })
+        }
+
+        fn event(issue: u64, event: &str, data: serde_json::Value) -> FactoryBody {
+            FactoryBody::RunEvent(RunEvent {
+                run: RunId::new(ACME, issue, 1).unwrap(),
+                generation: 1,
+                ts: format_ts(T0),
+                ms: T0,
+                event: event.into(),
+                data,
+                cause: None,
+            })
+        }
+
+        fn ruling(issue: u64) -> FactoryBody {
+            let asked = format!(
+                "ruling-requested 1 {} {} f1",
+                "a".repeat(40),
+                Uuid::from_u128(ME)
+            );
+            event(issue, "step_changed", serde_json::json!({ "step": asked }))
+        }
+
+        fn given(rig: &mut Rig) -> Vec<ThreadFile> {
+            rig.ask(1);
+            rig.tick();
+            rig.starts().remove(0).1.files
+        }
+
+        fn issues(records: &str, repo: &str) -> Vec<u64> {
+            records
+                .lines()
+                .filter_map(|line| serde_json::from_str::<DirectorRecord>(line).ok())
+                .filter(|record| record.run.repo() == repo)
+                .map(|record| record.run.issue())
+                .collect()
+        }
+
+        #[test]
+        fn each_open_run_is_listed_under_its_project_and_a_posted_or_finished_one_is_not() {
+            let mut rig = two_projects();
+            let drafting = DirectorState::Drafting {
+                machine: machine(OTHER),
+                workspace: WorkspaceId(Uuid::from_u128(501)),
+            };
+            for body in [
+                stopped(FOUNDRY, 1, DirectorState::Waiting, "one"),
+                stopped(FOUNDRY, 2, DirectorState::Drafted, "two"),
+                stopped(ACME, 3, drafting, "three"),
+                stopped(ACME, 4, DirectorState::Sending, "four"),
+                stopped(ACME, 5, DirectorState::Held, "five"),
+                stopped(ACME, 6, DirectorState::LeftForPerson, "six"),
+                stopped(ACME, 7, DirectorState::Posted, "seven"),
+                ruling(8),
+                ruling(9),
+                event(9, "finished", serde_json::json!({})),
+            ] {
+                rig.another_machine_writes(body);
+            }
+            let files = given(&mut rig);
+
+            assert_eq!(
+                text(&files, "projects.md"),
+                [
+                    "# Projects",
+                    "",
+                    "- foundry",
+                    "  - Draft open: tom/foundry#2, attempt 1",
+                    "  - Run waiting on the Director: tom/foundry#1, attempt 1",
+                    "- acme",
+                    "  - Draft open: tom/acme#4, attempt 1",
+                    "  - Draft open: tom/acme#5, attempt 1",
+                    "  - Draft open: tom/acme#6, attempt 1",
+                    "  - Ruling in flight: tom/acme#8, attempt 1",
+                    "  - Run waiting on the Director: tom/acme#3, attempt 1",
+                    "",
+                ]
+                .join("\n")
+            );
+            let records = text(&files, "director-records.jsonl");
+            assert_eq!(issues(records, FOUNDRY), [1, 2]);
+            assert_eq!(issues(records, ACME), [3, 4, 5, 6, 7]);
+            assert_eq!(records.lines().count(), 7);
+        }
+
+        #[test]
+        fn a_busy_projects_records_never_push_out_the_newest_of_another() {
+            let mut rig = two_projects();
+            for issue in 1..=3 {
+                let quiet = stopped(FOUNDRY, issue, DirectorState::Posted, "quiet");
+                rig.another_machine_writes(quiet);
+            }
+            for issue in 1..=70 {
+                let busy = stopped(ACME, issue, DirectorState::Posted, &"x".repeat(5_000));
+                rig.another_machine_writes(busy);
+            }
+            let files = given(&mut rig);
+
+            let records = text(&files, "director-records.jsonl");
+            assert!(records.len() <= RECORDS_BYTES, "{}", records.len());
+            assert_eq!(issues(records, FOUNDRY), [1, 2, 3]);
+            let kept = issues(records, ACME);
+            let first = kept[0];
+            assert!((2..=30).contains(&first), "{kept:?}");
+            assert_eq!(kept, (first..=70).collect::<Vec<_>>());
+            assert_eq!(left_out(records), Some(first - 1));
+        }
+
+        fn left_out(records: &str) -> Option<u64> {
+            let note: serde_json::Value =
+                serde_json::from_str(records.lines().next().unwrap()).unwrap();
+            assert!(note.get("left_out").is_none() || note["why"].is_string());
+            note["left_out"].as_u64()
+        }
+
+        fn numbered(count: usize, bytes: usize) -> Vec<String> {
+            (0..count)
+                .map(|n| format!("{{\"n\":\"{n:0>width$}\"}}", width = bytes - 9))
+                .collect()
+        }
+
+        #[test]
+        fn records_within_the_limit_are_all_given_and_say_nothing_was_left_out() {
+            let lines = numbered(256, 1024);
+            let all = format!("{}\n", lines.join("\n"));
+            assert_eq!(all.len(), RECORDS_BYTES);
+            assert_eq!(cut(&[lines]), all);
+            assert_eq!(cut(&[]), "");
+            assert_eq!(cut(&[vec![], vec!["{}".into()]]), "{}\n");
+        }
+
+        #[test]
+        fn one_byte_past_the_limit_leaves_out_the_oldest_and_says_how_many() {
+            let mut lines = numbered(256, 1024);
+            lines[255].push(' ');
+            let given = cut(&[lines.clone()]);
+            assert!(given.len() <= RECORDS_BYTES, "{}", given.len());
+            assert!(given.len() > RECORDS_BYTES - 2 * 1024, "{}", given.len());
+            let left = left_out(&given).unwrap();
+            let kept: Vec<_> = given.lines().skip(1).collect();
+            assert_eq!(kept, lines[usize::try_from(left).unwrap()..]);
+        }
+
+        #[test]
+        fn two_busy_projects_share_the_limit_and_keep_their_newest_in_order() {
+            let (one, two) = (numbered(400, 1024), numbered(300, 1024));
+            let given = cut(&[one.clone(), two.clone()]);
+            assert!(given.len() <= RECORDS_BYTES, "{}", given.len());
+            let kept: Vec<_> = given.lines().skip(1).collect();
+            let half = kept.len() / 2;
+            assert!(half >= 126, "{half}");
+            let expected: Vec<_> = one[400 - (kept.len() - half)..]
+                .iter()
+                .chain(&two[300 - half..])
+                .collect();
+            assert_eq!(kept, expected);
+            assert_eq!(left_out(&given), Some(700 - kept.len() as u64));
+        }
+
+        #[test]
+        fn a_newest_record_past_the_limit_is_left_out_with_all_before_it() {
+            let huge = "x".repeat(RECORDS_BYTES);
+            let given = cut(&[vec!["{\"n\":1}".into(), huge], vec!["{\"n\":2}".into()]]);
+            assert_eq!(left_out(&given), Some(2));
+            assert_eq!(given.lines().skip(1).collect::<Vec<_>>(), ["{\"n\":2}"]);
+        }
+    }
+
+    mod changes_told {
+        use super::*;
+
+        fn happened(rig: &Rig, text: &str) {
+            rig.thread
+                .event(crate::factory::director_thread::Happened {
+                    project: Some(ProjectId(Uuid::from_u128(91))),
+                    issue: Some(7),
+                    run: None,
+                    event: DirectorEventKind::DraftSent,
+                    text: text.into(),
+                    work: None,
+                })
+                .unwrap();
+        }
+
+        fn told(files: &[ThreadFile]) -> Vec<&'static str> {
+            let body = text(files, "conversation.md");
+            let told = body
+                .split_once("## What changed since the last turn")
+                .map_or("", |(_, told)| told);
+            ["First.", "Second.", "Third.", "Fourth."]
+                .into_iter()
+                .filter(|event| told.contains(event))
+                .collect()
+        }
+
+        #[test]
+        fn a_turn_is_told_what_happened_after_the_last_message_that_was_answered() {
+            let mut rig = Rig::new();
+            happened(&rig, "First.");
+            rig.ask(1);
+            rig.tick();
+            assert_eq!(told(&rig.starts()[0].1.files), ["First."]);
+
+            happened(&rig, "Second.");
+            rig.reads([at_rest(1, "One.", Some(10))]);
+            happened(&rig, "Third.");
+            rig.ask(2);
+            rig.reads([at_rest(1, "One.", Some(10))]);
+            assert_eq!(told(&rig.sends()[0].1), ["Second.", "Third."]);
+
+            rig.reads([ended("API error")]);
+            rig.reads([ended("API error")]);
+            assert_eq!(rig.reply(2), Some(fails("API error")));
+            happened(&rig, "Fourth.");
+            rig.ask(3);
+            rig.tick();
+            assert_eq!(
+                told(&rig.starts().last().unwrap().1.files),
+                ["Second.", "Third.", "Fourth."],
+                "a message that failed was not told"
+            );
+        }
+    }
+
+    mod idle_looks {
+        use super::*;
+
+        #[test]
+        fn an_idle_look_reads_the_thread_again_only_after_something_was_written() {
+            let mut rig = Rig::new();
+            rig.tick();
+            let revision = rig.store.lock().unwrap().revision().unwrap();
+            assert_eq!(rig.conversation.quiet, Some(revision));
+
+            rig.ask(1);
+            let revision = rig.store.lock().unwrap().revision().unwrap();
+            rig.conversation.quiet = Some(revision);
+            rig.tick();
+            assert_eq!(rig.sessions.calls(), [], "the thread is not read again");
+
+            rig.another_machine_writes(message_by(2, 9, OTHER));
+            rig.tick();
+            rig.reads([at_rest(1, "One.", Some(10))]);
+            assert_eq!(rig.reply(1), Some(says("One.")));
+        }
+
+        #[test]
+        fn a_message_after_an_idle_look_is_answered_whichever_machine_wrote_it() {
+            let mut rig = Rig::new();
+            rig.tick();
+            rig.ask(1);
+            rig.tick();
+            assert_eq!(rig.starts().len(), 1);
+
+            let mut rig = Rig::new();
+            rig.tick();
+            rig.another_machine_writes(message_by(1, 1, OTHER));
+            rig.tick();
+            assert_eq!(rig.starts().len(), 1);
+        }
+
+        #[test]
+        fn a_machine_that_stopped_and_acts_again_looks_afresh() {
+            let mut rig = Rig::new();
+            rig.tick();
+            rig.conversation.stop(&rig.sessions);
+            assert_eq!(rig.conversation.quiet, None);
         }
     }
 }
