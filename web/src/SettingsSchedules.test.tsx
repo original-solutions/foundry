@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Schedule, When } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { AWAY_SINCE, SCHEDULES_SINCE } from "./generated/limits";
@@ -8,7 +8,7 @@ import type { ScheduleSlot, SlotEvent } from "./generated/rest";
 import type { AccountSettings, Capabilities, TrailEvent } from "./generated/wire";
 import { SettingsSchedules } from "./SettingsSchedules";
 import { settings } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -1372,6 +1372,26 @@ describe("unattended work", () => {
   it("says why the history could not be read", async () => {
     await openHistory(json(500, { error: "store is closed" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the history: store is closed");
+  });
+
+  it("says the history is loading, then reads it again while it is open, keeping it if that fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    let answer: (response: Response) => void = () => {};
+    const first = new Promise<Response>((resolve) => (answer = resolve));
+    const { calls } = fakeDaemon({}, listed(active), first, json(200, { slots: [{ slot: MON_9AM, events: [fired, placed, started] }] }), json(500, { error: "store is closed" }));
+    await renderApp(<Harness machines={[w1]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "History Bump the deps" }));
+    expect(await screen.findByText("Loading…")).toBeDefined();
+    await act(async () => answer(json(200, { slots: [] })));
+    expect(await screen.findByText("No runs yet.")).toBeDefined();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await screen.findByRole("list", { name: "History of Bump the deps" })).toBeDefined();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(calls).toHaveLength(4);
+    expect(screen.getByRole("list", { name: "History of Bump the deps" })).toBeDefined();
+    expect(screen.queryByText(/Could not read the history/)).toBeNull();
   });
 
   it("keeps History readable while the acting coordinator is too old to change a schedule", async () => {

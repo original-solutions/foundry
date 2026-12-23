@@ -8,6 +8,7 @@ import type { ScheduleChange, ScheduleSlot, SlotEnd, SlotEvent } from "./generat
 import type { Capabilities, OnLimit, TrailState } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { button, dangerButton, inlineField } from "./Modal";
+import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
 import { changeSchedule, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, scheduleRuns, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleEdit } from "./ScheduleEdit";
 import { ScheduleWeek } from "./ScheduleWeek";
@@ -116,14 +117,14 @@ function endOf(events: SlotEvent[]): SlotEnd {
 }
 
 function History({ schedule: s, name, fleet }: { schedule: ListedSchedule; name: string; fleet: MachineView[] }) {
-  const runs = useQuery({ queryKey: ["schedule-runs", s.id], queryFn: () => scheduleRuns(s.id), retry: false });
-  if (runs.isError)
+  const runs = useQuery({ queryKey: ["schedule-runs", s.id], queryFn: () => scheduleRuns(s.id), retry: false, refetchInterval: pollEvery(BOARD_BUSY_EVERY, true) });
+  if (runs.isLoadingError)
     return (
       <p role="alert" className="mt-2 text-xs text-red-400">
         Could not read the history: {runs.error.message}
       </p>
     );
-  if (!runs.data) return null;
+  if (!runs.data) return <p className="mt-2 text-xs text-neutral-500">Loading…</p>;
   if (runs.data.length === 0) return <p className="mt-2 text-xs text-neutral-400">No runs yet.</p>;
   return (
     <ul aria-label={`History of ${name}`} className="mt-2 space-y-3 border-l border-neutral-800 pl-3 text-xs">
