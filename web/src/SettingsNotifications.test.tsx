@@ -3,13 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MachineHeld } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { SettingsNotifications } from "./SettingsNotifications";
-import { ME, OTHER, sample, settings } from "./test-fixtures";
+import { ME, OTHER, settings } from "./test-fixtures";
 import { fakeDaemon, pageProps, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
 const THIRD = "third";
-const machines = [ME, OTHER, THIRD].map((id, rank): MachineView => ({ id, name: `box ${rank + 1}`, listed: true, status: "online", sample: sample(), workspaces: [], rank, acting: rank === 0 }));
+const machines = [ME, OTHER, THIRD].map((id, rank): MachineView => ({ id, name: `box ${rank + 1}`, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [], rank, acting: rank === 0 }));
 const held = { [ME]: { notify_webhook: true } as MachineHeld, [OTHER]: { notify_webhook: false } as MachineHeld };
 
 async function show(onChoose = vi.fn()) {
