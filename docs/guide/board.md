@@ -11,7 +11,7 @@ To get back to the board from anywhere, click **Foundry** or **Flow** in the bar
 A bar across the top of every page, a terminal and Settings included, holds the places. From the left:
 
 - **Foundry** goes to the Flow board.
-- **Flow**, **Machines** and **Settings**. The link of the page you are on is marked. Off the Flow page, **Flow** carries an amber count of the cards in **Need you**, or `!` when Foundry could not read what needs you. **Machines** carries a red dot while a machine is offline. See [Machines](machines.md). **Settings** carries a dot while a release is waiting, and then it goes to Settings → Machines, where [the checklist](settings.md) installs it.
+- **Flow**, **Machines**, **Director** and **Settings**. The link of the page you are on is marked. Off the Flow page, **Flow** carries an amber count of the cards in **Need you**, or `!` when Foundry could not read what needs you. **Machines** carries a red dot while a machine is offline. See [Machines](machines.md). **Director** opens the Director's thread: its drafts, rulings, messages and replies, oldest first, with **Show work** on an entry that has work behind it. **Settings** carries a dot while a release is waiting, and then it goes to Settings → Machines, where [the checklist](settings.md) installs it.
 - **Jump to anything** `⌘K` opens [the jump palette](#jump-to-anything), and **New task** opens the New task dialog.
 
 ## The slots strip

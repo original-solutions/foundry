@@ -674,7 +674,9 @@ describe("flow in the layout", () => {
     expect(bar.getByRole("link", { name: "Flow, 1 needs you" }).getAttribute("href")).toBe("/");
     expect(bar.getByRole("link", { name: "Foundry" }).getAttribute("href")).toBe("/");
     expect(bar.getByRole("link", { name: "Machines" }).getAttribute("href")).toBe("/machines");
+    expect(bar.getByRole("link", { name: "Director" }).getAttribute("href")).toBe("/director");
     expect(bar.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
+    expect(bar.getAllByRole("link").map((l) => l.textContent)).toEqual(["Foundry", "Flow", "Machines", "Director", "Settings"]);
     expect(bar.getByRole("button", { name: "Jump to" }).textContent).toContain("Jump to anything");
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["NEED YOU", "UP NEXT", "BUILDING", "GATE", "READY FOR MERGE"]);
   });
@@ -2482,34 +2484,43 @@ describe("flow board on a phone", () => {
   });
 
   describe("the top bar", () => {
-    async function showBar(path = "/") {
+    async function showBar(path = "/", machines = [machine(ME, "studio")]) {
       phone();
       await renderApp(
         withFleet(
           <Shell.Provider value={noShell}>
             <Bar />
           </Shell.Provider>,
-          { machines: [machine(ME, "studio")] },
+          { machines },
         ),
         path,
       );
     }
 
-    it("keeps Flow, Machines and Settings on a terminal page, where no bottom bar is drawn", async () => {
+    it("keeps Flow, Machines, Director and Settings on a terminal page, where no bottom bar is drawn", async () => {
       await showBar("/terminals/t1");
-      for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).not.toContain("max-md:hidden");
+      for (const name of ["Flow", "Machines", "Director", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).not.toContain("max-md:hidden");
     });
 
-    it("makes room for those three on a phone's terminal page by dropping Foundry, which leads where Flow does, and closing the gaps", async () => {
+    it("makes room for those four on a phone's terminal page by dropping Foundry, which leads where Flow does, and closing the gaps", async () => {
       await showBar("/terminals/t1");
       expect(screen.getByRole("link", { name: "Foundry" }).className.split(" ")).toContain("max-md:hidden");
-      expect(screen.getByRole("navigation", { name: "Foundry" }).className.split(" ")).toContain("max-md:gap-4");
+      expect(screen.getByRole("navigation", { name: "Foundry" }).className.split(" ")).toContain("max-md:gap-3");
       expect(screen.getByRole("banner").className.split(" ")).toContain("max-md:gap-2");
     });
 
-    it("hides Flow, Machines and Settings below md, and keeps Foundry", async () => {
+    it("hangs the offline and release dots off their links' corners below md, and keeps them in the row from md up", async () => {
+      await showBar("/terminals/t1", [machine(ME, "studio", { sample: { version: "0.9.0", update_refused: null, update_ready: "v0.9.1" } }), machine("m2", "trilogy-mac", { status: "offline" })]);
+      for (const name of ["Machines, 1 offline", "Settings, release waiting"]) {
+        const dot = screen.getByRole("link", { name }).querySelector("[aria-hidden]")!.className.split(" ");
+        expect(dot).toContain("max-md:absolute");
+        expect(dot).not.toContain("absolute");
+      }
+    });
+
+    it("hides Flow, Machines, Director and Settings below md, and keeps Foundry", async () => {
       await showBar();
-      for (const name of ["Flow", "Machines", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).toContain("max-md:hidden");
+      for (const name of ["Flow", "Machines", "Director", "Settings"]) expect(screen.getByRole("link", { name }).className.split(" ")).toContain("max-md:hidden");
       expect(screen.getByRole("link", { name: "Foundry" }).className.split(" ")).not.toContain("max-md:hidden");
     });
 
