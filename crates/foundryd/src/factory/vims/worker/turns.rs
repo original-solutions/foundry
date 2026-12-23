@@ -443,6 +443,7 @@ pub(super) fn read_session(
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         },
     })

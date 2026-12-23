@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import { MAX_FILE_BYTES } from "../src/generated/limits";
 
 interface HeldUp {
   run: string;
@@ -224,6 +225,78 @@ test("a stuck build session's page offers Retry and Resume, and shows a refusal"
   expect(fleet.posts).toEqual([{ path: `/api/factory/runs/${RUN}/resume`, body: null }]);
   await picture(page, "2-refused");
 });
+
+async function contrast(pane: Locator, text: Locator): Promise<number> {
+  const back = await pane.evaluate((element) => getComputedStyle(element).backgroundColor);
+  return text.evaluate((element, back) => {
+    const context = document.createElement("canvas").getContext("2d");
+    if (!context) throw new Error("the browser has no 2D canvas");
+    const luminance = (colour: string) => {
+      context.fillStyle = colour;
+      context.fillRect(0, 0, 1, 1);
+      const [red, green, blue] = [...context.getImageData(0, 0, 1, 1).data].map((byte) => {
+        const part = byte / 255;
+        return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    };
+    const [darker, lighter] = [luminance(back), luminance(getComputedStyle(element).color)].sort((a, b) => a - b);
+    return (lighter + 0.05) / (darker + 0.05);
+  }, back);
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(`in the ${colorScheme} theme`, () => {
+    test.use({ colorScheme });
+
+    test("a stuck build session's page is readable with the resume box open", async ({ page }) => {
+      const { board, held, session } = stuckBoard();
+      for (const record of board.snapshot.records) if (record.kind === "terminal" && record.body.id === session.body.terminal) record.deleted = true;
+      await serve(page, board);
+      await page.goto(`${process.env.FOUNDRY_E2E_URL}/terminals/${String(session.body.terminal)}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+
+      const pane = page.getByTestId("terminal-pane");
+      await expect(pane.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
+      await pane.getByTestId("resume-run").click();
+      await expect(pane.getByLabel("Message for the resumed session")).toBeVisible();
+      await picture(page, "stuck");
+
+      const texts = {
+        heading: pane.getByRole("heading"),
+        reason: pane.getByText(held.reason ?? "", { exact: true }),
+        Retry: pane.getByRole("button", { name: "Retry", exact: true }),
+        Resume: pane.getByRole("button", { name: "Resume", exact: true }),
+        "Resume now": pane.getByRole("button", { name: "Resume now", exact: true }),
+        Cancel: pane.getByRole("button", { name: "Cancel", exact: true }),
+      };
+      for (const [name, text] of Object.entries(texts)) expect.soft(await contrast(pane, text), `${name}'s contrast with the page`).toBeGreaterThanOrEqual(4.5);
+    });
+
+    test("the amber lines under a terminal are readable", async ({ page }) => {
+      const { board, session } = stuckBoard();
+      board.api["GET /api/machine"] = { ...(board.api["GET /api/machine"] as object), id: session.owner };
+      await serve(page, board);
+      await page.goto(`${process.env.FOUNDRY_E2E_URL}/terminals/${String(session.body.terminal)}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+
+      const pane = page.getByTestId("terminal-pane");
+      const status = pane.getByText("Not attached yet; trying again", { exact: true });
+      const trouble = pane.getByText("video.mov is over 25 MB; nothing was sent", { exact: true });
+      await expect(status).toBeVisible();
+      const files = await page.evaluateHandle((size) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array(size)], "video.mov"));
+        return transfer;
+      }, MAX_FILE_BYTES + 1);
+      await pane.dispatchEvent("drop", { dataTransfer: files });
+      await expect(trouble).toBeVisible();
+      await picture(page, "amber");
+
+      for (const [name, text] of Object.entries({ status, trouble })) expect.soft(await contrast(text.locator(".."), text), `the ${name} line's contrast with its strip`).toBeGreaterThanOrEqual(4.5);
+    });
+  });
+}
 
 for (const { offers, approval, line, resumes } of [
   { offers: "both", approval: "2026-11-11T00:00:00Z", line: "Stuck. Resume it, or retry for a fresh run.", resumes: 1 },

@@ -3266,6 +3266,7 @@ mod field_lessons {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();
@@ -3859,6 +3860,7 @@ mod unsettle {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         }
     }
 
@@ -6061,6 +6063,7 @@ mod resume_on_its_account {
             account,
             run: None,
             origin: None,
+            director_thread: false,
         };
         let id = body.id;
         let mut store = f.store.lock().unwrap();
@@ -7379,7 +7382,6 @@ mod scheduled {
         let project = ProjectId::random();
         FactoryLaunch {
             id: SessionId::random(),
-            project,
             mark: Mark {
                 owner: MarkOwner::Project(project),
                 kind: Some(MarkKind::Build),
@@ -7862,6 +7864,7 @@ mod scheduled {
                     account: None,
                     run: None,
                     origin: Some(origin()),
+                    director_thread: false,
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();
@@ -10818,6 +10821,544 @@ mod limit {
         prune_the_trail(&run, T0 + 1);
         pass(&run).await;
         assert_eq!(trail(&run), []);
+    }
+
+    mod archived_after_the_session_record {
+        use foundry_proto::record::Terminal;
+        use foundry_proto::state::TerminalState;
+
+        use super::*;
+
+        const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+        fn write(run: &Run, make: impl FnOnce(MachineId, u64) -> AnyRecord) {
+            let me = run.f.me;
+            let mut store = run.f.store.lock().unwrap();
+            store.write_own(|version| make(me, version)).unwrap();
+        }
+
+        fn begun(session: SessionId) -> TrailEvent {
+            TrailEvent::Started {
+                session,
+                limit_minutes: 120,
+                on_limit: OnLimit::Stop,
+            }
+        }
+
+        async fn settled() -> Run {
+            let f = Fixture::in_dir(ALIVE, &std::env::temp_dir()).await;
+            let clock = Arc::new(FakeClock::new());
+            let wall = Arc::new(Wall(AtomicU64::new(T0)));
+            let _ = f.sessions.inner.clock.set(clock.clone());
+            let _ = f.sessions.inner.wall.set(wall.clone());
+            let run = Run {
+                f,
+                clock,
+                wall,
+                id: SessionId::random(),
+                schedule: ScheduleId::random(),
+                slot: EpochMs(T0 - 5 * 60 * MINUTE_MS),
+            };
+            set_schedule(&run.f, 1, Some(schedule(run.schedule, None, None)));
+            note(&run.f, run.schedule, run.slot, T0, begun(run.id));
+            let (terminal, workspace) = (TerminalId::random(), WorkspaceId::random());
+            write(&run, |owner, version| {
+                AnyRecord::Terminal(Record {
+                    owner,
+                    version,
+                    deleted: true,
+                    body: Terminal {
+                        id: terminal,
+                        workspace,
+                        state: TerminalState::Exited,
+                        exit_code: Some(0),
+                    },
+                })
+            });
+            write(&run, |owner, version| {
+                AnyRecord::Session(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Session {
+                        id: run.id,
+                        workspace,
+                        terminal,
+                        model: MODEL.into(),
+                        state: SessionState::Finished,
+                        name: None,
+                        since: Some(T0),
+                        folder: None,
+                        conversation: Some("conv-a".into()),
+                        transcript: None,
+                        resumed_from: None,
+                        account: None,
+                        run: None,
+                        origin: Some(Origin::Scheduled {
+                            schedule: run.schedule,
+                            slot: run.slot,
+                        }),
+                    },
+                })
+            });
+            run
+        }
+
+        async fn expired() -> Run {
+            let run = settled().await;
+            run.wall.advance(WEEK);
+            run.f.sessions.expire_settled().await;
+            deleted_record(&run);
+            run
+        }
+
+        fn deleted_record(run: &Run) -> Record<Session> {
+            let record = run.f.store.lock().unwrap().session(run.id).unwrap();
+            let record = record.expect("the session's record is kept");
+            assert!(record.deleted);
+            record
+        }
+
+        fn workspace(run: &Run) -> WorkspaceId {
+            deleted_record(run).body.workspace
+        }
+
+        fn stored_workspace(run: &Run) -> WorkspaceId {
+            run.f.record(run.id).unwrap().body.workspace
+        }
+
+        fn stand(run: &Run, id: WorkspaceId) {
+            write(run, |owner, version| {
+                AnyRecord::Workspace(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Workspace {
+                        id,
+                        project: ProjectId::random(),
+                        name: "w".into(),
+                        branch: "feature".into(),
+                        base: "main".into(),
+                        setup: None,
+                    },
+                })
+            });
+        }
+
+        fn spoil_the_workspace(run: &Run) {
+            let db = rusqlite::Connection::open(run.f.data.path().join("foundry.db")).unwrap();
+            let spoilt = db
+                .execute(
+                    "UPDATE records SET record = '{}' WHERE kind = 'workspace' AND id = ?1",
+                    [workspace(run).to_string()],
+                )
+                .unwrap();
+            assert_eq!(spoilt, 1);
+        }
+
+        async fn reads_in_the_next_pass(run: &Run) -> (bool, bool) {
+            let failing = |op| run.f.store.lock().unwrap().failing(op) == 0;
+            run.f.store.lock().unwrap().fail(Op::SlotEvents, 1);
+            pass(run).await;
+            let trail = failing(Op::SlotEvents);
+            run.f.store.lock().unwrap().clear_faults();
+            run.f.store.lock().unwrap().fail(Op::Workspace, 1);
+            pass(run).await;
+            let workspace = failing(Op::Workspace);
+            run.f.store.lock().unwrap().clear_faults();
+            (workspace, trail)
+        }
+
+        fn archived(run: &Run) -> usize {
+            count(run, |e| matches!(e, TrailEvent::Archived))
+        }
+
+        #[tokio::test]
+        async fn a_session_record_deleted_by_expiry_gives_one_archived_after_two_passes() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn a_session_record_deleted_by_a_resume_gives_one_archived_after_two_passes() {
+            let run = settled().await;
+            let outcome: Result<Unsettled, SessionError> = run
+                .f
+                .sessions
+                .unsettle(
+                    run.id,
+                    |_, _| async { panic!("nothing is restored") },
+                    |_| async { Ok(TerminalId::random()) },
+                )
+                .await;
+            assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_whose_workspace_still_stands_gives_no_archived() {
+            let run = expired().await;
+            let id = workspace(&run);
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+            stand(&run, id);
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+        }
+
+        #[tokio::test]
+        async fn a_pruned_trail_gives_no_archived_for_a_deleted_record() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            prune_the_trail(&run, run.wall.0.load(Ordering::SeqCst) + 1);
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(trail(&run), []);
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_with_over_limit_stop_gets_archived_and_no_limit_done() {
+            let run = expired().await;
+            let over = TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 120,
+            };
+            note(&run.f, run.schedule, run.slot, T0, over.clone());
+            pass(&run).await;
+            assert_eq!(trail(&run), [begun(run.id), over.clone()]);
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(trail(&run), [begun(run.id), over, TrailEvent::Archived]);
+            assert_eq!(tried(&run), 0);
+        }
+
+        #[tokio::test]
+        async fn a_slot_with_two_session_records_gets_one_archived() {
+            let run = expired().await;
+            let mut second = deleted_record(&run);
+            second.body.id = SessionId::random();
+            second.body.terminal = TerminalId::random();
+            note(&run.f, run.schedule, run.slot, T0, begun(second.body.id));
+            write(&run, |_, version| {
+                second.version = version;
+                AnyRecord::Session(second)
+            });
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn another_machines_deleted_session_record_is_left_to_that_machine() {
+            let run = expired().await;
+            let (peer, schedule) = (MachineId::random(), ScheduleId::random());
+            let mut record = deleted_record(&run);
+            record.owner = peer;
+            record.version = 1;
+            record.body.id = SessionId::random();
+            record.body.origin = Some(Origin::Scheduled {
+                schedule,
+                slot: run.slot,
+            });
+            let theirs = begun(record.body.id);
+            note(&run.f, schedule, run.slot, T0, theirs.clone());
+            run.f
+                .store
+                .lock()
+                .unwrap()
+                .apply(&AnyRecord::Session(record), peer)
+                .unwrap();
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            assert_eq!(trail_of(&run.f, schedule, run.slot), [theirs]);
+        }
+
+        fn now(run: &Run) -> u64 {
+            run.wall.0.load(Ordering::SeqCst)
+        }
+
+        fn archived_at(run: &Run) -> Vec<u64> {
+            let store = run.f.store.lock().unwrap();
+            let events = store.readable_slot_events(run.schedule, run.slot).unwrap();
+            events
+                .into_iter()
+                .filter(|stored| stored.body.event == TrailEvent::Archived)
+                .map(|stored| stored.body.at.0)
+                .collect()
+        }
+
+        fn in_the_digest(run: &Run, from: u64) -> bool {
+            let store = run.f.store.lock().unwrap();
+            let digest =
+                crate::digest::since(&*store, &[], &BTreeMap::new(), EpochMs(from)).unwrap();
+            digest.scheduled.iter().any(|slot| slot.slot == run.slot)
+        }
+
+        #[tokio::test]
+        async fn a_workspace_archived_before_the_first_pass_does_not_bring_its_slot_into_the_digest()
+         {
+            let run = expired().await;
+            let last = T0 + MINUTE_MS;
+            note(
+                &run.f,
+                run.schedule,
+                run.slot,
+                last,
+                TrailEvent::Ended { code: Some(0) },
+            );
+            archive(&run.f, workspace(&run));
+            let from = now(&run) - 24 * 60 * MINUTE_MS;
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [last]);
+            assert!(!in_the_digest(&run, from));
+            assert!(in_the_digest(&run, T0));
+            prune_the_trail(&run, last + 1);
+            pass(&run).await;
+            assert_eq!(trail(&run), []);
+        }
+
+        #[tokio::test]
+        async fn a_workspace_archived_between_two_passes_brings_its_slot_into_the_digest() {
+            let run = expired().await;
+            pass(&run).await;
+            let from = now(&run);
+            run.wall.advance(MINUTE);
+            archive(&run.f, workspace(&run));
+            assert!(!in_the_digest(&run, from));
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [from + MINUTE_MS]);
+            assert!(in_the_digest(&run, from));
+        }
+
+        #[tokio::test]
+        async fn a_refused_archived_is_written_later_with_the_time_of_that_pass() {
+            let run = expired().await;
+            pass(&run).await;
+            archive(&run.f, workspace(&run));
+            let db = rusqlite::Connection::open(run.f.data.path().join("foundry.db")).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse_trail BEFORE INSERT ON factory_records
+                 WHEN NEW.kind = 'schedule_event'
+                 BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+            )
+            .unwrap();
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+            db.execute_batch("DROP TRIGGER refuse_trail").unwrap();
+            run.wall.advance(MINUTE);
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [now(&run)]);
+        }
+
+        #[tokio::test]
+        async fn a_kept_record_of_the_slot_gives_archived_the_time_of_the_pass() {
+            let run = expired().await;
+            let mut kept = deleted_record(&run);
+            kept.deleted = false;
+            kept.body.id = SessionId::random();
+            kept.body.terminal = TerminalId::random();
+            note(&run.f, run.schedule, run.slot, T0, begun(kept.body.id));
+            write(&run, |_, version| {
+                kept.version = version;
+                AnyRecord::Session(kept)
+            });
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [now(&run)]);
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_with_an_unreadable_workspace_does_not_stop_the_pass() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            spoil_the_workspace(&run);
+            let schedule = ScheduleId::random();
+            let mut owes = deleted_record(&run);
+            owes.deleted = false;
+            owes.body.id = SessionId::random();
+            owes.body.terminal = TerminalId::random();
+            owes.body.workspace = WorkspaceId::random();
+            owes.body.origin = Some(Origin::Scheduled {
+                schedule,
+                slot: run.slot,
+            });
+            let over = TrailEvent::OverLimit {
+                action: OnLimit::Stop,
+                limit_minutes: 120,
+            };
+            note(&run.f, schedule, run.slot, T0, over.clone());
+            write(&run, |_, version| {
+                owes.version = version;
+                AnyRecord::Session(owes)
+            });
+            pass(&run).await;
+            let done = TrailEvent::LimitDone {
+                action: OnLimit::Stop,
+            };
+            assert_eq!(trail_of(&run.f, schedule, run.slot), [over, done]);
+            assert_eq!(archived(&run), 0);
+        }
+
+        #[tokio::test]
+        async fn a_workspace_seen_standing_only_beside_a_kept_record_gives_the_time_of_the_pass() {
+            let run = settled().await;
+            let id = stored_workspace(&run);
+            stand(&run, id);
+            pass(&run).await;
+            run.wall.advance(WEEK);
+            run.f.sessions.expire_settled().await;
+            deleted_record(&run);
+            archive(&run.f, id);
+            let from = now(&run) - 1;
+            pass(&run).await;
+            assert_eq!(archived_at(&run), [now(&run)]);
+            assert!(in_the_digest(&run, from));
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_already_marked_archived_is_not_read_again() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            assert_eq!(reads_in_the_next_pass(&run).await, (false, false));
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_whose_trail_was_pruned_is_not_read_again() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            prune_the_trail(&run, now(&run) + 1);
+            pass(&run).await;
+            assert_eq!(reads_in_the_next_pass(&run).await, (false, false));
+        }
+
+        #[tokio::test]
+        async fn a_deleted_record_whose_workspace_stands_has_no_trail_read_and_is_looked_at_again()
+        {
+            let run = expired().await;
+            stand(&run, workspace(&run));
+            pass(&run).await;
+            assert_eq!(reads_in_the_next_pass(&run).await, (true, false));
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn deleted_records_in_one_workspace_read_it_once_in_a_pass() {
+            let run = expired().await;
+            stand(&run, workspace(&run));
+            let mut other = deleted_record(&run);
+            other.body.id = SessionId::random();
+            write(&run, |_, version| {
+                other.version = version;
+                AnyRecord::Session(other)
+            });
+            let reads = || {
+                run.f
+                    .sessions
+                    .inner
+                    .limit
+                    .workspace_reads
+                    .load(Ordering::SeqCst)
+            };
+            let before = reads();
+            pass(&run).await;
+            assert_eq!(reads() - before, 1);
+            pass(&run).await;
+            assert_eq!(reads() - before, 2);
+        }
+
+        #[tokio::test]
+        async fn a_settled_deleted_record_that_comes_back_is_read_again() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            let mut back = deleted_record(&run);
+            assert_eq!(reads_in_the_next_pass(&run).await, (false, false));
+            back.deleted = false;
+            write(&run, |_, version| {
+                back.version = version;
+                AnyRecord::Session(back)
+            });
+            assert_eq!(reads_in_the_next_pass(&run).await, (true, true));
+        }
+
+        #[tokio::test]
+        async fn a_kept_record_already_marked_archived_is_still_read() {
+            let run = settled().await;
+            archive(&run.f, stored_workspace(&run));
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            assert_eq!(reads_in_the_next_pass(&run).await, (true, true));
+        }
+
+        #[tokio::test]
+        async fn an_unreadable_workspace_of_a_deleted_record_is_warned_about_once() {
+            let run = expired().await;
+            archive(&run.f, workspace(&run));
+            spoil_the_workspace(&run);
+            let logs = Logged::default();
+            let _capture = logs.capture();
+            pass(&run).await;
+            pass(&run).await;
+            let text = logs.text();
+            assert_eq!(text.matches("cannot be read").count(), 1, "{text}");
+            stand(&run, workspace(&run));
+            pass(&run).await;
+            archive(&run.f, workspace(&run));
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+        }
+
+        #[tokio::test]
+        async fn a_busy_store_ends_the_pass_and_the_next_pass_writes_archived() {
+            let run = expired().await;
+            let schedule = ScheduleId::random();
+            let mut second = deleted_record(&run);
+            second.body.id = SessionId::random();
+            second.body.origin = Some(Origin::Scheduled {
+                schedule,
+                slot: run.slot,
+            });
+            let start = begun(second.body.id);
+            note(&run.f, schedule, run.slot, T0, start.clone());
+            write(&run, |_, version| {
+                second.version = version;
+                AnyRecord::Session(second)
+            });
+            archive(&run.f, workspace(&run));
+            run.f.store.lock().unwrap().fail(Op::Workspace, 1);
+            pass(&run).await;
+            assert_eq!(archived(&run), 0);
+            assert_eq!(trail_of(&run.f, schedule, run.slot), vec![start.clone()]);
+            pass(&run).await;
+            assert_eq!(archived(&run), 1);
+            assert_eq!(
+                trail_of(&run.f, schedule, run.slot),
+                [start, TrailEvent::Archived]
+            );
+        }
     }
 
     #[tokio::test]
