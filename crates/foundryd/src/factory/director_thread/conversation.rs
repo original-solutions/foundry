@@ -1120,7 +1120,7 @@ mod tests {
                 .unwrap();
         }
 
-        fn from_other(&mut self, body: FactoryBody) {
+        fn another_machine_writes(&mut self, body: FactoryBody) {
             self.version += 1;
             let record = FactoryRecord {
                 owner: machine(OTHER),
@@ -1662,8 +1662,8 @@ mod tests {
         #[test]
         fn a_time_out_on_the_machine_before_is_not_answered_again_after_the_coordinator_moves() {
             let mut rig = Rig::new();
-            rig.from_other(message_by(1, 1, OTHER));
-            rig.from_other(reply_by(1, 2, OTHER, fails("the reply took longer")));
+            rig.another_machine_writes(message_by(1, 1, OTHER));
+            rig.another_machine_writes(reply_by(1, 2, OTHER, fails("the reply took longer")));
             rig.tick();
             assert_eq!(rig.sessions.calls(), []);
         }
@@ -1728,9 +1728,9 @@ mod tests {
         #[test]
         fn a_moved_coordinator_rebuilds_the_conversation_and_answers_the_waiting_message() {
             let mut rig = Rig::new();
-            rig.from_other(message_by(1, 1, OTHER));
-            rig.from_other(reply_by(1, 2, OTHER, says("One.")));
-            rig.from_other(message_by(2, 3, OTHER));
+            rig.another_machine_writes(message_by(1, 1, OTHER));
+            rig.another_machine_writes(reply_by(1, 2, OTHER, says("One.")));
+            rig.another_machine_writes(message_by(2, 3, OTHER));
             rig.tick();
             assert_eq!(rig.rebuilt(), ["coordinator moved"]);
             let starts = rig.starts();
@@ -1741,7 +1741,7 @@ mod tests {
         #[test]
         fn a_first_message_taken_by_the_coordinator_before_counts_as_a_move() {
             let mut rig = Rig::new();
-            rig.from_other(message_by(1, 1, OTHER));
+            rig.another_machine_writes(message_by(1, 1, OTHER));
             rig.tick();
             assert_eq!(rig.rebuilt(), ["coordinator moved"]);
         }
@@ -1789,7 +1789,7 @@ mod tests {
             let mut rig = Rig::new();
             rig.ask(1);
             rig.tick();
-            rig.from_other(reply_by(1, 50, OTHER, fails("it took too long")));
+            rig.another_machine_writes(reply_by(1, 50, OTHER, fails("it took too long")));
             rig.reads([at_rest(1, "One.", Some(10))]);
             assert_eq!(rig.reply(1), Some(fails("it took too long")));
         }
