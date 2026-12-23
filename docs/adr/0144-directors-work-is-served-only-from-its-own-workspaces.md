@@ -13,11 +13,12 @@ A Director session's own record holds no transcript (S7, E9), and its mark goes 
 - **The machine's own workspace record is the proof.** Claude Code names a transcript's folder after the worktree the session ran in, and a Foundry worktree is `worktrees/<project id>/<workspace id>`. The work is served only when the folder's name ends with that path for a workspace this machine owns, and the workspace has a draft's or a ruling's name. A receiver takes a record only from its owner, so no other machine can write one.
 - **An archived workspace counts.** The archive keeps the record and marks it deleted, so the work stays readable for as long as its file does (E6).
 - **The folder check stays.** The transcript is also under the `projects` folder of one of this machine's Claude accounts, in that session folder, once links are followed.
+- **The conversation's own folder counts too.** The Director's standing conversation has no workspace record. It runs in `director/conversation/` under this machine's data directory, so a transcript in the folder Claude Code names after that path is also served. This machine works the path out from its own data directory and reads none of it from the entry.
 - **Anything else is `404`,** with the words used for an entry that has no work here.
 
 ## Consequences
 
-- The conversation and hand-off sessions of P8 run in a folder that is not a workspace. The change that starts them teaches `director_folder` about that folder. Until then their work is `404`.
+- A hand-off runs in a folder of its own that is neither. Its summary carries no work, so nothing asks for it.
 - Claude Code cuts a folder name at 200 characters and adds a hash. On a machine whose worktree paths are longer than that, the name no longer ends with the workspace's id, and the work is `404`.
 
 ## Code
