@@ -18,7 +18,7 @@ struct Flaky {
 }
 
 fn spend(left: &AtomicUsize) -> Result<(), SecretsError> {
-    left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+    left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
         .map_or(Ok(()), |_| Err(SecretsError::NotMoved))
 }
 
