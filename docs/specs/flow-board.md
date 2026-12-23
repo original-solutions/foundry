@@ -232,8 +232,11 @@ Every attention item shows in Need you. An item joins an existing card when it c
 - through the run its id names, to that run's card: a `run_stuck`, `run_needs_info` or `gate_infra` item's id is `<kind>:<run id>`, and an unreadable run's adds `:unreadable`. An item of another run of the same issue does not join.
 
 - An item with no `terminal` that is about a Vims session (raised by `relay_items`) joins through its session. A session with `task: Factory { run }` joins its run's card. Any other session joins the card of that `HostSession`'s workspace. This covers `session_*`, `setup_failed` and `keyboard_held`.
+- A `scheduled_over_limit` item, whose id is `scheduled_over_limit:<session id>`, joins through its session when its `terminal` is null or is not on the board. It joins the card that holds that settled session's workspace.
 
-Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens what today's relay card opens. When there is nothing to open, the card shows only the actions today's `AttentionList` row gives the item, and no `Open`. Every card keeps exactly the actions today's `AttentionList` row gives that item.
+Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens what today's relay card opens. When there is nothing to open, the card shows only the actions today's `AttentionList` row gives the item, and no `Open`. Every card keeps exactly the actions today's `AttentionList` row gives that item, except that a `scheduled_over_limit` item also offers `Resume`, on a joined card and on its alert card.
+
+`Resume` runs the act the jump palette's settled sessions offer. It shows when the session is settled, its machine is reachable, it is not a factory run's session, it ended less than 7 days ago and it is not already being resumed. It reads `Resume <session name>` when its card holds more than one item, and two such sessions with one name are numbered.
 
 | Kind | Joins | Title (alert card) | Reason | Colour | Actions |
 |------|-------|--------------------|--------|--------|---------|
@@ -248,6 +251,7 @@ Otherwise it gets its own alert card. On a joined Vims relay card, `Open` opens 
 | `machine_offline`, `disk_low`, `update_refused`, `claude_logged_out`, `gateway_unhealthy`, `skill_missing` | own (machine) | item title | item detail | err (`disk_low`, `update_refused`: warn) | today's Settings link as `Open Settings` (primary); `Dismiss` when dismissable |
 | `placement_waiting` | own (fleet) | item title | item detail | warn | today's `/machines` link as `Open Machines` (primary) |
 | `setting_overwritten` | own (fleet) | item title | item detail | warn | today's link as `Open Settings` (primary); `Dismiss` |
+| `scheduled_over_limit` | terminal, else the settled session's workspace, else own | item title | item detail | warn | `Resume` (primary) when offered; `Open` when there is a terminal to open |
 
 An item's title is its `title` and its detail its `detail`, which the daemon sends apart. An alert card whose item has a title and no detail shows no reason, and a joined card shows the item's `what` as its reason. An item from an older daemon, with neither field, is split at the first ": " of its `what`, the whole `what` being both title and detail when it has none.
 

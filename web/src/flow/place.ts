@@ -1,7 +1,7 @@
 import type { AnyRecord, FactoryStatus, FactoryWaiting, HeldUp, HostSession, LiveRun, ManualWorkspace, Priority, Project, ProjectFactory, SessionState, Shipping, TerminalState } from "../api";
 import { type AttentionItem, runOfItem } from "../attention/attention";
 import { atBuildingStep, branchIssue, gateWorkspace, issueUrl, readyBlocked, runParts, stepStage, type StepStage, upNext } from "../factory";
-import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, type WorkspaceView } from "../fleet";
+import { buildRecorded, type EndedSession, gateUnsaid, type MachineView, newestHostSessions, relayOwner, relayState, settledIn, type WorkspaceView } from "../fleet";
 import { githubRepo } from "../integrations";
 import { type Glyph, sessionGlyph, terminalGlyph, urgency } from "../labels";
 import { runDead } from "../slots";
@@ -285,7 +285,12 @@ export function topBlocker(waiting: FlowCard[]): { blocker: string; count: numbe
 
 const RUN_ITEMS = ["run_stuck", "run_needs_info", "gate_infra", "director_token_missing"];
 
-function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSession[]): Draft[] {
+const OVER_LIMIT = "scheduled_over_limit";
+
+export const overLimitSession = (item: AttentionItem, machines: MachineView[]): ReturnType<typeof settledIn> =>
+  item.kind === OVER_LIMIT ? settledIn(machines, item.id.slice(OVER_LIMIT.length + 1)) : undefined;
+
+function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSession[], machines: MachineView[]): Draft[] {
   const byTerminal = new Map(cards.flatMap((c) => c.terminals.map((t): [string, Draft] => [t.terminal, c])));
   const byKey = new Map(cards.map((c) => [c.key, c]));
   const byRun = new Map(cards.flatMap((c): [string, Draft][] => (c.kind === "run" ? [[c.key, c]] : [])));
@@ -294,10 +299,12 @@ function joinItems(cards: Draft[], attention: AttentionItem[], hosts: HostSessio
     const colon = item.id.indexOf(":");
     const host = colon < 0 ? undefined : hosts.find((h) => h.session === item.id.slice(colon + 1));
     const run = RUN_ITEMS.includes(item.kind) ? runOfItem(item) : undefined;
+    const settled = overLimitSession(item, machines)?.session;
     const card =
       (item.terminal === null ? undefined : byTerminal.get(item.terminal)) ??
       (run === undefined ? undefined : byRun.get(run)) ??
-      (host === undefined ? undefined : byKey.get(host.task.kind === "factory" ? host.task.run : host.workspace));
+      (host === undefined ? undefined : byKey.get(host.task.kind === "factory" ? host.task.run : host.workspace)) ??
+      (settled === undefined ? undefined : cards.find((c) => c.workspaces.some((w) => w.workspace.id === settled.workspaceId)));
     if (card) card.items.push(item);
     else alerts.push({ ...blank(), key: item.id, kind: "alert", ...(item.project && { project: item.project }), title: item.what, workspaces: [], terminals: [], items: [item] });
   }
@@ -369,7 +376,7 @@ export function flowBoard(input: FlowInput): FlowBoard {
   const runs = runCards(input, hosts);
   const manual = manualCards(input, new Set(runs.map((c) => c.key)), hosts, offBoard);
   const ready = readyCards(input);
-  const alerts = joinItems([...runs, ...manual], input.attention ?? [], hosts);
+  const alerts = joinItems([...runs, ...manual], input.attention ?? [], hosts, input.machines);
   const columns: Record<Column, FlowCard[]> = { need: [], next: [], building: [], gate: [], merge: [] };
   for (const draft of [...runs, ...manual, ...alerts, ...ready]) {
     const column = placeOf(draft, input.prs);
