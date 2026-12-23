@@ -38,6 +38,7 @@ pub(super) struct LimitState {
 
 struct Owned {
     body: Session,
+    deleted: bool,
     schedule: ScheduleId,
     slot: EpochMs,
     trail: Vec<ScheduleEvent>,
@@ -159,20 +160,24 @@ impl Inner {
             .on_store(move |store| {
                 let settings = store.settings_shared()?;
                 let mut owned = Vec::new();
-                for record in store.sessions_of(me)? {
+                for record in store.sessions_and_deleted_of(me)? {
                     let Some((schedule, slot)) = scheduled(&record.body) else {
                         continue;
                     };
+                    let workspace_gone = store
+                        .workspace(record.body.workspace)?
+                        .is_some_and(|workspace| workspace.deleted);
+                    if record.deleted && !workspace_gone {
+                        continue;
+                    }
                     let trail = store
                         .readable_slot_events(schedule, slot)?
                         .into_iter()
                         .map(|stored| stored.body)
                         .collect();
-                    let workspace_gone = store
-                        .workspace(record.body.workspace)?
-                        .is_some_and(|workspace| workspace.deleted);
                     owned.push(Owned {
                         body: record.body,
+                        deleted: record.deleted,
                         schedule,
                         slot,
                         trail,
@@ -196,13 +201,18 @@ impl Inner {
                 after_read();
             }
         }
+        let mut archived = HashSet::new();
         for one in owned {
             if one.workspace_gone
                 && started(&one.trail, one.body.id).is_some()
                 && !holds(&one.trail, |e| matches!(e, TrailEvent::Archived))
+                && archived.insert((one.schedule, one.slot))
             {
                 self.note(one.schedule, one.slot, TrailEvent::Archived)
                     .await;
+            }
+            if one.deleted {
+                continue;
             }
             match live.get(&one.body.id) {
                 Some(live) => self.limit_live(live, &one, &settings).await,
