@@ -4308,7 +4308,7 @@ mod tests {
             let body = body();
             assert!(
                 body.contains(
-                    "Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run.\n\n"
+                    "Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run. A receipt file already there is from an earlier turn that the factory did not accept: write the whole file again, and keep nothing of what is in it.\n\n"
                 ),
                 "{body}"
             );
@@ -4332,7 +4332,7 @@ mod tests {
             assert_eq!(
                 message.body.as_deref(),
                 Some(
-                    "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run.\n\n\
+                    "The factory runs the project gate on this commit itself, outside this session. Do not run the gate, the test suite, or any build. Do not start any command or agent in the background. Write .factory/ac-receipt.txt before you end this turn. The receipt goes in the `.factory` folder at the top of this git worktree (the folder `git rev-parse --show-toplevel` prints), whatever folder your shell is in; a `.factory` folder made anywhere else stops the run. A receipt file already there is from an earlier turn that the factory did not accept: write the whole file again, and keep nothing of what is in it.\n\n\
                      The acceptance criteria of the issue, each as the line its block starts with:\n\n\
                      criterion: Tests first.\n\
                      criterion: The page says hello.\n\n\
@@ -4366,6 +4366,27 @@ mod tests {
             assert!(
                 body.contains(
                     "The path after `verified` is one file in the git tree at this commit, never a folder. For a criterion that says something is deleted, absent, or that a command prints nothing, the path is a file that stays and shows it, such as the file a symbol moved into or a file that used to import what was removed."
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    mod a_receipt_file_already_there {
+        use super::*;
+
+        #[test]
+        fn the_first_message_says_it_is_from_an_earlier_turn_and_the_whole_file_is_written_again() {
+            let body = gate_session_first(
+                ".factory/issue.md",
+                &["Tests first.".to_owned()],
+                &GateRuns::Checks(vec!["lint".to_owned()]),
+            )
+            .body
+            .expect("the first message has a body");
+            assert!(
+                body.contains(
+                    "a `.factory` folder made anywhere else stops the run. A receipt file already there is from an earlier turn that the factory did not accept: write the whole file again, and keep nothing of what is in it.\n\n"
                 ),
                 "{body}"
             );

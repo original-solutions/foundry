@@ -3340,3 +3340,106 @@ mod first_message_lists_what_the_attempt_is_gated_on {
         assert!(!body.contains(HELD), "{body}");
     }
 }
+
+mod a_receipt_that_names_none_of_the_criteria {
+    use super::gate_session_in_ci::{
+        PASSING, creates_of, gsession, idle, on, placed, receipt, starts,
+    };
+    use super::gate_session_retries_writes_and_waits::{crashed_four_times, ended, stuck_code};
+    use super::gate_session_stuck_ends_before_finishing::no_receipt;
+    use super::*;
+    use crate::factory::worker::FileRead;
+
+    const RETRIED: &str =
+        "gate-session-retried 1 1 1 the receipt names none of the issue's criteria";
+    const UNPREFIXED: &str =
+        "It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
+    const ELSEWHERE: &str =
+        "criterion: It runs.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
+
+    fn turn(rig: &mut Rig, run: &RunId, read: FileRead) -> GateStep {
+        idle(rig, run, 1);
+        rig.worker.on_factory_file(Ok(read));
+        go(rig, run)
+    }
+
+    fn retried_in_its_workspace(text: &str) {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(turn(&mut rig, &run, receipt(text)), GateStep::Running);
+        assert_eq!(step_count(&rig, &run, RETRIED), 1, "{:?}", rig.steps(&run));
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert!(!has_step(&rig, &run, "gate-receipt-failed"));
+        assert!(!has_step(&rig, &run, "gate-could-not-run"));
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
+        assert!(archived(&rig).is_empty());
+        assert_eq!(starts(&rig).len(), 2);
+        assert_eq!(creates_of(&rig).len(), 1);
+        assert!(ended(&rig, 1));
+        let events = rig.events(&run);
+        let spent = Log::read(&events).tally(2);
+        assert_eq!(spent.review_rounds, 0);
+        assert_eq!(spent.gate_retries, 0);
+    }
+
+    #[test]
+    fn a_receipt_whose_blocks_all_lack_the_criterion_prefix_is_retried_with_nothing_sent() {
+        retried_in_its_workspace(&format!("{UNPREFIXED}\n{UNPREFIXED}"));
+    }
+
+    #[test]
+    fn a_receipt_whose_criterion_lines_all_name_something_else_is_retried_with_nothing_sent() {
+        retried_in_its_workspace(ELSEWHERE);
+    }
+
+    #[test]
+    fn an_empty_receipt_is_retried_with_nothing_sent() {
+        retried_in_its_workspace("");
+    }
+
+    #[test]
+    fn a_fifth_such_turn_sticks_gate_could_not_run() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        crashed_four_times(&mut rig, &run);
+        let step = turn(&mut rig, &run, receipt(UNPREFIXED));
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert_eq!(starts(&rig).len(), 5);
+    }
+
+    #[test]
+    fn it_shares_the_could_not_run_count_with_a_turn_that_writes_no_receipt() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        for _ in 0..4 {
+            rig.worker.on_start_session(Ok(gsession(1)));
+        }
+        for read in [no_receipt(), receipt(""), no_receipt(), receipt(ELSEWHERE)] {
+            assert_eq!(turn(&mut rig, &run, read), GateStep::Running);
+        }
+        assert_eq!(step_count(&rig, &run, "gate-session-retried "), 4);
+        let step = turn(&mut rig, &run, receipt(UNPREFIXED));
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
+        let events = rig.events(&run);
+        assert_eq!(Log::read(&events).tally(2).review_rounds, 0);
+    }
+
+    #[test]
+    fn a_receipt_with_one_named_block_and_one_unnamed_block_is_still_sent_back() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        let step = turn(&mut rig, &run, receipt(&format!("{PASSING}\n{UNPREFIXED}")));
+        assert_eq!(step, GateStep::SentBack { attempt: 1 });
+        assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+        assert_eq!(sends(&rig).len(), 1, "{:?}", calls(&rig));
+        let events = rig.events(&run);
+        assert_eq!(Log::read(&events).tally(2).review_rounds, 1);
+    }
+}
