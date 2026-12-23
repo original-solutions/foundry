@@ -7,6 +7,7 @@ import { routeTree } from "../App";
 import type { AttentionItem } from "../attention/attention";
 import type { FactoryOverview } from "../generated/rest";
 import { factoryStatus, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "../test-fixtures";
+import { BACK_WITHIN } from "../contact";
 import { fakeDaemon, FakeSocket, json } from "../test-utils";
 
 vi.mock("./FlowPeek", () => ({ FlowPeek: ({ card }: { card: { key: string } }) => <aside aria-label="Peek">{card.key}</aside> }));
@@ -176,5 +177,23 @@ describe("a daemon restart", () => {
     expect(screen.queryByText(/Waiting to hear/)).toBeNull();
     expect(screen.getByText("Everything is live again.")).toBeDefined();
     expect(spins(card("issue 2"))).toBe(true);
+  });
+
+  it("names a machine that did not come back, and does not say that everything is live", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await open();
+      await restart();
+      for (let part = 0; part < 4; part++) {
+        say(stateWith([ME]));
+        report();
+        await act(() => vi.advanceTimersByTimeAsync(BACK_WITHIN / 4 + 100));
+      }
+      expect(screen.getByText("rack-1 did not come back.")).toBeDefined();
+      expect(screen.queryByText("Everything is live again.")).toBeNull();
+      expect(screen.queryByText(/Waiting to hear/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -58,7 +58,7 @@ const hold = (set: (board: FlowBoard) => void) => {
   held.set = set;
 };
 
-function Host({ first, start }: { first: FlowBoard; start: string }) {
+function Host({ first, start, all }: { first: FlowBoard; start: string; all?: FlowBoard }) {
   const [board, set] = useState(first);
   const [at, setAt] = useState(start);
   const [open, setOpen] = useState(true);
@@ -68,7 +68,7 @@ function Host({ first, start }: { first: FlowBoard; start: string }) {
     closed();
     setOpen(false);
   };
-  return <NeedView board={board} all={board} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={(card) => setAt(card.key)} onClose={close} />;
+  return <NeedView board={board} all={all ?? board} at={at} projects={projects} machines={[]} here={ME} now={NOW} onGo={(card) => setAt(card.key)} onClose={close} />;
 }
 
 async function show(board: FlowBoard, start = board.columns.need[0].key, routes: Parameters<typeof fakeDaemon>[0] = {}) {
@@ -103,6 +103,20 @@ describe("going through what needs you", () => {
     expect(within(view()).getByRole("heading", { name: "HOLDS BACK 2" })).toBeDefined();
     expect(within(view()).getByText("issue 12")).toBeDefined();
     expect(within(view()).queryByText("issue 13")).toBeNull();
+  });
+
+  it("counts what a card holds back when a filter hides Up next", async () => {
+    fakeDaemon({});
+    const all = boardOf([asks()], { next: [blocked(11, 7), blocked(12, 7)] });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={shell}>
+          <Host first={boardOf([asks()])} start={asks().key} all={all} />
+        </Shell.Provider>,
+      ),
+    );
+    expect(within(view()).getByRole("heading", { name: "HOLDS BACK 2" })).toBeDefined();
+    expect(within(view()).getByRole("list", { name: "What needs you" }).textContent).toContain("holds back 2");
   });
 
   it("counts the whole chain a card holds back, as What holds work back does", async () => {
