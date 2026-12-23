@@ -1065,6 +1065,10 @@ impl IdentityKey {
             .split_once('/')
             .map_or(self.as_str(), |(_, email)| email)
     }
+
+    pub fn is_key(&self) -> bool {
+        self.0.starts_with("key/")
+    }
 }
 
 impl fmt::Display for IdentityKey {
@@ -1081,18 +1085,109 @@ impl fmt::Display for IdentityKey {
 pub enum Provider {
     #[default]
     Claude,
+    Codex,
     #[serde(other)]
     Unknown,
 }
 
 impl Provider {
+    pub fn is_claude(&self) -> bool {
+        *self == Self::Claude
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
+            Provider::Codex => "codex",
             Provider::Unknown => "unknown",
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    #[default]
+    Subscription,
+    ApiKey,
+    Endpoint,
+    #[serde(other)]
+    Unknown,
+}
+
+impl AccountKind {
+    pub fn is_subscription(&self) -> bool {
+        *self == Self::Subscription
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AgentModel {
+    pub model: String,
+    pub effort: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AgentHeld {
+    pub provider: Provider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<AgentHeldModel>>")
+    )]
+    pub models: Vec<AgentHeldModel>,
+    #[serde(default, skip_serializing_if = "AgentCan::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<AgentCan>"))]
+    pub seat: AgentCan,
+    #[serde(default, skip_serializing_if = "AgentCan::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<AgentCan>"))]
+    pub build: AgentCan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AgentHeldModel {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<String>>"))]
+    pub efforts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct AgentCan {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub can: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub why: Option<String>,
+}
+
+impl AgentCan {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CodexOpen {
+    pub sessions: bool,
+    pub seats: bool,
+    pub builds: bool,
+}
+
+pub const CODEX_OPEN: CodexOpen = CodexOpen {
+    sessions: false,
+    seats: false,
+    builds: false,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
@@ -1136,6 +1231,9 @@ pub struct AccountRecord {
     pub id: AccountId,
     pub owner: MachineId,
     pub provider: Provider,
+    #[serde(default, skip_serializing_if = "AccountKind::is_subscription")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<AccountKind>"))]
+    pub kind: AccountKind,
     pub identity: IdentityKey,
     pub email: String,
     #[serde(default, skip_serializing_if = "Plan::is_empty")]
@@ -1326,6 +1424,12 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub typical_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub typical_build_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub typical_ready_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<RunId>>"))]
     pub unreadable: Vec<RunId>,
@@ -1545,6 +1649,9 @@ pub struct LiveRun {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub conflict: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub gate_attempt: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2038,6 +2145,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub writes_lessons: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<AgentHeld>>"))]
+    pub agents: Vec<AgentHeld>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub sandbox: Option<bool>,
@@ -2152,6 +2262,9 @@ pub struct FactorySettings {
     #[serde(default, skip_serializing_if = "PoolMode::is_ignore")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<PoolMode>"))]
     pub pool: PoolMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub codex: Option<AgentModel>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2241,6 +2354,7 @@ impl Default for FactorySettings {
             model: "opus".into(),
             effort: "high".into(),
             pool: PoolMode::Ignore,
+            codex: None,
         }
     }
 }
@@ -2743,6 +2857,7 @@ pub(crate) mod tests {
                 stop_requested: false,
                 gate_machine: None,
                 conflict: false,
+                gate_attempt: Some(2),
             }],
             held_up: vec![
                 HeldUp {
@@ -2823,6 +2938,8 @@ pub(crate) mod tests {
             credential: None,
             pool: None,
             typical_minutes: None,
+            typical_build_minutes: None,
+            typical_ready_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
@@ -3041,6 +3158,7 @@ pub(crate) mod tests {
 
     pub(crate) fn held() -> MachineHeld {
         MachineHeld {
+            agents: Vec::new(),
             writes_lessons: false,
             sandbox: None,
             vims: None,
@@ -3622,7 +3740,11 @@ pub(crate) mod tests {
 
         const RUN_KEYS: &[&str] = &["claimed_at", "built_at", "gate_at"];
         const HELD_KEYS: &[&str] = &["held_since", "title", "code"];
-        const STATUS_KEYS: &[&str] = &["typical_minutes"];
+        const STATUS_KEYS: &[&str] = &[
+            "typical_minutes",
+            "typical_build_minutes",
+            "typical_ready_minutes",
+        ];
 
         fn has_none_of(value: &serde_json::Value, keys: &[&str]) -> bool {
             let fields = value.as_object().unwrap();
@@ -3650,6 +3772,8 @@ pub(crate) mod tests {
         fn bare_status() -> FactoryStatus {
             FactoryStatus {
                 typical_minutes: None,
+                typical_build_minutes: None,
+                typical_ready_minutes: None,
                 runs: vec![bare_run()],
                 held_up: vec![bare_held()],
                 ..status()
@@ -3744,11 +3868,15 @@ pub(crate) mod tests {
         fn a_status_with_its_typical_minutes_set_round_trips() {
             let status = FactoryStatus {
                 typical_minutes: Some(53),
+                typical_build_minutes: Some(31),
+                typical_ready_minutes: Some(44),
                 ..bare_status()
             };
             assert_round_trip(&status);
             let json = serde_json::to_value(&status).unwrap();
             assert_eq!(json["typical_minutes"], 53, "{json}");
+            assert_eq!(json["typical_build_minutes"], 31, "{json}");
+            assert_eq!(json["typical_ready_minutes"], 44, "{json}");
         }
 
         const TODAYS_RUN: &str = r#"{"run":"original-solutions__foundry__129__1","title":"feat: the shared types","step":"building","machine":"2adbf5e7-c151-48fb-a4c4-476578179f16","gate_retries_used":1,"minutes_used":42,"workspaces":[],"sessions":[],"holds_slot":true,"holds_gate":false,"relaunching":false}"#;
@@ -3777,6 +3905,8 @@ pub(crate) mod tests {
 
             let read: FactoryStatus = serde_json::from_str(&todays_status()).unwrap();
             assert_eq!(read.typical_minutes, None);
+            assert_eq!(read.typical_build_minutes, None);
+            assert_eq!(read.typical_ready_minutes, None);
             assert_eq!(read.runs[0].claimed_at, None);
             assert_eq!(read.held_up[0].held_since, None);
             assert_eq!(read.held_up[0].code, None);
@@ -3834,6 +3964,7 @@ pub(crate) mod tests {
         assert_eq!(
             held,
             MachineHeld {
+                agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
                 vims: None,
@@ -4292,6 +4423,8 @@ pub(crate) mod tests {
                         credential: None,
                         pool: None,
                         typical_minutes: None,
+                        typical_build_minutes: None,
+                        typical_ready_minutes: None,
                         unreadable: vec![],
                         gate_infra_detail: vec![],
                         director_token_missing: vec![],
@@ -6486,6 +6619,7 @@ pub(crate) mod tests {
             assert!(!read.stop_requested);
             assert_eq!(read.gate_machine, None);
             assert!(!read.conflict);
+            assert_eq!(read.gate_attempt, None);
             assert!(read.gating);
             assert_eq!(read.claimed_at, Some(1000));
         }
@@ -6509,6 +6643,7 @@ pub(crate) mod tests {
                 "stop_requested",
                 "gate_machine",
                 "conflict",
+                "gate_attempt",
             ] {
                 assert!(run.get(key).is_none(), "{key}: {run}");
             }
@@ -6528,11 +6663,13 @@ pub(crate) mod tests {
                 stop_requested: true,
                 gate_machine: Some(machine),
                 conflict: true,
+                gate_attempt: Some(3),
                 ..bare_run()
             };
             assert_round_trip(&run);
             let json = serde_json::to_value(&run).unwrap();
             assert_eq!(json["note"], "the gate waits: no machine is free", "{json}");
+            assert_eq!(json["gate_attempt"], 3, "{json}");
             assert_eq!(json["limits_minutes"], 180, "{json}");
             assert_eq!(json["stop_requested"], true, "{json}");
             assert_eq!(json["gate_machine"], machine.to_string(), "{json}");
@@ -6654,6 +6791,160 @@ pub(crate) mod tests {
         }
     }
 
+    mod agent_providers {
+        use super::*;
+
+        fn held_agent() -> AgentHeld {
+            AgentHeld {
+                provider: Provider::Codex,
+                version: Some("0.179.0".into()),
+                models: vec![AgentHeldModel {
+                    model: "gpt-5.5-codex".into(),
+                    efforts: vec!["low".into(), "high".into()],
+                }],
+                seat: AgentCan {
+                    can: true,
+                    why: None,
+                },
+                build: AgentCan {
+                    can: false,
+                    why: Some("no sandbox".into()),
+                },
+            }
+        }
+
+        #[test]
+        fn a_provider_is_written_in_snake_case_and_one_a_later_build_names_reads_as_unknown() {
+            assert_eq!(serde_json::to_value(Provider::Codex).unwrap(), "codex");
+            assert_eq!(Provider::Codex.as_str(), "codex");
+            assert_round_trip(&Provider::Codex);
+            let later: Provider = serde_json::from_str("\"gemini\"").unwrap();
+            assert_eq!(later, Provider::Unknown);
+        }
+
+        #[test]
+        fn an_account_with_no_kind_is_a_subscription_and_a_subscription_writes_none() {
+            let account = accounts::account(MachineId::random());
+            assert_eq!(account.kind, AccountKind::Subscription);
+            let json = serde_json::to_value(&account).unwrap();
+            assert!(json.get("kind").is_none(), "{json}");
+            let read: AccountRecord = serde_json::from_value(json).unwrap();
+            assert_eq!(read, account);
+        }
+
+        #[test]
+        fn every_account_kind_round_trips_and_one_a_later_build_names_reads_as_unknown() {
+            for (kind, text) in [
+                (AccountKind::ApiKey, "api_key"),
+                (AccountKind::Endpoint, "endpoint"),
+            ] {
+                let account = AccountRecord {
+                    kind,
+                    ..accounts::account(MachineId::random())
+                };
+                assert_eq!(serde_json::to_value(&account).unwrap()["kind"], text);
+                assert_round_trip(&account);
+            }
+            assert_eq!(
+                serde_json::to_value(AccountKind::Subscription).unwrap(),
+                "subscription"
+            );
+            let mut json = serde_json::to_value(accounts::account(MachineId::random())).unwrap();
+            json["kind"] = "voucher".into();
+            let read: AccountRecord = serde_json::from_value(json).unwrap();
+            assert_eq!(read.kind, AccountKind::Unknown);
+        }
+
+        #[test]
+        fn an_identity_is_a_key_only_under_the_key_prefix() {
+            assert!(IdentityKey::new("key", "a1").is_key());
+            for identity in [
+                IdentityKey::new("chatgpt", "work"),
+                IdentityKey::new("keys", "a1"),
+                IdentityKey::new("org", "key/a1"),
+            ] {
+                assert!(!identity.is_key(), "{identity}");
+            }
+        }
+
+        #[test]
+        fn a_held_record_with_no_agents_writes_none_and_one_with_agents_round_trips() {
+            let bare = held();
+            assert!(bare.agents.is_empty());
+            let json = serde_json::to_value(&bare).unwrap();
+            assert!(json.get("agents").is_none(), "{json}");
+            let with = MachineHeld {
+                agents: vec![held_agent()],
+                ..held()
+            };
+            assert_round_trip(&with);
+            let json = serde_json::to_value(&with).unwrap();
+            assert_eq!(
+                json["agents"],
+                serde_json::json!([{
+                    "provider": "codex",
+                    "version": "0.179.0",
+                    "models": [{ "model": "gpt-5.5-codex", "efforts": ["low", "high"] }],
+                    "seat": { "can": true },
+                    "build": { "why": "no sandbox" },
+                }])
+            );
+        }
+
+        #[test]
+        fn an_agent_that_reports_only_its_provider_can_do_nothing_and_a_later_one_still_reads() {
+            let read: AgentHeld =
+                serde_json::from_value(serde_json::json!({ "provider": "codex" })).unwrap();
+            assert_eq!(read.version, None);
+            assert!(read.models.is_empty());
+            assert_eq!(read.seat, AgentCan::default());
+            assert!(!read.build.can);
+            assert_eq!(
+                serde_json::to_value(&read).unwrap(),
+                serde_json::json!({ "provider": "codex" })
+            );
+            let later: AgentHeld = serde_json::from_value(serde_json::json!({
+                "provider": "gemini",
+                "models": [{ "model": "g", "speed": 3 }],
+                "colour": "red",
+            }))
+            .unwrap();
+            assert_eq!(later.provider, Provider::Unknown);
+            assert!(later.models[0].efforts.is_empty());
+        }
+
+        #[test]
+        fn factory_settings_with_no_codex_build_on_claude_and_codex_sits_beside_its_model() {
+            let read: FactorySettings = serde_json::from_str(r#"{"max_runs":4}"#).unwrap();
+            assert_eq!(read.codex, None);
+            assert_eq!(FactorySettings::default().codex, None);
+            let json = serde_json::to_value(&read).unwrap();
+            assert!(json.get("codex").is_none(), "{json}");
+            let with = FactorySettings {
+                codex: Some(AgentModel {
+                    model: "gpt-5.5-codex".into(),
+                    effort: "high".into(),
+                }),
+                ..FactorySettings::default()
+            };
+            assert_round_trip(&with);
+            let json = serde_json::to_value(&with).unwrap();
+            assert_eq!(json["model"], "opus", "{json}");
+            assert_eq!(
+                json["codex"],
+                serde_json::json!({ "model": "gpt-5.5-codex", "effort": "high" })
+            );
+        }
+
+        #[test]
+        fn nothing_of_codex_is_open_in_this_build() {
+            assert_eq!(
+                serde_json::to_value(CODEX_OPEN).unwrap(),
+                serde_json::json!({ "sessions": false, "seats": false, "builds": false })
+            );
+        }
+    }
+
     pub(crate) mod accounts {
         use super::*;
         use crate::ids::AccountId;
@@ -6665,6 +6956,7 @@ pub(crate) mod tests {
                 id: AccountId::random(),
                 owner,
                 provider: Provider::Claude,
+                kind: AccountKind::Subscription,
                 identity: IdentityKey::new(ORG, "tom@example.com"),
                 email: "tom@example.com".into(),
                 plan: Plan {

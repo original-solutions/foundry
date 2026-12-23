@@ -1,27 +1,36 @@
 import { useState } from "react";
+import type { KeptReply, Send } from "./composerDraft";
 import { fieldLook } from "./Modal";
 import { reply } from "./reply";
 
-export function useReply(terminal: string, onSent: () => void) {
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [trouble, setTrouble] = useState(false);
+export function useReply(terminal: string, onSent: () => void, kept?: KeptReply) {
+  const [ownDraft, setOwnDraft] = useState("");
+  const [ownSend, setOwnSend] = useState<Send>();
+  const { draft, setDraft: keepDraft, send: state, setSend } = kept ?? { draft: ownDraft, setDraft: setOwnDraft, send: ownSend, setSend: setOwnSend };
+  const sending = state === "sending";
+  const trouble = state === "failed";
+  const forget = () => {
+    if (trouble) setSend(undefined);
+  };
+  const setDraft = (text: string) => {
+    keepDraft(text);
+    forget();
+  };
   const send = async () => {
     const text = draft.trim();
     if (!text || sending) return;
-    setSending(true);
-    setTrouble(false);
+    setSend("sending");
     try {
       await reply(terminal, text);
-      setDraft("");
-      onSent();
     } catch {
-      setTrouble(true);
-    } finally {
-      setSending(false);
+      setSend("failed");
+      return;
     }
+    keepDraft("");
+    setSend(undefined);
+    onSent();
   };
-  return { draft, setDraft, sending, trouble, setTrouble, send };
+  return { draft, setDraft, sending, trouble, forget, send };
 }
 
 export const unreached = (name: string) => `Could not reach ${name}. Open its terminal to reply.`;
@@ -63,7 +72,7 @@ export function Said({ said, name, terminal, canReply }: { said: string; name: s
   const answer = useReply(terminal, () => close());
   function close() {
     setOpen(false);
-    answer.setTrouble(false);
+    answer.forget();
   }
   return (
     <div data-said className="mt-0.5 mb-1 ml-[1.625rem] mr-1">

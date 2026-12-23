@@ -4123,6 +4123,7 @@ mod accounts {
 
     fn account(owner: MachineId, id: AccountId, email: &str) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner,
             provider: Provider::Claude,
@@ -5053,6 +5054,7 @@ mod arrived_as_sent {
 
     fn account(owner: MachineId) -> FactoryBody {
         FactoryBody::Account(AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id: AccountId::random(),
             owner,
             provider: Provider::Claude,
@@ -5091,6 +5093,8 @@ mod arrived_as_sent {
                 reason: None,
             }),
             typical_minutes: None,
+            typical_build_minutes: None,
+            typical_ready_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],

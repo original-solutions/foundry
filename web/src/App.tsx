@@ -4,10 +4,13 @@ import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
 import { faces, Faces } from "./face";
 import { ChangesPanel } from "./ChangesPanel";
-import { COLUMN_NAMES, FlowRoute } from "./flow/FlowPage";
+import { ChangesDock } from "./flow/ChangesDock";
+import { FlowRoute } from "./flow/FlowPage";
+import { COLUMN_NAMES } from "./flow/place";
 import { FlowTopBar, useFlowNeeds } from "./flow/FlowTopBar";
 import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
 import { LinkBanner, Unreachable } from "./Connection";
+import { IN_CONTACT } from "./contact";
 import { JumpPalette } from "./JumpPalette";
 import { ComposerDraftsProvider } from "./composerDraft";
 import { useCommands } from "./commands";
@@ -19,7 +22,7 @@ import { usePanes } from "./panes";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
-import { locate, needsYouIn, terminalRunning, type MachineView } from "./fleet";
+import { locate, machineName, needsYouIn, terminalRunning, type MachineView } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
 import { useSettingsToFind } from "./settingSpots";
 import { Announcer, useAlerts } from "./AlertsBell";
@@ -38,7 +41,9 @@ import { PageError, WindowError } from "./PageError";
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
 function Layout() {
-  const { sent, state, link, memory, remembering, stale, here, machines, now } = useFleetView();
+  const { sent, state, link, memory, remembering, stale, here, machines, now, contact = IN_CONTACT } = useFleetView();
+  const nameOf = machineName(machines, state.settings);
+  const projectName = (id: string) => state.settings.projects.find((p) => p.id === id)?.name ?? id;
   const { terminalId } = useParams({ strict: false });
   const keyboards = useMemo(() => ({ sessions: state.hostSessions, factory: state.factory }), [state.hostSessions, state.factory]);
   const projectFaces = useMemo(() => faces(state.settings.projects), [state.settings.projects]);
@@ -230,6 +235,7 @@ function Layout() {
                         </p>
                       )}
                       {onFlow && <WaitingList />}
+                      {onFlow && <ChangesDock board={board} />}
                     </div>
                   </div>
                   {!terminalId && (
@@ -271,7 +277,12 @@ function Layout() {
               <KeySheet open={keysOpen} onOpenChange={setKeysOpen} />
               <Announcer spoken={spoken} />
               <div className="pointer-events-none fixed inset-x-2 top-14 z-40 flex flex-col gap-2 md:inset-x-auto md:right-4 md:w-[24rem]">
-                <LinkBanner link={link} remembered={remembering ? memory?.at : undefined} />
+                <LinkBanner
+                  link={link}
+                  remembered={remembering ? memory?.at : undefined}
+                  awaited={{ machines: contact.awaited.machines.map(nameOf), projects: contact.awaited.projects.map(projectName) }}
+                  missed={contact.missed && { at: contact.missed.at, machines: contact.missed.machines.map(nameOf), projects: contact.missed.projects.map(projectName) }}
+                />
                 {notify.notify.away && <Away records={sent.records} synced={sent.synced} machines={machines} onOpen={show} onShown={setCaughtUp} />}
                 {taskWarning && (
                   <div

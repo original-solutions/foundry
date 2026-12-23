@@ -26,7 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{Record, Workspace};
 use serde_json::Value;
@@ -192,6 +192,13 @@ pub struct RoundWorkspace {
     round: (RoundKind, u32),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchedOn {
+    pub provider: Provider,
+    pub model: String,
+    pub effort: String,
+}
+
 /// A run's progress, read from its events.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
@@ -250,6 +257,7 @@ pub struct Seen {
     /// The model id in a `launch-model <model>` step: the model the first launch call was decided
     /// on, when it is not the project's.
     pub launch_model: Option<String>,
+    pub launch_provider: Option<LaunchedOn>,
     /// The `approval-rechecked` step: the issue text was checked again before the launch was sent.
     pub rechecked: bool,
     /// The `approval-withdrawn` step: the approval was taken back before the session started and
@@ -1019,8 +1027,20 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                         launch_pull_request = url.clone().map(|url| (branch.clone(), url));
                     }
                     Step::LaunchBase { branch } => seen.launch_base = Some(branch.clone()),
+                    Step::LaunchProvider {
+                        provider,
+                        model,
+                        effort,
+                    } => {
+                        seen.launch_provider = Some(LaunchedOn {
+                            provider: *provider,
+                            model: model.clone(),
+                            effort: effort.clone(),
+                        });
+                    }
                     Step::LaunchModel { model } => {
                         seen.launch_model = Some(model.clone());
+                        seen.launch_provider = None;
                         seen.launch_base = None;
                         seen.launch_resumed_from = None;
                         seen.launch_resumed_pr = None;
@@ -2724,6 +2744,55 @@ mod tests {
                 ],
             ));
             assert_eq!(resumed_again.launch_resumed_pr, None);
+        }
+    }
+
+    mod the_provider_a_run_started_on {
+        use super::*;
+
+        fn codex(model: &str, effort: &str) -> Option<LaunchedOn> {
+            Some(LaunchedOn {
+                provider: Provider::Codex,
+                model: model.into(),
+                effort: effort.into(),
+            })
+        }
+
+        #[test]
+        fn a_ledger_with_no_provider_step_has_none() {
+            assert_eq!(seen_of(&[step(1, "launch-model m")]).launch_provider, None);
+        }
+
+        #[test]
+        fn the_newest_provider_step_is_kept() {
+            let first = [
+                step(1, "launch-model m"),
+                step(2, "launch-provider codex gpt-5.5-codex high"),
+            ];
+            assert_eq!(
+                seen_of(&first).launch_provider,
+                codex("gpt-5.5-codex", "high")
+            );
+            let newer = plus(&first, vec![step(3, "launch-provider codex gpt-5.6 low")]);
+            assert_eq!(seen_of(&newer).launch_provider, codex("gpt-5.6", "low"));
+        }
+
+        #[test]
+        fn a_resumed_attempt_with_a_provider_step_alone_keeps_it() {
+            let seen = seen_of(&[step(1, "launch-provider codex gpt-5.5-codex high")]);
+            assert_eq!(seen.launch_provider, codex("gpt-5.5-codex", "high"));
+            assert_eq!(seen.launch_model, None);
+        }
+
+        #[test]
+        fn a_new_launch_model_drops_it_so_a_run_started_again_on_claude_is_not_codex() {
+            let seen = seen_of(&[
+                step(1, "launch-model m"),
+                step(2, "launch-provider codex gpt-5.5-codex high"),
+                step(3, "launch-model m"),
+            ]);
+            assert_eq!(seen.launch_provider, None);
+            assert_eq!(seen.launch_model.as_deref(), Some("m"));
         }
     }
 
@@ -6903,6 +6972,17 @@ mod tests {
                 }
                 "LaunchBase" => seen.launch_base = Some(rest),
                 "LaunchModel" => seen.launch_model = Some(rest),
+                "LaunchProvider" => {
+                    let words: Vec<&str> = rest.split(' ').collect();
+                    seen.launch_provider = Some(LaunchedOn {
+                        provider: match words[0] {
+                            "claude" => Provider::Claude,
+                            _ => Provider::Codex,
+                        },
+                        model: words[1].to_owned(),
+                        effort: words[2].to_owned(),
+                    });
+                }
                 "LaunchResuming" => seen.launch_resumed_from = Some(rest),
                 "WorkspaceRequested" => seen.workspace_requested = Some(rest),
                 "WorkspaceCreated" => {

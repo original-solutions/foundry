@@ -578,6 +578,7 @@ mod forget {
             ));
             let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder()));
             let config = Config {
+                codex: vec!["codex".into()],
                 claude: vec!["claude".into()],
                 claude_json: data.path().join(".claude.json"),
                 hook_port: 9,
@@ -619,6 +620,7 @@ mod forget {
         fn settled_body(&self) -> Session {
             let workspace = WorkspaceId::random();
             Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace,
                 terminal: self.closed_terminal(workspace),
@@ -913,6 +915,7 @@ mod forget {
 
         fn restarted(held: &Held) -> Sessions {
             let config = Config {
+                codex: vec!["codex".into()],
                 claude: vec!["claude".into()],
                 claude_json: held.data.path().join(".claude.json"),
                 hook_port: 9,

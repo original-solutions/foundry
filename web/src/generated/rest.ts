@@ -1,4 +1,4 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, Provider, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -118,6 +118,8 @@ export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
 
 export type Measured = { at: number, size: number, free: number, worktrees: number, build_files: number, clones: number, foundry: number, other: number | null, unread: number, };
 
+export type Mergeable = "mergeable" | "conflicting" | "unknown";
+
 export type NamedSize = { name: string, bytes: number, };
 
 export type Phase = "waiting" | "placing" | "failed";
@@ -136,7 +138,11 @@ export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: str
 
 export type ProjectHostAsk = { kind: string, on: boolean, paused: boolean, template: string, gate_template: string, login?: string, };
 
+export type PullFile = { path: string, added: number, removed: number, };
+
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
+
+export type ReadyPull = { gated: boolean, pr: PullRequest, mergeable: Mergeable, base: string, added: number, removed: number, changed: number, files: Array<PullFile>, };
 
 export type Resumed = { terminal: TerminalId, };
 
@@ -156,7 +162,7 @@ export type ScheduleRuns = { slots: Array<ScheduleSlot>, };
 
 export type ScheduleSlot = { slot: EpochMs, events: Array<SlotEvent>, transcript?: TranscriptKept, };
 
-export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, origin?: Origin, limit_minutes?: number, on_limit?: string, };
+export type SessionStartAsk = { model: string, provider?: Provider, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, origin?: Origin, limit_minutes?: number, on_limit?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
 

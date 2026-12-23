@@ -278,6 +278,7 @@ mod tests {
                     terminals.clone(),
                 ));
                 let config = crate::sessions::Config {
+                    codex: vec!["codex".into()],
                     claude: vec!["claude".into()],
                     claude_json: data.path().join(".claude.json"),
                     hook_port: 9,

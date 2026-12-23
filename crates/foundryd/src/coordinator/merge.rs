@@ -475,6 +475,14 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         Family::Skill => copy.skills.clone_from(&held.skills),
         Family::Lesson => copy.lessons.clone_from(&held.lessons),
         Family::Account => copy.accounts.clone_from(&held.accounts),
+        Family::Codex => {
+            copy.accounts.providers.remove(&Provider::Codex);
+            if let Some(ours) = held.accounts.providers.get(&Provider::Codex) {
+                copy.accounts
+                    .providers
+                    .insert(Provider::Codex, ours.clone());
+            }
+        }
         Family::Director => copy.director = held.director.clone(),
         Family::Council => copy.council = held.council.clone(),
         Family::Away => copy.away.clone_from(&held.away),
@@ -782,6 +790,7 @@ fn same_settings_with_seens(
         council_seen: _,
         away,
         away_seen: _,
+        codex_seen: _,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -846,6 +855,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         council_seen,
         away,
         away_seen,
+        codex_seen,
     } = a;
     machines == &b.machines
         && priority == &b.priority
@@ -880,6 +890,7 @@ pub(super) fn same_settings(a: &SharedSettings, b: &SharedSettings) -> bool {
         && away == &b.away
         && council_seen == &b.council_seen
         && away_seen == &b.away_seen
+        && codex_seen == &b.codex_seen
 }
 
 fn higher_of_each(
@@ -1021,6 +1032,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         council_seen: _,
         away,
         away_seen: _,
+        codex_seen: _,
     } = settings;
     let mut keys: BTreeSet<StampKey> = stamps.keys().cloned().collect();
     let mut plain: Vec<SettingKey> = Vec::new();

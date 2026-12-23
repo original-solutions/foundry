@@ -61,6 +61,26 @@ mod gate_required_ci_checks {
     }
 
     #[test]
+    fn the_attempt_shown_stays_the_one_that_passed_until_new_commits_need_the_next() {
+        let (mut rig, run, hub) = built();
+        let shown = |rig: &Rig| {
+            let events = rig.events(&run);
+            let seen = read_progress(&events);
+            assert_ne!(seen.state, Some(State::PrOpen));
+            gate_attempt(&events, &seen)
+        };
+        assert_eq!(
+            gated_with(&mut rig, &run, &hub, &[("ci", "in_progress", None)]),
+            GateStep::ChecksPending
+        );
+        assert!(has_step(&rig, &run, "gate-passed "));
+        assert_eq!(shown(&rig), Some(1));
+        hub.set_head(MOVED);
+        assert_eq!(go_after(&rig, &run, 5).unwrap(), GateStep::NotReady);
+        assert_eq!(shown(&rig), Some(2));
+    }
+
+    #[test]
     fn a_project_with_no_required_checks_never_reads_them() {
         let (mut rig, run, hub) = built();
         assert_eq!(
@@ -1212,6 +1232,10 @@ mod ci_gate {
             .unwrap();
         hub.set_head(MOVED);
         reported_again(&mut rig, &run, &hub, 2);
+        let events = rig.events(&run);
+        let seen = read_progress(&events);
+        assert!(seen.passed_attempts.contains(&1));
+        assert_eq!(gate_attempt(&events, &seen), Some(2));
         busy(&hub, MOVED);
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
         assert_eq!(waits(&rig, &run).last(), Some(&wait_of(2, MOVED)));

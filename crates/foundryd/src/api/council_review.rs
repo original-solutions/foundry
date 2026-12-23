@@ -1311,6 +1311,7 @@ pub(crate) mod review_base_fetch {
                 terminals,
                 &data,
                 crate::sessions::Config {
+                    codex: vec!["codex".into()],
                     claude: vec!["claude".into()],
                     claude_json: root.join(".claude.json"),
                     hook_port: 9,
@@ -1538,6 +1539,7 @@ mod tests {
             seats: CouncilLens::ALL
                 .into_iter()
                 .map(|lens| CouncilSeatStart {
+                    provider: foundry_proto::factory::Provider::Claude,
                     lens,
                     model: format!("model-{}", lens.as_str()),
                     effort: "high".to_owned(),

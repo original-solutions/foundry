@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { listed } from "./labels";
 import { buttonShape, primaryButton } from "./Modal";
 import { heardAgo } from "./samples";
 import { shapes } from "./StateGlyph";
@@ -7,6 +8,7 @@ import { ThemeButton } from "./ThemeButton";
 import type { Link } from "./useFleet";
 
 const BACK_FOR = 4000;
+const NONE = { machines: [], projects: [] };
 
 const card = "pointer-events-auto rounded-xl border bg-neutral-900/95 px-3 py-2 text-sm shadow-2xl shadow-black/50 backdrop-blur";
 
@@ -118,18 +120,53 @@ function Connecting({ remembered }: { remembered: number }) {
   );
 }
 
-export function LinkBanner({ link, remembered }: { link: Link; remembered?: number }) {
+const NAMED = 2;
+
+function named(names: string[]): string {
+  const some = names.slice(0, names.length > NAMED + 1 ? NAMED : names.length);
+  return listed(names.length > some.length ? [...some, `${names.length - some.length} more`] : some);
+}
+
+function CatchingUp({ after, machines, projects }: { after: number; machines: string[]; projects: string[] }) {
+  return (
+    <div role="status" className={`${card} border-neutral-700 text-neutral-200`}>
+      <span className="font-medium">Back after {lasted(after)}.</span>{" "}
+      <span className="text-neutral-400">
+        Waiting to hear {machines.length > 0 ? `from ${named(machines)} again` : `from the factory of ${named(projects)}`}. Until then the page shows what {machines.length + projects.length === 1 ? "it" : "they"} last said.
+      </span>
+    </div>
+  );
+}
+
+function absent({ machines, projects }: { machines: string[]; projects: string[] }): string {
+  const gone = machines.length > 0 ? `${named(machines)} did not come back` : "";
+  const silent = projects.length > 0 ? `the factory of ${named(projects)} did not report` : "";
+  const said = [gone, silent].filter(Boolean).join(", and ");
+  return `${gone === "" ? said.replace(/^t/, "T") : said}.`;
+}
+
+export function LinkBanner({ link, remembered, awaited = NONE, missed }: { link: Link; remembered?: number; awaited?: { machines: string[]; projects: string[] }; missed?: { at: number; machines: string[]; projects: string[] } }) {
   const [shown, setShown] = useState<number>();
   const back = link.back;
+  const at = missed?.at ?? back?.at;
+  const waiting = awaited.machines.length + awaited.projects.length > 0;
   useEffect(() => {
-    if (!back) return;
-    const timer = setTimeout(() => setShown(back.at), BACK_FOR);
+    if (at === undefined || waiting) return;
+    const timer = setTimeout(() => setShown(at), BACK_FOR);
     return () => clearTimeout(timer);
-  }, [back]);
+  }, [at, waiting]);
 
   if (link.lostAt !== undefined) return <Lost link={link} remembered={remembered} />;
   if (remembered !== undefined) return <Connecting remembered={remembered} />;
-  if (!back || back.at === shown) return null;
+  if (back && waiting) return <CatchingUp after={back.after} {...awaited} />;
+  if (!back || at === shown) return null;
+  if (missed)
+    return (
+      <div role="status" className={`${card} border-amber-400/30 text-amber-200`}>
+        <span className="font-medium">{absent(missed)}</span>{" "}
+        <span className="text-amber-200/70">Everything else is live again.</span>
+      </div>
+    );
   return (
     <div role="status" className={`${card} border-emerald-400/30 text-emerald-200`}>
       <span className="font-medium">Back after {lasted(back.after)}.</span> <span className="hidden text-emerald-200/70 sm:inline">Everything is live again.</span>

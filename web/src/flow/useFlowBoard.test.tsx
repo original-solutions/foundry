@@ -6,7 +6,7 @@ import { machineQuery, type Changes, type UiMessage } from "../api";
 import { routeTree } from "../App";
 import { ME, sample, session, settings, terminal, workspace } from "../test-fixtures";
 import { fakeDaemon, FakeSocket, json, type FakeDaemon } from "../test-utils";
-import { COLUMN_NAMES } from "./FlowPage";
+import { COLUMN_NAMES } from "./place";
 import { flowBoard } from "./place";
 import { useBoard } from "./useFlowBoard";
 

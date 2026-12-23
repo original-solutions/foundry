@@ -38,6 +38,8 @@ export const OWNER_IGNORED = "This repo sets factory.owner, which Foundry ignore
 
 export const hostOn = (settings: SharedSettings, id: string) => settings.project_host?.[id]?.on === true;
 
+export const factoryWatched = (settings: SharedSettings, id: string) => settings.project_factory?.[id]?.on === true || hostOn(settings, id);
+
 export function claimsPaused(settings: SharedSettings, id: string, own: { on: boolean; paused: boolean } | undefined): boolean {
   if (own?.on) return own.paused;
   return hostOn(settings, id) && settings.project_host?.[id]?.paused === true;

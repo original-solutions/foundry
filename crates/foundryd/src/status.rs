@@ -338,6 +338,7 @@ mod tests {
             version: 5,
             deleted,
             body: Session {
+                provider: foundry_proto::factory::Provider::Claude,
                 id: SessionId::random(),
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
@@ -746,6 +747,8 @@ mod tests {
             credential,
             pool: None,
             typical_minutes: None,
+            typical_build_minutes: None,
+            typical_ready_minutes: None,
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],

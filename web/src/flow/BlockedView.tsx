@@ -1,20 +1,10 @@
-import { type Ref, useLayoutEffect, useRef } from "react";
-import type { Project } from "../api";
-import { letters } from "../face";
+import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
 import { LucideChevronLeft, LucideChevronRight, LucideLock } from "./icons";
-import { type Column, COLUMNS, type FlowBoard, type FlowCard } from "./place";
+import type { FlowCard } from "./place";
 
-const CHIPS = [
-  "text-(--flow-chip-1) bg-(--flow-chip-1-fill)",
-  "text-(--flow-chip-2) bg-(--flow-chip-2-fill)",
-  "text-(--flow-chip-3) bg-(--flow-chip-3-fill)",
-  "text-(--flow-chip-4) bg-(--flow-chip-4-fill)",
-  "text-(--flow-chip-5) bg-(--flow-chip-5-fill)",
-];
+export type Group = { key: string; id: string | undefined; cards: FlowCard[] };
 
-export type Group = { key: string; id: string | undefined; column: Column | undefined; cards: FlowCard[] };
-
-export function groupsOf(blocked: FlowCard[], board: FlowBoard): Group[] {
+export function groupsOf(blocked: FlowCard[]): Group[] {
   const groups = new Map<string, Group>();
   const other: FlowCard[] = [];
   for (const card of blocked) {
@@ -30,16 +20,9 @@ export function groupsOf(blocked: FlowCard[], board: FlowBoard): Group[] {
       group.cards.push(card);
       continue;
     }
-    const run = first.repo ? undefined : COLUMNS.flatMap((c) => board.columns[c]).find((c) => c.kind === "run" && c.project === card.project && c.issue === first.number);
-    groups.set(key, { key, id, column: run?.column, cards: [card] });
+    groups.set(key, { key, id, cards: [card] });
   }
-  return [...groups.values(), ...(other.length > 0 ? [{ key: "other", id: undefined, column: undefined, cards: other }] : [])];
-}
-
-function Chip({ card, projects }: { card: FlowCard; projects: Project[] }) {
-  const at = projects.findIndex((p) => p.id === card.project);
-  if (at < 0) return null;
-  return <span className={`rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}`}>{letters(projects[at].name)}</span>;
+  return [...groups.values(), ...(other.length > 0 ? [{ key: "other", id: undefined, cards: other }] : [])];
 }
 
 export function BlockedRow({ count, onOpen, ref }: { count: number; onOpen: () => void; ref?: Ref<HTMLButtonElement> }) {
@@ -59,21 +42,7 @@ export function BlockedRow({ count, onOpen, ref }: { count: number; onOpen: () =
   );
 }
 
-export function BlockedView({
-  blocked,
-  board,
-  projects,
-  names,
-  onBack,
-  onOpen,
-}: {
-  blocked: FlowCard[];
-  board: FlowBoard;
-  projects: Project[];
-  names: Record<Column, string>;
-  onBack: () => void;
-  onOpen: (card: FlowCard) => void;
-}) {
+export function BlockedView({ count, onBack, children }: { count: number; onBack: () => void; children: ReactNode }) {
   const top = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = top.current;
@@ -86,30 +55,9 @@ export function BlockedView({
           <LucideChevronLeft className="size-5.5" />
         </button>
         <h2 className="text-base font-semibold text-(--flow-text)">Blocked</h2>
-        <span className="font-flow-mono text-[13px] text-(--flow-muted)">{blocked.length}</span>
+        <span className="font-flow-mono text-[13px] text-(--flow-muted)">{count}</span>
       </div>
-      <div className="flex flex-col px-4 pt-1 pb-5">
-        {groupsOf(blocked, board).map((group) => (
-          <div key={group.key} role="group" aria-label={group.id === undefined ? "Other" : `After ${group.id}`} className="flex flex-col">
-            <div className="flex items-center justify-between px-0.5 pt-4 pb-2">
-              <span className="flex items-center gap-1.5">
-                <span className="font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-dim)">{group.id === undefined ? "OTHER" : "AFTER"}</span>
-                {group.id !== undefined && <span className="font-flow-mono text-xs font-semibold text-(--flow-text)">{group.id}</span>}
-              </span>
-              {group.column !== undefined && <span className="text-[11px] text-(--flow-accent-text)">{names[group.column].toLowerCase()}</span>}
-            </div>
-            {group.cards.map((card) => (
-              <button key={card.key} type="button" onClick={() => onOpen(card)} className="-mt-px flex items-start gap-2.5 border-t border-(--flow-border) px-0.5 py-[11px] text-left">
-                <span className="flex w-[66px] shrink-0 items-center gap-1.5 pt-0.5">
-                  <Chip card={card} projects={projects} />
-                  {card.issue !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-muted)">#{card.issue}</span>}
-                </span>
-                <span className="flex-1 text-sm leading-[19px] text-(--flow-muted)">{card.title}</span>
-              </button>
-            ))}
-          </div>
-        ))}
-      </div>
+      <div className="px-4 pt-4 pb-5">{children}</div>
     </div>
   );
 }
