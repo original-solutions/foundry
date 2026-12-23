@@ -4067,10 +4067,10 @@ mod a_comment_made_while_the_gate_waits {
             since: &str,
             floor: &str,
             _: &[String],
-        ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
+        ) -> Result<crate::factory::github::PrFeedback, crate::factory::github::TrackerError>
         {
             assert!(!since.is_empty() && !floor.is_empty());
-            Ok(vec![])
+            Ok(Default::default())
         }
 
         fn activity_since(
@@ -4092,6 +4092,7 @@ mod a_comment_made_while_the_gate_waits {
                 comments,
                 body_edit: None,
                 dropped: vec![],
+                hidden: vec![],
             })
         }
     }
@@ -6949,13 +6950,13 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             _since: &str,
             _floor: &str,
             _instructors: &[String],
-        ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
+        ) -> Result<crate::factory::github::PrFeedback, crate::factory::github::TrackerError>
         {
             use crate::factory::github::read::{Feedback, FeedbackKind};
             if !self.1 {
-                return Ok(vec![]);
+                return Ok(Default::default());
             }
-            Ok(vec![Feedback {
+            let items = vec![Feedback {
                 id: "review:11".into(),
                 author: "tom".into(),
                 kind: FeedbackKind::Review {
@@ -6965,7 +6966,9 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                 body: "Please rename it.".into(),
                 inline: vec![],
                 inline_unread: 0,
-            }])
+            }];
+            let hidden = vec![];
+            Ok(crate::factory::github::PrFeedback { items, hidden })
         }
 
         fn activity_since(
@@ -6980,6 +6983,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                 comments: vec![],
                 body_edit: None,
                 dropped: vec![],
+                hidden: vec![],
             })
         }
     }
@@ -17557,10 +17561,13 @@ mod feedback_and_the_fleets_slots {
             _: &str,
             _: &str,
             _: &[String],
-        ) -> Result<Vec<crate::factory::github::Feedback>, TrackerError> {
+        ) -> Result<crate::factory::github::PrFeedback, TrackerError> {
             let free = self.book.runs_free(1);
             self.free_during_reads.lock().unwrap().push(free);
-            Ok(self.found.clone())
+            Ok(crate::factory::github::PrFeedback {
+                items: self.found.clone(),
+                hidden: Vec::new(),
+            })
         }
 
         fn activity_since(
@@ -17574,6 +17581,7 @@ mod feedback_and_the_fleets_slots {
                 comments: Vec::new(),
                 body_edit: None,
                 dropped: Vec::new(),
+                hidden: Vec::new(),
             })
         }
     }

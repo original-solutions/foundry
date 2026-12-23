@@ -36,9 +36,9 @@ pub use gh::{
 pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, ChecksRule, Comment, DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind,
-    InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing,
-    Mergeable, OpenPullRequest, PullHead, PullRequest, PullToMerge, ReviewState, RulesetView,
-    RunPull, SnapshotIssue, WorkflowRun,
+    Hidden, InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview,
+    Listing, Mergeable, OpenPullRequest, PrFeedback, PullHead, PullRequest, PullToMerge,
+    ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
@@ -362,7 +362,7 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident pr_feedback) => {
-        fn pr_feedback(&self, repo: &str, pr: u64, since: &str, floor: &str, instructors: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::Feedback>, $crate::factory::github::TrackerError> {
+        fn pr_feedback(&self, repo: &str, pr: u64, since: &str, floor: &str, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::PrFeedback, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::pr_feedback(self.$to(), repo, pr, since, floor, instructors)
         }
     };
@@ -707,7 +707,7 @@ pub trait Tracker: Send + Sync {
         since: &str,
         floor: &str,
         instructors: &[String],
-    ) -> Result<Vec<Feedback>, TrackerError>;
+    ) -> Result<PrFeedback, TrackerError>;
 
     /// The pull request with its head and state; `None` for a number the repo does not have.
     fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, TrackerError>;
@@ -971,7 +971,7 @@ impl<T: Gh> Tracker for T {
         since: &str,
         floor: &str,
         instructors: &[String],
-    ) -> Result<Vec<Feedback>, TrackerError> {
+    ) -> Result<PrFeedback, TrackerError> {
         read::pr_feedback(self, repo, pr, since, floor, instructors)
     }
 

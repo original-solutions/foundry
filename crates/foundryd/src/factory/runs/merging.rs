@@ -692,7 +692,8 @@ mod merging {
     use crate::factory::github::fake::{Op, SQUASHED_AS};
     use crate::factory::github::read::{
         Activity, Actor, BodyEdit, BranchRules, ChecksRule, Comment, DropReason, Dropped, Feedback,
-        FeedbackKind, LatestReview, ReviewState, RulesetView, RunPull, WorkflowRun,
+        FeedbackKind, Hidden, InlineComment, LatestReview, ReviewState, RulesetView, RunPull,
+        WorkflowRun,
     };
     use crate::factory::github::{NoPoster, TrackerError};
     use crate::factory::ledger::events::{Event, names};
@@ -1771,6 +1772,7 @@ mod merging {
                 comments: vec![comment],
                 body_edit: None,
                 dropped: Vec::new(),
+                hidden: Vec::new(),
             };
             flow.rig.fake.set_activity(REPO, 8, activity);
         }
@@ -2157,6 +2159,7 @@ mod merging {
 
     mod feedback_no_session_was_given {
         use super::*;
+        use crate::factory::lifecycle::State;
 
         const EARLY: &str = "1970-01-01T00:00:01Z";
         const WORDS: &str = "an instructor's comment or review has not reached a build session.";
@@ -2167,8 +2170,8 @@ mod merging {
             }
         }
 
-        fn on_the_pull_request(flow: &Flow, kind: FeedbackKind, body: &str) {
-            let feedback = Feedback {
+        fn written(kind: FeedbackKind, body: &str) -> Feedback {
+            Feedback {
                 id: "900".into(),
                 author: "tom".into(),
                 kind,
@@ -2176,8 +2179,23 @@ mod merging {
                 body: body.into(),
                 inline: Vec::new(),
                 inline_unread: 0,
-            };
-            flow.rig.fake.set_feedback(REPO, PR, vec![feedback]);
+            }
+        }
+
+        fn on_the_pull_request(flow: &Flow, kind: FeedbackKind, body: &str) {
+            let feedback = vec![written(kind, body)];
+            flow.rig.fake.set_feedback(REPO, PR, feedback);
+        }
+
+        fn hidden_on_the_pull_request(flow: &Flow, feedback: Feedback) {
+            flow.rig.fake.set_hidden_feedback(REPO, PR, vec![feedback]);
+        }
+
+        fn hidden_on_the_issue(hidden: Hidden) -> Activity {
+            Activity {
+                hidden: vec![hidden],
+                ..nothing()
+            }
         }
 
         fn nothing() -> Activity {
@@ -2185,6 +2203,7 @@ mod merging {
                 comments: Vec::new(),
                 body_edit: None,
                 dropped: Vec::new(),
+                hidden: Vec::new(),
             }
         }
 
@@ -2337,6 +2356,76 @@ mod merging {
         }
 
         #[test]
+        fn a_comment_or_review_someone_else_edited_holds_the_head_until_a_session_had_it() {
+            for kind in [FeedbackKind::PrComment, commented()] {
+                let flow = ready();
+                hidden_on_the_pull_request(&flow, written(kind.clone(), "looks good"));
+                holds(&flow);
+
+                let flow = ready();
+                hidden_on_the_pull_request(&flow, written(kind, "looks good"));
+                flow.rig.write(&flow.run, sent());
+                merges(&flow);
+            }
+        }
+
+        #[test]
+        fn a_post_of_review_gate_someone_else_edited_holds_nothing() {
+            let body = format!("{} 5/5", crate::factory::review::POSTED_MARKER);
+            let mut finding = written(commented(), "");
+            finding.inline = vec![InlineComment {
+                path: "src/a.rs".into(),
+                line: Some(1),
+                body: "<!-- review-gate-v2:finding f1 -->".into(),
+            }];
+            for hidden in [written(FeedbackKind::PrComment, &body), finding] {
+                let flow = ready();
+                hidden_on_the_pull_request(&flow, hidden);
+                merges(&flow);
+            }
+        }
+
+        #[test]
+        fn an_issue_comment_that_cannot_be_read_back_holds_the_head_until_a_session_had_it() {
+            let gone = hidden_on_the_issue(Hidden::Comment { id: "901".into() });
+            let flow = ready();
+            flow.rig.fake.set_activity(REPO, 8, gone.clone());
+            holds(&flow);
+
+            let flow = ready();
+            flow.rig.fake.set_activity(REPO, 8, gone);
+            let forwarded = Event::CommentForwarded {
+                comment_id: "901".into(),
+            };
+            flow.rig.write(&flow.run, forwarded);
+            merges(&flow);
+        }
+
+        #[test]
+        fn a_body_edit_a_later_edit_hides_holds_the_head_until_a_session_had_it() {
+            let hidden = hidden_on_the_issue(Hidden::BodyEdit {
+                edited_at: EARLY.into(),
+            });
+            let refused = Step::BodyEditDropped {
+                edited_at: EARLY.into(),
+            };
+            for event in [None, Some(step(&refused))] {
+                let flow = ready();
+                flow.rig.fake.set_activity(REPO, 8, hidden.clone());
+                if let Some(event) = event {
+                    flow.rig.write(&flow.run, event);
+                }
+                holds(&flow);
+            }
+            let flow = ready();
+            flow.rig.fake.set_activity(REPO, 8, hidden);
+            flow.wrote(&Step::BodyEditForwarded {
+                edited_at: EARLY.into(),
+            });
+            merges(&flow);
+        }
+
+        #[test]
         fn what_an_earlier_run_sent_is_counted_and_what_it_only_meant_to_send_is_not() {
             let owed = Event::FeedbackRelaunching {
                 n: 1,
@@ -2344,9 +2433,43 @@ mod merging {
                 items: vec!["900".into()],
                 message: "do not merge this".into(),
             };
-            for (event, delivered) in [(sent(), true), (owed, false)] {
+            let launched = Event::SessionLaunched {
+                thread_id: "11111111-2222-3333-4444-555555555555".into(),
+                worktree: None,
+                branch: Some(BRANCH.into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: None,
+                base: None,
+                title: None,
+            };
+            let moved = |from, to| Event::StateChanged { from, to };
+            let started = moved(State::PrOpen, State::Building);
+            let stuck = moved(State::Building, State::Stuck);
+            let again = moved(State::Stuck, State::Building);
+            let regate = Event::RegateRelaunching {
+                attempt: 2,
+                branch: BRANCH.into(),
+                message: "the gate failed".into(),
+            };
+            for (events, delivered) in [
+                (vec![sent()], true),
+                (vec![owed.clone()], false),
+                (vec![owed.clone(), stuck.clone()], false),
+                (vec![owed.clone(), started.clone(), stuck.clone()], false),
+                (
+                    vec![owed.clone(), stuck.clone(), again, launched.clone()],
+                    false,
+                ),
+                (vec![owed.clone(), regate, launched.clone()], false),
+                (vec![owed.clone(), launched.clone(), stuck.clone()], true),
+                (vec![owed, started, launched, stuck], true),
+            ] {
                 let flow = begin(Review::Council);
-                flow.rig.write(&flow.run, event);
+                for event in &events {
+                    flow.rig.write(&flow.run, event.clone());
+                }
                 let mut flow = flow.second_run(HEAD);
                 assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
                 let flow = allowed(flow);

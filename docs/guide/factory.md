@@ -135,12 +135,20 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 7. The pull request is the factory's own, open and not a draft, from a branch of the same repository into the default branch.
 8. The default branch has not moved since the suite and the council ran, and its ruleset is as [Before you turn it on](#before-you-turn-it-on) says.
 9. GitHub says the pull request can be merged, with no conflict.
-10. It has no unresolved review thread, and no review asks for changes.
+10. It has no unresolved review thread, no review asks for changes, and every instruction an instructor wrote has reached a build session.
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
 
 **Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails.
 
-The factory also merges nothing while the issue is closed, or while an instructor's comment, a failed round or a conflict is still to be answered by the builder. The card gives no reason for these.
+An instructor's comment, review or edit of the issue body that no build session was given, and that no later step will give one, is a final reason for that commit. The card says "Not merged by the factory: an instructor's comment or review has not reached a build session." This covers, for example:
+
+- a comment written on the pull request before the gate passed
+- a comment or review that somebody else edited, so the factory cannot tell what the instructor wrote
+- a comment for a build that was decided but never started
+
+The text of an approving review does not count, and neither does an edit by somebody who is not an instructor.
+
+The factory also merges nothing while the issue is closed, or while it is still about to send the builder an instructor's comment, a failed round or a conflict. The card gives no reason for these.
 
 The protected paths are `.github/`, `.dw/`, `.claude/`, `.review.md`, `CLAUDE.md`, `AGENTS.md` and `.gitmodules`, at any depth, and every symlink and submodule. Add your own as path prefixes under `merge.protected`:
 

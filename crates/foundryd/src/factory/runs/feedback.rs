@@ -305,7 +305,7 @@ use super::{
     session_id, settle_send, workspace_id,
 };
 use crate::factory::github::read::{
-    Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
+    Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind, Hidden,
     InlineComment as ItemInline, is_safe_branch_name,
 };
 use crate::factory::github::{OtherKind, TrackerError};
@@ -1481,6 +1481,7 @@ impl ReadWindow {
 #[derive(Clone)]
 struct ReadFeedback {
     reviewed: Vec<Item>,
+    hidden: Vec<Item>,
     activity: Activity,
 }
 
@@ -1533,14 +1534,26 @@ pub(super) fn before_a_merge(
         return Ok(BeforeMerge::Found);
     }
     let mut ever = seen;
-    ever.feedback_sent.extend(sent.items);
+    ever.feedback_sent = sent.items;
     let body_edit = read.activity.body_edit.as_ref();
     let body_edit = body_edit.is_some_and(|edit| {
         !ever.body_edits.contains(&edit.edited_at) || refused_body_edit(events, &edit.edited_at)
     });
     let changed = read.activity.dropped.iter().map(|dropped| &dropped.id);
     let changed = changed.chain(&ever.dropped).any(|id| !had(&ever, id));
-    if changed || body_edit || !unsent_items(read, &ever, &gate).is_empty() {
+    let hidden_activity = read.activity.hidden.iter().any(|hidden| match hidden {
+        Hidden::Comment { id } => !had(&ever, id),
+        Hidden::BodyEdit { edited_at } => {
+            !ever.body_edits.contains(edited_at) || refused_body_edit(events, edited_at)
+        }
+    });
+    let hidden_feedback = read.hidden.iter().any(|item| {
+        !is_review_gate_item(item)
+            && !gate.contains(&item.id)
+            && !ever.feedback_sent.contains(&item.id)
+    });
+    let hidden = hidden_activity || hidden_feedback;
+    if changed || body_edit || hidden || !unsent_items(read, &ever, &gate).is_empty() {
         return Ok(BeforeMerge::Undelivered);
     }
     Ok(BeforeMerge::Clear)
@@ -1564,19 +1577,21 @@ fn sent_by_every_run(ctx: &RunContext<'_>, run: &RunId) -> Result<SentByEveryRun
 }
 
 fn launched_with(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
-    let seen = read_progress(events);
-    let mut items = seen.feedback_sent.clone();
-    if pending_relaunch(&seen).is_some_and(|owed| matches!(owed.fixes, Fixes::Feedback { .. }))
-        && let Some(owed) = events
-            .iter()
-            .rev()
-            .find(|event| event.event == names::FEEDBACK_RELAUNCHING)
-        && let Some(Event::FeedbackRelaunching { items: owed, .. }) =
-            Event::from_parts(&owed.event, &owed.data)
-    {
-        items.retain(|id| !owed.contains(id));
+    let mut delivered = std::collections::BTreeSet::new();
+    let mut owed = Vec::new();
+    for event in events {
+        match event.event.as_str() {
+            names::SESSION_LAUNCHED => delivered.extend(std::mem::take(&mut owed)),
+            names::REGATE_RELAUNCHING => owed.clear(),
+            _ => match Event::from_parts(&event.event, &event.data) {
+                Some(Event::FeedbackForwarding { items, .. }) => delivered.extend(items),
+                Some(Event::FeedbackRelaunching { items, .. }) => owed = items,
+                Some(Event::StateChanged { to, .. }) if to != State::Building => owed.clear(),
+                _ => {}
+            },
+        }
     }
-    items
+    delivered
 }
 
 fn refused_body_edit(events: &[RunEvent], at: &str) -> bool {
@@ -1647,13 +1662,17 @@ fn read_feedback(
     window: &ReadWindow,
 ) -> Result<ReadFeedback, RunError> {
     let instructors = &ctx.config.instructors;
-    let reviewed =
+    let on_the_pr =
         ctx.tracker()?
             .pr_feedback(ctx.repo(), pr, &window.pr_since, &window.floor, instructors)?;
     let activity =
         ctx.tracker()?
             .activity_since(ctx.repo(), run.issue(), &window.since, instructors)?;
-    Ok(ReadFeedback { reviewed, activity })
+    Ok(ReadFeedback {
+        reviewed: on_the_pr.items,
+        hidden: on_the_pr.hidden,
+        activity,
+    })
 }
 
 fn unsent_items(
@@ -2654,6 +2673,7 @@ mod tests {
             comments,
             body_edit: None,
             dropped: vec![],
+            hidden: vec![],
         }
     }
 
@@ -2874,6 +2894,7 @@ mod tests {
                 comments: vec![],
                 body_edit: Some(edit(EDITED, "tom", "new")),
                 dropped: vec![],
+                hidden: vec![],
             });
             nothing_starts(&world);
         }
@@ -2888,6 +2909,7 @@ mod tests {
                 comments: vec![],
                 body_edit: Some(edit(EDITED, "tom", "new")),
                 dropped: vec![],
+                hidden: vec![],
             });
             nothing_starts(&world);
         }
@@ -6330,6 +6352,7 @@ mod tests {
             comments,
             body_edit,
             dropped: vec![],
+            hidden: vec![],
         });
     }
 
@@ -6344,6 +6367,7 @@ mod tests {
                     reason: *reason,
                 })
                 .collect(),
+            hidden: vec![],
         });
     }
 
@@ -7709,6 +7733,7 @@ mod tests {
                     id: "7".into(),
                     reason: DropReason::EditedByOther,
                 }],
+                hidden: vec![],
             });
             allow(&world, 2);
             assert_eq!(forward_in(&world), outcome(1, false));
@@ -7744,6 +7769,7 @@ mod tests {
                     id: "7".into(),
                     reason: DropReason::EditedByOther,
                 }],
+                hidden: vec![],
             });
             world
                 .rig
@@ -7889,6 +7915,7 @@ mod tests {
                     id: "7".into(),
                     reason: DropReason::EditedByOther,
                 }],
+                hidden: vec![],
             });
             assert_eq!(forward_in(&world), skipped(Skip::SessionGone));
             assert!(posted(&world).is_empty());

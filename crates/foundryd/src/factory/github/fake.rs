@@ -18,9 +18,9 @@ use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels,
     IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing, Mergeable, OpenPullRequest,
-    PullHead, PullRequest, PullToMerge, ReviewState, RulesetView, SnapshotIssue, Timeline,
-    TimelineNode, WorkflowRun, edited_since, factory_state, is_instructor, judge_approval,
-    judge_claimed_approval, text_changes_since, timeline_reaches,
+    PrFeedback, PullHead, PullRequest, PullToMerge, ReviewState, RulesetView, SnapshotIssue,
+    Timeline, TimelineNode, WorkflowRun, edited_since, factory_state, is_instructor,
+    judge_approval, judge_claimed_approval, text_changes_since, timeline_reaches,
 };
 use super::write::{IssueComment, OwnComment, Retried, SquashMerge};
 use super::{
@@ -428,6 +428,7 @@ impl Default for FakeIssue {
                 comments: Vec::new(),
                 body_edit: None,
                 dropped: Vec::new(),
+                hidden: Vec::new(),
             },
         }
     }
@@ -441,6 +442,7 @@ pub struct FakePull {
     pub closes: Vec<u64>,
     pub files: Vec<ChangedFile>,
     pub feedback: Vec<Feedback>,
+    pub hidden_feedback: Vec<Feedback>,
 }
 
 impl FakePull {
@@ -463,6 +465,7 @@ impl FakePull {
             closes: Vec::new(),
             files: Vec::new(),
             feedback: Vec::new(),
+            hidden_feedback: Vec::new(),
         }
     }
 }
@@ -1121,6 +1124,15 @@ impl FakeGitHub {
         });
     }
 
+    pub fn set_hidden_feedback(&self, repo: &str, pr: u64, hidden: Vec<Feedback>) {
+        self.edit(repo, |at| {
+            at.pulls
+                .get_mut(&pr)
+                .unwrap_or_else(|| panic!("no pull {pr} in {repo}"))
+                .hidden_feedback = hidden;
+        });
+    }
+
     pub fn set_closed(&self, repo: &str, issue: u64, closed: bool) {
         self.edit_issue(repo, issue, |known| known.closed = closed);
     }
@@ -1536,20 +1548,22 @@ impl Tracker for FakeGitHub {
         since: &str,
         floor: &str,
         instructors: &[String],
-    ) -> Result<Vec<Feedback>, TrackerError> {
+    ) -> Result<PrFeedback, TrackerError> {
         let line = format!("{pr} {since} {floor} {}", joined(instructors));
         self.read(Op::PrFeedback, line, repo, |at| {
             let fake = at.pulls.get(&pr).ok_or_else(not_found)?;
-            Ok(fake
-                .feedback
-                .iter()
-                .filter(|item| {
+            let read = |written: &[Feedback]| -> Vec<Feedback> {
+                let kept = written.iter().filter(|item| {
                     item.created_at.as_str() > since
                         && item.created_at.as_str() >= floor
                         && is_instructor(Some(&item.author), instructors)
-                })
-                .cloned()
-                .collect())
+                });
+                kept.cloned().collect()
+            };
+            Ok(PrFeedback {
+                items: read(&fake.feedback),
+                hidden: read(&fake.hidden_feedback),
+            })
         })
     }
 
@@ -2500,6 +2514,7 @@ mod fake_github {
             comments: vec![],
             body_edit: None,
             dropped: vec![],
+            hidden: vec![],
         };
         let blocker = Blocker {
             repo: REPO.into(),
@@ -2875,7 +2890,7 @@ mod fake_github {
             )
             .unwrap();
         assert_eq!(
-            read.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            read.items.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
             ["pr-comment:2"]
         );
     }
@@ -3036,6 +3051,7 @@ mod fake_github_typed_calls {
             }],
             body_edit: None,
             dropped: vec![],
+            hidden: vec![],
         }
     }
 
@@ -3380,7 +3396,8 @@ mod fake_github_typed_calls {
         assert_eq!(hub.pull_request(REPO, 12).unwrap(), Some(pull));
         assert_eq!(
             hub.pr_feedback(REPO, 12, LABELED_AT, LABELED_AT, &instructors())
-                .unwrap(),
+                .unwrap()
+                .items,
             [feedback("a", "alice", "2026-10-04T11:00:00Z")]
         );
     }

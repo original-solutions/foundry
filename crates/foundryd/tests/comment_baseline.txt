@@ -46,7 +46,7 @@ crates/foundryd/src/factory/github/app.rs 111
 crates/foundryd/src/factory/github/fake.rs 28
 crates/foundryd/src/factory/github/gh.rs 281
 crates/foundryd/src/factory/github/mod.rs 118
-crates/foundryd/src/factory/github/read.rs 640
+crates/foundryd/src/factory/github/read.rs 639
 crates/foundryd/src/factory/github/write.rs 142
 crates/foundryd/src/factory/held.rs 47
 crates/foundryd/src/factory/ledger/events.rs 96

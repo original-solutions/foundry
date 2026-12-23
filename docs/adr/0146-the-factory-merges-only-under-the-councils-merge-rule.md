@@ -16,7 +16,7 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 - Missing evidence never merges. A condition that fails is final for that head, and the card says which one.
 - A check counts only from a workflow run of the pull request's own branch and repository. None counts when the pull request was retargeted or shares its head branch with another, because GitHub's list of a run's pull requests is by head and is not a record of what the run tested.
 - Work the builder still owes, an instructor's comment nobody has acted on, or a closed issue stops the send. The pause settings are read from the store again right before it, after the squash message.
-- The factory merges a head only when every instructor's review, pull request comment, issue comment and body edit has demonstrably been delivered to a build session, whatever moment it was written. Feedback that was not, and that no later step will deliver, is final for that head. An approving review's text and an edit by somebody who is not an instructor are not instructions, as in P2.
+- The factory merges a head only when every instructor's review, pull request comment, issue comment and body edit has demonstrably been delivered to a build session, whatever moment it was written. Feedback that was not, and that no later step will deliver, is final for that head. That includes text the factory cannot forward because somebody else edited it, and a round that was decided and never launched. An approving review's text and an edit by somebody who is not an instructor are not instructions, as in P2.
 - One merge is sent for a head at most. After a restart or a lost answer the coordinator reads the pull request and records what it finds. It never sends a second merge.
 - A person's merge from the Flow board is unchanged.
 
@@ -25,7 +25,7 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 - `crates/foundryd/src/factory/council.rs`: `MergeFacts`, `conditions`, `decide`, `Decision`, `NOT_MERGED`, `MERGE_LOST`, `merged_marker`
 - `crates/foundryd/src/factory/config.rs`: `Autonomy`, `MergeConfig`, `MergeNote`, `read_merge`, `protected_prefix`
 - `crates/foundryd/src/factory/github/write.rs`: `SquashMerge`, `squash_merge`, `squash_message`
-- `crates/foundryd/src/factory/github/read.rs`: `PullHead`, `pull_head`
+- `crates/foundryd/src/factory/github/read.rs`: `PullHead`, `pull_head`, `PrFeedback`, `Hidden`
 - `crates/foundryd/src/factory/ledger/steps.rs`: `MergeSent`, `MergeHeld`, `MergeRecorded`, `MergeCommented`
-- `crates/foundryd/src/factory/runs/feedback.rs`: `BeforeMerge`, `before_a_merge`, `sent_by_every_run`, `refused_body_edit`
+- `crates/foundryd/src/factory/runs/feedback.rs`: `BeforeMerge`, `before_a_merge`, `sent_by_every_run`, `launched_with`, `refused_body_edit`
 - `crates/foundryd/src/factory/runs/merging.rs`: `advance`, `send`, `recover`, `merged_by_the_factory`

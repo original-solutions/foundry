@@ -138,8 +138,8 @@ impl Tracker for AllHolds {
         _: &str,
         _: &str,
         _: &[String],
-    ) -> Result<Vec<read::Feedback>, TrackerError> {
-        Ok(vec![])
+    ) -> Result<read::PrFeedback, TrackerError> {
+        Ok(read::PrFeedback::default())
     }
 
     fn activity_since(
@@ -153,6 +153,7 @@ impl Tracker for AllHolds {
             comments: vec![],
             body_edit: None,
             dropped: vec![],
+            hidden: vec![],
         })
     }
 
