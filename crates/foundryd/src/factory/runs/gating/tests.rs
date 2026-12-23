@@ -657,7 +657,7 @@ fn built_claimed_for(
             model: Some("opus".into()),
             model_options: None,
             resumed_from: resumed.map(|branch| ResumedFrom {
-                run: "rawphp__softfac__7__1".into(),
+                run: run_id(1).to_string(),
                 branch: branch.into(),
             }),
             base: base.map(str::to_owned),

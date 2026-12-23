@@ -1469,9 +1469,10 @@ impl ReadWindow {
         }
     }
 
-    fn whole(events: &[RunEvent], next: &ReadWindow) -> ReadWindow {
+    fn whole(conversation: &[Vec<RunEvent>], next: &ReadWindow) -> ReadWindow {
+        let floors = conversation.iter().map(|events| forward_floor(events));
         ReadWindow {
-            since: forward_floor(events).min(next.since.clone()),
+            since: floors.fold(next.since.clone(), String::min),
             pr_since: second_before(0),
             floor: second_before(0),
         }
@@ -1525,7 +1526,8 @@ pub(super) fn before_a_merge(
         return Ok(BeforeMerge::Closed);
     }
     let window = ReadWindow::of(&ReadLog::read(events), since_ms, reached_ms);
-    let read = read_feedback(ctx, run, pr, &ReadWindow::whole(events, &window))?;
+    let conversation = super::resumed::conversation(ctx, run, events)?;
+    let read = read_feedback(ctx, run, pr, &ReadWindow::whole(&conversation, &window))?;
     let sent = sent_by_every_run(ctx, run)?;
     let gate = review_gate_comment_ids(&sent.events);
     let next = read.clone().within(&window);
@@ -1533,30 +1535,44 @@ pub(super) fn before_a_merge(
         record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
         return Ok(BeforeMerge::Found);
     }
-    let mut ever = seen;
+    let mut ever = seen_by_the_conversation(&conversation);
     ever.feedback_sent = sent.items;
     let body_edit = read.activity.body_edit.as_ref();
-    let body_edit = body_edit.is_some_and(|edit| {
-        !ever.body_edits.contains(&edit.edited_at) || refused_body_edit(events, &edit.edited_at)
-    });
+    let body_edit = body_edit.is_some_and(|edit| !ever.body_edits.contains(&edit.edited_at));
     let changed = read.activity.dropped.iter().map(|dropped| &dropped.id);
     let changed = changed.chain(&ever.dropped).any(|id| !had(&ever, id));
     let hidden_activity = read.activity.hidden.iter().any(|hidden| match hidden {
         Hidden::Comment { id } => !had(&ever, id),
-        Hidden::BodyEdit { edited_at } => {
-            !ever.body_edits.contains(edited_at) || refused_body_edit(events, edited_at)
-        }
+        Hidden::BodyEdit { edited_at } => !ever.body_edits.contains(edited_at),
     });
-    let hidden_feedback = read.hidden.iter().any(|item| {
-        !is_review_gate_item(item)
-            && !gate.contains(&item.id)
-            && !ever.feedback_sent.contains(&item.id)
-    });
+    let hidden_feedback = read
+        .hidden
+        .iter()
+        .any(|item| !gate.contains(&item.id) && !ever.feedback_sent.contains(&item.id));
     let hidden = hidden_activity || hidden_feedback;
     if changed || body_edit || hidden || !unsent_items(read, &ever, &gate).is_empty() {
         return Ok(BeforeMerge::Undelivered);
     }
     Ok(BeforeMerge::Clear)
+}
+
+fn seen_by_the_conversation(conversation: &[Vec<RunEvent>]) -> Seen {
+    let mut ever = Seen::default();
+    for events in conversation {
+        let seen = read_progress(events);
+        let typed = seen
+            .sends
+            .keys()
+            .filter_map(|key| key.strip_prefix(FORWARD_COMMENT_SEND))
+            .filter(|id| forward_may_have_typed(&seen, id));
+        ever.forwarded.extend(typed.map(str::to_owned));
+        ever.forwarded.extend(seen.forwarded);
+        ever.dropped.extend(seen.dropped);
+        let edits = seen.body_edits.into_iter();
+        ever.body_edits
+            .extend(edits.filter(|at| !refused_body_edit(events, at)));
+    }
+    ever
 }
 
 struct SentByEveryRun {
@@ -1579,19 +1595,31 @@ fn sent_by_every_run(ctx: &RunContext<'_>, run: &RunId) -> Result<SentByEveryRun
 fn launched_with(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
     let mut delivered = std::collections::BTreeSet::new();
     let mut owed = Vec::new();
+    let mut launched = Vec::new();
     for event in events {
         match event.event.as_str() {
-            names::SESSION_LAUNCHED => delivered.extend(std::mem::take(&mut owed)),
-            names::REGATE_RELAUNCHING => owed.clear(),
+            names::SESSION_LAUNCHED => launched = std::mem::take(&mut owed),
+            names::REGATE_RELAUNCHING => {
+                owed.clear();
+                launched.clear();
+            }
+            _ if turn_read(event) => delivered.extend(std::mem::take(&mut launched)),
             _ => match Event::from_parts(&event.event, &event.data) {
                 Some(Event::FeedbackForwarding { items, .. }) => delivered.extend(items),
                 Some(Event::FeedbackRelaunching { items, .. }) => owed = items,
-                Some(Event::StateChanged { to, .. }) if to != State::Building => owed.clear(),
+                Some(Event::StateChanged { to, .. }) if to != State::Building => {
+                    owed.clear();
+                    launched.clear();
+                }
                 _ => {}
             },
         }
     }
     delivered
+}
+
+fn turn_read(event: &RunEvent) -> bool {
+    step_text(event).is_some_and(|text| matches!(Step::parse(&text), Step::TurnRead { .. }))
 }
 
 fn refused_body_edit(events: &[RunEvent], at: &str) -> bool {
@@ -1713,9 +1741,11 @@ fn unsent_items(
     items
 }
 
+const FORWARD_COMMENT_SEND: &str = "forward-comment ";
+
 fn forward_may_have_typed(seen: &Seen, comment_id: &str) -> bool {
     seen.sends
-        .get(&format!("forward-comment {comment_id}"))
+        .get(&format!("{FORWARD_COMMENT_SEND}{comment_id}"))
         .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
@@ -9390,6 +9420,35 @@ mod tests {
                     format!("activity {ISSUE} {since} tom"),
                 ]
             );
+        }
+
+        #[test]
+        fn feedback_someone_else_edited_never_starts_a_round() {
+            let (world, _, _, t3) = reviewed_pr_open_world(501);
+            let at = at_ms(t3 + 30_000);
+            let hidden = pr_comment(601, &at, "rename it");
+            let run = &world.run;
+            let fake = &world.rig.fake;
+            fake.set_hidden_feedback(REPO, 12, vec![hidden]);
+            world.set_activity(Activity {
+                comments: vec![],
+                body_edit: None,
+                dropped: vec![],
+                hidden: vec![
+                    Hidden::Comment { id: "602".into() },
+                    Hidden::BodyEdit { edited_at: at },
+                ],
+            });
+            let events = world.rig.events(run);
+            let seen = read_progress(&events);
+            let (since, reached) = feedback_window(&seen).unwrap();
+            let window = ReadWindow::of(&ReadLog::read(&events), since, reached);
+            let read = read_feedback(&world.rig.ctx(), run, 12, &window).unwrap();
+            assert_eq!((read.hidden.len(), read.activity.hidden.len()), (1, 2));
+            assert_eq!(world.go(), FeedbackStep::None);
+            assert!(world.decisions().is_empty());
+            assert!(world.starts().is_empty());
+            assert!(world.rig.worker.calls().is_empty());
         }
 
         #[test]

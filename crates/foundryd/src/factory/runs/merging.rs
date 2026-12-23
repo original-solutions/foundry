@@ -2334,6 +2334,81 @@ mod merging {
             assert_eq!(issue, [format!("8 {at} tom")]);
         }
 
+        fn resumed(events: &[Event]) -> (Flow, String) {
+            let flow = begin(Review::Council);
+            for event in events {
+                flow.rig.write(&flow.run, event.clone());
+            }
+            let first = flow.rig.ledger.read(&flow.run).unwrap()[0].ms;
+            let start = crate::factory::ledger::format_ts(first)[..19].to_string() + "Z";
+            let mut flow = flow.resumed_run(HEAD, "2999-01-01T00:00:00Z");
+            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+            (allowed(flow), start)
+        }
+
+        #[test]
+        fn a_resumed_run_answers_for_what_the_run_it_continues_was_not_given() {
+            let forwarded = Event::CommentForwarded {
+                comment_id: "901".into(),
+            };
+            let dropped = step(&Step::CommentDropped { id: "901".into() });
+            let given = step(&Step::BodyEditForwarded {
+                edited_at: EARLY.into(),
+            });
+            let refused = step(&Step::BodyEditDropped {
+                edited_at: EARLY.into(),
+            });
+            let gone = hidden_on_the_issue(Hidden::Comment { id: "901".into() });
+            let covered = hidden_on_the_issue(Hidden::BodyEdit {
+                edited_at: EARLY.into(),
+            });
+            for (activity, events, delivered) in [
+                (on_the_issue(), vec![], false),
+                (on_the_issue(), vec![dropped.clone()], false),
+                (nothing(), vec![dropped], false),
+                (gone.clone(), vec![], false),
+                (edited(), vec![], false),
+                (edited(), vec![refused.clone()], false),
+                (covered.clone(), vec![refused], false),
+                (on_the_issue(), vec![forwarded.clone()], true),
+                (gone, vec![forwarded], true),
+                (edited(), vec![given.clone()], true),
+                (covered, vec![given], true),
+            ] {
+                let said = format!("{activity:?} {events:?}");
+                let (flow, start) = resumed(&events);
+                flow.rig.fake.set_activity(REPO, 8, activity);
+                let mark = flow.rig.fake.feedback_reads().len();
+                if delivered {
+                    merges(&flow);
+                } else {
+                    holds(&flow);
+                }
+                let reads = flow.rig.fake.feedback_reads().split_off(mark);
+                let issue = reads.iter().find(|(op, _)| *op == Op::ActivitySince);
+                let read = issue.map(|(_, line)| line.clone());
+                assert_eq!(read, Some(format!("8 {start} tom")), "{said}");
+            }
+        }
+
+        #[test]
+        fn a_fresh_run_does_not_answer_for_the_issue_comments_its_session_read_at_its_start() {
+            let flow = begin(Review::Council);
+            let first = flow.rig.ledger.read(&flow.run).unwrap()[0].ms;
+            let mut flow = flow.second_run(HEAD);
+            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+            let flow = allowed(flow);
+            let second = flow.rig.ledger.read(&flow.run).unwrap()[0].ms;
+            let at = |ms| crate::factory::ledger::format_ts(ms)[..19].to_string() + "Z";
+            assert_ne!(at(first), at(second));
+            let mark = flow.rig.fake.feedback_reads().len();
+            merges(&flow);
+            let reads = flow.rig.fake.feedback_reads().split_off(mark);
+            let issue = reads.iter().find(|(op, _)| *op == Op::ActivitySince);
+            let read = issue.map(|(_, line)| line.clone());
+            assert_eq!(read, Some(format!("8 {} tom", at(second))));
+        }
+
         #[test]
         fn a_body_edit_no_session_was_given_holds_the_head() {
             let refused = Step::BodyEditDropped {
@@ -2370,7 +2445,7 @@ mod merging {
         }
 
         #[test]
-        fn a_post_of_review_gate_someone_else_edited_holds_nothing() {
+        fn a_post_of_review_gate_someone_else_edited_holds_the_head_unless_its_id_is_recorded() {
             let body = format!("{} 5/5", crate::factory::review::POSTED_MARKER);
             let mut finding = written(commented(), "");
             finding.inline = vec![InlineComment {
@@ -2378,11 +2453,28 @@ mod merging {
                 line: Some(1),
                 body: "<!-- review-gate-v2:finding f1 -->".into(),
             }];
-            for hidden in [written(FeedbackKind::PrComment, &body), finding] {
+            let mut post = written(FeedbackKind::PrComment, &body);
+            post.id = "pr-comment:900".into();
+            for hidden in [post.clone(), finding] {
                 let flow = ready();
                 hidden_on_the_pull_request(&flow, hidden);
-                merges(&flow);
+                holds(&flow);
             }
+            let flow = ready();
+            hidden_on_the_pull_request(&flow, post);
+            flow.wrote(&Step::ReviewSaved {
+                k: 1,
+                status: "clean".into(),
+                round: 1,
+                score: "5/5".into(),
+                head: HEAD.into(),
+                blockers: 0,
+                actions: 0,
+                settled: 0,
+                ids: Vec::new(),
+                comment: format!("https://github.com/{REPO}/pull/{PR}#issuecomment-900"),
+            });
+            merges(&flow);
         }
 
         #[test]
@@ -2448,6 +2540,12 @@ mod merging {
             let started = moved(State::PrOpen, State::Building);
             let stuck = moved(State::Building, State::Stuck);
             let again = moved(State::Stuck, State::Building);
+            let turn = step(&Step::TurnRead { n: 1 });
+            let failed = Event::Stuck {
+                reason: "session-failed-at-launch".into(),
+                branch: None,
+                commits_ahead: None,
+            };
             let regate = Event::RegateRelaunching {
                 attempt: 2,
                 branch: BRANCH.into(),
@@ -2459,12 +2557,69 @@ mod merging {
                 (vec![owed.clone(), stuck.clone()], false),
                 (vec![owed.clone(), started.clone(), stuck.clone()], false),
                 (
-                    vec![owed.clone(), stuck.clone(), again, launched.clone()],
+                    vec![
+                        owed.clone(),
+                        stuck.clone(),
+                        again.clone(),
+                        launched.clone(),
+                        turn.clone(),
+                    ],
                     false,
                 ),
-                (vec![owed.clone(), regate, launched.clone()], false),
-                (vec![owed.clone(), launched.clone(), stuck.clone()], true),
-                (vec![owed, started, launched, stuck], true),
+                (
+                    vec![owed.clone(), regate, launched.clone(), turn.clone()],
+                    false,
+                ),
+                (vec![owed.clone(), launched.clone(), stuck.clone()], false),
+                (
+                    vec![owed.clone(), launched.clone(), stuck.clone(), turn.clone()],
+                    false,
+                ),
+                (
+                    vec![
+                        owed.clone(),
+                        started.clone(),
+                        launched.clone(),
+                        failed.clone(),
+                        stuck.clone(),
+                    ],
+                    false,
+                ),
+                (
+                    vec![
+                        owed.clone(),
+                        started.clone(),
+                        launched.clone(),
+                        launched.clone(),
+                        turn.clone(),
+                    ],
+                    false,
+                ),
+                (
+                    vec![
+                        owed.clone(),
+                        started.clone(),
+                        launched.clone(),
+                        failed,
+                        stuck.clone(),
+                        again,
+                        launched.clone(),
+                        turn.clone(),
+                    ],
+                    false,
+                ),
+                (vec![owed.clone(), launched.clone(), turn.clone()], true),
+                (
+                    vec![
+                        owed.clone(),
+                        started.clone(),
+                        launched.clone(),
+                        turn.clone(),
+                        stuck.clone(),
+                    ],
+                    true,
+                ),
+                (vec![owed, launched, started, turn], true),
             ] {
                 let flow = begin(Review::Council);
                 for event in &events {

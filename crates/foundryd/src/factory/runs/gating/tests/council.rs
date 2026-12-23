@@ -337,6 +337,17 @@ impl Flow {
     }
 
     pub(in crate::factory::runs) fn second_run(self, head: &str) -> Flow {
+        self.next_run(head, None)
+    }
+
+    pub(in crate::factory::runs) fn resumed_run(self, head: &str, floor: &str) -> Flow {
+        let flow = self.next_run(head, Some(BRANCH));
+        let floor = Event::CommentFloor { at: floor.into() };
+        flow.rig.write(&flow.run, floor);
+        flow
+    }
+
+    fn next_run(self, head: &str, resumed: Option<&str>) -> Flow {
         let review = self.rig.config.review;
         let (mut rig, run, hub) = on_in(
             built_claimed_for(
@@ -344,7 +355,7 @@ impl Flow {
                 run_id(2),
                 &machine().to_string(),
                 Some(BRANCH),
-                None,
+                resumed,
                 Some("main"),
             ),
             gate_machine(),
