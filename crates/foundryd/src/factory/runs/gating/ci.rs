@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use foundry_proto::state::SessionState;
@@ -986,6 +987,9 @@ impl Gate<'_, '_> {
                 }
                 self.no_criteria().map(Some)
             }
+            Verdict::Rejected(rejections) if names_none(&body, &rejections) => self
+                .retry_turn(req, gated, "the receipt names none of the issue's criteria")
+                .map(Some),
             Verdict::Rejected(rejections) => {
                 let text = messages::receipt_failure_text(&rejections, &[]);
                 self.reject(req, pull, turn, &text).map(Some)
@@ -1147,6 +1151,15 @@ fn checks_pending_after_move(checks: &[CheckStatus]) -> bool {
         })
         .collect();
     !checks.is_empty() && checks_say(&uncancelled) == ChecksSay::Waiting
+}
+
+fn names_none(body: &str, rejections: &[receipt::Rejection]) -> bool {
+    let wanted: BTreeSet<String> = receipt::criteria(body).into_iter().collect();
+    let missing = rejections
+        .iter()
+        .filter(|rejection| rejection.reason == receipt::Reason::Missing)
+        .count();
+    missing == wanted.len()
 }
 
 pub(super) fn held_issue_body(criteria: &[String]) -> String {
