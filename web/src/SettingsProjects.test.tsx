@@ -2469,6 +2469,14 @@ describe("SettingsProjects: factory config", () => {
       ]);
     });
 
+    it("shows the Codex model and effort for Factory while builds are on Codex, and leaves the Director on Claude's effort", async () => {
+      await showEffect(withLimits, { factory: both, fleetFactory: { paused: false, poll_seconds: 30, feedback_seconds: 600, max_runs: 3, max_gates: 2, model: "sonnet", effort: "max", codex: { model: "gpt-5.6-sol", effort: "medium" } } });
+      expect(entries().slice(0, 2)).toEqual([
+        ["Factory", "gpt-5.6-sol · medium", "fleet"],
+        ["Director", "fable · max"],
+      ]);
+    });
+
     it("shows the fleet defaults when the shared settings hold no factory settings", async () => {
       await showEffect(withLimits);
       expect(entries().slice(0, 2)).toEqual([
