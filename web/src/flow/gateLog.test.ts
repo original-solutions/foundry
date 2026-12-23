@@ -96,6 +96,15 @@ describe("the gate's record", () => {
     expect(gateLog([...queued, ...local])[0].queued).toBeUndefined();
   });
 
+  it("is done waiting for room when the ruled gate is placed, the Director's token goes missing or the session takes another turn", () => {
+    const queued = [...local, step(20, "gate-failing 1 review"), step(21, "gate-queued 2 review 120000")];
+    expect(gateLog(queued)[1].queued).toEqual({ what: "review", since: 21 * 60_000 });
+    for (const next of [`ruling-gate-requested 2 4 ${HEAD} m3 1`, "ruling-secret-waiting 1", "turn-read 2"]) expect(gateLog([...queued, step(22, next)])[1].queued).toBeUndefined();
+    const broken = [...queued, step(22, "review-could-not-run 2 3 1 2 claude did not answer")];
+    expect(gateLog(broken)[1].trouble).toBeDefined();
+    expect(gateLog([...broken, step(23, `ruling-gate-requested 2 4 ${HEAD} m3 1`)])[1].trouble).toBeUndefined();
+  });
+
   const seats = (...ready: boolean[]) => JSON.stringify(["correctness", "shipping_risk", "intent"].slice(0, ready.length).map((lens, i) => ({ lens, model: "m", effort: "high", ready: ready[i], win: null, risk: null })));
   const council = (ended: string, clean: boolean, open: string[], head = HEAD, kind = "review") => [
     step(0, `council-requested 1 1 ${HEAD} m2 w1 4`),

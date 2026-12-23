@@ -2216,6 +2216,22 @@ describe("flow board on a phone", () => {
       }
     });
 
+    it.each([
+      ["a finger", (pager: Element) => fireEvent.pointerDown(pager)],
+      ["a wheel", (pager: Element) => fireEvent.wheel(pager)],
+      ["a key", (pager: Element) => fireEvent.keyDown(pager, { key: "Tab" })],
+    ])("stays on the remembered column %s touched, when the live board brings one it would open on", async (_, touch) => {
+      phone();
+      fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+      await renderApp(<Turning first={fleet({ factory: without(6) }, { remembering: true, stale: true })} />);
+      expect(viewed()).toEqual(["Need you"]);
+      touch(document.querySelector("[data-columns]")!);
+      act(() => turn(fleet({ factory: withGate })));
+      await waitFor(() => expect(columns()).toContain("Ready for merge"));
+      await read();
+      expect(viewed()).toEqual(["Need you"]);
+    });
+
     it("goes back to the column once a lost connection is over", async () => {
       await live(withGate);
       await read();

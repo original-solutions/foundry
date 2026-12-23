@@ -127,6 +127,10 @@ class Log {
 
 type Read = (log: Log, words: string[], ms: number) => void;
 
+const waitOver: Read = (log) => {
+  delete log.attempts.at(-1)?.queued;
+};
+
 const numbered = (count: number, read: (log: Log, numbers: number[], words: string[], ms: number) => void): Read => (log, words, ms) => {
   const numbers = words.slice(0, count).map(counted);
   if (numbers.length < count || numbers.some((n) => n === undefined)) return;
@@ -236,10 +240,14 @@ const READS: Record<string, Read> = {
   "ruling-gate-requested": numbered(2, (log, [n], [head, machine, from]) => {
     const carried = log.attempts.find((one) => one.n === counted(from ?? ""))?.parts ?? [];
     const attempt = log.attempt(n);
+    delete attempt.queued;
+    delete attempt.trouble;
     attempt.head = head;
     attempt.machine = machine;
     attempt.parts = carried.filter(({ key, state }) => CARRIED.includes(key) && state === "passed").map((part) => ({ ...part }));
   }),
+  "ruling-secret-waiting": waitOver,
+  "turn-read": waitOver,
   "ruling-saved": numbered(1, (log, [k], _words, ms) => log.settle(log.rulings.get(k), "ruling", "passed", ms)),
 };
 

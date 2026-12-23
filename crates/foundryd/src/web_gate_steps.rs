@@ -114,6 +114,12 @@ fn steps() -> Vec<Step> {
             attempt: 1,
             kind: "review".into(),
         },
+        Step::GateQueued {
+            attempt: 2,
+            kind: QueuedKind::Review,
+            ms: 28,
+        },
+        Step::RulingSecretWaiting { k: 2 },
         Step::RulingGateRequested {
             attempt: 2,
             k: 16,
@@ -185,6 +191,7 @@ fn steps() -> Vec<Step> {
             attempt: 3,
             kind: "receipt".into(),
         },
+        Step::TurnRead { n: 2 },
         waiting(4),
         Step::GateMovedWhilePending {
             attempt: 4,

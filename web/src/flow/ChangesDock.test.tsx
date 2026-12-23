@@ -156,7 +156,7 @@ describe("changes since you looked", () => {
     vi.stubGlobal("open", vi.fn());
     const mine: WorkspaceView = { id: "w9", name: "mine", branch: "mine", base: "main", project: "demo", projectId: "p1", sessions: [{ id: "s9", model: "opus", name: "claude", state: "working", terminal: "t9" }], shells: [] };
     const machines: MachineView[] = [{ id: ME, name: "studio", listed: true, status: "online", sample: null, workspaces: [mine] }];
-    const ready = [waitingIssue({ issue: 3, title: "issue 3" })];
+    const ready = [waitingIssue({ issue: 3, title: "issue 3", run: "o__r__3__1" })];
     await show(status({ runs: [run(1)] }));
     send(status({ held_up: [heldUp({ run: "o__r__1__1", title: "issue 1" })], ready }), { machines });
     const left = (label: RegExp) => waitFor(() => expect(screen.getByRole("button", { name: label })).toBeDefined());
@@ -187,6 +187,18 @@ describe("changes since you looked", () => {
     await waitFor(() => expect(within(bar).getByRole("button", { name: /^1 change since you looked: 1 needs you/ })).toBeDefined());
     fireEvent.click(within(article("mine")).getByRole("link", { name: "Open" }));
     await waitFor(noDock);
+  });
+
+  it("keeps a card's change when Enter finds no terminal to open", async () => {
+    await show(status({ runs: [run(1)] }));
+    send(status({ runs: [run(1)], ready: [waitingIssue({ issue: 3, title: "issue 3" })] }));
+    await dock();
+    fireEvent.keyDown(document.body, { key: "j" });
+    expect(document.activeElement).toBe(article("issue 3"));
+    fireEvent.keyDown(article("issue 3"), { key: "Enter" });
+    fireEvent.click(article("issue 3"), { metaKey: true });
+    await act(() => new Promise((go) => setTimeout(go, 20)));
+    expect(screen.getByRole("button", { name: /^1 change since/ })).toBeDefined();
   });
 
   it("clears an entry's change when What holds work back opens its issue", async () => {

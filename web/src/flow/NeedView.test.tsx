@@ -369,4 +369,12 @@ describe("a workspace that stopped", () => {
     await show(boardOf([manual("idle-one", "idle", {}, OTHER)]));
     expect(within(view()).queryByRole("textbox")).toBeNull();
   });
+
+  it("takes no reply for a Vims session this machine only relays", async () => {
+    const one = manual("idle-one", "idle");
+    const lead = { ...(one.lead as Extract<FlowTerminal, { kind: "session" }>), relay: true as const };
+    await show(boardOf([{ ...one, lead, terminals: [lead] }]));
+    expect(within(view()).getByRole("region", { name: "Its terminal" })).toBeDefined();
+    expect(within(view()).queryByRole("textbox")).toBeNull();
+  });
 });

@@ -3,7 +3,7 @@ import { splitPath } from "../changes";
 import { gateWorkspace, prNumber } from "../factory";
 import { listed, plural } from "../labels";
 import { heldBackBy } from "./asks";
-import { attemptOf, blockerKeys, type FlowCard, relayed } from "./place";
+import { attemptOf, blockerKeys, type FlowCard, liveOf, relayed } from "./place";
 
 export type FactTone = "err" | "warn" | "unknown" | "wait" | "ok" | "quiet";
 
@@ -98,7 +98,7 @@ function overlapFacts(overlaps: Overlap[]): Fact[] {
 }
 
 export function factsOf({ card, shipping, changes, overlaps, comparing = false, unread = [], away }: Facts): Fact[] {
-  const live = card.run?.held === undefined ? card.run?.item : undefined;
+  const live = liveOf(card);
   const base = readOf(changes)?.base ?? "its base branch";
   const facts: Fact[] = [
     ...(live?.conflict === true ? [{ tone: "err" as const, text: `It conflicts with ${base}` }] : []),

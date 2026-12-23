@@ -283,20 +283,25 @@ export function FlowPage({
   }, [peeked, changes]);
   const openLead = useCallback(
     (card: Placed) => {
-      lookAt([idOf(card)]);
       const lead = leadOf(card);
-      if (lead !== undefined) void navigate({ to: "/terminals/$terminalId", params: { terminalId: lead } });
+      if (lead === undefined) return;
+      lookAt([idOf(card)]);
+      void navigate({ to: "/terminals/$terminalId", params: { terminalId: lead } });
     },
     [navigate],
   );
+  const openIssue = (card: Placed) => {
+    if (card.issueUrl === undefined) return;
+    lookAt([idOf(card)]);
+    window.open(card.issueUrl, "_blank", "noopener,noreferrer");
+  };
   const pick = (card: Placed, event: MouseEvent) => {
     if (event.metaKey || event.ctrlKey) {
       openLead(card);
       return;
     }
     if (card.kind === "ready") {
-      lookAt([idOf(card)]);
-      if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
+      openIssue(card);
       return;
     }
     if (!hasPeek(card)) return;
@@ -489,10 +494,7 @@ export function FlowPage({
       setHoldsOpen(false);
       showCard(card);
     },
-    onIssue: (card: Placed) => {
-      lookAt([idOf(card)]);
-      if (card.issueUrl) window.open(card.issueUrl, "_blank", "noopener,noreferrer");
-    },
+    onIssue: openIssue,
   };
   const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} onLost={focusFirst} />;
   return (

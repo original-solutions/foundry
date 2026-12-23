@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { FactoryStatus } from "../api";
 import { runParts } from "../factory";
 import { readStoredJson, storeJson } from "../storage";
-import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard, fromFactory } from "./place";
+import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard, fromFactory, liveOf } from "./place";
 
 export const LOOK_KEY = "foundry.flow.look";
 const KEEP_EVERY = 30_000;
@@ -75,7 +75,7 @@ export function followed(board: FlowBoard, key: string, id: string | undefined):
 function placeOf(card: FlowCard): Place {
   if (card.column === "next" && card.blocked) return "blocked";
   if (card.column === "building" && card.dead) return "dead";
-  if (card.column === "merge" && card.run?.held === undefined && card.run?.item.conflict === true) return "conflict";
+  if (card.column === "merge" && liveOf(card)?.conflict === true) return "conflict";
   return card.column;
 }
 

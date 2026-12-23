@@ -1,6 +1,6 @@
 import type { FactoryStatus, LiveRun } from "../api";
 import { runParts } from "../factory";
-import { COLUMNS, type FlowBoard, type FlowCard } from "./place";
+import { COLUMNS, type FlowBoard, type FlowCard, liveOf } from "./place";
 
 export interface Lane {
   run: string;
@@ -21,8 +21,8 @@ export interface Lane {
 
 type Statuses = Record<string, FactoryStatus> | undefined;
 
-export function pastUsual(used: number, usual: number | undefined): number | undefined {
-  return usual === undefined || usual <= 0 || used <= usual ? undefined : used - usual;
+export function pastUsual(used: number | undefined, usual: number | undefined): number | undefined {
+  return used === undefined || usual === undefined || usual <= 0 || used <= usual ? undefined : used - usual;
 }
 
 function laneOf(project: string, item: LiveRun, typical: number | undefined, card: FlowCard | undefined): Lane {
@@ -64,5 +64,5 @@ export function closestToLimit(lanes: Lane[]): Lane | undefined {
 }
 
 export function slow(cards: FlowCard[], statuses: Statuses): number {
-  return cards.filter((card) => card.project !== undefined && card.run !== undefined && card.run.held === undefined && pastUsual(card.run.item.minutes_used, statuses?.[card.project]?.typical_minutes) !== undefined).length;
+  return cards.filter((card) => card.project !== undefined && pastUsual(liveOf(card)?.minutes_used, statuses?.[card.project]?.typical_minutes) !== undefined).length;
 }
