@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AccountStatus, AtLimit, AuthStatusError, FactoryBody, IdentityKey, Provider,
-    SignIn,
+    AccountRecord, AccountStatus, AtLimit, AuthStatusError, FactoryBody, IdentityKey, Plan,
+    Provider, SignIn,
 };
 use foundry_proto::ids::{AccountId, MachineId};
 use foundry_proto::record::SessionAccount;
@@ -23,8 +23,9 @@ use foundry_proto::settings::{Machine, SharedSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::accounts::{GITHUB_SIGN_INS, live_here, removed_claude};
+use crate::accounts::{GITHUB_SIGN_INS, PROVIDERS, live_here, live_of, removed_claude, removed_of};
 use crate::claude_auth::{LoggedOut, logged_in};
+use crate::codex_auth;
 use crate::file_stamp::FileStamp;
 use crate::git_auth::ASKPASS;
 use crate::secrets::Secrets;
@@ -1289,10 +1290,13 @@ pub(super) fn read_given(path: &Path) -> Result<Vec<String>, GivenError> {
 
 pub const LOGIN_EVERY: Duration = Duration::from_secs(5 * 60);
 
-type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
+pub(crate) type Answer = Result<Result<SignIn, AuthStatusError>, LoggedOut>;
 
 fn status_after(record: &AccountRecord, answer: &Answer) -> Option<AccountStatus> {
-    if record.status == AccountStatus::AtLimit {
+    if matches!(
+        record.status,
+        AccountStatus::AtLimit | AccountStatus::Failed
+    ) {
         return None;
     }
     let status = match answer {
@@ -1417,7 +1421,7 @@ fn chosen<'a>(
     let mut usable: Vec<&AccountRecord> = records
         .iter()
         .filter(|record| live_here(me)(record))
-        .filter(|record| barred(settings, &record.identity).is_none())
+        .filter(|record| barred(settings, Provider::Claude, &record.identity).is_none())
         .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .collect();
     let place = |record: &&AccountRecord| {
@@ -1437,8 +1441,43 @@ fn seen(answer: &Answer, identity: &IdentityKey, another: Refusal) -> Result<(),
     }
 }
 
-fn barred(settings: &SharedSettings, identity: &IdentityKey) -> Option<Refusal> {
-    let held = settings.accounts.providers.get(&Provider::Claude)?;
+pub(crate) fn codex_answer(identity: &IdentityKey, login: Result<(), LoggedOut>) -> Answer {
+    login.map(|()| {
+        Ok(SignIn {
+            identity: identity.clone(),
+            email: identity.email().to_owned(),
+            plan: Plan::default(),
+        })
+    })
+}
+
+pub(crate) fn settled(
+    store: &mut Store,
+    me: MachineId,
+    id: AccountId,
+    answer: &Answer,
+) -> Result<bool, StoreError> {
+    let held = store.accounts()?.into_iter().find(|record| {
+        record.id == id
+            && PROVIDERS
+                .iter()
+                .any(|provider| live_of(me, *provider)(record))
+    });
+    let Some(record) = held else {
+        return Ok(false);
+    };
+    if let Some(status) = status_after(&record, answer) {
+        store.write_own_factory(me, FactoryBody::Account(AccountRecord { status, ..record }))?;
+    }
+    Ok(true)
+}
+
+fn barred(
+    settings: &SharedSettings,
+    provider: Provider,
+    identity: &IdentityKey,
+) -> Option<Refusal> {
+    let held = settings.accounts.providers.get(&provider)?;
     if held.removed.contains(identity) {
         Some(Refusal::Removed)
     } else if held.disabled.contains(identity) {
@@ -1516,25 +1555,23 @@ impl Held {
 
     async fn settle(&self, id: AccountId, answer: Answer) {
         let me = self.me;
-        let written = on_store(&self.store, move |store| -> Result<(), StoreError> {
-            let held = store
-                .accounts()?
-                .into_iter()
-                .filter(live_here(me))
-                .find(|record| record.id == id);
-            if let Some(record) = held
-                && let Some(status) = status_after(&record, &answer)
-            {
-                store.write_own_factory(
-                    me,
-                    FactoryBody::Account(AccountRecord { status, ..record }),
-                )?;
-            }
-            Ok(())
-        })
-        .await;
+        let written = on_store(&self.store, move |store| settled(store, me, id, &answer)).await;
         if let Err(error) = written {
             tracing::warn!(%error, "an account's login status could not be written");
+        }
+    }
+
+    async fn codex_accounts(&self) -> Vec<AccountRecord> {
+        let me = self.me;
+        match on_store(&self.store, move |store| store.accounts()).await {
+            Ok(records) => records
+                .into_iter()
+                .filter(live_of(me, Provider::Codex))
+                .collect(),
+            Err(error) => {
+                tracing::debug!(%error, "the accounts were not read to check their Codex logins");
+                Vec::new()
+            }
         }
     }
 
@@ -1630,12 +1667,19 @@ impl Held {
     async fn removals(&self) {
         let me = self.me;
         let marked = on_store(&self.store, move |store| -> Result<(), StoreError> {
-            let removed = removed_claude(&store.settings()?);
-            let owed: Vec<AccountRecord> = store
-                .accounts()?
+            let settings = store.settings()?;
+            let accounts = store.accounts()?;
+            let owed: Vec<AccountRecord> = PROVIDERS
                 .into_iter()
-                .filter(live_here(me))
-                .filter(|record| removed.contains(&record.identity))
+                .flat_map(|provider| {
+                    let removed = removed_of(&settings, provider);
+                    accounts
+                        .iter()
+                        .filter(|record| live_of(me, provider)(record))
+                        .filter(|record| removed.contains(&record.identity))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
                 .collect();
             for record in owed {
                 let record = AccountRecord {
@@ -1672,6 +1716,7 @@ async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
 
 pub struct Login {
     claude: Vec<String>,
+    codex: OnceLock<Vec<String>>,
     install: Option<String>,
     secrets: OnceLock<Arc<dyn Secrets>>,
     every: Duration,
@@ -1684,6 +1729,7 @@ impl Login {
     pub fn new(claude: Vec<String>, gateway_url: Option<String>) -> Self {
         Self {
             claude,
+            codex: OnceLock::new(),
             install: crate::gateway::gateway_url(gateway_url),
             secrets: OnceLock::new(),
             every: LOGIN_EVERY,
@@ -1695,6 +1741,18 @@ impl Login {
 
     pub fn set_secrets(&self, secrets: Arc<dyn Secrets>) {
         let _ = self.secrets.set(secrets);
+    }
+
+    pub fn set_codex(&self, codex: Vec<String>) {
+        let _ = self.codex.set(codex);
+    }
+
+    async fn check_codex(&self, held: &Held, record: &AccountRecord) -> Answer {
+        let codex = self.codex.get().map(Vec::as_slice).unwrap_or_default();
+        let login = codex_auth::logged_in(codex, Path::new(&record.directory)).await;
+        let answer = codex_answer(&record.identity, login);
+        held.settle(record.id, answer.clone()).await;
+        answer
     }
 
     async fn own_login(&self) -> bool {
@@ -1782,6 +1840,15 @@ impl Login {
             if no_identity {
                 return Ok(None);
             }
+            let codex = records.iter().filter(|r| live_of(me, Provider::Codex)(r));
+            if let Some(record) = codex
+                .filter(|record| pick == Some(&record.identity))
+                .find(|record| barred(&settings, Provider::Codex, &record.identity).is_none())
+            {
+                let answer = self.check_codex(held, record).await;
+                seen(&answer, &record.identity, Refusal::SignedOut)
+                    .map_err(|refusal| refusal.refused(&record.email, &machine))?;
+            }
             return Err(Refusal::NoAccount.refused("", &machine));
         };
         let refused = |refusal: Refusal| refusal.refused(&candidate.email, &machine);
@@ -1826,13 +1893,18 @@ impl Login {
         let (records, settings) = held.read().await?;
         let there = records
             .iter()
-            .filter(|record| live_here(me)(record))
+            .filter(|record| {
+                PROVIDERS
+                    .iter()
+                    .any(|provider| live_of(me, *provider)(record))
+            })
             .find(|record| record.directory == account.directory);
+        let provider = there.map_or(Provider::Claude, |record| record.provider);
         let email = there
             .filter(|record| record.identity == account.identity)
             .map_or(account.identity.email(), |record| record.email.as_str());
         let refused = |refusal: Refusal| refusal.refused(email, &machine_name(&settings, me));
-        if let Some(refusal) = barred(&settings, &account.identity) {
+        if let Some(refusal) = barred(&settings, provider, &account.identity) {
             return Err(refused(refusal));
         }
         let dir = PathBuf::from(&account.directory);
@@ -1842,6 +1914,11 @@ impl Login {
         }
         if !at_default && there.is_none() {
             return Err(refused(Refusal::Removed));
+        }
+        if let Some(record) = there.filter(|_| provider == Provider::Codex) {
+            let answer = self.check_codex(held, record).await;
+            seen(&answer, &account.identity, Refusal::Changed).map_err(refused)?;
+            return Ok(Some(dir));
         }
         let answer = if at_default {
             self.ask().await
@@ -1874,6 +1951,11 @@ impl Login {
         for (id, dir) in held.directories().await {
             let answer = logged_in(&self.claude, Some(&dir)).await;
             held.settle(id, answer).await;
+        }
+        if self.codex.get().is_some() {
+            for record in held.codex_accounts().await {
+                let _ = self.check_codex(held, &record).await;
+            }
         }
     }
 

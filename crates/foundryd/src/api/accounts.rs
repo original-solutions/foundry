@@ -14,7 +14,7 @@ use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::Deserialize;
 
 use super::{Api, ApiError, Body, carry, edit_status, error, on_store, parse_id, unprocessable};
-use crate::accounts::SignIns;
+use crate::accounts::{NotOrdered, SignInError, SignIns};
 use crate::coordinator::Coordinator;
 use crate::store::Store;
 
@@ -198,23 +198,33 @@ struct Start {
 
 const MOST_LABEL: usize = 64;
 
-fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<(), ApiError> {
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Claude,
+    Codex { label: String, device_auth: bool },
+}
+
+fn sign_in_asked(body: &[u8], codex_open: bool) -> Result<Asked, ApiError> {
     let start = serde_json::from_slice::<Start>(body).ok();
     match start {
         Some(start) if start.provider == Provider::Codex.as_str() => {
             let label = start.label.as_deref().map(str::trim).unwrap_or_default();
             if label.is_empty() || label.chars().count() > MOST_LABEL {
                 return Err(bad(format!(
-                    "a Codex sign-in needs a label of 1 to {MOST_LABEL} characters"
+                    "Type a name for this account, up to {MOST_LABEL} characters."
                 )));
             }
-            can_run(Provider::Codex, codex_open)
+            can_run(Provider::Codex, codex_open)?;
+            Ok(Asked::Codex {
+                label: label.to_owned(),
+                device_auth: start.device_auth,
+            })
         }
         Some(Start {
             provider,
             label: None,
             device_auth: false,
-        }) if provider == CLAUDE => Ok(()),
+        }) if provider == CLAUDE => Ok(Asked::Claude),
         _ => Err(bad(format!(
             r#"the body must be exactly {{"provider": "{CLAUDE}"}}"#
         ))),
@@ -243,15 +253,33 @@ async fn start(
     if let Some(answer) = refused(sign_ins.me(), &id) {
         return answer;
     }
-    if let Err(refused) = sign_in_asked(&body, CODEX_OPEN.sessions) {
-        return refused.into_response();
-    }
-    match sign_ins.start().await {
+    started(&sign_ins, &body, CODEX_OPEN.sessions).await
+}
+
+async fn started(sign_ins: &SignIns, body: &[u8], codex_open: bool) -> Response {
+    let asked = match sign_in_asked(body, codex_open) {
+        Ok(asked) => asked,
+        Err(refused) => return refused.into_response(),
+    };
+    let started = match asked {
+        Asked::Claude => sign_ins.start().await,
+        Asked::Codex { label, device_auth } => sign_ins.start_codex(&label, device_auth).await,
+    };
+    match started {
         Ok((sign_in, terminal)) => Json(serde_json::json!({
             "sign_in": sign_in,
             "terminal": terminal,
         }))
         .into_response(),
+        Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {
+            error(StatusCode::BAD_GATEWAY, cause.to_string())
+        }
+        Err(cause @ SignInError::Order(NotOrdered::Older(_))) => {
+            error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string())
+        }
+        Err(cause @ (SignInError::Order(NotOrdered::Passing(_)) | SignInError::Unreached)) => {
+            error(StatusCode::GATEWAY_TIMEOUT, cause.to_string())
+        }
         Err(cause) => {
             tracing::warn!(error = %cause, "a sign-in could not start");
             error(

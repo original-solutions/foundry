@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use foundry_proto::factory::IdentityKey;
@@ -14,24 +14,36 @@ use futures::future::BoxFuture;
 use serde::Serialize;
 
 use crate::claude_auth::{self, LoggedOut};
+use crate::codex_auth;
 use crate::lock::lock;
+use crate::sessions::claude::{codex_answer, settled};
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
 use crate::terminals::{Output, TerminalError, Terminals};
 
-pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
+pub(crate) const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+
+pub(crate) fn removed_of(settings: &SharedSettings, provider: Provider) -> BTreeSet<IdentityKey> {
     settings
         .accounts
         .providers
-        .get(&Provider::Claude)
+        .get(&provider)
         .map(|held| held.removed.clone())
         .unwrap_or_default()
 }
 
+pub(crate) fn removed_claude(settings: &SharedSettings) -> BTreeSet<IdentityKey> {
+    removed_of(settings, Provider::Claude)
+}
+
 pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+    live_of(me, Provider::Claude)
+}
+
+pub(crate) fn live_of(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bool {
     move |record| {
         record.owner == me
-            && record.provider == Provider::Claude
+            && record.provider == provider
             && record.kind.is_subscription()
             && !record.removed
     }
@@ -48,6 +60,13 @@ pub const NOT_CHECKED: &str = "The sign-in could not be checked, so no account w
 
 pub const NOT_KEPT: &str = "The login worked, but the account could not be kept on this machine, so it was not added. Start the sign-in again; if it fails again, this machine's daemon log says why.";
 
+pub const CODEX_NOT_SIGNED_IN: &str = "The sign-in ended before Codex was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
+
+pub const AGAIN_NOT_SIGNED_IN: &str =
+    "The sign-in ended before Codex was signed in, so nothing changed.";
+
+pub const AGAIN_NOT_CHECKED: &str = "The sign-in could not be checked, so nothing changed. Start it again; if it fails again, this machine's daemon log says why.";
+
 const SIGNING_IN: &str = ".signing-in";
 
 const ADDING: &str = ".adding";
@@ -61,6 +80,8 @@ const REATTACH_AFTER: Duration = Duration::from_millis(200);
 const REATTACH_MOST: Duration = Duration::from_secs(5);
 
 const EDIT_MOST: Duration = Duration::from_secs(60);
+
+const APPEND_WITHIN: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug)]
 struct Timing {
@@ -100,6 +121,24 @@ impl Watched for Terminals {
     }
 }
 
+pub(crate) trait Holds: Watched {
+    fn hold<'a>(
+        &'a self,
+        argv: &'a [String],
+        env: &'a [(String, String)],
+    ) -> BoxFuture<'a, Result<TerminalId, TerminalError>>;
+}
+
+impl Holds for Terminals {
+    fn hold<'a>(
+        &'a self,
+        argv: &'a [String],
+        env: &'a [(String, String)],
+    ) -> BoxFuture<'a, Result<TerminalId, TerminalError>> {
+        Box::pin(Terminals::hold(self, argv, env))
+    }
+}
+
 pub trait Orders: Send + Sync {
     fn edit(&self, edit: Edit) -> BoxFuture<'_, Result<(), NotOrdered>>;
 }
@@ -135,6 +174,12 @@ pub enum SignInError {
     Folder(io::ErrorKind),
     #[error(transparent)]
     Terminal(#[from] TerminalError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Order(#[from] NotOrdered),
+    #[error("Foundry could not reach the rest of the fleet. Try again.")]
+    Unreached,
 }
 
 #[derive(Clone)]
@@ -146,12 +191,14 @@ struct Inner {
     me: MachineId,
     dir: PathBuf,
     claude: Vec<String>,
+    codex: OnceLock<Vec<String>>,
     store: Arc<Mutex<Store>>,
-    terminals: Arc<Terminals>,
+    terminals: Arc<dyn Holds>,
     orders: Arc<dyn Orders>,
     timing: Timing,
     outcomes: Mutex<HashMap<AccountId, Outcome>>,
     finishing: tokio::sync::Mutex<()>,
+    codex_finishing: tokio::sync::Mutex<()>,
     re_adding: Mutex<BTreeSet<IdentityKey>>,
     re_removing: tokio::sync::Mutex<()>,
 }
@@ -167,8 +214,14 @@ impl Drop for ReAdding<'_> {
     }
 }
 
+enum Signing {
+    Claude,
+    Codex(SignIn),
+    Again(AccountRecord),
+}
+
 enum Held {
-    Here(String),
+    Here(AccountRecord),
     Removed(AccountRecord),
     New { removed: bool },
 }
@@ -190,7 +243,7 @@ impl SignIns {
         home: &Path,
         claude: Vec<String>,
         store: Arc<Mutex<Store>>,
-        terminals: Arc<Terminals>,
+        terminals: Arc<dyn Holds>,
         orders: Arc<dyn Orders>,
         timing: Timing,
     ) -> Self {
@@ -199,16 +252,24 @@ impl SignIns {
                 me,
                 dir: home.join("accounts"),
                 claude,
+                codex: OnceLock::new(),
                 store,
                 terminals,
                 orders,
                 timing,
                 outcomes: Mutex::new(HashMap::new()),
                 finishing: tokio::sync::Mutex::new(()),
+                codex_finishing: tokio::sync::Mutex::new(()),
                 re_adding: Mutex::new(BTreeSet::new()),
                 re_removing: tokio::sync::Mutex::new(()),
             }),
         }
+    }
+
+    #[must_use]
+    pub fn with_codex(self, codex: Vec<String>) -> Self {
+        let _ = self.inner.codex.set(codex);
+        self
     }
 
     pub fn me(&self) -> MachineId {
@@ -231,25 +292,73 @@ impl SignIns {
         ];
         argv.extend(self.inner.claude.iter().cloned());
         argv.extend(["auth".to_owned(), "login".to_owned()]);
-        let env = [(
-            claude_auth::CONFIG_DIR_VAR.to_owned(),
-            dir.display().to_string(),
-        )];
-        let terminal = match self.inner.terminals.hold(&argv, &env).await {
+        self.open(id, dir, &argv, claude_auth::CONFIG_DIR_VAR, Signing::Claude)
+            .await
+    }
+
+    pub async fn start_codex(
+        &self,
+        label: &str,
+        device_auth: bool,
+    ) -> Result<(AccountId, TerminalId), SignInError> {
+        let inner = &self.inner;
+        let id = AccountId::random();
+        let sign_in = SignIn {
+            identity: IdentityKey::new("chatgpt", label),
+            email: label.to_owned(),
+            plan: Plan::default(),
+        };
+        let held = inner.standing(Provider::Codex, &sign_in.identity).await?;
+        let (dir, signing) = match held {
+            Held::Here(record) => (PathBuf::from(&record.directory), Signing::Again(record)),
+            Held::Removed(_) | Held::New { .. } => {
+                let append = inner.ordered(id, appended(Provider::Codex, &sign_in.identity));
+                tokio::time::timeout(APPEND_WITHIN, append)
+                    .await
+                    .map_err(|_| SignInError::Unreached)??;
+                (inner.dir.join(id.to_string()), Signing::Codex(sign_in))
+            }
+        };
+        let (made, first) = (dir.clone(), matches!(signing, Signing::Codex(_)));
+        tokio::task::spawn_blocking(move || codex_folder(&made, first))
+            .await
+            .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+            .map_err(|error| SignInError::Folder(error.kind()))?;
+        let argv = codex_auth::login_argv(inner.codex(), device_auth);
+        self.open(id, dir, &argv, codex_auth::HOME_VAR, signing)
+            .await
+    }
+
+    async fn open(
+        &self,
+        id: AccountId,
+        dir: PathBuf,
+        argv: &[String],
+        home_var: &str,
+        signing: Signing,
+    ) -> Result<(AccountId, TerminalId), SignInError> {
+        let env = [(home_var.to_owned(), dir.display().to_string())];
+        let made_here = !matches!(signing, Signing::Again(_));
+        let terminal = match self.inner.terminals.hold(argv, &env).await {
             Ok(terminal) => terminal,
             Err(error) => {
-                remove(dir).await;
+                if made_here {
+                    remove(dir).await;
+                }
                 return Err(error.into());
             }
         };
         self.inner.say(id, Outcome::Pending);
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            let watched = watch(inner.terminals.as_ref(), terminal, inner.timing.deadline).await;
+            let terminals: &dyn Holds = inner.terminals.as_ref();
+            let watched = watch(terminals, terminal, inner.timing.deadline).await;
             let outcome = match watched {
-                Watch::Ended => inner.finish(id, dir).await,
+                Watch::Ended => inner.finish(id, dir, signing).await,
                 Watch::Late => {
-                    remove(dir).await;
+                    if made_here {
+                        remove(dir).await;
+                    }
                     Outcome::Failed {
                         reason: TOO_LATE.to_owned(),
                     }
@@ -326,7 +435,113 @@ impl Inner {
         lock(&self.outcomes).insert(id, outcome);
     }
 
-    async fn finish(&self, id: AccountId, dir: PathBuf) -> Outcome {
+    fn codex(&self) -> &[String] {
+        self.codex.get_or_init(|| vec!["codex".to_owned()])
+    }
+
+    async fn finish(&self, id: AccountId, dir: PathBuf, signing: Signing) -> Outcome {
+        match signing {
+            Signing::Claude => self.finish_claude(id, dir).await,
+            Signing::Codex(sign_in) => self.finish_codex(id, dir, sign_in).await,
+            Signing::Again(record) => self.finish_again(id, &dir, record).await,
+        }
+    }
+
+    async fn finish_codex(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
+        if let Err(logged_out) = codex_auth::logged_in(self.codex(), &dir).await {
+            remove(dir).await;
+            return Outcome::Failed {
+                reason: match logged_out {
+                    LoggedOut::NotLoggedIn => CODEX_NOT_SIGNED_IN,
+                    LoggedOut::Unchecked => NOT_CHECKED,
+                }
+                .to_owned(),
+            };
+        }
+        let _one = self.codex_finishing.lock().await;
+        self.signed_in(id, dir, Provider::Codex, sign_in).await
+    }
+
+    async fn finish_again(&self, id: AccountId, dir: &Path, record: AccountRecord) -> Outcome {
+        match codex_auth::logged_in(self.codex(), dir).await {
+            Ok(()) => self.signed_in_again(id, record).await,
+            Err(logged_out) => Outcome::Failed {
+                reason: match logged_out {
+                    LoggedOut::NotLoggedIn => AGAIN_NOT_SIGNED_IN,
+                    LoggedOut::Unchecked => AGAIN_NOT_CHECKED,
+                }
+                .to_owned(),
+            },
+        }
+    }
+
+    async fn signed_in_again(&self, id: AccountId, record: AccountRecord) -> Outcome {
+        let (me, account) = (self.me, record.id);
+        let answer = codex_answer(&record.identity, Ok(()));
+        let still_here = on_store(&self.store, move |store| {
+            settled(store, me, account, &answer)
+        })
+        .await;
+        match still_here {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(sign_in = %id, "the account was removed while it was signed in again");
+                return Outcome::Failed {
+                    reason: NOT_KEPT.to_owned(),
+                };
+            }
+            Err(error) => {
+                tracing::warn!(sign_in = %id, %error, "the account's status could not be written; the next check writes it");
+            }
+        }
+        Outcome::SignedIn {
+            email: record.email,
+            plan: record.plan,
+        }
+    }
+
+    async fn adopted_here(&self, id: AccountId, dir: PathBuf, record: AccountRecord) -> Outcome {
+        let (from, into) = (dir.clone(), PathBuf::from(&record.directory));
+        let adopted = tokio::task::spawn_blocking(move || {
+            std::fs::remove_file(from.join(SIGNING_IN))?;
+            adopt(&from, &into)
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::Error::other("the move did not finish")));
+        if let Err(error) = adopted {
+            tracing::warn!(sign_in = %id, %error, "the fresh login was not moved into the account's folder");
+            remove(dir).await;
+            return Outcome::Failed {
+                reason: NOT_KEPT.to_owned(),
+            };
+        }
+        self.signed_in_again(id, record).await
+    }
+
+    async fn standing(
+        &self,
+        provider: Provider,
+        identity: &IdentityKey,
+    ) -> Result<Held, StoreError> {
+        let (me, identity) = (self.me, identity.clone());
+        on_store(&self.store, move |store| {
+            let mine = store.accounts()?.into_iter().filter(|record| {
+                record.owner == me && record.provider == provider && record.identity == identity
+            });
+            let mut removed = None;
+            for record in mine {
+                if !record.removed {
+                    return Ok(Held::Here(record));
+                }
+                removed.get_or_insert(record);
+            }
+            let listed = removed_of(&store.settings()?, provider).contains(&identity);
+            Ok(removed.map_or(Held::New { removed: listed }, Held::Removed))
+        })
+        .await
+    }
+
+    async fn finish_claude(&self, id: AccountId, dir: PathBuf) -> Outcome {
         match claude_auth::logged_in(&self.claude, Some(&dir)).await {
             Err(logged_out) => {
                 remove(dir).await;
@@ -345,44 +560,39 @@ impl Inner {
                     reason: NOT_CHECKED.to_owned(),
                 }
             }
-            Ok(Ok(sign_in)) => self.signed_in(id, dir, sign_in).await,
+            Ok(Ok(sign_in)) => self.signed_in(id, dir, Provider::Claude, sign_in).await,
         }
     }
 
-    async fn signed_in(&self, id: AccountId, dir: PathBuf, sign_in: SignIn) -> Outcome {
+    async fn signed_in(
+        &self,
+        id: AccountId,
+        dir: PathBuf,
+        provider: Provider,
+        sign_in: SignIn,
+    ) -> Outcome {
         let mut one = Some(self.finishing.lock().await);
-        let (me, identity) = (self.me, sign_in.identity.clone());
-        let held = on_store(&self.store, move |store| -> Result<Held, StoreError> {
-            let mine = store.accounts()?.into_iter().filter(|record| {
-                record.owner == me
-                    && record.provider == Provider::Claude
-                    && record.identity == identity
-            });
-            let mut removed = None;
-            for record in mine {
-                if !record.removed {
-                    return Ok(Held::Here(record.email));
-                }
-                removed.get_or_insert(record);
-            }
-            let listed = removed_claude(&store.settings()?).contains(&identity);
-            Ok(removed.map_or(Held::New { removed: listed }, Held::Removed))
-        })
-        .await;
+        let me = self.me;
+        let held = self.standing(provider, &sign_in.identity).await;
         let held = match held {
             Ok(held) => held,
             Err(error) => return self.unwritten(id, dir, &error).await,
         };
         let (kept, aside) = match held {
-            Held::Here(email) => {
+            Held::Here(record) if provider == Provider::Codex => {
+                return self.adopted_here(id, dir, record).await;
+            }
+            Held::Here(record) => {
                 remove(dir).await;
-                return Outcome::Duplicate { email };
+                return Outcome::Duplicate {
+                    email: record.email,
+                };
             }
             Held::Removed(kept) => (Some(kept), false),
             Held::New { removed: true } => (
                 Some(AccountRecord {
                     removed: true,
-                    ..self.fresh(id, &dir, &sign_in)
+                    ..self.fresh(id, &dir, provider, &sign_in)
                 }),
                 true,
             ),
@@ -464,7 +674,7 @@ impl Inner {
                     }
                 };
                 let back = Edit::RemoveAccount {
-                    provider: Provider::Claude,
+                    provider,
                     identity: sign_in.identity.clone(),
                     removed: false,
                     re_add: Some(re_add),
@@ -472,7 +682,7 @@ impl Inner {
                 let mut unanswered = false;
                 let un_removed = tokio::time::timeout(self.timing.settle, async {
                     self.tried(id, back, &mut unanswered).await?;
-                    self.left_removed(&sign_in.identity).await;
+                    self.left_removed(provider, &sign_in.identity).await;
                     Ok::<(), NotOrdered>(())
                 })
                 .await;
@@ -494,7 +704,7 @@ impl Inner {
                     }
                     Err(_) => {
                         tracing::warn!(sign_in = %id, "the account was not taken out of the removed accounts in time");
-                        return self.put_back(id, &sign_in.identity, home).await;
+                        return self.put_back(id, provider, &sign_in.identity, home).await;
                     }
                 }
                 AccountRecord {
@@ -503,14 +713,14 @@ impl Inner {
                     directory,
                     default_login: false,
                     status: match kept.status {
-                        AccountStatus::AtLimit => AccountStatus::AtLimit,
+                        kept @ (AccountStatus::AtLimit | AccountStatus::Failed) => kept,
                         _ => AccountStatus::Ready,
                     },
                     removed: false,
                     ..kept
                 }
             }
-            None => self.fresh(id, &dir, &sign_in),
+            None => self.fresh(id, &dir, provider, &sign_in),
         };
         let written = on_store(&self.store, move |store| {
             store.write_own_factory(me, FactoryBody::Account(record))
@@ -519,7 +729,7 @@ impl Inner {
         if let Err(error) = written {
             if re_adding.is_some() {
                 tracing::warn!(sign_in = %id, %error, "the signed-in account's record could not be written");
-                return self.put_back(id, &sign_in.identity, home).await;
+                return self.put_back(id, provider, &sign_in.identity, home).await;
             }
             return self.unwritten(id, dir, &error).await;
         }
@@ -527,7 +737,7 @@ impl Inner {
             clear(home.join(REMOVING)).await;
         }
         drop(one);
-        let append = self.ordered(id, appended(&sign_in.identity));
+        let append = self.ordered(id, appended(provider, &sign_in.identity));
         match tokio::time::timeout(self.timing.settle, append).await {
             Ok(Ok(())) => sent(home).await,
             Ok(Err(error @ NotOrdered::Older(_))) => {
@@ -547,12 +757,18 @@ impl Inner {
         }
     }
 
-    fn fresh(&self, id: AccountId, dir: &Path, sign_in: &SignIn) -> AccountRecord {
+    fn fresh(
+        &self,
+        id: AccountId,
+        dir: &Path,
+        provider: Provider,
+        sign_in: &SignIn,
+    ) -> AccountRecord {
         AccountRecord {
             kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner: self.me,
-            provider: Provider::Claude,
+            provider,
             identity: sign_in.identity.clone(),
             email: sign_in.email.clone(),
             plan: sign_in.plan.clone(),
@@ -564,7 +780,7 @@ impl Inner {
         }
     }
 
-    async fn left_removed(&self, identity: &IdentityKey) {
+    async fn left_removed(&self, provider: Provider, identity: &IdentityKey) {
         let mut changes = self
             .store
             .lock()
@@ -575,7 +791,7 @@ impl Inner {
             let still = on_store(&self.store, move |store| {
                 store
                     .settings()
-                    .map(|settings| removed_claude(&settings).contains(&held))
+                    .map(|settings| removed_of(&settings, provider).contains(&held))
             })
             .await;
             if let Ok(false) = still {
@@ -587,14 +803,20 @@ impl Inner {
         }
     }
 
-    async fn put_back(&self, id: AccountId, identity: &IdentityKey, home: PathBuf) -> Outcome {
+    async fn put_back(
+        &self,
+        id: AccountId,
+        provider: Provider,
+        identity: &IdentityKey,
+        home: PathBuf,
+    ) -> Outcome {
         let marker = home.join(REMOVING);
         let re_add = tokio::task::spawn_blocking(move || re_add_of(&marker))
             .await
             .ok()
             .flatten();
         let again = Edit::RemoveAccount {
-            provider: Provider::Claude,
+            provider,
             identity: identity.clone(),
             removed: true,
             re_add,
@@ -663,12 +885,16 @@ impl Inner {
             Ok(store
                 .accounts()?
                 .into_iter()
-                .filter(live_here(me))
+                .filter(|record| {
+                    PROVIDERS
+                        .iter()
+                        .any(|provider| live_of(me, *provider)(record))
+                })
                 .filter_map(|record| {
                     let home = accounts.join(folder_name(&record));
                     home.join(ADDING)
                         .exists()
-                        .then_some((record.identity, home))
+                        .then_some((record.provider, record.identity, home))
                 })
                 .collect::<Vec<_>>())
         })
@@ -680,12 +906,16 @@ impl Inner {
                 return;
             }
         };
-        for (identity, home) in owing {
-            match self.orders.edit(appended(&identity)).await {
+        for (provider, identity, home) in owing {
+            match self.orders.edit(appended(provider, &identity)).await {
                 Ok(()) => {}
-                Err(error @ (NotOrdered::Passing(_) | NotOrdered::Older(_))) => {
+                Err(error @ NotOrdered::Passing(_)) => {
                     tracing::debug!(%error, "the shared account order was not kept; trying again later");
                     return;
+                }
+                Err(error @ NotOrdered::Older(_)) => {
+                    tracing::debug!(%error, "an account is not in the shared order yet; trying again later");
+                    continue;
                 }
                 Err(error @ NotOrdered::Refused(_)) => {
                     tracing::warn!(%error, "the shared settings refused to add an account to the order; it is not tried again");
@@ -700,22 +930,23 @@ impl Inner {
         let (me, accounts) = (self.me, self.dir.clone());
         let read = on_store(&self.store, move |store| -> Result<_, StoreError> {
             let records = store.accounts()?;
-            let live: BTreeSet<IdentityKey> = records
+            let live: BTreeSet<(Provider, IdentityKey)> = records
                 .iter()
-                .filter(|record| record.provider == Provider::Claude && !record.removed)
-                .map(|record| record.identity.clone())
+                .filter(|record| !record.removed)
+                .map(|record| (record.provider, record.identity.clone()))
                 .collect();
             Ok(records
                 .into_iter()
                 .filter(|record| {
-                    record.owner == me && record.provider == Provider::Claude && record.removed
+                    record.owner == me && PROVIDERS.contains(&record.provider) && record.removed
                 })
                 .filter_map(|record| {
                     let marker = accounts.join(folder_name(&record)).join(REMOVING);
                     marker.exists().then(|| {
                         let re_add = re_add_of(&marker);
                         (
-                            live.contains(&record.identity),
+                            live.contains(&(record.provider, record.identity.clone())),
+                            record.provider,
                             record.identity,
                             re_add,
                             marker,
@@ -732,22 +963,26 @@ impl Inner {
                 return;
             }
         };
-        for (live, identity, re_add, marker) in owed {
+        for (live, provider, identity, re_add, marker) in owed {
             if lock(&self.re_adding).contains(&identity) {
                 continue;
             }
             if !live {
                 let again = Edit::RemoveAccount {
-                    provider: Provider::Claude,
+                    provider,
                     identity,
                     removed: true,
                     re_add,
                 };
                 match self.orders.edit(again).await {
                     Ok(()) => {}
-                    Err(error @ (NotOrdered::Passing(_) | NotOrdered::Older(_))) => {
+                    Err(error @ NotOrdered::Passing(_)) => {
                         tracing::debug!(%error, "an account was not put back in the removed accounts; trying again later");
                         return;
+                    }
+                    Err(error @ NotOrdered::Older(_)) => {
+                        tracing::debug!(%error, "an account is not back in the removed accounts yet; trying again later");
+                        continue;
                     }
                     Err(error @ NotOrdered::Refused(_)) => {
                         tracing::warn!(%error, "the shared settings refused to put an account back in the removed accounts; it is not tried again");
@@ -767,9 +1002,9 @@ impl Inner {
     }
 }
 
-fn appended(identity: &IdentityKey) -> Edit {
+fn appended(provider: Provider, identity: &IdentityKey) -> Edit {
     Edit::AppendAccount {
-        provider: Provider::Claude,
+        provider,
         identity: identity.clone(),
     }
 }
@@ -872,6 +1107,23 @@ fn marked_folder(dir: &Path) -> io::Result<()> {
     private_folder(dir)?;
     std::fs::write(dir.join(SIGNING_IN), "").inspect_err(|_| {
         let _ = std::fs::remove_dir_all(dir);
+    })
+}
+
+fn codex_folder(dir: &Path, first: bool) -> io::Result<()> {
+    if first {
+        marked_folder(dir)?;
+    } else if !dir.is_dir() {
+        private_folder(dir)?;
+    }
+    let config = dir.join(codex_auth::CONFIG_FILE);
+    if config.exists() {
+        return Ok(());
+    }
+    std::fs::write(config, codex_auth::CONFIG).inspect_err(|_| {
+        if first {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     })
 }
 

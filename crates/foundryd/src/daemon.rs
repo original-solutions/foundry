@@ -560,7 +560,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         &home,
         sessions::Config {
             claude: claude.clone(),
-            codex,
+            codex: codex.clone(),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -600,6 +600,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     sessions
         .login()
         .hold(me, store.clone(), default_claude.clone());
+    sessions.login().set_codex(codex.clone());
 
     let dialer = seams
         .dialer
@@ -632,7 +633,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         store.clone(),
         terminals.clone(),
         coordinator.clone(),
-    );
+    )
+    .with_codex(codex);
     let sign_in_reconcile = sign_ins.clone().keep_order();
     #[cfg(test)]
     let gh = seams.gh.unwrap_or_else(|| home.join("no-gh"));
