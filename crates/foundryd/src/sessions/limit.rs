@@ -5,14 +5,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::away::{ScheduleEvent, TrailEvent};
-use foundry_proto::ids::{ScheduleId, SessionId, TerminalId};
+use foundry_proto::ids::{ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{Origin, Session};
 use foundry_proto::settings::{OnLimit, SharedSettings};
 use foundry_proto::state::SessionState;
 use foundry_proto::units::EpochMs;
 use tokio::task::AbortHandle;
 
-use super::{Inner, Live};
+use super::{Inner, Live, is_busy};
 use crate::lock::lock;
 
 const LIMIT_EVERY: Duration = Duration::from_secs(30);
@@ -24,6 +24,7 @@ pub(super) struct LimitState {
     pub(super) task: Mutex<Option<AbortHandle>>,
     tries: Mutex<HashMap<SessionId, u32>>,
     given_up: Mutex<HashSet<SessionId>>,
+    seen_standing: Mutex<HashSet<WorkspaceId>>,
     pass: tokio::sync::Mutex<()>,
     #[cfg(test)]
     pub(super) fail_stop: AtomicBool,
@@ -159,15 +160,24 @@ impl Inner {
             .on_store(move |store| {
                 let settings = store.settings_shared()?;
                 let mut owned = Vec::new();
+                let mut standing = Vec::new();
                 for record in store.sessions_and_deleted_of(me)? {
                     let Some((schedule, slot)) = scheduled(&record.body) else {
                         continue;
                     };
-                    let workspace_gone = store
-                        .workspace(record.body.workspace)?
-                        .is_some_and(|workspace| workspace.deleted);
-                    if record.deleted && !workspace_gone {
-                        continue;
+                    let workspace = match store.workspace(record.body.workspace) {
+                        Err(error) if record.deleted && !is_busy(&error) => {
+                            tracing::warn!(session = %record.body.id, %error, "the workspace of a deleted scheduled session cannot be read, so its slot is not marked archived");
+                            continue;
+                        }
+                        read => read?,
+                    };
+                    let workspace_gone = workspace.is_some_and(|workspace| workspace.deleted);
+                    if !workspace_gone {
+                        standing.push(record.body.workspace);
+                        if record.deleted {
+                            continue;
+                        }
                     }
                     let trail = store
                         .readable_slot_events(schedule, slot)?
@@ -183,10 +193,11 @@ impl Inner {
                         workspace_gone,
                     });
                 }
-                Ok((settings, owned))
+                owned.sort_by_key(|one| one.deleted);
+                Ok((settings, owned, standing))
             })
             .await;
-        let (settings, owned) = match read {
+        let (settings, owned, standing) = match read {
             Ok(read) => read,
             Err(error) => {
                 tracing::warn!(%error, "the time limit pass could not read the store");
@@ -200,6 +211,7 @@ impl Inner {
                 after_read();
             }
         }
+        lock(&self.limit.seen_standing).extend(standing);
         let mut archived = HashSet::new();
         for one in owned {
             if one.workspace_gone
@@ -207,8 +219,8 @@ impl Inner {
                 && !holds(&one.trail, |e| matches!(e, TrailEvent::Archived))
                 && archived.insert((one.schedule, one.slot))
             {
-                self.note_limit(one.schedule, one.slot, TrailEvent::Archived)
-                    .await;
+                let at = self.archived_at(&one);
+                self.note(one.body.origin, at, TrailEvent::Archived).await;
             }
             if one.deleted {
                 continue;
@@ -223,6 +235,15 @@ impl Inner {
                 }
             }
         }
+    }
+
+    fn archived_at(&self, one: &Owned) -> EpochMs {
+        let now = EpochMs(self.wall_now());
+        if !one.deleted || lock(&self.limit.seen_standing).contains(&one.body.workspace) {
+            return now;
+        }
+        let newest = one.trail.iter().map(|event| event.at.0).max();
+        newest.map_or(now, EpochMs)
     }
 
     async fn limit_live(&self, live: &Live, one: &Owned, settings: &SharedSettings) {

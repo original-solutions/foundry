@@ -212,7 +212,7 @@ In the browser, `Away.tsx` keeps its sessions card. It adds a **Fleet** section 
 - `limit_done { action }` (owner), `stop` or `notify`
 - `stop_failed` (owner), after the third try in one daemon run
 - `ended { code }` (owner)
-- `archived` (owner), once per slot, when the session's workspace is archived, even if the session's own record was deleted first
+- `archived` (owner), once per slot, when the session's workspace is archived, even if the session's own record was deleted first. When that record is deleted and the running daemon never saw the workspace standing, the event takes the time of the slot's newest event, so an old slot does not come back into the digest
 
 Each event is written by the machine that saw it, so a machine writes only its own records. The trail counts no turns or tool calls: P1 keeps those counts only for factory sessions. No event holds a prompt, a message, a question's text or a tool's input. The question shows in the item while it stands, as today.
 
