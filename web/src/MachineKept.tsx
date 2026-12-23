@@ -286,7 +286,6 @@ function NotifyWebhook({ machine, held, editable, capabilities, here }: { machin
           lock={editable && !takes ? why : undefined}
           stored="Stored. Only the acting coordinator posts."
         />
-        <p className="mt-1 text-xs text-neutral-400">Foundry posts nothing to it yet.</p>
       </div>
     </Sub>
   );
