@@ -560,6 +560,26 @@ describe("unattended work", () => {
     expect(listedLines()).toEqual([expect.stringMatching(/in elsewhere/)]);
   });
 
+  it("adds a session started after its machine is heard only while it needs you, and does not mark it New", async () => {
+    answers({});
+    const { move, hear } = view(fleetAt());
+    vi.spyOn(Date, "now").mockReturnValue(at(0));
+    setVisibility("hidden");
+    move(fleetAt({}, { s1: 2 }));
+    vi.spyOn(Date, "now").mockReturnValue(at(12));
+    setVisibility("visible");
+    await waitFor(() => expect(digests()).toHaveLength(1));
+    await settle();
+    hear();
+    const started = (state: SessionState, version: number) => fleetAt({}, { s1: 2 }, [workspace(ME, "w5", "bump deps"), terminal(ME, "t5", "w5"), session(ME, "s5", "w5", "t5", state, { version })]);
+    move(started("idle", 1));
+    expect(listedLines()).toEqual([expect.stringMatching(/in fix login/)]);
+
+    move(started("waiting_for_you", 2));
+    expect(listedLines()).toEqual([expect.stringMatching(/in bump deps/), expect.stringMatching(/in fix login/)]);
+    expect(within(panel()).queryByText("New")).toBeNull();
+  });
+
   it("ends an absence once every machine is heard, without the longer wait", async () => {
     answers({});
     const { move, hear } = view(withTheirs(1), vi.fn(), undefined, both);
