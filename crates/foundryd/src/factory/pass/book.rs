@@ -28,6 +28,13 @@ pub(super) struct BookState {
     pub(super) waiting: BTreeMap<ProjectId, Mark>,
     pub(super) seen: BTreeMap<ProjectId, BTreeMap<ProjectId, (u64, u32)>>,
     pub(super) queue: Vec<Queued>,
+    threads: Vec<ThreadSlot>,
+}
+
+#[derive(Debug)]
+struct ThreadSlot {
+    hold: Hold,
+    starting: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +53,10 @@ pub(super) struct Queued {
 impl Queued {
     fn live_for(&self, viewer: ProjectId) -> bool {
         self.project == viewer || self.seen.get(&viewer).copied().unwrap_or(0) < 2
+    }
+
+    fn live(&self) -> bool {
+        self.seen.values().all(|passes| *passes < 2)
     }
 }
 
@@ -169,6 +180,13 @@ impl Hold {
             }
             return;
         }
+        self.note_session(view);
+    }
+
+    fn note_session(&mut self, view: &dyn FleetView) {
+        if self.session_at.is_some() {
+            return;
+        }
         let Some((workspace, id)) = self.session else {
             return;
         };
@@ -283,7 +301,7 @@ impl placing::GateRoom for Queueing<'_> {
         let kept = state.for_gates(
             view,
             &settings.paused,
-            self.ticket.project,
+            Some(self.ticket.project),
             (!shadow).then_some(run),
             need,
         );
@@ -333,6 +351,7 @@ fn reviews(need: placing::Need) -> bool {
             | placing::Need::Arbiter
             | placing::Need::Director
             | placing::Need::Council
+            | placing::Need::Thread { .. }
     )
 }
 
@@ -375,7 +394,7 @@ impl placing::Shares for Booking<'_> {
             state.for_gates(
                 view,
                 &BTreeSet::new(),
-                self.ticket.project,
+                Some(self.ticket.project),
                 None,
                 placing::Need::GateSession,
             )
@@ -428,6 +447,20 @@ impl BookState {
             .fold(0u32, |sum, held| sum.saturating_add(of(held)))
     }
 
+    fn gates_free(&self, max: u32) -> u32 {
+        let threads = u32::try_from(self.threads.len()).unwrap_or(u32::MAX);
+        max.saturating_sub(self.total(|h| h.gates))
+            .saturating_sub(threads)
+    }
+
+    fn unbound(&self, machine: MachineId, starting: bool) -> Option<usize> {
+        self.threads.iter().position(|thread| {
+            thread.hold.machine == machine
+                && thread.hold.session.is_none()
+                && thread.starting == starting
+        })
+    }
+
     fn order(&mut self) {
         self.queue
             .sort_by(|a, b| (a.since, &a.run).cmp(&(b.since, &b.run)));
@@ -437,17 +470,18 @@ impl BookState {
         &self,
         view: &dyn FleetView,
         paused: &BTreeSet<MachineId>,
-        viewer: ProjectId,
+        viewer: Option<ProjectId>,
         before: Option<&RunId>,
         placing: placing::Need,
     ) -> placing::ForGates {
         let mut machines = BTreeSet::new();
         let mut gates = 0;
         for entry in &self.queue {
-            if entry.project == viewer && before.is_some_and(|run| &entry.run == run) {
+            if Some(entry.project) == viewer && before.is_some_and(|run| &entry.run == run) {
                 break;
             }
-            if !entry.live_for(viewer) || !entry.room {
+            let live = viewer.map_or_else(|| entry.live(), |viewer| entry.live_for(viewer));
+            if !live || !entry.room {
                 continue;
             }
             if reviews(entry.need) && !reviews(placing) {
@@ -559,10 +593,14 @@ impl BookState {
             }
             holds.retain(|hold| hold.gate.is_some() || hold.counts(view));
         }
+        for thread in &mut self.threads {
+            thread.hold.note_session(view);
+        }
         for hold in self
             .holds
             .values()
             .flatten()
+            .chain(self.threads.iter().map(|thread| &thread.hold))
             .filter(|hold| hold.counts(view))
         {
             let n: &mut u32 = on.entry(hold.machine).or_insert(0);
@@ -790,7 +828,7 @@ impl Book {
         if !state.current(ticket) {
             return false;
         }
-        let free = max.saturating_sub(state.total(|h| h.gates));
+        let free = state.gates_free(max);
         let ahead = state
             .queue
             .iter()
@@ -814,6 +852,86 @@ impl Book {
         {
             held.gates = held.gates.saturating_sub(1);
         }
+    }
+
+    pub(crate) fn place_thread(
+        &self,
+        view: &dyn FleetView,
+        settings: &SharedSettings,
+        coordinator: MachineId,
+        slot: bool,
+    ) -> Result<MachineId, placing::ThreadRefused> {
+        let mut state = self.lock();
+        let on = state.counted(view);
+        let need = placing::Need::Thread { slot };
+        let kept = state.for_gates(view, &settings.paused, None, None, need);
+        let machine = placing::place_thread(
+            view,
+            settings,
+            coordinator,
+            slot,
+            &|machine| on.get(&machine).copied().unwrap_or(0),
+            &kept,
+        )?;
+        if !slot {
+            return Ok(machine);
+        }
+        let max = settings.factory.clone().unwrap_or_default().max_gates;
+        let ahead = state
+            .queue
+            .iter()
+            .filter(|entry| !entry.room && entry.live())
+            .count();
+        if u32::try_from(ahead).unwrap_or(u32::MAX) >= state.gates_free(max) {
+            return Err(placing::ThreadRefused {
+                reasons: vec!["no gate slot is free".to_owned()],
+                paused: false,
+            });
+        }
+        state.threads.push(ThreadSlot {
+            hold: Hold::picked(machine),
+            starting: false,
+        });
+        Ok(machine)
+    }
+
+    pub(crate) fn starting_thread(&self, machine: MachineId) -> bool {
+        let mut state = self.lock();
+        let Some(at) = state.unbound(machine, false) else {
+            return false;
+        };
+        state.threads[at].starting = true;
+        true
+    }
+
+    pub(crate) fn thread_started(
+        &self,
+        machine: MachineId,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) {
+        let mut state = self.lock();
+        if let Some(at) = state.unbound(machine, true) {
+            state.threads[at].hold.session = Some((workspace, session));
+        }
+    }
+
+    pub(crate) fn thread_not_started(&self, machine: MachineId) {
+        let mut state = self.lock();
+        if let Some(at) = state.unbound(machine, true) {
+            state.threads.remove(at);
+        }
+    }
+
+    pub(crate) fn thread_ended(&self, session: SessionId) {
+        self.lock()
+            .threads
+            .retain(|thread| thread.hold.session.is_none_or(|(_, held)| held != session));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn thread_slots(&self) -> usize {
+        self.lock().threads.len()
     }
 
     pub(super) fn seed(&self, project: ProjectId, held: Held) {
@@ -883,5 +1001,274 @@ mod council {
         let entry = &state.queue[0];
         assert_eq!(entry.need, placing::Need::Council);
         assert_eq!((entry.attempt, entry.since), (2, 5));
+    }
+}
+
+#[cfg(test)]
+mod director_thread {
+    use foundry_proto::factory::MachineHeld;
+    use foundry_proto::ids::TerminalId;
+    use foundry_proto::messages::DIRECTOR_CALLS_SINCE;
+    use foundry_proto::record::{MachineSample, Record, Session};
+    use foundry_proto::settings::Limits;
+    use foundry_proto::state::SessionState;
+    use foundry_proto::units::Bytes;
+
+    use super::*;
+    use crate::factory::worker::{FleetViewBuilder, StoreView};
+
+    fn sampled(machine: MachineId, version: u64) -> FleetViewBuilder {
+        StoreView::builder()
+            .sample(Record {
+                owner: machine,
+                version,
+                deleted: false,
+                body: MachineSample {
+                    load_per_core: 0.1,
+                    free_memory: Bytes(8_000_000_000),
+                    free_data_volume: Bytes(100_000_000_000),
+                    sessions: 0,
+                    ..MachineSample::fixture()
+                },
+            })
+            .held(
+                machine,
+                MachineHeld {
+                    logins: vec!["tom".to_owned()],
+                    skill: true,
+                    ..Default::default()
+                },
+            )
+            .online(machine)
+            .speaks(machine, DIRECTOR_CALLS_SINCE)
+    }
+
+    fn settings(machine: MachineId, max_gates: u32) -> SharedSettings {
+        let mut settings = SharedSettings::default();
+        settings
+            .factory
+            .get_or_insert_with(Default::default)
+            .max_gates = max_gates;
+        settings.limits.insert(
+            machine,
+            Limits {
+                max_sessions: 4,
+                max_load_per_core: 1.0,
+                min_free_disk: Bytes(10_000_000_000),
+            },
+        );
+        settings
+    }
+
+    fn begun(book: &Book, gates: u32) -> Ticket {
+        let ticket = book.ticket(ProjectId::random());
+        assert!(book.begin(
+            ticket,
+            Held {
+                gates,
+                ..Held::default()
+            }
+        ));
+        ticket
+    }
+
+    fn no_slot() -> placing::ThreadRefused {
+        placing::ThreadRefused {
+            reasons: vec!["no gate slot is free".to_owned()],
+            paused: false,
+        }
+    }
+
+    fn waiting(book: &Book, project: ProjectId, room: bool) {
+        book.lock().queue.push(Queued {
+            project,
+            run: RunId::new("o/r", 5, 1).unwrap(),
+            attempt: 1,
+            need: placing::Need::Gate,
+            room,
+            login: "tom".to_owned(),
+            since: 1,
+            pass: Some(1),
+            seen: BTreeMap::new(),
+        });
+    }
+
+    #[test]
+    fn a_hand_off_takes_a_gate_slot_a_projects_gate_then_finds_taken() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let gate = begun(&book, 0);
+        assert_eq!(
+            book.place_thread(&view, &settings(machine, 1), machine, true),
+            Ok(machine)
+        );
+        assert!(!book.take_gate(gate, 1, None));
+        assert!(book.take_gate(gate, 2, None));
+    }
+
+    #[test]
+    fn a_hand_off_waits_while_a_projects_gate_holds_the_last_slot() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let gate = begun(&book, 1);
+        let one = settings(machine, 1);
+        assert_eq!(
+            book.place_thread(&view, &one, machine, true),
+            Err(no_slot())
+        );
+        book.give_gate(gate);
+        assert_eq!(book.place_thread(&view, &one, machine, true), Ok(machine));
+        assert_eq!(
+            book.place_thread(&view, &one, machine, true),
+            Err(no_slot())
+        );
+    }
+
+    #[test]
+    fn a_conversation_takes_no_gate_slot_and_waits_for_none() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let gate = begun(&book, 0);
+        let one = settings(machine, 1);
+        assert_eq!(book.place_thread(&view, &one, machine, false), Ok(machine));
+        assert!(book.take_gate(gate, 1, None));
+        assert_eq!(book.place_thread(&view, &one, machine, false), Ok(machine));
+    }
+
+    #[test]
+    fn a_paused_fleet_is_said_before_a_slot_is_and_takes_none() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let gate = begun(&book, 0);
+        let mut paused = settings(machine, 1);
+        paused.paused.insert(machine);
+        let refused = book
+            .place_thread(&view, &paused, machine, true)
+            .unwrap_err();
+        assert!(refused.paused);
+        assert!(book.take_gate(gate, 1, None));
+        assert!(
+            book.place_thread(&view, &paused, machine, true)
+                .unwrap_err()
+                .paused
+        );
+    }
+
+    #[test]
+    fn a_hand_off_whose_start_failed_gives_its_slot_back_once() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let two = settings(machine, 2);
+        for _ in 0..2 {
+            assert_eq!(book.place_thread(&view, &two, machine, true), Ok(machine));
+        }
+        let session = SessionId::random();
+        assert!(book.starting_thread(machine));
+        assert!(book.starting_thread(machine));
+        assert!(!book.starting_thread(machine));
+        book.thread_started(machine, WorkspaceId::random(), session);
+        book.thread_not_started(machine);
+        assert_eq!(book.thread_slots(), 1);
+        book.thread_not_started(machine);
+        assert_eq!(book.thread_slots(), 1);
+        book.thread_ended(session);
+        book.thread_ended(session);
+        assert_eq!(book.thread_slots(), 0);
+        assert!(!book.starting_thread(machine));
+    }
+
+    #[test]
+    fn a_hand_off_goes_behind_the_gates_already_waiting_for_a_slot() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        let project = ProjectId::random();
+        waiting(&book, project, false);
+        assert_eq!(
+            book.place_thread(&view, &settings(machine, 1), machine, true),
+            Err(no_slot())
+        );
+        assert_eq!(
+            book.place_thread(&view, &settings(machine, 2), machine, true),
+            Ok(machine)
+        );
+        book.lock().queue[0].seen.insert(ProjectId::random(), 2);
+        assert_eq!(
+            book.place_thread(&view, &settings(machine, 2), machine, true),
+            Ok(machine)
+        );
+    }
+
+    #[test]
+    fn a_machine_a_gate_session_waits_for_is_kept_from_a_hand_off_and_not_a_conversation() {
+        let machine = MachineId::random();
+        let view = sampled(machine, 1).build();
+        let book = Book::default();
+        waiting(&book, ProjectId::random(), true);
+        book.lock().queue[0].need = placing::Need::Arbiter;
+        let two = settings(machine, 2);
+        let refused = book.place_thread(&view, &two, machine, true).unwrap_err();
+        assert_eq!(refused.reasons.len(), 1);
+        assert!(
+            refused.reasons[0].ends_with(": kept for a waiting gate"),
+            "{refused:?}"
+        );
+        assert_eq!(book.place_thread(&view, &two, machine, false), Ok(machine));
+        book.lock().queue[0].need = placing::Need::Gate;
+        assert_eq!(book.place_thread(&view, &two, machine, true), Err(refused));
+        assert_eq!(book.place_thread(&view, &two, machine, false), Ok(machine));
+    }
+
+    #[test]
+    fn a_hand_off_counts_on_its_machine_until_a_newer_sample_counts_its_session() {
+        let machine = MachineId::random();
+        let book = Book::default();
+        let before = sampled(machine, 1).build();
+        assert_eq!(
+            book.place_thread(&before, &settings(machine, 1), machine, true),
+            Ok(machine)
+        );
+        let on = |view: &StoreView| book.lock().counted(view).get(&machine).copied();
+        assert_eq!(on(&before), Some(1));
+        let (workspace, session) = (WorkspaceId::random(), SessionId::random());
+        assert!(book.starting_thread(machine));
+        book.thread_started(machine, workspace, session);
+        assert_eq!(on(&sampled(machine, 2).build()), Some(1));
+        let record = Record {
+            owner: machine,
+            version: 3,
+            deleted: false,
+            body: Session {
+                id: session,
+                workspace,
+                terminal: TerminalId::random(),
+                model: "fable".to_owned(),
+                provider: foundry_proto::factory::Provider::Claude,
+                state: SessionState::Working,
+                name: None,
+                since: None,
+                folder: None,
+                conversation: None,
+                transcript: None,
+                resumed_from: None,
+                account: None,
+                run: None,
+                origin: None,
+                director_thread: false,
+            },
+        };
+        assert_eq!(
+            on(&sampled(machine, 2).session(record.clone()).build()),
+            Some(1)
+        );
+        assert_eq!(on(&sampled(machine, 4).session(record).build()), None);
+        assert_eq!(book.thread_slots(), 1);
+        book.thread_ended(session);
+        assert_eq!(on(&before), None);
     }
 }

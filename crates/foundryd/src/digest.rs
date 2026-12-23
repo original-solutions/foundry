@@ -680,6 +680,7 @@ mod digest {
                             account: None,
                             run: None,
                             origin,
+                            director_thread: false,
                         },
                     })
                 })

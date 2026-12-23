@@ -41,10 +41,10 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE,
-    DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE,
-    ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
-    RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE,
+    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE,
+    FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL,
+    PeerMessage, RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -137,6 +137,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
         ["", "api", "machines", _, "director", "work"] => DIRECTOR_THREAD_SINCE,
         ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
+        ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
             "",
             "api",
@@ -856,9 +857,20 @@ mod tests {
     }
 
     mod director_thread {
-        use foundry_proto::messages::DIRECTOR_THREAD_SINCE;
+        use foundry_proto::messages::{DIRECTOR_CALLS_SINCE, DIRECTOR_THREAD_SINCE};
 
         use super::*;
+
+        #[test]
+        fn each_call_about_a_session_with_no_project_needs_the_constant() {
+            let machine = uuid::Uuid::new_v4();
+            for call in ["start", "send", "read", "end"] {
+                let path = format!("/api/machines/{machine}/director-thread/{call}");
+                assert_eq!(needs(&path, b"{}"), DIRECTOR_CALLS_SINCE, "{path}");
+            }
+            let other = format!("/api/machines/{machine}/usage");
+            assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL);
+        }
 
         #[test]
         fn an_entrys_work_needs_director_thread_since() {

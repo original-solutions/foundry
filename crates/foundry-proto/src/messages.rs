@@ -96,7 +96,8 @@ pub const STORAGE_SINCE: u16 = 47;
 pub const SANDBOX_SINCE: u16 = 48;
 pub const SCHEDULED_STARTS_SINCE: u16 = 49;
 pub const DIRECTOR_SAVE_SINCE: u16 = 50;
-pub const AGENT_PROVIDERS_SINCE: u16 = 51;
+pub const DIRECTOR_CALLS_SINCE: u16 = 51;
+pub const AGENT_PROVIDERS_SINCE: u16 = 52;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -898,7 +899,7 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn a_scheduled_start_needs_the_protocol_after_the_sandbox_and_this_build_speaks_it() {
+        fn a_scheduled_start_needs_the_protocol_after_the_sandbox() {
             assert_eq!(SCHEDULED_STARTS_SINCE, SANDBOX_SINCE + 1);
             const { assert!(PROTOCOL >= SCHEDULED_STARTS_SINCE) };
         }
@@ -908,9 +909,20 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn a_proposal_save_needs_the_protocol_after_scheduled_starts_and_this_build_speaks_it() {
+        fn a_proposal_save_needs_the_protocol_after_scheduled_starts() {
             assert_eq!(DIRECTOR_SAVE_SINCE, SCHEDULED_STARTS_SINCE + 1);
             const { assert!(PROTOCOL >= DIRECTOR_SAVE_SINCE) };
+        }
+    }
+
+    mod director_calls {
+        use super::super::*;
+
+        #[test]
+        fn the_director_thread_calls_need_the_protocol_after_a_proposal_save_and_this_build_speaks_it()
+         {
+            assert_eq!(DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE + 1);
+            const { assert!(PROTOCOL >= DIRECTOR_CALLS_SINCE) };
         }
     }
 
@@ -1941,7 +1953,7 @@ mod agent_providers_tests {
 
     #[test]
     fn agent_providers_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(AGENT_PROVIDERS_SINCE, DIRECTOR_SAVE_SINCE + 1);
+        assert_eq!(AGENT_PROVIDERS_SINCE, DIRECTOR_CALLS_SINCE + 1);
         const { assert!(PROTOCOL >= AGENT_PROVIDERS_SINCE) };
     }
 }

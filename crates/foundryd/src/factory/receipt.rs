@@ -108,7 +108,7 @@ pub fn check(attempt: &Attempt) -> Verdict {
     if wanted.is_empty() {
         return Verdict::Absent;
     }
-    let blocks = blocks(attempt.receipt);
+    let blocks = blocks(attempt.receipt, &wanted);
     let mut rejections = Vec::new();
     for criterion in &wanted {
         let matching: Vec<&Block> = blocks
@@ -152,7 +152,7 @@ pub fn needs_a_person(attempt: &Attempt) -> Vec<NeedsPerson> {
     let mut wanted = criteria(attempt.issue_body);
     let mut seen = BTreeSet::new();
     wanted.retain(|criterion| seen.insert(criterion.clone()));
-    let blocks = blocks(attempt.receipt);
+    let blocks = blocks(attempt.receipt, &wanted);
     wanted
         .into_iter()
         .filter_map(|criterion| {
@@ -179,14 +179,14 @@ struct Block {
     problems: Vec<String>,
 }
 
-fn blocks(receipt: &str) -> Vec<Block> {
+fn blocks(receipt: &str, wanted: &[String]) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut lines = Vec::new();
     for line in receipt.lines().chain([""]) {
         if !line.trim().is_empty() {
             lines.push(line.trim_end());
         } else if !lines.is_empty() {
-            blocks.push(Block::parse(&lines));
+            blocks.push(Block::parse(&lines, wanted));
             lines.clear();
         }
     }
@@ -194,12 +194,20 @@ fn blocks(receipt: &str) -> Vec<Block> {
 }
 
 impl Block {
-    fn parse(lines: &[&str]) -> Block {
+    fn parse(lines: &[&str], wanted: &[String]) -> Block {
         let mut block = Block {
             text: lines.join("\n"),
             ..Block::default()
         };
-        for line in lines {
+        let mut fields = lines;
+        if let Some((first, rest)) = lines.split_first()
+            && !lines.iter().any(|line| Block::is_criterion_line(line))
+            && wanted.iter().any(|criterion| criterion == first.trim())
+        {
+            block.criterion = Some(first.trim().to_string());
+            fields = rest;
+        }
+        for line in fields {
             let Some((key, value)) = line.split_once(':') else {
                 block.problems.push("a line is not a field".to_string());
                 continue;
@@ -215,6 +223,11 @@ impl Block {
             }
         }
         block
+    }
+
+    fn is_criterion_line(line: &str) -> bool {
+        line.split_once(':')
+            .is_some_and(|(key, _)| key.trim() == "criterion")
     }
 
     fn once(&mut self, name: &str, value: String, field: fn(&mut Block) -> &mut Option<String>) {
@@ -287,7 +300,7 @@ pub struct NamedPaths {
 
 pub fn named_paths(receipt: &str) -> NamedPaths {
     let mut named = NamedPaths::default();
-    for block in blocks(receipt) {
+    for block in blocks(receipt, &[]) {
         for test in &block.tests {
             match verified_path(test) {
                 Some(path) => {
@@ -1437,6 +1450,227 @@ mod tests {
                     "the pull request names the flag"
                 )]
             );
+        }
+    }
+
+    mod unprefixed_criterion_lines {
+        use super::*;
+
+        const COLON: &str = "1. In `src/a.rs`, `check` reads: the first line.";
+
+        fn issue() -> String {
+            format!(
+                "## Acceptance criteria\n\n- [ ] {COLON}\n- [x] The second thing works.\n\n## Notes\n"
+            )
+        }
+
+        fn colon() -> Option<String> {
+            Some(COLON.to_string())
+        }
+
+        fn unprefixed() -> String {
+            format!(
+                "  {COLON}  \n\
+                 test: crates/a/src/first.rs\n\
+                 implementation: crates/a/src/lib.rs\n\
+                 result: pass\n\
+                 \n\
+                 The second thing works.\n\
+                 test: web/src/Second.test.tsx\n\
+                 implementation: web/src/Second.tsx\n\
+                 result: pass\n"
+            )
+        }
+
+        fn listed(issue_body: &str, receipt: &str) -> Vec<NeedsPerson> {
+            let tree = Tree::new();
+            needs_a_person(&Attempt {
+                issue_body,
+                receipt,
+                blobs: &tree.blobs,
+                test_texts: &tree.test_texts,
+                not_executed: &tree.not_executed,
+            })
+        }
+
+        #[test]
+        fn a_receipt_of_two_criteria_without_the_prefix_is_accepted() {
+            assert_eq!(
+                Tree::new().check(&issue(), &unprefixed()),
+                Verdict::Accepted
+            );
+        }
+
+        #[test]
+        fn one_block_with_the_prefix_and_one_without_is_accepted() {
+            let receipt = unprefixed().replacen(
+                "The second thing works.\n",
+                "criterion: The second thing works.\n",
+                1,
+            );
+            assert_eq!(Tree::new().check(&issue(), &receipt), Verdict::Accepted);
+            let receipt = PASSING.replacen(
+                "criterion: The first thing works.\n",
+                "The first thing works.\n",
+                1,
+            );
+            assert_eq!(Tree::new().check(ISSUE, &receipt), Verdict::Accepted);
+        }
+
+        #[test]
+        fn a_first_line_one_word_off_the_criterion_is_rejected_as_today() {
+            let receipt = PASSING.replacen(
+                "criterion: The first thing works.\n",
+                "The first thing runs.\n",
+                1,
+            );
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![
+                    (first(), Reason::Missing),
+                    (None, Reason::Malformed("no criterion line".to_string())),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_criterion_line_without_the_prefix_that_is_not_first_is_rejected_as_today() {
+            let receipt = PASSING.replacen(
+                "criterion: The first thing works.\ntest: crates/a/src/first.rs\n",
+                "test: crates/a/src/first.rs\nThe first thing works.\n",
+                1,
+            );
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![
+                    (first(), Reason::Missing),
+                    (None, Reason::Malformed("no criterion line".to_string())),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_block_with_a_criterion_line_elsewhere_reads_its_first_line_as_today() {
+            let receipt = PASSING.replacen(
+                "criterion: The first thing works.\n",
+                "The first thing works.\ncriterion: The first thing works.\n",
+                1,
+            );
+            assert_eq!(
+                reasons(Tree::new().check(ISSUE, &receipt)),
+                vec![(
+                    first(),
+                    Reason::Malformed("a line is not a field".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn an_unprefixed_block_with_result_fail_is_rejected_with_its_reason() {
+            let receipt = unprefixed().replacen(
+                "result: pass\n",
+                "result: fail\nreason: the colon case has no test\n",
+                1,
+            );
+            assert_eq!(
+                reasons(Tree::new().check(&issue(), &receipt)),
+                vec![(
+                    colon(),
+                    Reason::Failed("the colon case has no test".to_string())
+                )]
+            );
+        }
+
+        #[test]
+        fn a_prefixed_and_an_unprefixed_block_for_one_criterion_are_a_duplicate() {
+            let block = format!(
+                "criterion: {COLON}\n\
+                 test: crates/a/src/first.rs\n\
+                 implementation: crates/a/src/lib.rs\n\
+                 result: pass\n"
+            );
+            for receipt in [
+                format!("{}\n{block}", unprefixed()),
+                format!("{block}\n{}", unprefixed()),
+            ] {
+                assert_eq!(
+                    reasons(Tree::new().check(&issue(), &receipt)),
+                    vec![(colon(), Reason::Duplicate)],
+                    "{receipt}"
+                );
+            }
+            let twice = unprefixed().split("\n\n").next().unwrap().to_string();
+            let receipt = format!("{}\n{twice}\n", unprefixed());
+            assert_eq!(
+                reasons(Tree::new().check(&issue(), &receipt)),
+                vec![(colon(), Reason::Duplicate)]
+            );
+        }
+
+        #[test]
+        fn an_unprefixed_block_missing_a_field_or_naming_a_path_not_in_the_tree_is_rejected() {
+            for (from, to, reason) in [
+                (
+                    "test: crates/a/src/first.rs\n",
+                    "",
+                    Reason::Malformed("no test line".to_string()),
+                ),
+                (
+                    "implementation: crates/a/src/lib.rs\n",
+                    "",
+                    Reason::Malformed("no implementation line".to_string()),
+                ),
+                (
+                    "result: pass\n",
+                    "",
+                    Reason::Malformed("no result line".to_string()),
+                ),
+                (
+                    "crates/a/src/lib.rs",
+                    "crates/a/src/gone.rs",
+                    Reason::NotABlob("crates/a/src/gone.rs".to_string()),
+                ),
+            ] {
+                let receipt = unprefixed().replacen(from, to, 1);
+                assert_eq!(
+                    reasons(Tree::new().check(&issue(), &receipt)),
+                    vec![(colon(), reason)],
+                    "{from}"
+                );
+            }
+        }
+
+        #[test]
+        fn needs_a_person_lists_the_item_of_an_unprefixed_block() {
+            let receipt = unprefixed().replacen(
+                "result: pass\n",
+                "result: pass\nreason: needs a person: a person reads the receipt\n",
+                1,
+            );
+            assert_eq!(Tree::new().check(&issue(), &receipt), Verdict::Accepted);
+            assert_eq!(
+                listed(&issue(), &receipt),
+                vec![NeedsPerson {
+                    criterion: COLON.to_string(),
+                    what: "a person reads the receipt".to_string(),
+                }]
+            );
+        }
+
+        #[test]
+        fn the_paths_named_by_an_unprefixed_block_are_the_same() {
+            let prefixed = unprefixed()
+                .replacen(
+                    &format!("  {COLON}  \n"),
+                    &format!("criterion: {COLON}\n"),
+                    1,
+                )
+                .replacen(
+                    "The second thing works.\n",
+                    "criterion: The second thing works.\n",
+                    1,
+                );
+            assert_eq!(named_paths(&unprefixed()), named_paths(&prefixed));
         }
     }
 }

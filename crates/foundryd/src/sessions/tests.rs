@@ -3269,6 +3269,7 @@ mod field_lessons {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();
@@ -3864,6 +3865,7 @@ mod unsettle {
             account: None,
             run: None,
             origin: None,
+            director_thread: false,
         }
     }
 
@@ -6068,6 +6070,7 @@ mod resume_on_its_account {
             account,
             run: None,
             origin: None,
+            director_thread: false,
         };
         let id = body.id;
         let mut store = f.store.lock().unwrap();
@@ -7386,7 +7389,6 @@ mod scheduled {
         let project = ProjectId::random();
         FactoryLaunch {
             id: SessionId::random(),
-            project,
             mark: Mark {
                 owner: MarkOwner::Project(project),
                 kind: Some(MarkKind::Build),
@@ -7870,6 +7872,7 @@ mod scheduled {
                     provider: foundry_proto::factory::Provider::Claude,
                     run: None,
                     origin: Some(origin()),
+                    director_thread: false,
                 },
             };
             store.apply(&AnyRecord::Session(record), f.me).unwrap();

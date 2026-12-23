@@ -18,6 +18,7 @@
 //! the resume step reads as an interruption. Any other refusal of a turn read is failed. No answer
 //! holds a token, and every reason is passed through [`redact`](crate::secrets::redact) first.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
@@ -25,13 +26,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
+use super::director_thread::sessions::{
+    NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart,
+    ThreadState,
+};
 use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
+use super::pass::Book;
 use super::worker::{
     CouncilReviewRead, CouncilReviewStart, CreateWorkspace, DirectorCitation, DirectorRead,
     DirectorResult, DirectorStart, DirectorState, FactoryFile, FileRead, ResumeRefused, Resumed,
-    ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop, RulingStopRead, Target, Worker,
-    WorkerError, fleet_machine,
+    ReviewRead, ReviewStart, RulingRead, RulingStart, RulingStop, RulingStopRead, StoreView,
+    Target, Worker, WorkerError, fleet_machine,
 };
 use crate::secrets::redact;
 use crate::sessions::factory::{FactoryStart, GateStart, SendRefused};
@@ -711,6 +717,132 @@ fn archive_request(workspace: WorkspaceId) -> Request {
     Request {
         path: format!("/api/workspaces/{workspace}/archive"),
         body: Some(serde_json::json!({ "force": true })),
+    }
+}
+
+pub struct FleetThreads {
+    worker: FleetWorker,
+    book: Arc<Book>,
+}
+
+impl FleetThreads {
+    pub fn new(reach: Reach, runtime: tokio::runtime::Handle, book: Arc<Book>) -> Self {
+        Self {
+            worker: FleetWorker::new(reach, runtime),
+            book,
+        }
+    }
+
+    fn ask(&self, machine: MachineId, call: &str, body: Value) -> Result<Answer, WorkerError> {
+        let answer = self.worker.answered(Request {
+            path: format!("/api/machines/{machine}/director-thread/{call}"),
+            body: Some(body),
+        })?;
+        if success(&answer) {
+            return Ok(answer);
+        }
+        let said = reason(&answer);
+        Err(match answer.status {
+            _ if refused_for(&answer, SANDBOX_REFUSED) => WorkerError::Held(said),
+            404 | 410 => WorkerError::Gone(said),
+            _ => WorkerError::Failed(said),
+        })
+    }
+
+    fn started(&self, machine: MachineId, body: Value) -> Result<ThreadSession, WorkerError> {
+        thread_answer(&self.ask(machine, "start", body)?)
+    }
+}
+
+fn thread_answer<T: serde::de::DeserializeOwned>(answer: &Answer) -> Result<T, WorkerError> {
+    serde_json::from_slice(&answer.body).map_err(|_| {
+        WorkerError::Failed("the machine's answer is not the one this call has".into())
+    })
+}
+
+impl ThreadSessions for FleetThreads {
+    fn place(&self, kind: ThreadKind) -> Result<MachineId, NotPlaced> {
+        let Reach { store, peers, .. } = &self.worker.reach;
+        let me = peers.me();
+        let online = peers.online();
+        let read = {
+            let store = store.lock().unwrap();
+            StoreView::read(&store, me, online, BTreeMap::new())
+                .and_then(|view| Ok((view, store.settings()?)))
+        };
+        let (view, settings) = read.map_err(|error| NotPlaced {
+            reason: redact(&format!("the store could not be read: {error}")),
+            paused: false,
+        })?;
+        self.book
+            .place_thread(&view, &settings, me, kind == ThreadKind::HandOff)
+            .map_err(|refused| NotPlaced {
+                reason: refused.reasons.join("; "),
+                paused: refused.paused,
+            })
+    }
+
+    fn start(&self, machine: MachineId, start: ThreadStart) -> Result<ThreadSession, WorkerError> {
+        if start.kind == ThreadKind::Conversation {
+            return self.started(machine, serde_json::json!({ "start": start }));
+        }
+        if !self.book.starting_thread(machine) {
+            return Err(WorkerError::Failed(format!(
+                "no gate slot was taken for a hand-off on machine {machine}"
+            )));
+        }
+        let workspace = WorkspaceId::random();
+        let body = serde_json::json!({ "workspace": workspace, "start": start });
+        let started = self.started(machine, body);
+        match &started {
+            Ok(session) => self
+                .book
+                .thread_started(machine, session.workspace, session.session),
+            Err(_) => {
+                let body = serde_json::json!({ "kind": start.kind, "workspace": workspace });
+                if let Err(error) = self.ask(machine, "end", body) {
+                    tracing::debug!(%machine, %workspace, %error, "a hand-off that did not start was not ended");
+                }
+                self.book.thread_not_started(machine);
+            }
+        }
+        started
+    }
+
+    fn send(
+        &self,
+        session: &ThreadSession,
+        files: Vec<ThreadFile>,
+        line: String,
+    ) -> Result<(), WorkerError> {
+        let body = serde_json::json!({ "session": session, "files": files, "line": line });
+        self.ask(session.machine, "send", body).map(drop)
+    }
+
+    fn read(&self, session: &ThreadSession) -> Result<ThreadRead, WorkerError> {
+        let body = serde_json::json!({ "session": session });
+        let read = self
+            .ask(session.machine, "read", body)
+            .and_then(|answer| thread_answer::<ThreadRead>(&answer));
+        let over = match &read {
+            Ok(read) => matches!(read.state, ThreadState::Ended { .. }),
+            Err(error) => matches!(error, WorkerError::Gone(_)),
+        };
+        if over {
+            self.book.thread_ended(session.session);
+        }
+        read
+    }
+
+    fn end(&self, session: &ThreadSession) -> Result<(), WorkerError> {
+        let body = serde_json::json!({
+            "kind": session.kind,
+            "workspace": session.workspace,
+            "session": session.session,
+        });
+        let ended = self.ask(session.machine, "end", body).map(drop);
+        self.book.thread_ended(session.session);
+        ended
     }
 }
 
@@ -2500,6 +2632,503 @@ mod tests {
             assert_eq!(learnings.len(), 1, "{shown}");
             assert_eq!(learnings[0].number, 3);
             assert_eq!(learnings[0].text, "see https://***@github.com/a/b");
+        }
+    }
+
+    mod director_thread {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        use foundry_proto::record::{AnyRecord, MachineSample, Record};
+        use foundry_proto::settings::{Limits, SharedSettings};
+        use foundry_proto::units::Bytes as Size;
+        use futures::future::BoxFuture;
+        use serde_json::json;
+
+        use super::*;
+        use crate::api::Api;
+        use crate::factory::director_thread::sessions::{
+            NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
+            ThreadStart, ThreadState, ThreadTranscript,
+        };
+        use crate::factory::pass::Book;
+        use crate::sessions::{self, Sessions};
+        use crate::sync::{Conn, Dialer};
+        use crate::terminals::Terminals;
+
+        struct NoDial;
+
+        impl Dialer for NoDial {
+            fn dial(
+                &self,
+                _: &foundry_proto::settings::Machine,
+            ) -> BoxFuture<'static, std::io::Result<Conn>> {
+                Box::pin(async { Err(std::io::Error::other("no peers in these tests")) })
+            }
+        }
+
+        #[derive(Default)]
+        struct Answers {
+            asked: Mutex<Vec<(String, Value)>>,
+            answers: Mutex<VecDeque<Result<Answer, CallError>>>,
+        }
+
+        impl Carrier for Answers {
+            fn call<'a>(
+                &'a self,
+                path: &'a str,
+                body: &'a [u8],
+            ) -> Answering<'a, Result<Answer, CallError>> {
+                let asked = (path.to_owned(), serde_json::from_slice(body).unwrap());
+                self.asked.lock().unwrap().push(asked);
+                let answer = self.answers.lock().unwrap().pop_front();
+                Box::pin(async move { answer.expect("a call the test expects") })
+            }
+        }
+
+        struct Fx {
+            _dir: tempfile::TempDir,
+            _runtime: tokio::runtime::Runtime,
+            me: MachineId,
+            store: Arc<Mutex<Store>>,
+            carrier: Arc<Answers>,
+            book: Arc<Book>,
+            threads: FleetThreads,
+        }
+
+        impl Fx {
+            fn new() -> Fx {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path();
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let me = MachineId::random();
+                let store = Arc::new(Mutex::new(Store::open(path.join("foundry.db")).unwrap()));
+                let peers = Peers::new(me, store.clone(), Arc::new(NoDial));
+                let terminals = Arc::new(Terminals::new(
+                    me,
+                    store.clone(),
+                    path,
+                    path.join("no-holder"),
+                ));
+                let workspaces =
+                    Arc::new(Workspaces::new(me, store.clone(), path, terminals.clone()));
+                let sessions = Arc::new(Sessions::new(
+                    me,
+                    store.clone(),
+                    terminals.clone(),
+                    path,
+                    sessions::Config {
+                        claude: vec!["claude".into()],
+                        codex: vec!["codex".into()],
+                        claude_json: path.join(".claude.json"),
+                        hook_port: 9,
+                        gateway_url: None,
+                        sandbox: None,
+                    },
+                ));
+                let api = Api::new(
+                    store.clone(),
+                    peers,
+                    terminals,
+                    workspaces,
+                    sessions,
+                    Vec::new(),
+                );
+                let carrier = Arc::new(Answers::default());
+                let book = Arc::new(Book::default());
+                let reach = Reach {
+                    carrier: carrier.clone(),
+                    ..crate::api::factory::reach(&api)
+                };
+                let threads = FleetThreads::new(reach, runtime.handle().clone(), book.clone());
+                let f = Fx {
+                    _dir: dir,
+                    _runtime: runtime,
+                    me,
+                    store,
+                    carrier,
+                    book,
+                    threads,
+                };
+                f.sampled();
+                f.settings(1, |settings| settings);
+                f
+            }
+
+            fn sampled(&self) {
+                self.store
+                    .lock()
+                    .unwrap()
+                    .write_own(|version| {
+                        AnyRecord::MachineSample(Record {
+                            owner: self.me,
+                            version,
+                            deleted: false,
+                            body: MachineSample {
+                                free_memory: Size(8_000_000_000),
+                                free_data_volume: Size(100_000_000_000),
+                                ..MachineSample::fixture()
+                            },
+                        })
+                    })
+                    .unwrap();
+            }
+
+            fn settings(&self, seq: u64, with: impl FnOnce(SharedSettings) -> SharedSettings) {
+                let mut settings = SharedSettings {
+                    seq,
+                    ..SharedSettings::default()
+                };
+                settings
+                    .factory
+                    .get_or_insert_with(Default::default)
+                    .max_gates = 1;
+                settings.limits.insert(
+                    self.me,
+                    Limits {
+                        max_sessions: 4,
+                        max_load_per_core: 1.0,
+                        min_free_disk: Size(10_000_000_000),
+                    },
+                );
+                assert!(
+                    self.store
+                        .lock()
+                        .unwrap()
+                        .apply_settings(with(settings))
+                        .unwrap()
+                );
+            }
+
+            fn answers(&self, answer: Result<Answer, CallError>) {
+                self.carrier.answers.lock().unwrap().push_back(answer);
+            }
+
+            fn asked(&self) -> Vec<(String, Value)> {
+                std::mem::take(&mut *self.carrier.asked.lock().unwrap())
+            }
+
+            fn path(&self, call: &str) -> String {
+                format!("/api/machines/{}/director-thread/{call}", self.me)
+            }
+
+            fn session(&self, kind: ThreadKind) -> ThreadSession {
+                ThreadSession {
+                    kind,
+                    machine: self.me,
+                    workspace: WorkspaceId::random(),
+                    session: SessionId::random(),
+                }
+            }
+
+            fn started(&self) -> ThreadSession {
+                let session = self.session(ThreadKind::HandOff);
+                assert_eq!(self.threads.place(ThreadKind::HandOff), Ok(self.me));
+                self.answers(Ok(says(201, &json!(session))));
+                assert_eq!(
+                    self.threads.start(self.me, start(ThreadKind::HandOff)),
+                    Ok(session.clone())
+                );
+                self.asked();
+                session
+            }
+        }
+
+        fn says(status: u16, body: &Value) -> Answer {
+            answer(status, &body.to_string())
+        }
+
+        fn files() -> Vec<ThreadFile> {
+            vec![ThreadFile {
+                name: "note-1.txt".to_owned(),
+                text: "the note".to_owned(),
+            }]
+        }
+
+        fn start(kind: ThreadKind) -> ThreadStart {
+            ThreadStart {
+                kind,
+                effort: "high".to_owned(),
+                files: files(),
+                line: "Read note-1.txt.".to_owned(),
+            }
+        }
+
+        fn no_slot() -> Result<MachineId, NotPlaced> {
+            Err(NotPlaced {
+                reason: "no gate slot is free".to_owned(),
+                paused: false,
+            })
+        }
+
+        #[test]
+        fn each_kind_is_placed_and_only_a_hand_off_takes_a_gate_slot() {
+            let f = Fx::new();
+            for _ in 0..2 {
+                assert_eq!(f.threads.place(ThreadKind::Conversation), Ok(f.me));
+            }
+            assert_eq!(f.book.thread_slots(), 0);
+            assert_eq!(f.threads.place(ThreadKind::HandOff), Ok(f.me));
+            assert_eq!(f.book.thread_slots(), 1);
+            assert_eq!(f.threads.place(ThreadKind::HandOff), no_slot());
+            assert_eq!(f.threads.place(ThreadKind::Conversation), Ok(f.me));
+            assert_eq!(f.asked(), []);
+        }
+
+        #[test]
+        fn a_fleet_whose_only_machine_is_paused_says_so_and_one_out_of_disk_does_not() {
+            let f = Fx::new();
+            f.settings(2, |mut settings| {
+                settings.paused.insert(f.me);
+                settings
+            });
+            for kind in [ThreadKind::Conversation, ThreadKind::HandOff] {
+                let refused = f.threads.place(kind).unwrap_err();
+                assert!(refused.paused, "{refused:?}");
+                assert!(!refused.reason.is_empty());
+            }
+            f.settings(3, |mut settings| {
+                settings.limits.get_mut(&f.me).unwrap().min_free_disk = Size(200_000_000_000);
+                settings
+            });
+            for kind in [ThreadKind::Conversation, ThreadKind::HandOff] {
+                let refused = f.threads.place(kind).unwrap_err();
+                assert!(!refused.paused, "{refused:?}");
+                assert!(!refused.reason.is_empty());
+            }
+            assert_eq!(f.book.thread_slots(), 0);
+        }
+
+        #[test]
+        fn a_conversations_start_is_carried_with_no_workspace_and_takes_no_slot() {
+            let f = Fx::new();
+            let session = f.session(ThreadKind::Conversation);
+            f.answers(Ok(says(201, &json!(session))));
+            assert_eq!(
+                f.threads.start(f.me, start(ThreadKind::Conversation)),
+                Ok(session)
+            );
+            assert_eq!(
+                f.asked(),
+                [(
+                    f.path("start"),
+                    json!({"start": {
+                        "kind": "conversation",
+                        "effort": "high",
+                        "files": [{"name": "note-1.txt", "text": "the note"}],
+                        "line": "Read note-1.txt.",
+                    }})
+                )]
+            );
+            assert_eq!(f.book.thread_slots(), 0);
+        }
+
+        #[test]
+        fn a_conversation_that_could_not_start_leaves_a_hand_offs_slot_alone() {
+            let f = Fx::new();
+            assert_eq!(f.threads.place(ThreadKind::HandOff), Ok(f.me));
+            f.answers(Ok(says(500, &json!({"error": "no holder"}))));
+            assert_eq!(
+                f.threads.start(f.me, start(ThreadKind::Conversation)),
+                Err(WorkerError::Failed("no holder".to_owned()))
+            );
+            assert_eq!(f.asked().len(), 1);
+            assert_eq!(f.book.thread_slots(), 1);
+        }
+
+        #[test]
+        fn each_hand_off_starts_in_a_workspace_of_its_own_and_ends_with_its_slot_given_back() {
+            let f = Fx::new();
+            let mut workspaces = Vec::new();
+            for _ in 0..2 {
+                let session = f.session(ThreadKind::HandOff);
+                assert_eq!(f.threads.place(ThreadKind::HandOff), Ok(f.me));
+                f.answers(Ok(says(201, &json!(session))));
+                assert_eq!(
+                    f.threads.start(f.me, start(ThreadKind::HandOff)),
+                    Ok(session.clone())
+                );
+                let asked = f.asked();
+                assert_eq!(asked.len(), 1);
+                assert_eq!(asked[0].0, f.path("start"));
+                assert_eq!(asked[0].1["start"], json!(start(ThreadKind::HandOff)));
+                workspaces.push(asked[0].1["workspace"].as_str().unwrap().to_owned());
+                assert_eq!(f.threads.place(ThreadKind::HandOff), no_slot());
+
+                f.answers(Ok(answer(204, "")));
+                assert_eq!(f.threads.end(&session), Ok(()));
+                assert_eq!(
+                    f.asked(),
+                    [(
+                        f.path("end"),
+                        json!({
+                            "kind": "hand-off",
+                            "workspace": session.workspace,
+                            "session": session.session,
+                        })
+                    )]
+                );
+                assert_eq!(f.book.thread_slots(), 0);
+            }
+            assert_ne!(workspaces[0], workspaces[1]);
+        }
+
+        #[test]
+        fn a_hand_off_whose_start_fails_is_ended_by_its_workspace_and_gives_its_slot_back() {
+            let f = Fx::new();
+            for (refused, expected) in [
+                (
+                    Ok(says(500, &json!({"error": "no holder"}))),
+                    WorkerError::Failed("no holder".to_owned()),
+                ),
+                (
+                    Ok(says(
+                        503,
+                        &json!({"error": "no bwrap", "reason": SANDBOX_REFUSED}),
+                    )),
+                    WorkerError::Held("no bwrap".to_owned()),
+                ),
+                (
+                    Err(CallError::Lost("mac".into())),
+                    not_answered(&CallError::Lost("mac".into())),
+                ),
+                (
+                    Ok(answer(201, "{}")),
+                    WorkerError::Failed(
+                        "the machine's answer is not the one this call has".to_owned(),
+                    ),
+                ),
+            ] {
+                assert_eq!(f.threads.place(ThreadKind::HandOff), Ok(f.me));
+                f.answers(refused);
+                f.answers(Err(CallError::Down("mac".into())));
+                assert_eq!(
+                    f.threads.start(f.me, start(ThreadKind::HandOff)),
+                    Err(expected)
+                );
+                let asked = f.asked();
+                assert_eq!(asked.len(), 2);
+                assert_eq!(asked[1].0, f.path("end"));
+                assert_eq!(
+                    asked[1].1,
+                    json!({"kind": "hand-off", "workspace": asked[0].1["workspace"]})
+                );
+                assert_eq!(f.book.thread_slots(), 0);
+            }
+        }
+
+        #[test]
+        fn a_hand_off_that_was_not_placed_is_not_started() {
+            let f = Fx::new();
+            let refused = f.threads.start(f.me, start(ThreadKind::HandOff));
+            assert!(
+                matches!(refused, Err(WorkerError::Failed(_))),
+                "{refused:?}"
+            );
+            assert_eq!(f.asked(), []);
+        }
+
+        #[test]
+        fn an_end_that_did_not_reach_its_machine_still_gives_the_slot_back() {
+            let f = Fx::new();
+            let session = f.started();
+            f.answers(Err(CallError::Offline("mac".into())));
+            assert!(matches!(
+                f.threads.end(&session),
+                Err(WorkerError::Unreachable(_))
+            ));
+            assert_eq!(f.book.thread_slots(), 0);
+        }
+
+        #[test]
+        fn a_message_is_carried_with_its_files_and_a_refusal_keeps_the_machines_words() {
+            let f = Fx::new();
+            let session = f.session(ThreadKind::Conversation);
+            let send = || {
+                f.threads
+                    .send(&session, files(), "Read note-1.txt.".to_owned())
+            };
+            f.answers(Ok(answer(204, "")));
+            assert_eq!(send(), Ok(()));
+            assert_eq!(
+                f.asked(),
+                [(
+                    f.path("send"),
+                    json!({
+                        "session": session,
+                        "files": [{"name": "note-1.txt", "text": "the note"}],
+                        "line": "Read note-1.txt.",
+                    })
+                )]
+            );
+            for (status, expected) in [
+                (409, WorkerError::Failed("said".to_owned())),
+                (410, WorkerError::Gone("said".to_owned())),
+                (404, WorkerError::Gone("said".to_owned())),
+            ] {
+                f.answers(Ok(says(status, &json!({"error": "said"}))));
+                assert_eq!(send(), Err(expected));
+            }
+            f.answers(Err(CallError::Older("mac".into())));
+            assert!(matches!(send(), Err(WorkerError::Failed(_))));
+        }
+
+        #[test]
+        fn a_read_gives_what_the_machine_said_and_an_ended_part_gives_its_slot_back() {
+            let f = Fx::new();
+            let session = f.started();
+            let rest = ThreadRead {
+                state: ThreadState::Rest {
+                    turn: 2,
+                    text: "done".to_owned(),
+                },
+                path: Some("/t.jsonl".to_owned()),
+                transcript: Some(ThreadTranscript {
+                    tokens: 6543,
+                    compacted: true,
+                }),
+            };
+            f.answers(Ok(says(200, &json!(rest))));
+            assert_eq!(f.threads.read(&session), Ok(rest));
+            assert_eq!(f.asked(), [(f.path("read"), json!({"session": session}))]);
+            f.answers(Ok(answer(200, "[]")));
+            assert!(matches!(
+                f.threads.read(&session),
+                Err(WorkerError::Failed(_))
+            ));
+            f.answers(Err(CallError::Offline("mac".into())));
+            assert!(matches!(
+                f.threads.read(&session),
+                Err(WorkerError::Unreachable(_))
+            ));
+            assert_eq!(f.book.thread_slots(), 1);
+
+            let ended = ThreadRead {
+                state: ThreadState::Ended {
+                    reason: "it exited".to_owned(),
+                },
+                path: None,
+                transcript: None,
+            };
+            f.answers(Ok(says(200, &json!(ended))));
+            assert_eq!(f.threads.read(&session), Ok(ended));
+            assert_eq!(f.book.thread_slots(), 0);
+        }
+
+        #[test]
+        fn a_part_its_machine_no_longer_knows_gives_its_slot_back() {
+            let f = Fx::new();
+            let session = f.started();
+            f.answers(Ok(says(404, &json!({"error": "no such session"}))));
+            assert_eq!(
+                f.threads.read(&session),
+                Err(WorkerError::Gone("no such session".to_owned()))
+            );
+            assert_eq!(f.book.thread_slots(), 0);
         }
     }
 

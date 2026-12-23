@@ -85,6 +85,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Provider::is_claude")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Provider>"))]
     pub provider: Provider,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub director_thread: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,6 +349,7 @@ pub(crate) mod tests {
                 account: None,
                 run: None,
                 origin: None,
+                director_thread: false,
             },
         }
     }
@@ -616,6 +620,21 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_session_record_says_it_is_a_director_threads_only_when_it_is() {
+            let mut record = session();
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert!(json.get("director_thread").is_none(), "{json}");
+            let read: Session = serde_json::from_value(json).unwrap();
+            assert!(!read.director_thread);
+
+            record.body.director_thread = true;
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert_eq!(json["director_thread"], true);
+            let read: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(read, record.body);
+        }
+
+        #[test]
         fn a_session_without_an_origin_round_trips_and_writes_no_origin_key() {
             let record = session();
             assert_eq!(record.body.origin, None);
@@ -870,6 +889,7 @@ pub(crate) mod tests {
                         account: None,
                         run: None,
                         origin: None,
+                        director_thread: false,
                     },
                 }),
             ),
@@ -1092,6 +1112,7 @@ pub(crate) mod tests {
                     account: None,
                     run: None,
                     origin: None,
+                    director_thread: false,
                 },
             }
         }

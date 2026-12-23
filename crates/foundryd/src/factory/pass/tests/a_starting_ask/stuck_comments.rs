@@ -169,6 +169,7 @@ mod an_instructors_comment {
             account: None,
             run: Some(run.clone()),
             origin: None,
+            director_thread: false,
         }
     }
 
