@@ -6547,6 +6547,29 @@ pub(crate) mod tests {
             assert_eq!(serde_json::to_string(&bare_run()).unwrap(), BEFORE_RUN);
         }
 
+        mod merge_blocked {
+            use super::*;
+
+            #[test]
+            fn a_run_written_without_it_parses_to_none_and_writes_no_key() {
+                let run = bare_run();
+                assert_eq!(run.merge_blocked, None);
+                assert_eq!(serde_json::to_string(&run).unwrap(), BEFORE_RUN);
+                assert_eq!(bare_status().runs[0].merge_blocked, None);
+            }
+
+            #[test]
+            fn the_sentence_round_trips_under_its_own_key() {
+                let run = LiveRun {
+                    merge_blocked: Some("Checks still running".into()),
+                    ..bare_run()
+                };
+                let json = serde_json::to_value(&run).unwrap();
+                assert_eq!(json["merge_blocked"], "Checks still running");
+                assert_round_trip(&run);
+            }
+        }
+
         #[test]
         fn a_live_run_with_its_notes_set_round_trips() {
             let machine = MachineId::random();

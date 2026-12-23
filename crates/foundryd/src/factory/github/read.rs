@@ -4102,7 +4102,7 @@ mod tests {
 
     // Pull requests.
 
-    const PR_VIEW: &str = "{\"createdAt\":\"2026-10-29T05:50:00Z\",\"baseRefName\":\"main\",\"headRefName\":\"t3code/2bb65018\",\"headRefOid\":\"4f1c2d3e4a5b60718293a4b5c6d7e8f901234567\",\"isCrossRepository\":false,\"isDraft\":true,\"mergeable\":\"MERGEABLE\",\"number\":2,\"state\":\"OPEN\"}";
+    const PR_VIEW: &str = "{\"createdAt\":\"2026-10-29T05:50:00Z\",\"baseRefName\":\"main\",\"headRefName\":\"t3code/2bb65018\",\"headRefOid\":\"4f1c2d3e4a5b60718293a4b5c6d7e8f901234567\",\"isCrossRepository\":false,\"isDraft\":true,\"mergeStateStatus\":\"BLOCKED\",\"mergeable\":\"MERGEABLE\",\"number\":2,\"state\":\"OPEN\"}";
 
     fn pr_view(state: &str, draft: bool) -> String {
         format!(
@@ -4118,7 +4118,7 @@ mod tests {
             "--repo",
             REPO,
             "--json",
-            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt",
+            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,mergeStateStatus,createdAt",
         ])
     }
 
@@ -4139,9 +4139,48 @@ mod tests {
                 base_ref: "main".into(),
                 head_sha: HEAD_SHA.into(),
                 mergeable: Mergeable::Mergeable,
+                merge_state: MergeState::Blocked,
                 created_at: "2026-10-29T05:50:00Z".into(),
             })
         );
+    }
+
+    mod merge_blocked {
+        use super::*;
+
+        #[test]
+        fn pull_request_reads_githubs_merge_state_and_anything_else_as_unknown() {
+            for (raw, merge_state) in [
+                ("\"BEHIND\"", MergeState::Behind),
+                ("\"BLOCKED\"", MergeState::Blocked),
+                ("\"CLEAN\"", MergeState::Clean),
+                ("\"DIRTY\"", MergeState::Dirty),
+                ("\"DRAFT\"", MergeState::Draft),
+                ("\"HAS_HOOKS\"", MergeState::HasHooks),
+                ("\"UNSTABLE\"", MergeState::Unstable),
+                ("\"UNKNOWN\"", MergeState::Unknown),
+                ("\"SOMETHING_NEW\"", MergeState::Unknown),
+                ("\"\"", MergeState::Unknown),
+                ("null", MergeState::Unknown),
+                ("7", MergeState::Unknown),
+            ] {
+                let fake =
+                    FakeTracker::answering([Answer::ok(PR_VIEW.replace("\"BLOCKED\"", raw))]);
+                let pr = pull_request(&fake, REPO, 2).unwrap().unwrap();
+                assert_eq!(fake.calls(), vec![pr_view_call("2")], "{raw}");
+                assert_eq!(pr.merge_state, merge_state, "{raw}");
+            }
+        }
+
+        #[test]
+        fn a_view_without_the_merge_state_reads_as_unknown() {
+            let fake = FakeTracker::answering([Answer::ok(
+                PR_VIEW.replace("\"mergeStateStatus\":\"BLOCKED\",", ""),
+            )]);
+            let pr = pull_request(&fake, REPO, 2).unwrap().unwrap();
+            assert_eq!(pr.merge_state, MergeState::Unknown);
+            assert_eq!(pr.mergeable, Mergeable::Mergeable);
+        }
     }
 
     #[test]

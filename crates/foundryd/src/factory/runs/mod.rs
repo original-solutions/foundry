@@ -2496,6 +2496,7 @@ pub(crate) mod testing {
                             "baseRefName": pull.base,
                             "headRefOid": SHA,
                             "mergeable": "MERGEABLE",
+                            "mergeStateStatus": "CLEAN",
                             "createdAt": LABELED_AT,
                         })
                         .to_string()),

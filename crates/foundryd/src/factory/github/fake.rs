@@ -427,6 +427,8 @@ pub struct FakePull {
     pub closes: Vec<u64>,
     pub files: Vec<ChangedFile>,
     pub feedback: Vec<Feedback>,
+    pub checks: Checks,
+    pub review: Review,
 }
 
 impl FakePull {
@@ -449,6 +451,8 @@ impl FakePull {
             closes: Vec::new(),
             files: Vec::new(),
             feedback: Vec::new(),
+            checks: Checks::None,
+            review: Review::None,
         }
     }
 }
@@ -1498,8 +1502,8 @@ impl Tracker for FakeGitHub {
                     url: crate::factory::pull_url(repo, number),
                     state,
                     draft: fake.pull.is_draft,
-                    checks: Checks::None,
-                    review: Review::None,
+                    checks: fake.checks,
+                    review: fake.review,
                     head: fake.pull.head_sha.clone(),
                 },
                 mergeable: fake.pull.mergeable,

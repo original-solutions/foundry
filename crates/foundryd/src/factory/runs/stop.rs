@@ -2796,6 +2796,399 @@ mod tests {
 
         // ----- a merged or closed pull request, a closed issue -----
 
+        mod merge_blocked {
+            use super::*;
+            use crate::factory::github::{MergeState, Mergeable};
+            use crate::workspaces::{Checks, Review};
+
+            const EVERY: Duration = Duration::from_secs(5 * 60);
+            const SOON: Duration = Duration::from_secs(60);
+            const SECOND: Duration = Duration::from_secs(1);
+
+            fn github_says(rig: &Rig, change: impl FnOnce(&mut FakePull)) {
+                let mut fake = FakePull::new(12, BRANCH, SHA);
+                fake.pull = pull(PullState::Open);
+                fake.pull.is_draft = false;
+                change(&mut fake);
+                rig.fake.put_pull(REPO, fake);
+            }
+
+            fn gated_run() -> (Rig, RunId) {
+                let (mut rig, run) = pr_open_run();
+                rig.step(&run, &format!("gate-passed {SHA} 1"));
+                rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
+                github_says(&rig, |_| {});
+                (rig, run)
+            }
+
+            fn blocked(rig: &Rig, run: &RunId) -> Option<String> {
+                let ctx = rig.ctx();
+                ctx.reads().merge_blocked(run)
+            }
+
+            fn conflicts(rig: &Rig, run: &RunId) -> bool {
+                let ctx = rig.ctx();
+                ctx.reads().conflicting(run)
+            }
+
+            fn reads(rig: &Rig) -> usize {
+                counted(&rig.fake, Op::PullRequest, 12)
+            }
+
+            fn second_reads(rig: &Rig) -> usize {
+                counted(&rig.fake, Op::PullRequestSummary, 12)
+            }
+
+            #[test]
+            fn a_conflict_covers_every_other_reason() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.mergeable = Mergeable::Conflicting;
+                    fake.pull.merge_state = MergeState::Dirty;
+                    fake.pull.head_sha = "b".repeat(40);
+                    fake.pull.is_draft = true;
+                });
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(blocked(&rig, &run), None);
+                assert!(conflicts(&rig, &run));
+                assert_eq!(second_reads(&rig), 0);
+            }
+
+            #[test]
+            fn new_commits_since_the_gate_passed_block_it_before_a_draft_does() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.head_sha = "b".repeat(40);
+                    fake.pull.is_draft = true;
+                    fake.pull.merge_state = MergeState::Blocked;
+                });
+                pass(&rig, &run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("New commits since the gate passed")
+                );
+            }
+
+            #[test]
+            fn a_draft_blocks_it_before_a_base_that_moved_does() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.is_draft = true;
+                    fake.pull.merge_state = MergeState::Behind;
+                });
+                pass(&rig, &run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("The pull request is a draft")
+                );
+            }
+
+            #[test]
+            fn a_branch_behind_its_base_blocks_it() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Behind;
+                });
+                pass(&rig, &run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Behind its base branch")
+                );
+            }
+
+            #[test]
+            fn pending_checks_block_it() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Blocked;
+                    fake.checks = Checks::Pending;
+                    fake.review = Review::Required;
+                });
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run).as_deref(), Some("Checks still running"));
+            }
+
+            #[test]
+            fn failing_checks_block_it() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Blocked;
+                    fake.checks = Checks::Failing;
+                    fake.review = Review::ChangesRequested;
+                });
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run).as_deref(), Some("Checks failing"));
+            }
+
+            #[test]
+            fn a_review_that_asked_for_changes_blocks_it() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Blocked;
+                    fake.checks = Checks::Passing;
+                    fake.review = Review::ChangesRequested;
+                });
+                pass(&rig, &run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("A reviewer asked for changes")
+                );
+            }
+
+            #[test]
+            fn a_review_it_still_needs_blocks_it() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Blocked;
+                    fake.checks = Checks::Passing;
+                    fake.review = Review::Required;
+                });
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run).as_deref(), Some("Needs a review"));
+            }
+
+            #[test]
+            fn any_other_block_names_the_branchs_rules() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Blocked;
+                    fake.checks = Checks::Passing;
+                    fake.review = Review::Approved;
+                });
+                pass(&rig, &run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Blocked by the branch's rules on GitHub")
+                );
+            }
+
+            #[test]
+            fn an_unknown_state_on_the_first_read_says_github_is_working_it_out() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Unknown;
+                });
+                pass(&rig, &run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("GitHub is working out whether it can merge")
+                );
+            }
+
+            #[test]
+            fn every_other_state_blocks_nothing_and_makes_no_second_read() {
+                for state in [
+                    MergeState::Clean,
+                    MergeState::Unstable,
+                    MergeState::HasHooks,
+                    MergeState::Dirty,
+                    MergeState::Draft,
+                ] {
+                    let (rig, run) = gated_run();
+                    github_says(&rig, |fake| {
+                        fake.pull.merge_state = state;
+                        fake.checks = Checks::Failing;
+                        fake.review = Review::Required;
+                    });
+                    pass(&rig, &run);
+                    assert_eq!(blocked(&rig, &run), None, "{state:?}");
+                    assert_eq!(reads(&rig), 1, "{state:?}");
+                    assert_eq!(second_reads(&rig), 0, "{state:?}");
+                }
+            }
+
+            #[test]
+            fn a_run_whose_gate_never_passed_is_not_offered_its_head() {
+                let (mut rig, run) = pr_open_run();
+                rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
+                github_says(&rig, |_| {});
+                pass(&rig, &run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("New commits since the gate passed")
+                );
+            }
+
+            #[test]
+            fn a_second_read_that_fails_names_the_branchs_rules_and_the_pass_goes_on() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.merge_state = MergeState::Blocked;
+                    fake.checks = Checks::Pending;
+                });
+                rig.fake.fail(Op::PullRequestSummary, 1);
+                assert_eq!(pass(&rig, &run), ReconcileStep::Unchanged);
+                assert_eq!(second_reads(&rig), 1);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Blocked by the branch's rules on GitHub")
+                );
+                rig.clock.advance(EVERY - SECOND);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 1);
+            }
+
+            #[test]
+            fn an_unknown_state_keeps_the_last_answer() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| fake.pull.merge_state = MergeState::Behind);
+                pass(&rig, &run);
+                github_says(&rig, |fake| fake.pull.merge_state = MergeState::Unknown);
+                rig.clock.advance(EVERY);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Behind its base branch")
+                );
+            }
+
+            #[test]
+            fn an_unknown_state_after_a_clean_one_still_blocks_nothing() {
+                let (rig, run) = gated_run();
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run), None);
+                github_says(&rig, |fake| fake.pull.merge_state = MergeState::Unknown);
+                rig.clock.advance(EVERY);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+                assert_eq!(blocked(&rig, &run), None);
+            }
+
+            #[test]
+            fn a_conflict_stays_while_github_works_it_out_again() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| {
+                    fake.pull.mergeable = Mergeable::Conflicting;
+                    fake.pull.merge_state = MergeState::Dirty;
+                });
+                pass(&rig, &run);
+                github_says(&rig, |fake| {
+                    fake.pull.mergeable = Mergeable::Unknown;
+                    fake.pull.merge_state = MergeState::Unknown;
+                });
+                rig.clock.advance(EVERY);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 2);
+                assert!(conflicts(&rig, &run));
+                assert_eq!(blocked(&rig, &run), None);
+                github_says(&rig, |_| {});
+                rig.clock.advance(SOON);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 3);
+                assert!(!conflicts(&rig, &run));
+                assert_eq!(blocked(&rig, &run), None);
+            }
+
+            #[test]
+            fn a_pull_request_not_read_yet_is_being_read() {
+                let (rig, run) = gated_run();
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Reading the pull request…")
+                );
+                rig.fake.fail(Op::PullRequest, 1);
+                assert!(reconcile(&rig.ctx(), &run).is_err());
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Reading the pull request…")
+                );
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run), None);
+            }
+
+            #[test]
+            fn a_later_read_that_fails_leaves_the_last_answer() {
+                let (rig, run) = gated_run();
+                github_says(&rig, |fake| fake.pull.merge_state = MergeState::Behind);
+                pass(&rig, &run);
+                github_says(&rig, |_| {});
+                rig.clock.advance(EVERY);
+                rig.fake.fail(Op::PullRequest, 1);
+                assert!(reconcile(&rig.ctx(), &run).is_err());
+                assert_eq!(reads(&rig), 2);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Behind its base branch")
+                );
+            }
+
+            #[test]
+            fn a_run_sent_back_by_a_round_forgets_its_answer() {
+                let (rig, run) = gated_run();
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run), None);
+                rig.ctx().reads().forget_pull_request(&run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Reading the pull request…")
+                );
+            }
+
+            #[test]
+            fn pending_checks_and_an_unknown_state_are_read_again_after_a_minute() {
+                for state in [MergeState::Blocked, MergeState::Unknown] {
+                    let (rig, run) = gated_run();
+                    github_says(&rig, |fake| {
+                        fake.pull.merge_state = state;
+                        fake.checks = Checks::Pending;
+                    });
+                    pass(&rig, &run);
+                    rig.clock.advance(SOON - SECOND);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 1, "{state:?}");
+                    github_says(&rig, |_| {});
+                    rig.clock.advance(SECOND);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 2, "{state:?}");
+                    assert_eq!(blocked(&rig, &run), None, "{state:?}");
+                    rig.clock.advance(EVERY - SECOND);
+                    pass(&rig, &run);
+                    assert_eq!(
+                        reads(&rig),
+                        2,
+                        "{state:?}: a clean answer keeps the interval"
+                    );
+                }
+            }
+
+            #[test]
+            fn an_unknown_state_is_read_again_after_a_minute_whatever_answer_it_keeps() {
+                let (rig, run) = gated_run();
+                pass(&rig, &run);
+                github_says(&rig, |fake| fake.pull.merge_state = MergeState::Unknown);
+                rig.clock.advance(EVERY);
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run), None);
+                rig.clock.advance(SOON);
+                pass(&rig, &run);
+                assert_eq!(reads(&rig), 3);
+            }
+
+            #[test]
+            fn every_other_answer_is_read_again_only_after_the_usual_interval() {
+                for (state, checks) in [
+                    (MergeState::Behind, Checks::Pending),
+                    (MergeState::Blocked, Checks::Failing),
+                    (MergeState::Blocked, Checks::Passing),
+                    (MergeState::Clean, Checks::Pending),
+                ] {
+                    let (rig, run) = gated_run();
+                    github_says(&rig, |fake| {
+                        fake.pull.merge_state = state;
+                        fake.checks = checks;
+                    });
+                    pass(&rig, &run);
+                    rig.clock.advance(EVERY - SECOND);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 1, "{state:?} {checks:?}");
+                    rig.clock.advance(SECOND);
+                    pass(&rig, &run);
+                    assert_eq!(reads(&rig), 2, "{state:?} {checks:?}");
+                }
+            }
+        }
+
         mod the_end_of_a_run {
             use super::*;
 
