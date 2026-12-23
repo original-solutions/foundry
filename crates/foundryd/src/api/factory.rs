@@ -572,6 +572,8 @@ struct Start {
     provider: Provider,
     #[serde(default)]
     comment: Option<u64>,
+    #[serde(default)]
+    suite_elsewhere: bool,
 }
 
 fn read_start(body: &Bytes, codex_open: bool) -> Result<Start, ApiError> {
@@ -598,6 +600,7 @@ async fn resume(api: &Api, id: SessionId, body: &Bytes) -> Result<Response, ApiE
         model: start.model,
         effort: start.effort,
         run: Some(run.clone()),
+        suite_elsewhere: start.suite_elsewhere,
     };
     let (sessions, workspaces) = (api.sessions.clone(), api.workspaces.clone());
     let resumed = tokio::spawn(async move {
@@ -694,6 +697,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             model: start.model,
             effort: start.effort,
             run: start.run,
+            suite_elsewhere: start.suite_elsewhere,
         }),
         None => Begin::Gate(GateStart {
             project,
@@ -3401,6 +3405,38 @@ mod tests {
                 panic!("a start naming no run is read");
             };
             assert_eq!(start.run, None);
+        }
+    }
+
+    mod whole_suite_elsewhere {
+        use super::*;
+
+        fn read_with(said: Option<bool>) -> bool {
+            let mut body = serde_json::json!({
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "login": "bot",
+                "model": "opus",
+                "effort": "high",
+                "message": {"line": "/factory-build o/r#5"},
+            });
+            if let Some(said) = said {
+                body["suite_elsewhere"] = said.into();
+            }
+            let Ok(start) = read::<Start>(&Bytes::from(body.to_string())) else {
+                panic!("the start is read");
+            };
+            start.suite_elsewhere
+        }
+
+        #[test]
+        fn a_start_reads_that_its_suite_runs_elsewhere() {
+            assert!(read_with(Some(true)));
+            assert!(!read_with(Some(false)));
+        }
+
+        #[test]
+        fn a_start_from_an_older_build_refuses_nothing_new() {
+            assert!(!read_with(None));
         }
     }
 

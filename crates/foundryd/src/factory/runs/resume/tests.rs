@@ -7694,6 +7694,40 @@ mod ruling_in_flight_and_moved_owner {
     }
 }
 
+mod whole_suite_elsewhere {
+    use super::*;
+    use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
+
+    fn told_on(protocol: u16, review: bool) -> Vec<bool> {
+        let (mut rig, run) = archived_and_waiting_for_a_machine();
+        rig.config.review_gate = review;
+        resume_workspace_made(&mut rig, &run);
+        rig.view = with_resume_workspace("fac/8-1-r1", None)
+            .speaks(m2(), protocol)
+            .build();
+        assert!(matches!(
+            resumed(&mut rig, &run),
+            ResumeStep::Started { resumes: 1, .. }
+        ));
+        rig.worker.started_suites_elsewhere()
+    }
+
+    #[test]
+    fn an_interruption_resumes_session_is_told_when_review_is_on() {
+        assert_eq!(told_on(SUITE_ELSEWHERE_SINCE, true), [true]);
+    }
+
+    #[test]
+    fn an_interruption_resumes_session_is_not_told_when_review_is_off() {
+        assert_eq!(told_on(SUITE_ELSEWHERE_SINCE, false), [false]);
+    }
+
+    #[test]
+    fn an_interruption_resumes_session_on_an_older_machine_is_not_told() {
+        assert_eq!(told_on(SUITE_ELSEWHERE_SINCE - 1, true), [false]);
+    }
+}
+
 mod factory_build_session {
     use super::*;
     use foundry_proto::messages::FACTORY_RUN_SINCE;

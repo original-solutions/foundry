@@ -4057,6 +4057,45 @@ mod tests {
         }
     }
 
+    mod whole_suite_elsewhere {
+        use super::*;
+        use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
+
+        fn told_on(protocol: u16, review: bool) -> Vec<bool> {
+            let mut world = World::reviewed();
+            world.rig.config.review_gate = review;
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            world.rig.worker.on_create(Ok(fresh()));
+            assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+            world.rig.view = fleet()
+                .speaks(m1(), protocol)
+                .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                    w.branch = BRANCH.into();
+                    w.setup = Some(setup_terminal());
+                }))
+                .terminal(terminal_record(TerminalState::Exited, Some(0)))
+                .build();
+            world.rig.worker.on_start_session(Ok(round_session()));
+            assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+            world.rig.worker.started_suites_elsewhere()
+        }
+
+        #[test]
+        fn a_feedback_rounds_new_session_is_told_when_review_is_on() {
+            assert_eq!(told_on(SUITE_ELSEWHERE_SINCE, true), [true]);
+        }
+
+        #[test]
+        fn a_feedback_rounds_new_session_is_not_told_when_review_is_off() {
+            assert_eq!(told_on(SUITE_ELSEWHERE_SINCE, false), [false]);
+        }
+
+        #[test]
+        fn a_feedback_rounds_new_session_on_an_older_machine_is_not_told() {
+            assert_eq!(told_on(SUITE_ELSEWHERE_SINCE - 1, true), [false]);
+        }
+    }
+
     mod resolve_conflicts {
         use super::*;
         use crate::factory::ledger::events::Outcome;

@@ -1514,6 +1514,7 @@ mod tests {
                     model: "opus".into(),
                     effort: "high".into(),
                     run: None,
+                    suite_elsewhere: false,
                 },
                 reminder(),
             )

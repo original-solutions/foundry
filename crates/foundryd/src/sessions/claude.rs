@@ -789,6 +789,8 @@ pub(super) struct Reach {
     pub read: Vec<PathBuf>,
     pub denied: Vec<PathBuf>,
     pub hosts: Vec<String>,
+    #[serde(default)]
+    pub suite_elsewhere: bool,
 }
 
 pub(super) fn reach(bounds: &Bounds<'_>, sandbox: Option<&Sandbox>) -> Reach {
@@ -815,6 +817,7 @@ pub(super) fn reach(bounds: &Bounds<'_>, sandbox: Option<&Sandbox>) -> Reach {
         read: read_roots(bounds),
         denied,
         hosts: fleet_hosts(bounds),
+        suite_elsewhere: false,
     }
 }
 
@@ -2794,6 +2797,7 @@ mod tests {
                 read: vec!["/w".into(), "/s".into()],
                 denied: vec!["/d".into()],
                 hosts: vec!["beta".into()],
+                suite_elsewhere: true,
             };
             write_reach(&folder, &reach).unwrap();
             assert_eq!(read_reach(&folder).unwrap(), Some(reach));
@@ -2801,6 +2805,25 @@ mod tests {
             assert_eq!(mode.mode() & 0o777, 0o600);
             std::fs::write(folder.join(REACH), "{\"worktree\":").unwrap();
             assert!(read_reach(&folder).is_err());
+        }
+
+        #[test]
+        fn a_reach_kept_by_an_older_build_is_read_and_its_suite_runs_in_the_session() {
+            let dir = tempfile::tempdir().unwrap();
+            let kept = json!({
+                "worktree": "/w",
+                "sandboxed": true,
+                "write": ["/w"],
+                "closed": [],
+                "lessons": null,
+                "read": ["/w"],
+                "denied": [],
+                "hosts": ["beta"],
+            });
+            std::fs::write(dir.path().join(REACH), kept.to_string()).unwrap();
+            let reach = read_reach(dir.path()).unwrap().unwrap();
+            assert_eq!(reach.worktree, Path::new("/w"));
+            assert!(!reach.suite_elsewhere);
         }
 
         #[test]

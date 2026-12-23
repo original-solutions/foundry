@@ -2639,6 +2639,46 @@ mod tool_check {
         path.to_string_lossy().into_owned()
     }
 
+    mod whole_suite_elsewhere {
+        use super::*;
+
+        const WHOLE: &str = "nohup cargo nextest run --workspace > full.log 2>&1 &";
+
+        fn bash(suite_elsewhere: bool, input: Value) -> Result<Option<String>, String> {
+            let reach = claude::Reach {
+                suite_elsewhere,
+                ..tree().built
+            };
+            asked(&reach, "Bash", input)
+        }
+
+        #[test]
+        fn the_whole_suite_is_refused_with_what_to_run_instead() {
+            assert_eq!(
+                bash(true, json!({"command": WHOLE})).unwrap_err(),
+                "This session does not run the whole suite: it runs outside the session after you \
+                 push. Run only the tests that cover what you changed, with `-p <crate> -E \
+                 'test(<name>)'`."
+            );
+        }
+
+        #[test]
+        fn a_narrowed_run_is_allowed() {
+            let command = "cargo nextest run -p foundryd -E 'test(x)'";
+            assert_eq!(bash(true, json!({"command": command})), Ok(None));
+        }
+
+        #[test]
+        fn a_call_with_no_command_is_allowed_as_before() {
+            assert_eq!(bash(true, json!({})), Ok(None));
+        }
+
+        #[test]
+        fn a_session_that_runs_its_own_suite_is_allowed_it() {
+            assert_eq!(bash(false, json!({"command": WHOLE})), Ok(None));
+        }
+    }
+
     const WRITERS: [(&str, &str); 3] = [
         ("Edit", "file_path"),
         ("Write", "file_path"),

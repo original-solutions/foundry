@@ -27738,8 +27738,23 @@ mod a_starting_ask {
     }
 
     fn replacement_runs_at(rig: &mut Rig, issue: u64, state: SessionState, turn: u64) {
+        replacement_runs_speaking(rig, issue, state, turn, None);
+    }
+
+    fn replacement_runs_speaking(
+        rig: &mut Rig,
+        issue: u64,
+        state: SessionState,
+        turn: u64,
+        protocol: Option<u16>,
+    ) {
         let workspace = WorkspaceId(uuid::Uuid::from_u128(WORKSPACE));
-        rig.view = StoreView::builder()
+        let view = StoreView::builder();
+        let view = match protocol {
+            Some(protocol) => view.speaks(builder_machine(), protocol),
+            None => view,
+        };
+        rig.view = view
             .online(me())
             .online(builder_machine())
             .sample(sample(builder_machine(), 1))
@@ -27802,6 +27817,38 @@ mod a_starting_ask {
                 "state_changed"
             ]
         );
+    }
+
+    mod whole_suite_elsewhere {
+        use super::*;
+        use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
+
+        fn told_on(protocol: u16, review: bool) -> Vec<bool> {
+            let mut rig = Rig::new();
+            rig.hub.lock().config = format!("{CONFIG}  review_gate: {review}\n");
+            let run = stuck_after_a_pull_request(&rig, 7);
+            ask_with(&rig, &run, None);
+            replacement_runs_speaking(&mut rig, 7, SessionState::Working, 0, Some(protocol));
+            rig.worker.inner.on_resume_session(resumed());
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
+            rig.worker.inner.started_suites_elsewhere()
+        }
+
+        #[test]
+        fn a_stuck_builds_resume_is_told_when_review_is_on() {
+            assert_eq!(told_on(SUITE_ELSEWHERE_SINCE, true), [true]);
+        }
+
+        #[test]
+        fn a_stuck_builds_resume_is_not_told_when_review_is_off() {
+            assert_eq!(told_on(SUITE_ELSEWHERE_SINCE, false), [false]);
+        }
+
+        #[test]
+        fn a_stuck_builds_resume_on_an_older_machine_is_not_told() {
+            assert_eq!(told_on(SUITE_ELSEWHERE_SINCE - 1, true), [false]);
+        }
     }
 
     #[test]

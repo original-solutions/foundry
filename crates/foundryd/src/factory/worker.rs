@@ -1810,6 +1810,7 @@ struct FakeState {
     start_review: VecDeque<Result<(), WorkerError>>,
     review_starts: Vec<ReviewStart>,
     started_runs: Vec<Option<RunId>>,
+    started_suites_elsewhere: Vec<bool>,
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     resume_session: VecDeque<Result<Resumed, ResumeRefused>>,
@@ -1920,6 +1921,10 @@ impl FakeWorker {
 
     pub fn started_runs(&self) -> Vec<Option<RunId>> {
         self.lock().started_runs.clone()
+    }
+
+    pub fn started_suites_elsewhere(&self) -> Vec<bool> {
+        self.lock().started_suites_elsewhere.clone()
     }
 
     pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
@@ -2141,6 +2146,7 @@ impl Worker for FakeWorker {
     ) -> Result<SessionId, WorkerError> {
         let mut state = self.lock();
         state.started_runs.push(start.run);
+        state.started_suites_elsewhere.push(start.suite_elsewhere);
         state.calls.push(Call::StartSession {
             workspace,
             project: start.project,
@@ -2378,6 +2384,7 @@ impl Worker for FakeWorker {
         comment: Option<u64>,
     ) -> Result<Resumed, ResumeRefused> {
         let mut state = self.lock();
+        state.started_suites_elsewhere.push(start.suite_elsewhere);
         state.calls.push(Call::ResumeSession {
             session,
             project: start.project,
@@ -2569,6 +2576,7 @@ mod tests {
             model: "m".into(),
             effort: "high".into(),
             run: None,
+            suite_elsewhere: false,
         }
     }
 
@@ -5642,6 +5650,7 @@ mod tests {
                 model: "opus".into(),
                 effort: "high".into(),
                 run: Some(RunId::new("a/b", 7, 2).unwrap()),
+                suite_elsewhere: false,
             }
         }
 

@@ -2363,6 +2363,7 @@ mod tests {
                         model: "sonnet".into(),
                         effort: "low".into(),
                         run: None,
+                        suite_elsewhere: false,
                     },
                     crate::factory::messages::Message {
                         line: "/factory-build acme/widgets#7".into(),

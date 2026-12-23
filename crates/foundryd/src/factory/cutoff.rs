@@ -345,6 +345,7 @@ mod tests {
                         model: MODEL.into(),
                         effort: "xhigh".into(),
                         run: None,
+                        suite_elsewhere: false,
                     },
                     Message {
                         line: "/factory-build acme/widgets#7".into(),

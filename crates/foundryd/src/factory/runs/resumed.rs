@@ -537,6 +537,8 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
                 model: model_of(ctx, &before),
                 effort: ctx.settings.fleet.effort.clone(),
                 run: Some(next.clone()),
+                suite_elsewhere: placed_on(&before)
+                    .is_some_and(|target| ctx.suite_elsewhere(target)),
             };
             ctx.worker()?.resume_session(
                 ask.session,

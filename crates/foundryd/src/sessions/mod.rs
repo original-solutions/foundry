@@ -780,6 +780,7 @@ impl Inner {
             let sees_hub = claude::sees_hub(factory.map(|f| f.args));
             let checked = factory.map(|f| f.args).filter(|args| args.reads_checked());
             let sandboxed = factory.is_some_and(|f| f.args == factory::FactoryArgs::Local);
+            let suite_elsewhere = factory.is_some_and(|f| f.suite_elsewhere);
             let clone = factory
                 .and_then(|f| f.mark.project())
                 .map(|project| crate::workspaces::clone_path(&self.data, project));
@@ -869,7 +870,10 @@ impl Inner {
                     lessons_prompt = Some(crate::lessons::lessons_prompt(&resolved));
                 }
                 if let Some(bounds) = bounds.as_ref().filter(|_| checked.is_none()) {
-                    let reach = claude::reach(bounds, sandbox.as_ref());
+                    let reach = claude::Reach {
+                        suite_elsewhere,
+                        ..claude::reach(bounds, sandbox.as_ref())
+                    };
                     claude::write_reach(bounds.folder, &reach)?;
                 }
                 claude::write_settings(&settings, &json)?;

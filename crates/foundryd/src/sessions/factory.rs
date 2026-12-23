@@ -76,6 +76,7 @@ pub struct FactoryStart {
     /// Claude Code's `--effort`.
     pub effort: String,
     pub run: Option<RunId>,
+    pub suite_elsewhere: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -373,6 +374,7 @@ pub(super) struct FactoryLaunch {
     pub args: FactoryArgs,
     pub hub: Option<crate::skills::hub::Listed>,
     pub run: Option<RunId>,
+    pub suite_elsewhere: bool,
 }
 
 /// Session `id`'s own folder, in the sessions folder `dir`.
@@ -1198,6 +1200,7 @@ async fn local_launch(
         args: FactoryArgs::Local,
         hub: Some(hub),
         run: start.run,
+        suite_elsewhere: start.suite_elsewhere,
     })
 }
 
@@ -1462,6 +1465,7 @@ impl Sessions {
                 hub: None,
                 run: None,
                 comment: None,
+                suite_elsewhere: false,
             };
             inner
                 .start_kind(
@@ -1664,6 +1668,7 @@ impl Sessions {
                 args,
                 hub: None,
                 run: None,
+                suite_elsewhere: false,
             };
             inner
                 .start_kind(
@@ -2654,6 +2659,7 @@ exec "$agent" "$@""#;
                 model: MODEL.into(),
                 effort: EFFORT.into(),
                 run: None,
+                suite_elsewhere: false,
             }
         }
 
@@ -11724,6 +11730,118 @@ exec "$agent" "$@""#;
                 assert!(!seen.contains("user.email"), "{seen}");
             }
             assert_eq!(http.calls(), 0);
+        }
+    }
+
+    mod whole_suite_elsewhere {
+        use super::*;
+
+        const ALLOW: &str = r#""permissionDecision":"allow""#;
+        const DENY: &str = r#""permissionDecision":"deny""#;
+        const REASON: &str = "This session does not run the whole suite: it runs outside the \
+                              session after you push. Run only the tests that cover what you \
+                              changed, with `-p <crate> -E 'test(<name>)'`.";
+        const RUNS: &str = r#"
+- hook: {event: SessionStart}
+- wait_prompt
+- hook: {event: PreToolUse, tool_name: Bash, tool_input: {command: "cargo nextest run --workspace > full.log 2>&1"}}
+- print: asked-whole
+- hook: {event: PreToolUse, tool_name: Bash, tool_input: {command: "cargo nextest run -p foundryd -E 'test(x)'"}}
+- print: asked-narrowed
+- wait_input
+- hook: {event: PreToolUse, tool_name: Bash, tool_input: {command: "cargo nextest run --workspace > full.log 2>&1"}}
+- print: asked-again
+- wait_input
+"#;
+
+        fn between<'a>(seen: &'a str, from: &str, to: &str) -> &'a str {
+            let (_, rest) = seen.split_once(from).unwrap();
+            rest.split_once(to).unwrap().0
+        }
+
+        fn refused(answer: &str) {
+            assert!(answer.contains(DENY), "{answer}");
+            assert!(answer.contains(REASON), "{answer}");
+            assert!(!answer.contains(ALLOW), "{answer}");
+        }
+
+        fn allowed(answer: &str) {
+            assert!(answer.contains(ALLOW), "{answer}");
+            assert!(!answer.contains(DENY), "{answer}");
+        }
+
+        fn build(f: &Fx, suite_elsewhere: bool) -> FactoryStart {
+            FactoryStart {
+                suite_elsewhere,
+                ..f.start_for(ProjectId::random())
+            }
+        }
+
+        async fn started(f: &Fx, suite_elsewhere: bool) -> SessionId {
+            let start = build(f, suite_elsewhere);
+            f.sessions
+                .start_factory(WorkspaceId::random(), f.worktree.path(), start, f.line())
+                .await
+                .unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_build_told_so_is_refused_the_whole_suite_before_and_after_a_restart() {
+            let mut f = Fx::new(RUNS).await;
+            let id = started(&f, true).await;
+
+            let seen = f.shown(id, |t| t.contains("asked-narrowed")).await;
+            refused(between(&seen, "PROMPT=", "asked-whole"));
+            allowed(between(&seen, "asked-whole", "asked-narrowed"));
+            assert_eq!(f.state(id), Some(SessionState::Working));
+
+            f.restart().await;
+            f.type_keys(id, b"\n".to_vec()).await;
+            let seen = f.shown(id, |t| t.contains("asked-again")).await;
+            refused(between(&seen, "asked-narrowed", "asked-again"));
+        }
+
+        #[tokio::test]
+        async fn a_resumed_build_told_so_is_refused_the_whole_suite() {
+            let f = Fx::new(RUNS).await;
+            let resume = factory_resume::resume_of(WorkspaceId::random(), SessionId::random());
+            let start = build(&f, true);
+            let (id, _) = f
+                .sessions
+                .start_factory_resumed(f.worktree.path(), &resume, start, f.line(), None)
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| t.contains("asked-narrowed")).await;
+            refused(between(&seen, "PROMPT=", "asked-whole"));
+            allowed(between(&seen, "asked-whole", "asked-narrowed"));
+        }
+
+        #[tokio::test]
+        async fn a_build_whose_suite_is_its_own_is_allowed_it() {
+            let f = Fx::new(RUNS).await;
+            let id = started(&f, false).await;
+
+            let seen = f.shown(id, |t| t.contains("asked-narrowed")).await;
+            allowed(between(&seen, "PROMPT=", "asked-whole"));
+        }
+
+        #[tokio::test]
+        async fn a_gate_session_is_allowed_it() {
+            let f = Fx::new(RUNS).await;
+            let gate = GateStart {
+                project: ProjectId::random(),
+                model: MODEL.into(),
+                effort: EFFORT.into(),
+            };
+            let id = f
+                .sessions
+                .start_gate_session(WorkspaceId::random(), f.worktree.path(), gate, f.line())
+                .await
+                .unwrap();
+
+            let seen = f.shown(id, |t| t.contains("asked-narrowed")).await;
+            allowed(between(&seen, "PROMPT=", "asked-whole"));
         }
     }
 

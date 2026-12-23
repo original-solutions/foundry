@@ -1,7 +1,508 @@
+use std::collections::VecDeque;
+
 pub(super) const REFUSED: &str = "This session does not run the whole suite: it runs outside the session after you push. Run only the tests that cover what you changed, with `-p <crate> -E 'test(<name>)'`.";
 
-pub(super) fn runs_it(_command: &str) -> bool {
-    false
+const RESERVED: [&str; 9] = [
+    "do", "then", "else", "elif", "if", "while", "until", "!", "{",
+];
+
+const SHELLS: [&str; 4] = ["bash", "sh", "zsh", "dash"];
+
+struct Wrapper {
+    name: &'static str,
+    valued: &'static [&'static str],
+    operands: usize,
+}
+
+const WRAPPERS: [Wrapper; 10] = [
+    Wrapper {
+        name: "nohup",
+        valued: &[],
+        operands: 0,
+    },
+    Wrapper {
+        name: "time",
+        valued: &["-f", "-o", "--format", "--output"],
+        operands: 0,
+    },
+    Wrapper {
+        name: "nice",
+        valued: &["-n", "--adjustment"],
+        operands: 0,
+    },
+    Wrapper {
+        name: "env",
+        valued: &["-u", "--unset", "-C", "--chdir"],
+        operands: 0,
+    },
+    Wrapper {
+        name: "timeout",
+        valued: &["-s", "--signal", "-k", "--kill-after"],
+        operands: 1,
+    },
+    Wrapper {
+        name: "setsid",
+        valued: &[],
+        operands: 0,
+    },
+    Wrapper {
+        name: "stdbuf",
+        valued: &["-i", "-o", "-e", "--input", "--output", "--error"],
+        operands: 0,
+    },
+    Wrapper {
+        name: "ionice",
+        valued: &["-c", "-n", "--class", "--classdata"],
+        operands: 0,
+    },
+    Wrapper {
+        name: "command",
+        valued: &[],
+        operands: 0,
+    },
+    Wrapper {
+        name: "exec",
+        valued: &["-a"],
+        operands: 0,
+    },
+];
+
+const VALUED: [&str; 56] = [
+    "--archive-file",
+    "--archive-format",
+    "--artifact-dir",
+    "--bench",
+    "--bin",
+    "--binaries-metadata",
+    "--build-jobs",
+    "--cargo-metadata",
+    "--cargo-profile",
+    "--color",
+    "--config",
+    "--config-file",
+    "--debugger",
+    "--example",
+    "--exclude",
+    "--extract-to",
+    "--failure-output",
+    "--features",
+    "--final-status-level",
+    "--flaky-result",
+    "--jobs",
+    "--lockfile-path",
+    "--manifest-path",
+    "--max-fail",
+    "--message-format",
+    "--message-format-version",
+    "--no-tests",
+    "--partition",
+    "--platform-filter",
+    "--profile",
+    "--retries",
+    "--run-ignored",
+    "--show-progress",
+    "--status-level",
+    "--stress-count",
+    "--stress-duration",
+    "--success-output",
+    "--target",
+    "--target-dir",
+    "--target-dir-remap",
+    "--test",
+    "--test-threads",
+    "--tool-config-file",
+    "--tracer",
+    "--user-config-file",
+    "--workspace-remap",
+    "-C",
+    "-E",
+    "-F",
+    "-P",
+    "-Z",
+    "-j",
+    "-p",
+    "--package",
+    "--filterset",
+    "--filter-expr",
+];
+
+pub(super) fn runs_it(command: &str) -> bool {
+    simple_commands(command)
+        .iter()
+        .any(|words| whole_suite(words))
+}
+
+fn whole_suite(words: &[String]) -> bool {
+    let words = unwrapped(words);
+    let Some((program, rest)) = words.split_first() else {
+        return false;
+    };
+    match file_name(program) {
+        "cargo" => cargo_runs_it(rest),
+        shell if SHELLS.contains(&shell) => shell_text(rest).is_some_and(runs_it),
+        _ => false,
+    }
+}
+
+fn unwrapped(mut words: &[String]) -> &[String] {
+    loop {
+        while let Some((first, rest)) = words.split_first()
+            && (RESERVED.contains(&first.as_str()) || assigns(first))
+        {
+            words = rest;
+        }
+        let Some((first, rest)) = words.split_first() else {
+            return words;
+        };
+        let Some(wrapper) = WRAPPERS.iter().find(|w| w.name == file_name(first)) else {
+            return words;
+        };
+        words = after_options(rest, wrapper.valued);
+        words = words.get(wrapper.operands..).unwrap_or_default();
+    }
+}
+
+fn after_options<'a>(mut words: &'a [String], valued: &[&str]) -> &'a [String] {
+    while let Some((option, rest)) = words.split_first()
+        && option.starts_with('-')
+    {
+        words = match valued.contains(&option.as_str()) {
+            true => rest.get(1..).unwrap_or_default(),
+            false => rest,
+        };
+    }
+    words
+}
+
+fn file_name(program: &str) -> &str {
+    program.rsplit('/').next().unwrap_or(program)
+}
+
+fn assigns(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let name = name.strip_suffix('+').unwrap_or(name);
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn shell_text(args: &[String]) -> Option<&str> {
+    let reads_text = |arg: &String| {
+        arg.strip_prefix('-')
+            .is_some_and(|flags| !flags.starts_with('-') && flags.contains('c'))
+    };
+    let option = args.iter().position(reads_text)?;
+    args[option + 1..]
+        .iter()
+        .find(|arg| !arg.starts_with('-'))
+        .map(String::as_str)
+}
+
+fn cargo_runs_it(args: &[String]) -> bool {
+    let mut flags = Vec::new();
+    let mut plain = Vec::new();
+    let mut args = args
+        .iter()
+        .map(String::as_str)
+        .skip_while(|arg| arg.starts_with('+'))
+        .take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        if !arg.starts_with('-') {
+            plain.push(arg);
+            continue;
+        }
+        flags.push(arg);
+        if VALUED.contains(&arg) {
+            args.next();
+        }
+    }
+    let names_no_test = matches!(plain[..], ["nextest", "run" | "r"] | ["test" | "t"]);
+    names_no_test
+        && flags.iter().any(|f| matches!(*f, "--workspace" | "--all"))
+        && !flags.iter().any(|f| narrows(f) || runs_no_test(f))
+}
+
+fn narrows(flag: &str) -> bool {
+    let name = flag.split_once('=').map_or(flag, |(name, _)| name);
+    matches!(name, "--filterset" | "--filter-expr" | "--package")
+        || flag.starts_with("-E")
+        || flag.starts_with("-p")
+}
+
+fn runs_no_test(flag: &str) -> bool {
+    matches!(flag, "--no-run" | "--doc")
+}
+
+fn simple_commands(command: &str) -> Vec<Vec<String>> {
+    let mut reader = Reader {
+        text: command.chars().collect(),
+        at: 0,
+        frames: vec![Frame::closed_by(None)],
+        heredocs: VecDeque::new(),
+        commands: Vec::new(),
+    };
+    while let Some(c) = reader.take() {
+        match reader.frame().quoted {
+            true => reader.quoted(c),
+            false => reader.plain(c),
+        }
+    }
+    while !reader.frames.is_empty() {
+        reader.close_frame();
+    }
+    reader.commands
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Word,
+    Dropped,
+    Delimiter { tabs: bool },
+}
+
+struct Frame {
+    closes: Option<char>,
+    quoted: bool,
+    sums: bool,
+    words: Vec<String>,
+    word: Option<String>,
+    next: Next,
+}
+
+impl Frame {
+    fn closed_by(closes: Option<char>) -> Self {
+        Self {
+            closes,
+            quoted: false,
+            sums: false,
+            words: Vec::new(),
+            word: None,
+            next: Next::Word,
+        }
+    }
+
+    fn word(&mut self) -> &mut String {
+        self.word.get_or_insert_default()
+    }
+}
+
+struct Heredoc {
+    delimiter: String,
+    tabs: bool,
+}
+
+struct Reader {
+    text: Vec<char>,
+    at: usize,
+    frames: Vec<Frame>,
+    heredocs: VecDeque<Heredoc>,
+    commands: Vec<Vec<String>>,
+}
+
+impl Reader {
+    fn take(&mut self) -> Option<char> {
+        let c = self.text.get(self.at).copied();
+        self.at += usize::from(c.is_some());
+        c
+    }
+
+    fn eat(&mut self, wanted: &str) -> bool {
+        let ahead = self.text[self.at..].iter().copied();
+        let found = ahead.take(wanted.len()).eq(wanted.chars());
+        if found {
+            self.at += wanted.len();
+        }
+        found
+    }
+
+    fn frame(&mut self) -> &mut Frame {
+        if self.frames.is_empty() {
+            self.frames.push(Frame::closed_by(None));
+        }
+        let top = self.frames.len() - 1;
+        &mut self.frames[top]
+    }
+
+    fn quoted(&mut self, c: char) {
+        match c {
+            '"' => self.frame().quoted = false,
+            '\\' => self.escaped_in_quotes(),
+            '$' if self.eat("(") => self.substitution(),
+            '`' => self.backtick(),
+            _ => self.frame().word().push(c),
+        }
+    }
+
+    fn escaped_in_quotes(&mut self) {
+        match self.take() {
+            Some('\n') | None => {}
+            Some(c @ ('"' | '\\' | '$' | '`')) => self.frame().word().push(c),
+            Some(c) => self.frame().word().extend(['\\', c]),
+        }
+    }
+
+    fn plain(&mut self, c: char) {
+        match c {
+            '\\' => match self.take() {
+                Some('\n') | None => {}
+                Some(c) => self.frame().word().push(c),
+            },
+            '\'' => self.single_quoted(),
+            '"' => {
+                self.frame().word();
+                self.frame().quoted = true;
+            }
+            '$' if self.eat("(") => self.substitution(),
+            '`' => self.backtick(),
+            '#' if self.frame().word.is_none() => self.skip_comment(),
+            ' ' | '\t' | '\r' => self.end_word(),
+            '\n' => {
+                self.end_command();
+                self.skip_heredocs();
+            }
+            '&' if self.eat(">") => self.redirect('>'),
+            ';' | '|' | '&' => self.end_command(),
+            '(' => {
+                self.end_command();
+                let sums = self.frame().sums;
+                self.open_group(sums);
+            }
+            ')' if self.frame().closes == Some(')') => self.close_frame(),
+            ')' => self.end_command(),
+            '<' | '>' => self.angle(c),
+            _ => self.frame().word().push(c),
+        }
+    }
+
+    fn single_quoted(&mut self) {
+        let escapes = self.frame().word().ends_with('$');
+        while let Some(c) = self.take() {
+            match c {
+                '\'' => return,
+                '\\' if escapes => {
+                    let escaped = self.take();
+                    self.frame().word().extend(escaped);
+                }
+                _ => self.frame().word().push(c),
+            }
+        }
+    }
+
+    fn skip_comment(&mut self) {
+        while self.text.get(self.at).is_some_and(|c| *c != '\n') {
+            self.at += 1;
+        }
+    }
+
+    fn substitution(&mut self) {
+        self.frame().word().push_str("$()");
+        self.open_group(false);
+    }
+
+    fn open_group(&mut self, sums: bool) {
+        self.frames.push(Frame {
+            sums,
+            ..Frame::closed_by(Some(')'))
+        });
+        if self.eat("(") {
+            self.frames.push(Frame {
+                sums: true,
+                ..Frame::closed_by(Some(')'))
+            });
+        }
+    }
+
+    fn backtick(&mut self) {
+        if self.frame().closes == Some('`') {
+            return self.close_frame();
+        }
+        self.frame().word().push_str("``");
+        self.frames.push(Frame::closed_by(Some('`')));
+    }
+
+    fn angle(&mut self, c: char) {
+        let names_a_descriptor = self
+            .frame()
+            .word
+            .as_ref()
+            .is_some_and(|word| word.chars().all(|c| c.is_ascii_digit()));
+        if names_a_descriptor {
+            self.frame().word = None;
+        }
+        if self.eat("(") {
+            return self.substitution();
+        }
+        self.redirect(c);
+    }
+
+    fn redirect(&mut self, c: char) {
+        self.end_word();
+        self.frame().next = match c {
+            _ if self.frame().sums => Next::Dropped,
+            '<' if self.eat("<<") => Next::Dropped,
+            '<' if self.eat("<-") => Next::Delimiter { tabs: true },
+            '<' if self.eat("<") => Next::Delimiter { tabs: false },
+            _ => {
+                let _ = self.eat(">") || self.eat("&") || self.eat("|");
+                Next::Dropped
+            }
+        };
+    }
+
+    fn end_word(&mut self) {
+        let frame = self.frame();
+        let Some(word) = frame.word.take() else {
+            return;
+        };
+        match std::mem::replace(&mut frame.next, Next::Word) {
+            Next::Word => frame.words.push(word),
+            Next::Dropped => {}
+            Next::Delimiter { tabs } => self.heredocs.push_back(Heredoc {
+                delimiter: word,
+                tabs,
+            }),
+        }
+    }
+
+    fn end_command(&mut self) {
+        self.end_word();
+        let frame = self.frame();
+        frame.next = Next::Word;
+        let words = std::mem::take(&mut frame.words);
+        if !words.is_empty() {
+            self.commands.push(words);
+        }
+    }
+
+    fn close_frame(&mut self) {
+        self.end_command();
+        self.frames.pop();
+    }
+
+    fn skip_heredocs(&mut self) {
+        while let Some(heredoc) = self.heredocs.pop_front() {
+            while self.at < self.text.len() {
+                let line = self.line();
+                let line = match heredoc.tabs {
+                    true => line.trim_start_matches('\t'),
+                    false => &line,
+                };
+                if line == heredoc.delimiter {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn line(&mut self) -> String {
+        let line: String = self.text[self.at..]
+            .iter()
+            .take_while(|c| **c != '\n')
+            .collect();
+        self.at = self.text.len().min(self.at + line.chars().count() + 1);
+        line
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +580,8 @@ mod tests {
             jobs_joined: "cargo nextest run --workspace -j6",
             features: "cargo test --workspace --features a,b --target-dir out",
             a_name_after_the_dashes: "cargo test --workspace -- some_test",
+            after_a_shift: "x=$((1<<2))\ncargo nextest run --workspace",
+            after_a_shift_command: "((x = (1 << 2)))\ncargo nextest run --workspace",
             a_narrowed_run_before_it:
                 "cargo nextest run -p foundryd && cargo nextest run --workspace",
         }

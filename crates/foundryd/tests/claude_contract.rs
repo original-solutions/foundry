@@ -784,6 +784,7 @@ impl FactoryRun {
             model: model(),
             effort: EFFORT.into(),
             run: None,
+            suite_elsewhere: false,
         };
         let id = h
             .sessions
@@ -2368,6 +2369,7 @@ mod factory_resume {
             model: model(),
             effort: EFFORT.into(),
             run: Some(RunId::new("acme/widgets", 2057, 2).unwrap()),
+            suite_elsewhere: false,
         };
         let again = format!(
             "This is a check of the session, not a build. Run no tool and change no file. Reply \
@@ -2582,6 +2584,7 @@ mod hub {
                             model: model(),
                             effort: EFFORT.into(),
                             run: None,
+                            suite_elsewhere: false,
                         },
                         Message::new(FIRST_LINE.into(), body.clone()),
                     )
