@@ -944,7 +944,10 @@ mod an_instructors_comment {
             assert!(store.apply_settings(settings).unwrap());
             store
                 .apply(
-                    &AnyRecord::MachineSample(sample(builder_machine(), 1)),
+                    &AnyRecord::MachineSample(sample(builder_machine(), 1).with(|s| {
+                        s.load_per_core = 1.5;
+                        s.free_data_volume = Bytes(5_000_000_000);
+                    })),
                     builder_machine(),
                 )
                 .unwrap();

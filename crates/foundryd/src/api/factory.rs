@@ -9554,7 +9554,8 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn a_paused_machine_is_refused_and_one_at_its_session_limit_is_asked() {
+        async fn a_paused_machine_is_refused_and_one_over_its_session_load_and_disk_limits_is_asked()
+         {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
             let holder = &fleet[0];
             ready(holder);
@@ -9571,8 +9572,8 @@ mod view_tests {
                     me,
                     Limits {
                         max_sessions: 1,
-                        max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
-                        min_free_disk: Limits::NO_MIN_FREE_DISK,
+                        max_load_per_core: 1.0,
+                        min_free_disk: foundry_proto::units::Bytes(10 * 1024 * 1024 * 1024),
                     },
                 );
             });
@@ -9585,6 +9586,8 @@ mod view_tests {
                     deleted: false,
                     body: MachineSample {
                         sessions: 1,
+                        load_per_core: 1.5,
+                        free_data_volume: foundry_proto::units::Bytes(5 * 1024 * 1024 * 1024),
                         ..MachineSample::fixture()
                     },
                 });
@@ -9596,6 +9599,38 @@ mod view_tests {
             let ask = ask_of(holder).expect("the ask is written");
             assert_eq!(ask.state, ResumeState::Starting);
             assert_eq!(free_slots(holder, 2), 1, "the ask holds one slot");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_machine_paused_by_max_sessions_0_is_refused_and_takes_no_slot() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            ready(holder);
+            runs_allowed(holder, 2);
+            let me = holder.me;
+            configure(holder, |settings| {
+                settings.limits.insert(
+                    me,
+                    Limits {
+                        max_sessions: 0,
+                        max_load_per_core: Limits::NO_MAX_LOAD_PER_CORE,
+                        min_free_disk: Limits::NO_MIN_FREE_DISK,
+                    },
+                );
+            });
+            {
+                let mut store = holder.store.lock().unwrap();
+                let version = store.own_next_version().unwrap();
+                let record = AnyRecord::MachineSample(Record {
+                    owner: me,
+                    version,
+                    deleted: false,
+                    body: MachineSample::fixture(),
+                });
+                store.apply(&record, me).unwrap();
+            }
+            refused(holder, "paused").await;
+            assert_eq!(free_slots(holder, 2), 2, "a refusal takes no slot");
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
