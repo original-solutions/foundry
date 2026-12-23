@@ -6073,6 +6073,235 @@ mod account_checks {
         }
     }
 
+    mod codex_checks {
+        use foundry_proto::factory::AccountKind;
+
+        use super::*;
+
+        struct Codex {
+            rig: Rig,
+        }
+
+        impl Codex {
+            fn new() -> Self {
+                let rig = Rig::new(Some("http://gateway"));
+                let script = rig.root.path().join("codex");
+                std::fs::write(
+                    &script,
+                    "#!/bin/sh\n\
+                     here=$(dirname \"$0\")\n\
+                     echo \"$* $CODEX_HOME\" >> \"$here/codex-asked\"\n\
+                     exit \"$(cat \"$CODEX_HOME/exit\")\"\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                rig.login
+                    .set_codex(vec![script.to_string_lossy().into_owned()]);
+                Self { rig }
+            }
+
+            fn account(&self, label: &str, status: AccountStatus, exit: i32) -> AccountRecord {
+                let record = AccountRecord {
+                    provider: Provider::Codex,
+                    identity: IdentityKey::new("chatgpt", label),
+                    ..self.rig.account(label, status)
+                };
+                self.exits(&record, exit);
+                self.rig.write(&record);
+                record
+            }
+
+            fn exits(&self, record: &AccountRecord, exit: i32) {
+                std::fs::write(Path::new(&record.directory).join("exit"), exit.to_string())
+                    .unwrap();
+            }
+
+            fn asked(&self) -> Vec<String> {
+                std::fs::read_to_string(self.rig.root.path().join("codex-asked"))
+                    .map(|text| text.lines().map(str::to_owned).collect())
+                    .unwrap_or_default()
+            }
+
+            fn status(&self, record: &AccountRecord) -> AccountStatus {
+                self.rig.record(record.id).status
+            }
+
+            fn set(&self, change: impl FnOnce(&mut foundry_proto::settings::ProviderAccounts)) {
+                let mut store = self.rig.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                change(held.accounts.providers.entry(Provider::Codex).or_default());
+                store.apply_settings(held).unwrap();
+            }
+
+            async fn resumed(
+                &self,
+                record: &AccountRecord,
+            ) -> Result<Option<PathBuf>, &'static str> {
+                let account = SessionAccount {
+                    identity: record.identity.clone(),
+                    directory: record.directory.clone(),
+                };
+                self.rig.login.resume(&account).await.map_err(reason)
+            }
+
+            async fn chosen(&self, record: &AccountRecord) -> &'static str {
+                let chosen = self.rig.login.choose(Some(&record.identity), false).await;
+                reason(chosen.expect_err("no session can start on Codex yet"))
+            }
+        }
+
+        fn reason(error: SessionError) -> &'static str {
+            match error {
+                SessionError::Account { reason, .. } => reason,
+                other => panic!("not an account refusal: {other}"),
+            }
+        }
+
+        const CASES: [(AccountStatus, i32, AccountStatus); 8] = [
+            (AccountStatus::SignedOut, 0, AccountStatus::Ready),
+            (AccountStatus::Ready, 1, AccountStatus::SignedOut),
+            (AccountStatus::Ready, 3, AccountStatus::Ready),
+            (AccountStatus::SignedOut, 3, AccountStatus::SignedOut),
+            (AccountStatus::Failed, 0, AccountStatus::Failed),
+            (AccountStatus::Failed, 1, AccountStatus::Failed),
+            (AccountStatus::AtLimit, 0, AccountStatus::AtLimit),
+            (AccountStatus::AtLimit, 1, AccountStatus::AtLimit),
+        ];
+
+        #[tokio::test]
+        async fn the_round_a_resume_and_a_start_each_write_what_the_exit_code_says() {
+            for (before, exit, after) in CASES {
+                for at in ["round", "resume", "start"] {
+                    let codex = Codex::new();
+                    let record = codex.account("Work", before, exit);
+
+                    match at {
+                        "round" => codex.rig.login.round().await,
+                        "resume" => drop(codex.resumed(&record).await),
+                        _ => drop(codex.chosen(&record).await),
+                    }
+
+                    assert_eq!(
+                        codex.status(&record),
+                        after,
+                        "{at}: {before:?}, exit {exit}"
+                    );
+                    assert_eq!(
+                        codex.asked(),
+                        [format!("login status {}", record.directory)],
+                        "{at}"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_resume_answers_from_the_check() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 0);
+            let there = PathBuf::from(&record.directory);
+            assert_eq!(codex.resumed(&record).await, Ok(Some(there)));
+
+            codex.exits(&record, 1);
+            assert_eq!(
+                codex.resumed(&record).await,
+                Err(Refusal::SignedOut.reason())
+            );
+
+            codex.exits(&record, 3);
+            assert_eq!(codex.resumed(&record).await, Err(Refusal::Failed.reason()));
+        }
+
+        #[tokio::test]
+        async fn a_start_answers_from_the_check_and_never_binds_a_codex_folder() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 0);
+            assert_eq!(codex.chosen(&record).await, Refusal::NoAccount.reason());
+
+            codex.exits(&record, 1);
+            assert_eq!(codex.chosen(&record).await, Refusal::SignedOut.reason());
+
+            codex.exits(&record, 3);
+            assert_eq!(codex.chosen(&record).await, Refusal::Failed.reason());
+        }
+
+        #[tokio::test]
+        async fn a_disabled_or_removed_account_is_refused_unchecked() {
+            for (removed, refusal) in [(false, Refusal::Disabled), (true, Refusal::Removed)] {
+                let codex = Codex::new();
+                let record = codex.account("Work", AccountStatus::Ready, 0);
+                codex.set(|held| {
+                    let bars = if removed {
+                        &mut held.removed
+                    } else {
+                        &mut held.disabled
+                    };
+                    bars.insert(record.identity.clone());
+                });
+
+                assert_eq!(codex.resumed(&record).await, Err(refusal.reason()));
+                assert_eq!(codex.chosen(&record).await, Refusal::NoAccount.reason());
+                assert!(codex.asked().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_folder_that_is_gone_is_refused_unchecked() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 0);
+            std::fs::remove_dir_all(&record.directory).unwrap();
+
+            assert_eq!(codex.resumed(&record).await, Err(Refusal::Gone.reason()));
+            assert!(codex.asked().is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_account_that_is_not_a_subscription_is_never_checked() {
+            for kind in [
+                AccountKind::ApiKey,
+                AccountKind::Endpoint,
+                AccountKind::Unknown,
+            ] {
+                let codex = Codex::new();
+                let record = AccountRecord {
+                    kind,
+                    ..codex.account("Work", AccountStatus::Ready, 1)
+                };
+                codex.rig.write(&record);
+
+                codex.rig.login.round().await;
+                let _ = codex.resumed(&record).await;
+                let _ = codex.chosen(&record).await;
+
+                assert_eq!(codex.status(&record), AccountStatus::Ready);
+                assert!(codex.asked().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_removed_label_marks_the_codex_record_alone_and_keeps_its_folder() {
+            let codex = Codex::new();
+            let record = codex.account("Work", AccountStatus::Ready, 0);
+            let other = codex.account("Home", AccountStatus::Ready, 0);
+            let claude = AccountRecord {
+                identity: record.identity.clone(),
+                ..codex.rig.account("Work", AccountStatus::Ready)
+            };
+            codex.rig.write(&claude);
+            codex.set(|held| {
+                held.removed.insert(record.identity.clone());
+            });
+
+            codex.rig.login.removals().await;
+
+            assert!(codex.rig.record(record.id).removed);
+            assert!(!codex.rig.record(other.id).removed);
+            assert!(!codex.rig.record(claude.id).removed);
+            assert!(Path::new(&record.directory).join("exit").exists());
+        }
+    }
+
     mod choosing_at_start {
         use super::*;
 
