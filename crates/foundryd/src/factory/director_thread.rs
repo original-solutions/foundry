@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
-    DirectorQuote, DirectorReply, DirectorSummary, DirectorWork, ProposedLearning,
+    DirectorQuote, DirectorReply, DirectorSummary, DirectorWork, ProposedLearning, in_thread_order,
 };
 use foundry_proto::factory::{FactoryBody, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -12,9 +12,23 @@ use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::store::{Applied, Store, StoreError};
 
 pub mod body;
+pub mod conversation;
 pub mod hand_off;
 pub mod sessions;
 pub mod tokens;
+
+pub(crate) fn settles_before(reply: &DirectorReply, held: &DirectorReply) -> bool {
+    let answered = |reply: &DirectorReply| matches!(reply.answer, DirectorAnswer::Answered { .. });
+    match (answered(reply), answered(held)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => in_thread_order(&reply.place, &held.place).is_lt(),
+    }
+}
+
+pub(crate) fn settled(entries: Vec<FactoryBody>) -> Vec<FactoryBody> {
+    entries
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DirectorThreadError {
