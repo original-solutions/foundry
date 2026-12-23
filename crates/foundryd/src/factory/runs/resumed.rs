@@ -440,10 +440,13 @@ fn unsent_before(
     let mut run = run.clone();
     let mut events = events.to_vec();
     loop {
-        if events.iter().any(failure_typed) {
+        if !has(&events, names::COMMENT_FLOOR) || events.iter().any(failure_typed) {
             return Ok(None);
         }
-        let Some(from) = continued(&run, &events) else {
+        let Some(from) = first_resumed_from(&events)
+            .and_then(|from| from.run.parse::<RunId>().ok())
+            .filter(|from| from.attempt() < run.attempt())
+        else {
             return Ok(None);
         };
         let before = ctx.ledger.read(&from)?;
@@ -452,29 +455,6 @@ fn unsent_before(
         }
         (run, events) = (from, before);
     }
-}
-
-fn continued(run: &RunId, events: &[RunEvent]) -> Option<RunId> {
-    if !has(events, names::COMMENT_FLOOR) {
-        return None;
-    }
-    let from = first_resumed_from(events)?.run.parse::<RunId>().ok()?;
-    (from.attempt() < run.attempt()).then_some(from)
-}
-
-pub(super) fn conversation(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    events: &[RunEvent],
-) -> Result<Vec<Vec<RunEvent>>, RunError> {
-    let mut runs = vec![events.to_vec()];
-    let mut next = continued(run, events);
-    while let Some(from) = next {
-        let before = ctx.ledger.read(&from)?;
-        next = continued(&from, &before);
-        runs.push(before);
-    }
-    Ok(runs)
 }
 
 fn failure_typed(event: &RunEvent) -> bool {

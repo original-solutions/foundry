@@ -33,7 +33,6 @@ pub mod activity;
 mod binding;
 pub mod building;
 mod calls;
-mod delivered;
 pub mod directing;
 pub mod feedback;
 pub mod gating;
@@ -1099,7 +1098,7 @@ impl Forward {
         }
     }
 
-    pub(super) fn of_key(key: &str) -> Option<Self> {
+    fn of_key(key: &str) -> Option<Self> {
         if let Some(comment_id) = key.strip_prefix("forward-comment ") {
             return Some(Forward::Comment(comment_id.to_owned()));
         }

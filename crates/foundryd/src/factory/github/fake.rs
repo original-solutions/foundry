@@ -7,7 +7,7 @@
 //! call nothing answers fails as a `gh` that could not start. Every call is recorded, in order,
 //! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -18,9 +18,9 @@ use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels,
     IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing, Mergeable, OpenPullRequest,
-    PrFeedback, PullFile, PullHead, PullRequest, PullSummary, PullToMerge, ReviewState,
-    RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since, factory_state,
-    is_instructor, judge_approval, judge_claimed_approval, text_changes_since, timeline_reaches,
+    PullFile, PullHead, PullRequest, PullSummary, PullToMerge, ReviewState, RulesetView,
+    SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since, factory_state, is_instructor,
+    judge_approval, judge_claimed_approval, text_changes_since, timeline_reaches,
 };
 use super::write::{IssueComment, OwnComment, Retried, SquashMerge};
 use super::{
@@ -184,7 +184,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -252,6 +252,7 @@ pub enum Op {
     WorkflowRun,
     PullHead,
     ReviewState,
+    InstructorWrote,
     SquashMessage,
     DefaultBranch,
     BranchTip,
@@ -339,6 +340,7 @@ impl Op {
             | Op::WorkflowRun
             | Op::PullHead
             | Op::ReviewState
+            | Op::InstructorWrote
             | Op::SquashMessage
             | Op::DefaultBranch
             | Op::BranchTip
@@ -431,7 +433,6 @@ impl Default for FakeIssue {
                 comments: Vec::new(),
                 body_edit: None,
                 dropped: Vec::new(),
-                hidden: Vec::new(),
             },
         }
     }
@@ -445,7 +446,6 @@ pub struct FakePull {
     pub closes: Vec<u64>,
     pub files: Vec<ChangedFile>,
     pub feedback: Vec<Feedback>,
-    pub hidden_feedback: Vec<Feedback>,
 }
 
 impl FakePull {
@@ -468,7 +468,6 @@ impl FakePull {
             closes: Vec::new(),
             files: Vec::new(),
             feedback: Vec::new(),
-            hidden_feedback: Vec::new(),
         }
     }
 }
@@ -490,6 +489,7 @@ struct Repo {
     workflow_runs: BTreeMap<String, WorkflowRun>,
     pull_heads: BTreeMap<u64, PullHead>,
     review_states: BTreeMap<u64, ReviewState>,
+    written_on: BTreeSet<u64>,
     authors: BTreeMap<u64, Actor>,
     merges: BTreeMap<u64, (Actor, String)>,
     refusals: BTreeMap<u64, String>,
@@ -985,6 +985,16 @@ impl FakeGitHub {
         });
     }
 
+    pub fn set_instructor_wrote(&self, repo: &str, pr: u64, wrote: bool) {
+        self.edit(repo, |at| {
+            if wrote {
+                at.written_on.insert(pr);
+            } else {
+                at.written_on.remove(&pr);
+            }
+        });
+    }
+
     pub fn set_pull_author(&self, repo: &str, pr: u64, author: Actor) {
         self.edit(repo, |at| {
             at.authors.insert(pr, author);
@@ -1124,15 +1134,6 @@ impl FakeGitHub {
                 .get_mut(&pr)
                 .unwrap_or_else(|| panic!("no pull {pr} in {repo}"))
                 .feedback = feedback;
-        });
-    }
-
-    pub fn set_hidden_feedback(&self, repo: &str, pr: u64, hidden: Vec<Feedback>) {
-        self.edit(repo, |at| {
-            at.pulls
-                .get_mut(&pr)
-                .unwrap_or_else(|| panic!("no pull {pr} in {repo}"))
-                .hidden_feedback = hidden;
         });
     }
 
@@ -1551,22 +1552,20 @@ impl Tracker for FakeGitHub {
         since: &str,
         floor: &str,
         instructors: &[String],
-    ) -> Result<PrFeedback, TrackerError> {
+    ) -> Result<Vec<Feedback>, TrackerError> {
         let line = format!("{pr} {since} {floor} {}", joined(instructors));
         self.read(Op::PrFeedback, line, repo, |at| {
             let fake = at.pulls.get(&pr).ok_or_else(not_found)?;
-            let read = |written: &[Feedback]| -> Vec<Feedback> {
-                let kept = written.iter().filter(|item| {
+            Ok(fake
+                .feedback
+                .iter()
+                .filter(|item| {
                     item.created_at.as_str() > since
                         && item.created_at.as_str() >= floor
                         && is_instructor(Some(&item.author), instructors)
-                });
-                kept.cloned().collect()
-            };
-            Ok(PrFeedback {
-                items: read(&fake.feedback),
-                hidden: read(&fake.hidden_feedback),
-            })
+                })
+                .cloned()
+                .collect())
         })
     }
 
@@ -1740,6 +1739,20 @@ impl Tracker for FakeGitHub {
     fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError> {
         self.read(Op::ReviewState, pr.to_string(), repo, |at| {
             Ok(at.review_states.get(&pr).cloned().unwrap_or_default())
+        })
+    }
+
+    fn instructor_wrote(
+        &self,
+        repo: &str,
+        issue: u64,
+        pr: u64,
+        since: &str,
+        instructors: &[String],
+    ) -> Result<bool, TrackerError> {
+        let line = format!("{issue} {pr} {since} {}", joined(instructors));
+        self.read(Op::InstructorWrote, line, repo, |at| {
+            Ok(at.written_on.contains(&pr))
         })
     }
 
@@ -2310,7 +2323,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -2554,7 +2567,6 @@ mod fake_github {
             comments: vec![],
             body_edit: None,
             dropped: vec![],
-            hidden: vec![],
         };
         let blocker = Blocker {
             repo: REPO.into(),
@@ -2930,7 +2942,7 @@ mod fake_github {
             )
             .unwrap();
         assert_eq!(
-            read.items.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            read.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
             ["pr-comment:2"]
         );
     }
@@ -3091,7 +3103,6 @@ mod fake_github_typed_calls {
             }],
             body_edit: None,
             dropped: vec![],
-            hidden: vec![],
         }
     }
 
@@ -3149,7 +3160,7 @@ mod fake_github_typed_calls {
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, PullRequestSummary, OpenPullRequestsOnHead, OpenPullRequestsClosing, Checks,
                 PullRequestFiles, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
-                ReviewState,
+                ReviewState, InstructorWrote,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
                 LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
         )
@@ -3436,8 +3447,7 @@ mod fake_github_typed_calls {
         assert_eq!(hub.pull_request(REPO, 12).unwrap(), Some(pull));
         assert_eq!(
             hub.pr_feedback(REPO, 12, LABELED_AT, LABELED_AT, &instructors())
-                .unwrap()
-                .items,
+                .unwrap(),
             [feedback("a", "alice", "2026-10-04T11:00:00Z")]
         );
     }

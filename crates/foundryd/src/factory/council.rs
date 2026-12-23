@@ -1380,8 +1380,8 @@ pub const MERGEABLE_UNKNOWN: &str =
     "GitHub did not say the pull request is mergeable after three reads.";
 pub const UNRESOLVED_THREAD: &str = "the pull request has an unresolved review thread.";
 pub const CHANGES_REQUESTED: &str = "a review requests changes.";
-pub const NOT_DELIVERED: &str =
-    "an instructor's comment or review has not reached a build session.";
+pub const INSTRUCTOR_WROTE: &str =
+    "an instructor has written on this pull request, or on its issue since the build began.";
 pub const WAIT_MERGEABILITY: &str = "GitHub's mergeability check";
 pub const WAIT_CHECK: &str = "the required check <name>";
 pub const WAIT_FACTORY_PAUSE: &str = "the factory pause";

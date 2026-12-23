@@ -36,9 +36,9 @@ pub use gh::{
 pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, ChecksRule, Comment, DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind,
-    Hidden, InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview,
-    Listing, Mergeable, OpenPullRequest, PrFeedback, PullFile, PullHead, PullRequest, PullSummary,
-    PullToMerge, ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
+    InlineComment, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing,
+    Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary, PullToMerge,
+    ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
@@ -296,7 +296,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -362,7 +362,7 @@ macro_rules! forward_tracker {
         }
     };
     (@ $to:ident pr_feedback) => {
-        fn pr_feedback(&self, repo: &str, pr: u64, since: &str, floor: &str, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::PrFeedback, $crate::factory::github::TrackerError> {
+        fn pr_feedback(&self, repo: &str, pr: u64, since: &str, floor: &str, instructors: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::Feedback>, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::pr_feedback(self.$to(), repo, pr, since, floor, instructors)
         }
     };
@@ -434,6 +434,11 @@ macro_rules! forward_tracker {
     (@ $to:ident review_state) => {
         fn review_state(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::ReviewState, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::review_state(self.$to(), repo, pr)
+        }
+    };
+    (@ $to:ident instructor_wrote) => {
+        fn instructor_wrote(&self, repo: &str, issue: u64, pr: u64, since: &str, instructors: &[String]) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::instructor_wrote(self.$to(), repo, issue, pr, since, instructors)
         }
     };
     (@ $to:ident squash_message) => {
@@ -712,7 +717,7 @@ pub trait Tracker: Send + Sync {
         since: &str,
         floor: &str,
         instructors: &[String],
-    ) -> Result<PrFeedback, TrackerError>;
+    ) -> Result<Vec<Feedback>, TrackerError>;
 
     /// The pull request with its head and state; `None` for a number the repo does not have.
     fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, TrackerError>;
@@ -760,6 +765,15 @@ pub trait Tracker: Send + Sync {
     fn pull_head(&self, repo: &str, pr: u64) -> Result<PullHead, TrackerError>;
 
     fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError>;
+
+    fn instructor_wrote(
+        &self,
+        repo: &str,
+        issue: u64,
+        pr: u64,
+        since: &str,
+        instructors: &[String],
+    ) -> Result<bool, TrackerError>;
 
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError>;
 
@@ -978,7 +992,7 @@ impl<T: Gh> Tracker for T {
         since: &str,
         floor: &str,
         instructors: &[String],
-    ) -> Result<PrFeedback, TrackerError> {
+    ) -> Result<Vec<Feedback>, TrackerError> {
         read::pr_feedback(self, repo, pr, since, floor, instructors)
     }
 
@@ -1054,6 +1068,17 @@ impl<T: Gh> Tracker for T {
 
     fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError> {
         read::review_state(self, repo, pr)
+    }
+
+    fn instructor_wrote(
+        &self,
+        repo: &str,
+        issue: u64,
+        pr: u64,
+        since: &str,
+        instructors: &[String],
+    ) -> Result<bool, TrackerError> {
+        read::instructor_wrote(self, repo, issue, pr, since, instructors)
     }
 
     fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError> {

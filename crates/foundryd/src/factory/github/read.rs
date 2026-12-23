@@ -1935,6 +1935,60 @@ pub fn review_state<G: Gh + ?Sized>(
     })
 }
 
+#[derive(serde::Deserialize)]
+struct Written {
+    #[serde(default)]
+    user: Option<RestUser>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+impl Written {
+    fn bare_approval(&self) -> bool {
+        let body = self.body.as_deref().unwrap_or_default();
+        self.state.as_deref() == Some("APPROVED") && body.trim().is_empty()
+    }
+}
+
+pub fn instructor_wrote<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    pr: u64,
+    since: &str,
+    instructors: &[String],
+) -> Result<bool, TrackerError> {
+    require_utc_second(&graphql_args(), "`since`", since)?;
+    let lists = [
+        format!("repos/{repo}/pulls/{pr}/reviews?per_page=100"),
+        format!("repos/{repo}/pulls/{pr}/comments?per_page=100"),
+        format!("repos/{repo}/issues/{pr}/comments?per_page=100"),
+        format!("repos/{repo}/issues/{issue}/comments?since={since}&per_page=100"),
+    ];
+    for path in lists {
+        let args = ["api".to_string(), path, "--paginate".to_string()];
+        let rows: Vec<Written> = gh_pages(gh, &args, "JSON arrays of what was written")?;
+        let theirs = |row: &Written| {
+            is_instructor(
+                row.user.as_ref().map(|user| user.login.as_str()),
+                instructors,
+            )
+        };
+        if rows.iter().any(|row| theirs(row) && !row.bare_approval()) {
+            return Ok(true);
+        }
+    }
+    let found = read_history(gh, repo, issue)?;
+    let mut since_the_floor = found.user_content_edits.nodes.iter();
+    Ok(!edits_whole_since(&found, since)
+        || since_the_floor.any(|edit| {
+            edit.edited_at.as_str() >= since
+                && (edit.editor.is_none() || is_human_instructor(edit.editor.as_ref(), instructors))
+        }))
+}
+
 fn attempt_of<G: Gh + ?Sized>(gh: &G, path: String) -> Option<(String, u64)> {
     let args = vec![
         "api".to_string(),
@@ -2766,22 +2820,6 @@ fn text_is_instructors(
         })
 }
 
-fn marker_is_instructors(
-    last_edited_at: Option<&str>,
-    editor: Option<&Actor>,
-    edits: Option<&EditHistory>,
-    instructors: &[String],
-) -> bool {
-    last_edited_at.is_none()
-        || is_human_instructor(editor, instructors)
-            && edits.is_some_and(|edits| {
-                edits
-                    .nodes
-                    .iter()
-                    .all(|edit| is_human_instructor(edit.editor.as_ref(), instructors))
-            })
-}
-
 /// One comment of the REST listing. `user` is null for a deleted account.
 #[derive(serde::Deserialize)]
 struct ActivityRow {
@@ -3102,19 +3140,6 @@ pub struct Activity {
     pub comments: Vec<Comment>,
     pub body_edit: Option<BodyEdit>,
     pub dropped: Vec<Dropped>,
-    pub hidden: Vec<Hidden>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Hidden {
-    Comment { id: String },
-    BodyEdit { edited_at: String },
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PrFeedback {
-    pub items: Vec<Feedback>,
-    pub hidden: Vec<Feedback>,
 }
 
 /// Where a piece of feedback was written. `state` is GitHub's review state.
@@ -3249,12 +3274,11 @@ pub fn activity_since<G: Gh + ?Sized>(
         .iter()
         .filter(|c| c.created_at.as_deref().is_some_and(|at| at > since))
         .filter(|c| is_instructor(c.user.as_ref().map(|u| u.login.as_str()), instructors))
+        .filter(|c| !is_factory_comment(c.body.as_deref().unwrap_or_default()))
         .collect();
     // Stable, so comments of the same second keep the order they were read in.
     written.sort_by(|a, b| a.created_at.cmp(&b.created_at));
     let edited = |c: &ActivityRow| c.updated_at != c.created_at;
-    let marked = |c: &ActivityRow| is_factory_comment(c.body.as_deref().unwrap_or_default());
-    written.retain(|c| edited(c) || !marked(c));
     // Who edited the edited ones, in one call for each 100 of them.
     let edited_ids: Vec<&str> = written
         .iter()
@@ -3264,36 +3288,15 @@ pub fn activity_since<G: Gh + ?Sized>(
     let editors = comment_editors(gh, &edited_ids)?;
     let mut comments = Vec::new();
     let mut dropped = Vec::new();
-    let mut hidden = Vec::new();
     for c in written {
         if edited(c) {
             let node = c.node_id.as_deref().and_then(|id| editors.get(id));
-            if marked(c) {
-                let trusted = node.is_some_and(|node| {
-                    marker_is_instructors(
-                        node.last_edited_at.as_deref(),
-                        node.editor.as_ref(),
-                        Some(&node.user_content_edits),
-                        instructors,
-                    )
-                });
-                if !trusted {
-                    hidden.push(Hidden::Comment {
-                        id: c.id.to_string(),
-                    });
-                }
-                continue;
-            }
             let reason = match check_edits(node, instructors) {
                 EditVerdict::Instructors => None,
                 EditVerdict::Other => Some(DropReason::EditedByOther),
                 EditVerdict::Unverifiable => Some(DropReason::Unverifiable),
-                EditVerdict::Gone => {
-                    hidden.push(Hidden::Comment {
-                        id: c.id.to_string(),
-                    });
-                    continue;
-                }
+                // Not forwardable and not reported: there is nothing to point a notice at.
+                EditVerdict::Gone => continue,
             };
             if let Some(reason) = reason {
                 dropped.push(Dropped {
@@ -3317,19 +3320,18 @@ pub fn activity_since<G: Gh + ?Sized>(
     // missing the latest edits, and a newest entry that is not the latest edit means the same:
     // fail closed. The creation entry is before `since` for an issue that existed before the
     // run.
-    let whole = edits_whole(
+    let only_instructors = edits_whole(
         &found.user_content_edits,
         found.last_edited_at.as_deref(),
         found.editor.as_ref(),
-    );
-    let edits = &found.user_content_edits.nodes;
-    let only_instructors = whole
-        && edits
-            .iter()
-            // The same second counts as after, as in `text_changes_since`: a stranger's edit in the
-            // second of `since` may have come after the last read.
-            .filter(|edit| edit.edited_at.as_str() >= since)
-            .all(|edit| is_human_instructor(edit.editor.as_ref(), instructors));
+    ) && found
+        .user_content_edits
+        .nodes
+        .iter()
+        // The same second counts as after, as in `text_changes_since`: a stranger's edit in the
+        // second of `since` may have come after the last read.
+        .filter(|edit| edit.edited_at.as_str() >= since)
+        .all(|edit| is_human_instructor(edit.editor.as_ref(), instructors));
     let body_edit = match (&found.last_edited_at, &found.editor) {
         (Some(edited_at), Some(editor))
             if only_instructors
@@ -3344,25 +3346,10 @@ pub fn activity_since<G: Gh + ?Sized>(
         }
         _ => None,
     };
-    if body_edit.is_none() {
-        let unseen = if whole {
-            edits
-                .iter()
-                .filter(|edit| is_human_instructor(edit.editor.as_ref(), instructors))
-                .map(|edit| edit.edited_at.as_str())
-                .max()
-        } else {
-            found.last_edited_at.as_deref()
-        };
-        hidden.extend(unseen.filter(|at| *at > since).map(|at| Hidden::BodyEdit {
-            edited_at: at.to_string(),
-        }));
-    }
     Ok(Activity {
         comments,
         body_edit,
         dropped,
-        hidden,
     })
 }
 
@@ -3440,19 +3427,21 @@ pub fn pr_feedback<G: Gh + ?Sized>(
     since: &str,
     floor: &str,
     instructors: &[String],
-) -> Result<PrFeedback, TrackerError> {
+) -> Result<Vec<Feedback>, TrackerError> {
     for (name, time) in [("since", since), ("floor", floor)] {
         require_utc_second(&graphql_args(), &format!("`{name}`"), time)?;
     }
     let args = issue_query_args(repo, PR_FEEDBACK_QUERY, pr)?;
     let answer: FeedbackAnswer = gh_json(gh, &args, "a GraphQL response with the pull request")?;
     let Some(pull) = answer.data.repository.pull_request else {
-        return Ok(PrFeedback::default());
+        return Ok(Vec::new());
     };
     let unreadable =
         |what: &str, got: &str| parse_error(&args, &format!("{what}, got {}", quoted(got)));
-    let theirs = |author: Option<&Actor>| is_human_instructor(author, instructors);
-    let marked = |body: Option<&str>| is_factory_comment(body.unwrap_or_default());
+    // Written by an instructor who is a person, and not by the factory.
+    let theirs = |author: Option<&Actor>, body: Option<&str>| {
+        is_human_instructor(author, instructors) && !is_factory_comment(body.unwrap_or_default())
+    };
 
     let reviews = page_back(gh, repo, pr, floor, &args, pull.reviews, &REVIEWS)?;
     let comments = page_back(
@@ -3466,17 +3455,14 @@ pub fn pr_feedback<G: Gh + ?Sized>(
     )?;
     // The reviews to judge, with the time each was submitted.
     let mut judged: Vec<(FeedbackReview, String)> = Vec::new();
-    let mut hidden: Vec<Feedback> = Vec::new();
     for review in reviews {
-        if !theirs(review.author.as_ref())
-            || marked(review.body.as_deref())
-                && marker_is_instructors(
-                    review.last_edited_at.as_deref(),
-                    review.editor.as_ref(),
-                    review.user_content_edits.as_ref(),
-                    instructors,
-                )
-            || !FEEDBACK_STATES.contains(&review.state.as_str())
+        if !theirs(review.author.as_ref(), review.body.as_deref())
+            || !text_is_instructors(
+                review.last_edited_at.as_deref(),
+                review.editor.as_ref(),
+                review.user_content_edits.as_ref(),
+                instructors,
+            )
         {
             continue;
         }
@@ -3487,36 +3473,20 @@ pub fn pr_feedback<G: Gh + ?Sized>(
         if at.as_str() <= since {
             continue;
         }
-        if text_is_instructors(
-            review.last_edited_at.as_deref(),
-            review.editor.as_ref(),
-            review.user_content_edits.as_ref(),
-            instructors,
-        ) {
-            judged.push((review, at));
-            continue;
-        }
-        let inline = review.comments.nodes.iter();
-        let inline = inline.filter(|c| {
-            theirs(c.author.as_ref()) && (c.last_edited_at.is_some() || !marked(c.body.as_deref()))
-        });
-        let inline: Vec<InlineComment> = inline.map(FeedbackInline::written).collect();
-        if review.state != "APPROVED" || !inline.is_empty() {
-            let Some(id) = database_id(review.full_database_id.as_ref()) else {
-                return Err(unreadable("a review with an id", &review.state));
-            };
-            hidden.push(review.feedback(format!("review:{id}"), at, inline));
-        }
+        judged.push((review, at));
     }
 
     // The edit history of every edited inline comment of those reviews, read together.
     let mut edited_ids: Vec<&str> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     for (review, _) in &judged {
+        if !FEEDBACK_STATES.contains(&review.state.as_str()) {
+            continue;
+        }
         for c in &review.comments.nodes {
             if let Some(id) = c.id.as_deref()
                 && c.last_edited_at.is_some()
-                && theirs(c.author.as_ref())
+                && theirs(c.author.as_ref(), c.body.as_deref())
                 && seen.insert(id)
             {
                 edited_ids.push(id);
@@ -3527,23 +3497,23 @@ pub fn pr_feedback<G: Gh + ?Sized>(
 
     let mut found: Vec<Feedback> = Vec::new();
     for (review, at) in &judged {
+        let body = review.body.clone().unwrap_or_default();
+        let inline_unread = review
+            .comments
+            .total_count
+            .unwrap_or(0)
+            .saturating_sub(review.comments.nodes.len() as u64);
         let mut inline = Vec::new();
         for c in &review.comments.nodes {
-            let marked = marked(c.body.as_deref());
-            if !theirs(c.author.as_ref()) || marked && c.last_edited_at.is_none() {
+            if !theirs(c.author.as_ref(), c.body.as_deref()) {
                 continue;
             }
             // One that was never edited needs no history; an edited one with no node id, or
             // whose history the answer does not have (it is gone), is not trusted.
             if c.last_edited_at.is_some() {
                 let node = c.id.as_deref().and_then(|id| histories.get(id));
-                let of_instructors = if marked {
-                    marker_is_instructors
-                } else {
-                    text_is_instructors
-                };
                 let trusted = node.is_some_and(|node| {
-                    of_instructors(
+                    text_is_instructors(
                         node.last_edited_at.as_deref(),
                         node.editor.as_ref(),
                         Some(&node.user_content_edits),
@@ -3551,19 +3521,14 @@ pub fn pr_feedback<G: Gh + ?Sized>(
                     )
                 });
                 if !trusted {
-                    let id = c.id.as_deref().unwrap_or_default();
-                    let id = format!("review-comment:{id}");
-                    hidden.push(Feedback {
-                        body: String::new(),
-                        inline_unread: 0,
-                        ..review.feedback(id, at.clone(), vec![c.written()])
-                    });
                     continue;
                 }
             }
-            if !marked {
-                inline.push(c.written());
-            }
+            inline.push(InlineComment {
+                path: c.path.clone().unwrap_or_default(),
+                line: c.line.or(c.original_line),
+                body: c.body.clone().unwrap_or_default(),
+            });
         }
         // An approval's body is not read, so "LGTM!" does not send the pull request back to
         // draft. A comment and a `COMMENTED` review always count: the factory's login opens
@@ -3572,10 +3537,7 @@ pub fn pr_feedback<G: Gh + ?Sized>(
         let counts = match review.state.as_str() {
             "CHANGES_REQUESTED" | "COMMENTED" => true,
             "APPROVED" => !inline.is_empty(),
-            "DISMISSED" => {
-                let body = review.body.as_deref().unwrap_or_default();
-                !body.trim().is_empty() || !inline.is_empty()
-            }
+            "DISMISSED" => !body.trim().is_empty() || !inline.is_empty(),
             _ => false,
         };
         if !counts {
@@ -3584,18 +3546,31 @@ pub fn pr_feedback<G: Gh + ?Sized>(
         let Some(id) = database_id(review.full_database_id.as_ref()) else {
             return Err(unreadable("a review with an id", &review.state));
         };
-        found.push(review.feedback(format!("review:{id}"), at.clone(), inline));
+        found.push(Feedback {
+            id: format!("review:{id}"),
+            author: review
+                .author
+                .as_ref()
+                .map(|a| a.login.clone())
+                .unwrap_or_default(),
+            kind: FeedbackKind::Review {
+                state: review.state.clone(),
+            },
+            created_at: at.clone(),
+            body,
+            inline,
+            inline_unread,
+        });
     }
 
     for comment in &comments {
-        if !theirs(comment.author.as_ref())
-            || marked(comment.body.as_deref())
-                && marker_is_instructors(
-                    comment.last_edited_at.as_deref(),
-                    comment.editor.as_ref(),
-                    comment.user_content_edits.as_ref(),
-                    instructors,
-                )
+        if !theirs(comment.author.as_ref(), comment.body.as_deref())
+            || !text_is_instructors(
+                comment.last_edited_at.as_deref(),
+                comment.editor.as_ref(),
+                comment.user_content_edits.as_ref(),
+                instructors,
+            )
         {
             continue;
         }
@@ -3606,14 +3581,7 @@ pub fn pr_feedback<G: Gh + ?Sized>(
         let Some(id) = database_id(comment.full_database_id.as_ref()) else {
             return Err(unreadable("a comment with an id", &comment.created_at));
         };
-        let trusted = text_is_instructors(
-            comment.last_edited_at.as_deref(),
-            comment.editor.as_ref(),
-            comment.user_content_edits.as_ref(),
-            instructors,
-        );
-        let list = if trusted { &mut found } else { &mut hidden };
-        list.push(Feedback {
+        found.push(Feedback {
             id: format!("pr-comment:{id}"),
             author: comment
                 .author
@@ -3629,42 +3597,7 @@ pub fn pr_feedback<G: Gh + ?Sized>(
     }
     // Stable, so a review and a comment of the same second keep the order they were read in.
     found.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-    hidden.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-    Ok(PrFeedback {
-        items: found,
-        hidden,
-    })
-}
-
-impl FeedbackInline {
-    fn written(&self) -> InlineComment {
-        InlineComment {
-            path: self.path.clone().unwrap_or_default(),
-            line: self.line.or(self.original_line),
-            body: self.body.clone().unwrap_or_default(),
-        }
-    }
-}
-
-impl FeedbackReview {
-    fn feedback(&self, id: String, created_at: String, inline: Vec<InlineComment>) -> Feedback {
-        let total = self.comments.total_count.unwrap_or(0);
-        Feedback {
-            id,
-            author: self
-                .author
-                .as_ref()
-                .map(|a| a.login.clone())
-                .unwrap_or_default(),
-            kind: FeedbackKind::Review {
-                state: self.state.clone(),
-            },
-            created_at,
-            body: self.body.clone().unwrap_or_default(),
-            inline,
-            inline_unread: total.saturating_sub(self.comments.nodes.len() as u64),
-        }
-    }
+    Ok(found)
 }
 
 /// Every node of `list` on pull request `pr` that may be new, oldest first: the newest page
@@ -8648,7 +8581,6 @@ mod tests {
                 }],
                 body_edit: None,
                 dropped: vec![],
-                hidden: vec![],
             }
         );
         assert_eq!(fake.calls(), vec![comments_call(), body_edit_call()]);
@@ -8678,7 +8610,6 @@ mod tests {
                     body: "b".into(),
                 }),
                 dropped: vec![],
-                hidden: vec![],
             }
         );
         let calls = fake.calls();
@@ -8857,48 +8788,6 @@ mod tests {
                 activity_body_reply("b", None),
             ]);
             assert_eq!(activity_of(&fake, &["tom"]).comments, vec![], "{body}");
-        }
-    }
-
-    #[test]
-    fn a_factory_marker_someone_else_put_in_an_instructors_comment_hides_it() {
-        let marked = format!("fine\n\n{MARKER}");
-        let created = e(WRITTEN, "tom");
-        let own = e(EDIT_AT, "tom");
-        let theirs = e(EDIT_AT, "stranger");
-        let gone = json!({"data": {"nodes": [null]}}).to_string();
-        for (editors, hidden) in [
-            (
-                editor_reply_raw(Some(own), &[own, created], 2, "IC_7"),
-                false,
-            ),
-            (
-                editor_reply_raw(Some(own), &[own, created], 120, "IC_7"),
-                false,
-            ),
-            (
-                editor_reply_raw(Some(theirs), &[theirs, created], 2, "IC_7"),
-                true,
-            ),
-            (
-                editor_reply_raw(Some(own), &[own, theirs, created], 3, "IC_7"),
-                true,
-            ),
-            (gone, true),
-        ] {
-            let fake = answering(&[
-                rest_reply(&[edited_rest_node(7, "tom", WRITTEN, EDIT_AT, &marked)]),
-                editors.clone(),
-                activity_body_reply("b", None),
-            ]);
-            let activity = activity_of(&fake, &["tom"]);
-            let expected = if hidden {
-                vec![Hidden::Comment { id: "7".into() }]
-            } else {
-                vec![]
-            };
-            assert_eq!(activity.hidden, expected, "{editors}");
-            assert_eq!((activity.comments, activity.dropped), (vec![], vec![]));
         }
     }
 
@@ -9135,8 +9024,6 @@ mod tests {
         let activity = activity_of(&fake, &["tom"]);
         assert_eq!(activity.comments, vec![]);
         assert_eq!(activity.dropped, vec![]);
-        let hidden = |id: &str| Hidden::Comment { id: id.into() };
-        assert_eq!(activity.hidden, vec![hidden("7"), hidden("8")]);
         assert_eq!(fake.calls(), vec![comments_call(), body_edit_call()]);
 
         // The lookup answers `null` for a comment that is gone.
@@ -9148,7 +9035,6 @@ mod tests {
         let gone_activity = activity_of(&gone, &["tom"]);
         assert_eq!(gone_activity.comments, vec![]);
         assert_eq!(gone_activity.dropped, vec![]);
-        assert_eq!(gone_activity.hidden, vec![hidden("7")]);
     }
 
     #[test]
@@ -9322,39 +9208,6 @@ mod tests {
             body_edit_of(activity_body_reply("b", Some(e(ACT_SINCE, "tom")))),
             None
         );
-    }
-
-    #[test]
-    fn an_instructors_body_edit_that_cannot_be_forwarded_is_reported() {
-        let created = e(CREATED, "tom");
-        let ours = e("2026-10-04T10:30:00Z", "tom");
-        let later = e("2026-10-04T10:40:00Z", "tom");
-        let theirs = e("2026-10-04T10:35:00Z", "stranger");
-        let app = e("2026-10-04T10:35:00Z", bot("tom"));
-        let early = e("2026-10-04T09:30:00Z", "tom");
-        let hidden_with = |history: &[Edit], total: usize| {
-            let reply = body_reply_raw("b", history.last().copied(), &newest_first(history), total);
-            let activity = activity_of(&answering(&["[]".into(), reply]), &["tom"]);
-            assert_eq!(activity.body_edit, None, "{total}");
-            activity.hidden
-        };
-        let edited = |at: &str| {
-            vec![Hidden::BodyEdit {
-                edited_at: at.into(),
-            }]
-        };
-        assert_eq!(hidden_with(&[created, ours, theirs], 3), edited(ours.0));
-        assert_eq!(hidden_with(&[created, ours, app], 3), edited(ours.0));
-        assert_eq!(
-            hidden_with(&[created, ours, theirs, later], 4),
-            edited(later.0)
-        );
-        assert_eq!(hidden_with(&[ours, theirs], 3), edited(theirs.0));
-        assert_eq!(hidden_with(&[created, theirs], 2), vec![]);
-        assert_eq!(hidden_with(&[created, early, theirs], 3), vec![]);
-        assert_eq!(hidden_with(&[created, early], 3), vec![]);
-        let forwarded = answering(&["[]".into(), activity_body_reply("b", Some(ours))]);
-        assert_eq!(activity_of(&forwarded, &["tom"]).hidden, vec![]);
     }
 
     #[test]
@@ -9767,7 +9620,6 @@ mod tests {
     fn read_with(fake: &FakeTracker, since: &str, floor: &str) -> Vec<Feedback> {
         fake.pr_feedback(REPO, 6, since, floor, &names(&["rawphp"]))
             .unwrap()
-            .items
     }
 
     fn read(fake: &FakeTracker) -> Vec<Feedback> {
@@ -9810,8 +9662,7 @@ mod tests {
                 "2024-04-01T00:00:00Z",
                 &names(&["williammartin"]),
             )
-            .unwrap()
-            .items;
+            .unwrap();
         // Review 2028948315 approves with a body that ends in "LGTM!" and no inline comment, so
         // it is not feedback.
         assert_eq!(
@@ -10104,7 +9955,7 @@ mod tests {
                     &names(&["rawphp", "original-solutions-foundry"]),
                 )
                 .unwrap();
-            assert_eq!(got, PrFeedback::default(), "{login}");
+            assert_eq!(got, vec![], "{login}");
         }
     }
 
@@ -11095,134 +10946,6 @@ mod tests {
             &[by_stranger, by_instructor, by_nobody],
         ));
         assert_eq!(feedback_ids(&got), vec!["pr-comment:22"]);
-    }
-
-    fn read_hidden(fake: &FakeTracker) -> Vec<Feedback> {
-        fake.pr_feedback(REPO, 6, FB_SINCE, FB_SINCE, &names(&["rawphp"]))
-            .unwrap()
-            .hidden
-    }
-
-    fn hidden_in(reviews: &[Value], comments: &[Value]) -> Vec<Feedback> {
-        read_hidden(&FakeTracker::answering([Answer::ok(feedback_reply(
-            reviews, comments,
-        ))]))
-    }
-
-    #[test]
-    fn an_instructors_comment_or_review_someone_else_edited_is_reported_as_hidden() {
-        let by_stranger = || edit_history(2, &BY_STRANGER);
-        let own = || edit_history(2, &BY_INSTRUCTOR_ONLY);
-        let mut old = edited_pr_comment(23, "stranger", by_stranger());
-        old["createdAt"] = json!(FB_SINCE);
-        let mut not_theirs = edited_pr_comment(24, "stranger", by_stranger());
-        not_theirs["author"] = person("stranger");
-        let got = hidden_in(
-            &[
-                edited_review(11, "stranger", by_stranger()),
-                edited_review(12, "rawphp", own()),
-            ],
-            &[
-                edited_pr_comment(21, "stranger", by_stranger()),
-                edited_pr_comment(22, "rawphp", own()),
-                old,
-                not_theirs,
-            ],
-        );
-        assert_eq!(feedback_ids(&got), vec!["review:11", "pr-comment:21"]);
-        assert_eq!(got[0].author, "rawphp");
-    }
-
-    #[test]
-    fn a_factory_marker_someone_else_put_in_an_instructors_feedback_hides_it() {
-        let marked = |mut node: Value| {
-            node["body"] = json!("fine <!-- softfac -->");
-            node
-        };
-        let by_stranger = || edit_history(2, &BY_STRANGER);
-        let own = |total| edit_history(total, &BY_INSTRUCTOR_ONLY);
-        let got = hidden_in(
-            &[
-                marked(edited_review(11, "stranger", by_stranger())),
-                marked(edited_review(12, "rawphp", own(2))),
-            ],
-            &[
-                marked(edited_pr_comment(21, "stranger", by_stranger())),
-                marked(edited_pr_comment(22, "rawphp", own(2))),
-                marked(edited_pr_comment(23, "rawphp", own(120))),
-            ],
-        );
-        assert_eq!(feedback_ids(&got), vec!["review:11", "pr-comment:21"]);
-    }
-
-    #[test]
-    fn a_factory_marker_someone_else_put_in_an_inline_comment_hides_it() {
-        let text = "fine <!-- softfac -->";
-        let inline = [
-            edited_inline(text, Some("C1")),
-            edited_inline(text, Some("C2")),
-            inline_node(text, "src/a.rs", 7, "rawphp"),
-        ];
-        let at = Some("2026-10-04T11:00:00Z");
-        let review = review_node(11, "APPROVED", "ok", at, "rawphp", &inline);
-        let fake = FakeTracker::answering([
-            Answer::ok(feedback_reply(&[review], &[])),
-            Answer::ok(edit_nodes_reply(&[
-                edit_node("C1", "stranger", edit_history(2, &BY_STRANGER)),
-                edit_node("C2", "rawphp", edit_history(2, &BY_INSTRUCTOR_ONLY)),
-            ])),
-        ]);
-        let names = names(&["rawphp"]);
-        let got = fake.pr_feedback(REPO, 6, FB_SINCE, FB_SINCE, &names);
-        let got = got.unwrap();
-        assert_eq!(feedback_ids(&got.hidden), vec!["review-comment:C1"]);
-        assert_eq!(got.items, vec![]);
-    }
-
-    #[test]
-    fn an_edited_approval_is_hidden_only_when_it_has_an_instructors_inline_comment() {
-        let approval = |inline: &[Value]| {
-            let at = Some("2026-10-04T11:00:00Z");
-            let mut review = review_node(11, "APPROVED", "LGTM", at, "rawphp", inline);
-            review["lastEditedAt"] = json!(EDITED_AT);
-            review["editor"] = person("stranger");
-            review["userContentEdits"] = edit_history(2, &BY_STRANGER);
-            review
-        };
-        let theirs = inline_node("nice", "src/a.rs", 7, "stranger");
-        let ours = inline_node("rename it", "src/a.rs", 7, "rawphp");
-        assert_eq!(hidden_in(&[approval(&[])], &[]), vec![]);
-        assert_eq!(hidden_in(&[approval(&[theirs])], &[]), vec![]);
-        let got = hidden_in(&[approval(&[ours])], &[]);
-        assert_eq!(feedback_ids(&got), vec!["review:11"]);
-        assert_eq!(got[0].inline[0].body, "rename it");
-    }
-
-    #[test]
-    fn an_inline_comment_someone_else_edited_is_reported_as_hidden_whatever_its_review_says() {
-        for state in ["CHANGES_REQUESTED", "APPROVED"] {
-            let inline = [
-                edited_inline("by stranger", Some("C1")),
-                edited_inline("own touch-up", Some("C2")),
-                edited_inline("no id", None),
-            ];
-            let at = Some("2026-10-04T11:00:00Z");
-            let review = review_node(11, state, "please fix", at, "rawphp", &inline);
-            let fake = FakeTracker::answering([
-                Answer::ok(feedback_reply(&[review], &[])),
-                Answer::ok(edit_nodes_reply(&[
-                    edit_node("C1", "stranger", edit_history(2, &BY_STRANGER)),
-                    edit_node("C2", "rawphp", edit_history(2, &BY_INSTRUCTOR_ONLY)),
-                ])),
-            ]);
-            let got = read_hidden(&fake);
-            assert_eq!(
-                feedback_ids(&got),
-                vec!["review-comment:C1", "review-comment:"]
-            );
-            assert_eq!(got[0].inline[0].body, "by stranger");
-            assert_eq!(got[0].body, "");
-        }
     }
 
     #[test]
@@ -12330,6 +12053,219 @@ mod tests {
                 let fake = FakeTracker::answering(answers);
                 review_state(&fake, REPO, 7).unwrap_err();
             }
+        }
+    }
+
+    mod an_instructor_wrote {
+        use super::*;
+
+        const FLOOR: &str = "2026-10-04T10:00:00Z";
+        const BEFORE: &str = "2026-10-04T09:00:00Z";
+        const AFTER: &str = "2026-10-04T11:00:00Z";
+        const LISTS: [&str; 4] = [
+            "repos/rawphp/softfac/pulls/7/reviews?per_page=100",
+            "repos/rawphp/softfac/pulls/7/comments?per_page=100",
+            "repos/rawphp/softfac/issues/7/comments?per_page=100",
+            "repos/rawphp/softfac/issues/6/comments?since=2026-10-04T10:00:00Z&per_page=100",
+        ];
+        const REVIEWS: usize = 0;
+        const INLINE: usize = 1;
+        const ON_THE_PR: usize = 2;
+        const ON_THE_ISSUE: usize = 3;
+
+        fn list_call(path: &str) -> Vec<String> {
+            args(&["api", path, "--paginate"])
+        }
+
+        fn never_edited() -> String {
+            approval_reply(&[], 0, None, &[])
+        }
+
+        fn row(login: &str) -> Value {
+            json!({"user": {"login": login}, "created_at": BEFORE, "updated_at": BEFORE, "body": "rename it"})
+        }
+
+        fn review(login: &str, state: &str, body: Value) -> Value {
+            json!({"user": {"login": login}, "state": state, "body": body})
+        }
+
+        fn scripted(lists: [String; 4], history: String) -> FakeTracker {
+            let fake = FakeTracker::new();
+            for (path, rows) in LISTS.iter().zip(lists) {
+                fake.on(list_call(path), Answer::ok(rows));
+            }
+            fake.on(approval_call(), Answer::ok(history));
+            fake
+        }
+
+        fn read(fake: &FakeTracker) -> Result<bool, TrackerError> {
+            instructor_wrote(fake, REPO, 6, 7, FLOOR, &names(&["tom", "rawphp"]))
+        }
+
+        fn wrote_in(list: usize, rows: &[Value]) -> bool {
+            let mut lists = [(); 4].map(|()| "[]".to_string());
+            lists[list] = rest_reply(rows);
+            read(&scripted(lists, never_edited())).unwrap()
+        }
+
+        fn wrote_in_the_body(last: Option<Edit>, newest_first: &[Edit], total: usize) -> bool {
+            let history = approval_reply_raw(&[], 0, last, newest_first, total);
+            read(&scripted([(); 4].map(|()| "[]".to_string()), history)).unwrap()
+        }
+
+        fn edited_by(oldest_first: &[Edit]) -> bool {
+            let last = oldest_first.last().copied();
+            wrote_in_the_body(last, &newest_first(oldest_first), oldest_first.len())
+        }
+
+        #[test]
+        fn a_pull_request_and_an_issue_nobody_wrote_on_are_clean_after_every_list_is_read() {
+            let fake = scripted([(); 4].map(|()| "[]".to_string()), never_edited());
+            assert!(!read(&fake).unwrap());
+            let mut calls: Vec<Vec<String>> = LISTS.iter().map(|path| list_call(path)).collect();
+            calls.push(approval_call());
+            assert_eq!(fake.calls(), calls);
+        }
+
+        #[test]
+        fn an_instructors_comment_holds_wherever_it_is_and_whenever_it_was_written() {
+            for list in [INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                assert!(wrote_in(list, &[row("tom")]), "{list}");
+                assert!(wrote_in(list, &[row("RawPHP")]), "{list}");
+            }
+        }
+
+        #[test]
+        fn a_comment_edited_after_it_was_written_holds_by_its_author_whoever_edited_it() {
+            let mut edited = row("tom");
+            edited["updated_at"] = json!(AFTER);
+            edited["body"] = json!("do not merge");
+            for list in [INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                assert!(wrote_in(list, &[edited.clone()]), "{list}");
+            }
+        }
+
+        #[test]
+        fn an_instructors_comment_that_carries_a_factory_marker_holds() {
+            let mut marked = row("tom");
+            marked["body"] = json!(format!("fine\n\n{MARKER}"));
+            for list in [INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                assert!(wrote_in(list, &[marked.clone()]), "{list}");
+            }
+            let marked = review("tom", "COMMENTED", json!(format!("fine\n\n{MARKER}")));
+            assert!(wrote_in(REVIEWS, &[marked]));
+        }
+
+        #[test]
+        fn what_the_app_an_outsider_or_a_deleted_account_wrote_holds_nothing() {
+            let deleted = json!({"user": null, "body": "gone", "state": "COMMENTED"});
+            for list in [REVIEWS, INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                let mut by_others = vec![row("foundry[bot]"), row("tom[bot]"), row("stranger")];
+                by_others.push(deleted.clone());
+                assert!(!wrote_in(list, &by_others), "{list}");
+            }
+            let requested = review("foundry[bot]", "CHANGES_REQUESTED", json!("no"));
+            assert!(!wrote_in(REVIEWS, &[requested]));
+        }
+
+        #[test]
+        fn an_instructors_review_holds_in_every_state_but_an_approval_that_says_nothing() {
+            for bare in [json!(""), json!("  \n"), Value::Null] {
+                assert!(!wrote_in(REVIEWS, &[review("tom", "APPROVED", bare)]));
+            }
+            assert!(wrote_in(
+                REVIEWS,
+                &[review("tom", "APPROVED", json!("LGTM"))]
+            ));
+            for state in ["CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"] {
+                for body in [json!(""), json!("rename it")] {
+                    assert!(wrote_in(REVIEWS, &[review("tom", state, body)]), "{state}");
+                }
+            }
+            let stateless = json!({"user": {"login": "tom"}, "body": ""});
+            assert!(wrote_in(REVIEWS, &[stateless]));
+        }
+
+        #[test]
+        fn an_approval_that_says_nothing_holds_with_an_inline_comment_of_an_instructors() {
+            let bare = rest_reply(&[review("tom", "APPROVED", json!(""))]);
+            let inline = |login: &str| rest_reply(&[row(login)]);
+            let empty = || "[]".to_string();
+            let with = |inline: String| {
+                let lists = [bare.clone(), inline, empty(), empty()];
+                read(&scripted(lists, never_edited())).unwrap()
+            };
+            assert!(with(inline("tom")));
+            assert!(!with(inline("stranger")));
+        }
+
+        #[test]
+        fn a_comment_on_a_later_page_holds() {
+            for list in [REVIEWS, INLINE, ON_THE_PR, ON_THE_ISSUE] {
+                let first = rest_reply(&[row("stranger")]);
+                let second = rest_reply(&[review("tom", "COMMENTED", json!("rename it"))]);
+                let mut lists = [(); 4].map(|()| "[]".to_string());
+                lists[list] = format!("{first}{second}");
+                assert!(read(&scripted(lists, never_edited())).unwrap(), "{list}");
+            }
+        }
+
+        #[test]
+        fn an_issue_comment_written_before_the_floor_and_edited_after_it_holds() {
+            let mut edited = row("tom");
+            edited["created_at"] = json!("2020-01-01T00:00:00Z");
+            edited["updated_at"] = json!(AFTER);
+            assert!(wrote_in(ON_THE_ISSUE, &[edited]));
+        }
+
+        #[test]
+        fn a_body_an_instructor_edited_since_the_floor_holds_whoever_wrote_it_or_edited_it_last() {
+            let created = e(CREATED, "stranger");
+            let ours = e(AFTER, "tom");
+            let app = e("2026-10-04T11:30:00Z", bot("foundry"));
+            assert!(edited_by(&[created, ours]));
+            assert!(edited_by(&[created, ours, app]));
+            assert!(edited_by(&[created, e(FLOOR, "tom")]));
+        }
+
+        #[test]
+        fn a_body_edited_before_the_floor_or_by_others_since_holds_nothing() {
+            let created = e(CREATED, "tom");
+            assert!(!edited_by(&[created]));
+            assert!(!edited_by(&[created, e(BEFORE, "tom")]));
+            assert!(!edited_by(&[created, e(AFTER, "stranger")]));
+            assert!(!edited_by(&[created, e(AFTER, bot("tom"))]));
+        }
+
+        #[test]
+        fn a_body_whose_edits_since_the_floor_cannot_all_be_read_holds() {
+            let stranger = e(AFTER, "stranger");
+            let early = e(BEFORE, "stranger");
+            assert!(wrote_in_the_body(Some(stranger), &[stranger], 2));
+            assert!(!wrote_in_the_body(Some(stranger), &[stranger, early], 3));
+            assert!(wrote_in_the_body(Some(stranger), &[], 0));
+            let stale = e("2026-10-04T11:30:00Z", "stranger");
+            assert!(wrote_in_the_body(Some(stale), &[stranger, early], 2));
+            assert!(edited_by(&[e(CREATED, "tom"), e(AFTER, NOBODY)]));
+        }
+
+        #[test]
+        fn a_list_or_a_history_that_cannot_be_read_is_an_error_and_never_a_clean_answer() {
+            for missing in 0..=LISTS.len() {
+                let fake = FakeTracker::new();
+                for (at, path) in LISTS.iter().enumerate() {
+                    if at != missing {
+                        fake.on(list_call(path), Answer::ok("[]"));
+                    }
+                }
+                if missing != LISTS.len() {
+                    fake.on(approval_call(), Answer::ok(never_edited()));
+                }
+                read(&fake).unwrap_err();
+            }
+            let fake = scripted([(); 4].map(|()| "[]".to_string()), never_edited());
+            instructor_wrote(&fake, REPO, 6, 7, "yesterday", &names(&["tom"])).unwrap_err();
+            assert_eq!(fake.calls(), Vec::<Vec<String>>::new());
         }
     }
 

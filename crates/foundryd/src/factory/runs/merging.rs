@@ -6,7 +6,6 @@ use foundry_proto::factory::{HostKind, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
 
-use super::feedback::BeforeMerge;
 use super::gating::{self, CouncilPass, UNSEEN_PASSES};
 use super::progress::{read_progress, step_text};
 use super::stop::PR_EVERY;
@@ -18,14 +17,15 @@ use crate::factory::council::{
 use crate::factory::github::read::{self, CheckState, CheckStatus, PullHead, PullToMerge};
 use crate::factory::github::write::SquashMerge;
 use crate::factory::github::{Tracker, TrackerError};
-use crate::factory::ledger::LedgerError;
-use crate::factory::ledger::events::{Cause, CauseStep};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::ledger::steps::{CouncilKind, MergeHeld, Step};
+use crate::factory::ledger::{LedgerError, format_ts};
 use crate::factory::placing;
 use crate::factory::worker::Target;
 
 const COMMENT: &str = "the merge comment";
 const MINUTE_MS: u64 = 60_000;
+const SKEW_MS: u64 = MINUTE_MS;
 
 pub type Settings<'a> = &'a dyn Fn() -> Result<Arc<SharedSettings>, RunError>;
 
@@ -188,20 +188,78 @@ impl Merging<'_> {
     }
 
     fn feedback(&self) -> Result<Option<Next>, RunError> {
-        match feedback::before_a_merge(self.ctx, self.run, self.events, self.pr) {
-            Ok(BeforeMerge::Clear) => Ok(None),
-            Ok(BeforeMerge::Found | BeforeMerge::Closed | BeforeMerge::NotOpen) => {
-                Ok(Some(self.leaves(None)))
-            }
-            Ok(BeforeMerge::Undelivered) => Ok(Some(self.fails(
+        match self.written() {
+            Ok(Written::Nothing) => Ok(None),
+            Ok(Written::Closed) => Ok(Some(self.leaves(None))),
+            Ok(Written::ByAnInstructor) => Ok(Some(self.fails(
                 10,
-                &format!("{}{}", council::NOT_MERGED, council::NOT_DELIVERED),
+                &format!("{}{}", council::NOT_MERGED, council::INSTRUCTOR_WROTE),
             )?)),
+            Ok(Written::Unknown) => Ok(Some(
+                self.leaves(Some(
+                    "error: the runs this one continues could not be read, so nothing was merged"
+                        .to_owned(),
+                )),
+            )),
             Err(RunError::Tracker(error)) => Ok(Some(self.leaves(Some(format!(
                 "error: the instructors' feedback could not be read, so nothing was merged: {error}"
             ))))),
             Err(error) => Err(error),
         }
+    }
+
+    fn written(&self) -> Result<Written, RunError> {
+        let ctx = self.ctx;
+        let (repo, issue) = (ctx.repo(), self.run.issue());
+        let tracker = ctx.tracker()?;
+        if tracker.issue(repo, issue)?.closed {
+            return Ok(Written::Closed);
+        }
+        let Some(since) = self.floor()? else {
+            return Ok(Written::Unknown);
+        };
+        let instructors = &ctx.config.instructors;
+        Ok(
+            if tracker.instructor_wrote(repo, issue, self.pr, &since, instructors)? {
+                Written::ByAnInstructor
+            } else {
+                Written::Nothing
+            },
+        )
+    }
+
+    fn floor(&self) -> Result<Option<String>, RunError> {
+        let mut run = self.run.clone();
+        let mut events = self.events.to_vec();
+        let mut began = u64::MAX;
+        loop {
+            let Some(first) = events.first() else {
+                return Ok(None);
+            };
+            began = began.min(first.ms);
+            let launch = events
+                .iter()
+                .find(|event| event.event == names::SESSION_LAUNCHED);
+            let from = match launch.map(|launch| Event::from_parts(&launch.event, &launch.data)) {
+                None
+                | Some(Some(Event::SessionLaunched {
+                    resumed_from: None, ..
+                })) => break,
+                Some(Some(Event::SessionLaunched {
+                    resumed_from: Some(from),
+                    ..
+                })) => from,
+                Some(_) => return Ok(None),
+            };
+            let earlier = |from: &RunId| from.attempt() < run.attempt();
+            let Some(from) = from.run.parse::<RunId>().ok().filter(earlier) else {
+                return Ok(None);
+            };
+            events = self.ctx.ledger.read(&from)?;
+            run = from;
+        }
+        let floor = format_ts(began.saturating_sub(SKEW_MS));
+        Ok(Some(format!("{}Z", &floor[..19])))
     }
 
     fn decide(&self, past: &Past) -> Result<Next, RunError> {
@@ -474,6 +532,13 @@ impl Merging<'_> {
     }
 }
 
+enum Written {
+    Nothing,
+    ByAnInstructor,
+    Closed,
+    Unknown,
+}
+
 struct Pauses {
     factory: bool,
     switch_on: bool,
@@ -691,13 +756,12 @@ mod merging {
     use crate::factory::council::{MERGE_LOST, Risk};
     use crate::factory::github::fake::{Op, SQUASHED_AS};
     use crate::factory::github::read::{
-        Activity, Actor, BodyEdit, BranchRules, ChecksRule, Comment, DropReason, Dropped, Feedback,
-        FeedbackKind, Hidden, InlineComment, LatestReview, ReviewState, RulesetView, RunPull,
+        Actor, BranchRules, ChecksRule, LatestReview, ReviewState, RulesetView, RunPull,
         WorkflowRun,
     };
     use crate::factory::github::{NoPoster, TrackerError};
-    use crate::factory::ledger::events::{Event, ResumedFrom, names};
-    use crate::factory::ledger::steps::{Ruled, Ruling};
+    use crate::factory::ledger::events::ResumedFrom;
+    use crate::factory::ledger::steps::{ReadResult, Ruled, Ruling};
     use crate::factory::runs::activity::merge_note;
     use crate::factory::runs::gating::GateStep;
     use crate::factory::runs::gating::tests::council::{
@@ -1746,37 +1810,6 @@ mod merging {
     mod what_the_review_found {
         use super::*;
 
-        const SOON: &str = "2999-01-01T00:00:00Z";
-
-        fn on_the_pull_request(flow: &Flow) {
-            let feedback = Feedback {
-                id: "900".into(),
-                author: "tom".into(),
-                kind: FeedbackKind::PrComment,
-                created_at: SOON.into(),
-                body: "do not merge this".into(),
-                inline: Vec::new(),
-                inline_unread: 0,
-            };
-            flow.rig.fake.set_feedback(REPO, PR, vec![feedback]);
-        }
-
-        fn on_the_issue(flow: &Flow) {
-            let comment = Comment {
-                id: "901".into(),
-                author: "tom".into(),
-                created_at: SOON.into(),
-                body: "do not merge this".into(),
-            };
-            let activity = Activity {
-                comments: vec![comment],
-                body_edit: None,
-                dropped: Vec::new(),
-                hidden: Vec::new(),
-            };
-            flow.rig.fake.set_activity(REPO, 8, activity);
-        }
-
         fn calls(flow: &Flow) -> usize {
             flow.rig.fake.calls().len()
         }
@@ -1796,24 +1829,6 @@ mod merging {
         }
 
         #[test]
-        fn feedback_nobody_has_acted_on_stops_the_merge() {
-            for says in [on_the_pull_request, on_the_issue] {
-                let flow = ready();
-                says(&flow);
-                assert_eq!(flow.step(), LATER);
-                assert!(found(&flow), "{:?}", flow.steps());
-                assert!(flow.merges().is_empty());
-                assert!(flow.merge_steps().is_empty());
-
-                waits(&flow);
-                let before = calls(&flow);
-                assert_eq!(flow.step(), LATER);
-                assert_eq!(calls(&flow), before);
-                assert!(flow.merges().is_empty());
-            }
-        }
-
-        #[test]
         fn a_closed_issue_stops_the_merge() {
             let flow = ready();
             flow.rig.fake.set_closed(REPO, 8, true);
@@ -1825,7 +1840,7 @@ mod merging {
 
         #[test]
         fn feedback_that_cannot_be_read_stops_the_merge_and_is_said() {
-            for op in [Op::PrFeedback, Op::ActivitySince, Op::Issue] {
+            for op in [Op::InstructorWrote, Op::Issue] {
                 let flow = ready();
                 flow.rig.fake.fail(op, 1);
                 let Next::Later(Some(note)) = flow.step() else {
@@ -1854,12 +1869,15 @@ mod merging {
                 items: vec!["900".into()],
                 message: "do not merge this".into(),
             };
-            let owed = [
-                Event::StepChanged {
-                    step: Step::ConflictsAsked.to_string(),
-                },
-                relaunching,
-            ];
+            let step = |step: Step| Event::StepChanged {
+                step: step.to_string(),
+            };
+            let found = Step::FeedbackRead {
+                generation: 1,
+                ms: 0,
+                result: Some(ReadResult::Found),
+            };
+            let owed = [step(Step::ConflictsAsked), step(found), relaunching];
             for event in owed {
                 let flow = ready();
                 flow.rig.write(&flow.run, event);
@@ -1991,7 +2009,7 @@ mod merging {
         #[test]
         fn a_head_left_alone_then_held_shows_why_it_was_held() {
             let flow = ready();
-            flow.rig.fake.fail(Op::PrFeedback, 1);
+            flow.rig.fake.fail(Op::InstructorWrote, 1);
             assert!(matches!(flow.step(), Next::Later(Some(_))));
             assert!(left(&flow));
 
@@ -2157,102 +2175,37 @@ mod merging {
         }
     }
 
-    mod feedback_no_session_was_given {
+    mod what_an_instructor_wrote {
         use super::*;
-        use crate::factory::lifecycle::State;
 
-        const EARLY: &str = "1970-01-01T00:00:01Z";
-        const WORDS: &str = "an instructor's comment or review has not reached a build session.";
+        const WORDS: &str = "an instructor has written on this pull request, or on its issue since the build began.";
+        const LATE: &str = "2999-01-01T00:00:00Z";
 
-        fn commented() -> FeedbackKind {
-            FeedbackKind::Review {
-                state: "COMMENTED".into(),
+        fn asked(flow: &Flow) -> Vec<String> {
+            let calls = flow.rig.fake.calls().into_iter();
+            let asked = calls.filter(|(op, _)| *op == Op::InstructorWrote);
+            asked.map(|(_, line)| line).collect()
+        }
+
+        fn a_minute_before(ms: u64) -> String {
+            crate::factory::ledger::format_ts(ms - 60_000)[..19].to_string() + "Z"
+        }
+
+        fn began(flow: &Flow, attempt: u32) -> u64 {
+            flow.rig.ledger.read(&run_id(attempt)).unwrap()[0].ms
+        }
+
+        fn resumed(times: u32) -> Flow {
+            let mut flow = begin(Review::Council);
+            for _ in 0..times {
+                flow = flow.resumed_run(HEAD, LATE);
             }
+            assert_eq!(flow.run, run_id(times + 1));
+            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+            allowed(flow)
         }
 
-        fn written(kind: FeedbackKind, body: &str) -> Feedback {
-            Feedback {
-                id: "900".into(),
-                author: "tom".into(),
-                kind,
-                created_at: EARLY.into(),
-                body: body.into(),
-                inline: Vec::new(),
-                inline_unread: 0,
-            }
-        }
-
-        fn on_the_pull_request(flow: &Flow, kind: FeedbackKind, body: &str) {
-            let feedback = vec![written(kind, body)];
-            flow.rig.fake.set_feedback(REPO, PR, feedback);
-        }
-
-        fn hidden_on_the_pull_request(flow: &Flow, feedback: Feedback) {
-            flow.rig.fake.set_hidden_feedback(REPO, PR, vec![feedback]);
-        }
-
-        fn hidden_on_the_issue(hidden: Hidden) -> Activity {
-            Activity {
-                hidden: vec![hidden],
-                ..nothing()
-            }
-        }
-
-        fn nothing() -> Activity {
-            Activity {
-                comments: Vec::new(),
-                body_edit: None,
-                dropped: Vec::new(),
-                hidden: Vec::new(),
-            }
-        }
-
-        fn on_the_issue() -> Activity {
-            let comment = Comment {
-                id: "901".into(),
-                author: "tom".into(),
-                created_at: EARLY.into(),
-                body: "do not merge this".into(),
-            };
-            Activity {
-                comments: vec![comment],
-                ..nothing()
-            }
-        }
-
-        fn unread() -> Activity {
-            let dropped = Dropped {
-                id: "901".into(),
-                reason: DropReason::EditedByOther,
-            };
-            Activity {
-                dropped: vec![dropped],
-                ..nothing()
-            }
-        }
-
-        fn edited() -> Activity {
-            let edit = BodyEdit {
-                edited_at: EARLY.into(),
-                editor: "tom".into(),
-                body: "do not merge this".into(),
-            };
-            Activity {
-                body_edit: Some(edit),
-                ..nothing()
-            }
-        }
-
-        fn owed() -> Event {
-            Event::FeedbackRelaunching {
-                n: 1,
-                branch: BRANCH.into(),
-                items: vec!["900".into()],
-                message: "do not merge this".into(),
-            }
-        }
-
-        fn launched(from: Option<u32>) -> Event {
+        fn launched(from: &str) -> Event {
             Event::SessionLaunched {
                 thread_id: "11111111-2222-3333-4444-555555555555".into(),
                 worktree: None,
@@ -2260,8 +2213,8 @@ mod merging {
                 model_instance: None,
                 model: None,
                 model_options: None,
-                resumed_from: from.map(|attempt| ResumedFrom {
-                    run: run_id(attempt).to_string(),
+                resumed_from: Some(ResumedFrom {
+                    run: from.into(),
                     branch: BRANCH.into(),
                 }),
                 base: None,
@@ -2269,488 +2222,118 @@ mod merging {
             }
         }
 
-        fn turn() -> Event {
-            step(&Step::TurnRead { n: 1 })
-        }
-
-        fn forwarded() -> Event {
-            Event::CommentForwarded {
-                comment_id: "901".into(),
-            }
-        }
-
-        fn after(events: &[Event]) -> Flow {
-            let flow = begin(Review::Council);
-            for event in events {
-                flow.rig.write(&flow.run, event.clone());
-            }
-            let mut flow = flow.second_run(HEAD);
+        fn continuing(from: &str) -> Flow {
+            let mut flow = begin(Review::Council);
+            flow.run = run_id(3);
+            flow.rig.write(&flow.run, launched(from));
+            let mut flow = flow.resumed_run(HEAD, LATE);
+            assert_eq!(flow.run, run_id(4));
             assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
             allowed(flow)
         }
 
-        fn after_a_round() -> Flow {
-            after(&[owed(), launched(None), turn()])
+        #[test]
+        fn what_an_instructor_wrote_holds_the_head_for_a_person() {
+            each(|flow| {
+                flow.rig.fake.set_instructor_wrote(REPO, PR, true);
+                held_for(10, &flow, WORDS);
+                assert!(!flow.has("feedback-read "), "{:?}", flow.steps());
+            });
         }
 
-        fn step(step: &Step) -> Event {
-            Event::StepChanged {
-                step: step.to_string(),
-            }
-        }
-
-        fn holds(flow: &Flow) {
-            held_for(10, flow, WORDS);
-            assert!(!flow.has("feedback-read "), "{:?}", flow.steps());
-        }
-
-        fn merges(flow: &Flow) {
+        #[test]
+        fn a_pull_request_and_an_issue_no_instructor_wrote_on_are_merged_once() {
+            let flow = ready();
+            assert_eq!(flow.step(), LATER);
             assert_eq!(flow.step(), LATER);
             assert_eq!(flow.merges().len(), 1, "{:?}", flow.steps());
+            assert_eq!(asked(&flow).len(), 1);
         }
 
         #[test]
-        fn a_pull_request_comment_or_review_written_before_the_pass_holds_the_head() {
-            for kind in [FeedbackKind::PrComment, commented()] {
-                let flow = ready();
-                on_the_pull_request(&flow, kind.clone(), "do not merge this");
-                holds(&flow);
-
-                let flow = after_a_round();
-                on_the_pull_request(&flow, kind, "do not merge this");
-                merges(&flow);
-            }
-        }
-
-        #[test]
-        fn a_post_of_review_gate_holds_nothing() {
+        fn it_is_asked_after_the_squash_message_and_before_the_facts_are_read_again() {
             let flow = ready();
-            let body = format!("{} 5/5", crate::factory::review::POSTED_MARKER);
-            on_the_pull_request(&flow, FeedbackKind::PrComment, &body);
-            merges(&flow);
+            assert_eq!(flow.step(), LATER);
+            let ops: Vec<Op> = flow.rig.fake.calls().iter().map(|(op, _)| *op).collect();
+            let at = |op: Op| ops.iter().rposition(|known| *known == op).unwrap();
+            let asked = at(Op::InstructorWrote);
+            assert!(at(Op::SquashMessage) < asked, "{ops:?}");
+            assert!(asked < at(Op::ReviewState), "{ops:?}");
+            assert!(at(Op::ReviewState) < at(Op::SquashMerge), "{ops:?}");
         }
 
         #[test]
-        fn an_issue_comment_no_session_was_given_holds_the_head() {
-            let dropped = Step::CommentDropped { id: "901".into() };
-            for (activity, event) in [
-                (on_the_issue(), None),
-                (unread(), None),
-                (on_the_issue(), Some(step(&dropped))),
-                (nothing(), Some(step(&dropped))),
-            ] {
-                let flow = ready();
-                flow.rig.fake.set_activity(REPO, 8, activity.clone());
-                if let Some(event) = event {
-                    flow.rig.write(&flow.run, event);
-                }
-                holds(&flow);
-            }
-            for activity in [on_the_issue(), unread()] {
-                let flow = ready();
-                flow.rig.fake.set_activity(REPO, 8, activity);
-                flow.rig.write(&flow.run, forwarded());
-                merges(&flow);
-            }
-        }
-
-        #[test]
-        fn the_issue_is_read_from_the_runs_comment_floor_and_not_from_its_pull_request() {
+        fn the_issue_is_asked_about_from_a_minute_before_the_run_began() {
             let flow = ready();
-            let at = "2026-01-01T00:00:00Z";
-            flow.rig
-                .write(&flow.run, Event::CommentFloor { at: at.into() });
-            let mark = flow.rig.fake.feedback_reads().len();
-            merges(&flow);
-            let reads = flow.rig.fake.feedback_reads().split_off(mark);
-            let issue: Vec<_> = reads
-                .iter()
-                .filter(|(op, _)| *op == Op::ActivitySince)
-                .map(|(_, line)| line.as_str())
-                .collect();
-            assert_eq!(issue, [format!("8 {at} tom")]);
-        }
-
-        const LATE: &str = "2999-01-01T00:00:00Z";
-
-        fn resumed(events: &[Event], times: u32) -> (Flow, String) {
-            let mut flow = begin(Review::Council);
-            for event in events {
-                flow.rig.write(&flow.run, event.clone());
-            }
-            let first = flow.rig.ledger.read(&flow.run).unwrap()[0].ms;
-            let start = crate::factory::ledger::format_ts(first)[..19].to_string() + "Z";
-            for _ in 0..times {
-                flow = flow.resumed_run(HEAD, LATE);
-            }
-            assert_eq!(flow.run, run_id(times + 1));
-            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
-            (allowed(flow), start)
-        }
-
-        fn send(step_of: fn(String) -> Step, key: &str) -> Event {
-            step(&step_of(key.to_owned()))
-        }
-
-        fn intent(key: &str) -> Event {
-            send(|key| Step::SendIntent { key, count: 1 }, key)
-        }
-
-        fn sends(key: &str) -> [(Vec<Event>, bool); 5] {
-            let refused = send(|key| Step::SendRefused { key }, key);
-            let typed = send(|key| Step::SendTyped { key }, key);
-            [
-                (vec![intent(key)], false),
-                (vec![intent(key), refused.clone()], false),
-                (vec![intent(key), intent(key), refused.clone()], false),
-                (vec![intent(key), typed.clone()], true),
-                (vec![intent(key), refused, intent(key), typed], true),
-            ]
+            assert_eq!(flow.step(), LATER);
+            let since = a_minute_before(began(&flow, 1));
+            assert_eq!(asked(&flow), [format!("8 {PR} {since} tom")]);
         }
 
         #[test]
-        fn a_send_that_only_may_have_reached_the_session_holds_the_head() {
-            let edit = format!("forward-body-edit body-edit-forwarded {EARLY}");
-            let gone = hidden_on_the_issue(Hidden::Comment { id: "901".into() });
-            for (activity, key) in [
-                (on_the_issue(), "forward-comment 901"),
-                (gone, "forward-comment 901"),
-                (edited(), edit.as_str()),
-            ] {
-                for (events, delivered) in sends(key) {
-                    let (earlier, _) = resumed(&events, 1);
-                    let own = ready();
-                    for event in &events {
-                        own.rig.write(&own.run, event.clone());
-                    }
-                    for flow in [earlier, own] {
-                        flow.rig.fake.set_activity(REPO, 8, activity.clone());
-                        if delivered {
-                            merges(&flow);
-                        } else {
-                            holds(&flow);
-                        }
-                    }
+        fn a_resumed_run_asks_from_the_start_of_the_first_run_it_continues() {
+            for times in [1, 2] {
+                let flow = resumed(times);
+                let first = began(&flow, 1);
+                assert!(first < began(&flow, times + 1));
+                assert_eq!(flow.step(), LATER);
+                let since = a_minute_before(first);
+                assert_eq!(asked(&flow), [format!("8 {PR} {since} tom")], "{times}");
+                assert_eq!(flow.merges().len(), 1);
+            }
+        }
+
+        #[test]
+        fn a_run_that_continues_one_that_cannot_be_read_is_never_merged() {
+            let unread = [
+                "not a run".to_owned(),
+                run_id(3).to_string(),
+                run_id(5).to_string(),
+                run_id(2).to_string(),
+            ];
+            for from in unread {
+                let flow = continuing(&from);
+                for _ in 0..2 {
+                    let Next::Later(Some(note)) = flow.step() else {
+                        panic!("{from} was not said");
+                    };
+                    assert_eq!(
+                        note,
+                        "error: the runs this one continues could not be read, so nothing was merged"
+                    );
+                    assert!(asked(&flow).is_empty(), "{from}");
+                    assert!(flow.merges().is_empty(), "{from}");
+                    assert!(flow.merge_steps().is_empty(), "{from}");
+                    flow.rig.clock.advance(PR_EVERY);
                 }
             }
         }
 
         #[test]
-        fn a_comment_that_resumed_a_run_counts_once_its_session_finished_a_turn() {
-            let moved = |from, to| Event::StateChanged { from, to };
-            let stuck = moved(State::Building, State::Stuck);
-            for (ending, delivered) in [
-                (vec![], false),
-                (vec![stuck.clone()], false),
-                (vec![stuck.clone(), turn()], false),
-                (vec![turn()], true),
-                (vec![turn(), stuck], true),
-            ] {
-                let mut flow = begin(Review::Council);
-                flow.run = run_id(2);
-                let floor = Event::CommentFloor { at: LATE.into() };
-                let started = moved(State::Stuck, State::Building);
-                let start = [forwarded(), launched(Some(1)), floor, started];
-                for event in start.into_iter().chain(ending) {
-                    flow.rig.write(&flow.run, event);
-                }
-                let mut flow = flow.resumed_run(HEAD, LATE);
-                assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
-                let flow = allowed(flow);
-                flow.rig.fake.set_activity(REPO, 8, on_the_issue());
-                if delivered {
-                    merges(&flow);
-                } else {
-                    holds(&flow);
-                }
-            }
-        }
-
-        #[test]
-        fn a_run_resumed_twice_answers_for_the_first_run() {
-            for (events, delivered) in [(vec![], false), (vec![forwarded()], true)] {
-                let (flow, start) = resumed(&events, 2);
-                flow.rig.fake.set_activity(REPO, 8, on_the_issue());
-                let mark = flow.rig.fake.feedback_reads().len();
-                if delivered {
-                    merges(&flow);
-                } else {
-                    holds(&flow);
-                }
-                let reads = flow.rig.fake.feedback_reads().split_off(mark);
-                let issue = reads.iter().find(|(op, _)| *op == Op::ActivitySince);
-                let read = issue.map(|(_, line)| line.clone());
-                assert_eq!(read, Some(format!("8 {start} tom")));
-            }
-        }
-
-        #[test]
-        fn a_resumed_run_answers_for_what_the_run_it_continues_was_not_given() {
-            let forwarded = forwarded();
-            let dropped = step(&Step::CommentDropped { id: "901".into() });
-            let given = step(&Step::BodyEditForwarded {
-                edited_at: EARLY.into(),
-            });
-            let refused = step(&Step::BodyEditDropped {
-                edited_at: EARLY.into(),
-            });
-            let gone = hidden_on_the_issue(Hidden::Comment { id: "901".into() });
-            let covered = hidden_on_the_issue(Hidden::BodyEdit {
-                edited_at: EARLY.into(),
-            });
-            for (activity, events, delivered) in [
-                (on_the_issue(), vec![], false),
-                (on_the_issue(), vec![dropped.clone()], false),
-                (nothing(), vec![dropped], false),
-                (gone.clone(), vec![], false),
-                (edited(), vec![], false),
-                (edited(), vec![refused.clone()], false),
-                (covered.clone(), vec![refused], false),
-                (on_the_issue(), vec![forwarded.clone()], true),
-                (gone, vec![forwarded], true),
-                (edited(), vec![given.clone()], true),
-                (covered, vec![given], true),
-            ] {
-                let said = format!("{activity:?} {events:?}");
-                let (flow, start) = resumed(&events, 1);
-                flow.rig.fake.set_activity(REPO, 8, activity);
-                let mark = flow.rig.fake.feedback_reads().len();
-                if delivered {
-                    merges(&flow);
-                } else {
-                    holds(&flow);
-                }
-                let reads = flow.rig.fake.feedback_reads().split_off(mark);
-                let issue = reads.iter().find(|(op, _)| *op == Op::ActivitySince);
-                let read = issue.map(|(_, line)| line.clone());
-                assert_eq!(read, Some(format!("8 {start} tom")), "{said}");
-            }
-        }
-
-        #[test]
-        fn a_fresh_run_does_not_answer_for_the_issue_comments_its_session_read_at_its_start() {
-            let flow = begin(Review::Council);
-            let first = flow.rig.ledger.read(&flow.run).unwrap()[0].ms;
-            let mut flow = flow.second_run(HEAD);
-            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
-            let flow = allowed(flow);
-            let second = flow.rig.ledger.read(&flow.run).unwrap()[0].ms;
-            let at = |ms| crate::factory::ledger::format_ts(ms)[..19].to_string() + "Z";
-            assert_ne!(at(first), at(second));
-            let mark = flow.rig.fake.feedback_reads().len();
-            merges(&flow);
-            let reads = flow.rig.fake.feedback_reads().split_off(mark);
-            let issue = reads.iter().find(|(op, _)| *op == Op::ActivitySince);
-            let read = issue.map(|(_, line)| line.clone());
-            assert_eq!(read, Some(format!("8 {} tom", at(second))));
-        }
-
-        #[test]
-        fn a_body_edit_no_session_was_given_holds_the_head() {
-            let refused = Step::BodyEditDropped {
-                edited_at: EARLY.into(),
-            };
-            for event in [None, Some(step(&refused))] {
-                let flow = ready();
-                flow.rig.fake.set_activity(REPO, 8, edited());
-                if let Some(event) = event {
-                    flow.rig.write(&flow.run, event);
-                }
-                holds(&flow);
-            }
+        fn a_launch_that_cannot_be_read_is_a_chain_that_cannot_be_read() {
             let flow = ready();
-            flow.rig.fake.set_activity(REPO, 8, edited());
-            flow.wrote(&Step::BodyEditForwarded {
-                edited_at: EARLY.into(),
-            });
-            merges(&flow);
+            let mut events = flow.rig.events(&flow.run);
+            let launch = events
+                .iter_mut()
+                .find(|event| event.event == names::SESSION_LAUNCHED)
+                .unwrap();
+            launch.data["resumed_from"] = serde_json::json!(7);
+            let settings = || Ok(Arc::new(flow.settings.clone()));
+            let next = advance(&flow.rig.ctx(), &flow.run, &events, &settings, machine());
+            assert!(matches!(next.unwrap(), Next::Later(Some(_))));
+            assert!(asked(&flow).is_empty());
+            assert!(flow.merges().is_empty());
         }
 
         #[test]
-        fn a_comment_or_review_someone_else_edited_holds_the_head_until_a_session_had_it() {
-            for kind in [FeedbackKind::PrComment, commented()] {
-                let flow = ready();
-                hidden_on_the_pull_request(&flow, written(kind.clone(), "looks good"));
-                holds(&flow);
-
-                let flow = after_a_round();
-                hidden_on_the_pull_request(&flow, written(kind, "looks good"));
-                merges(&flow);
-            }
-        }
-
-        #[test]
-        fn a_post_of_review_gate_someone_else_edited_holds_the_head_unless_its_id_is_recorded() {
-            let body = format!("{} 5/5", crate::factory::review::POSTED_MARKER);
-            let mut finding = written(commented(), "");
-            finding.inline = vec![InlineComment {
-                path: "src/a.rs".into(),
-                line: Some(1),
-                body: "<!-- review-gate-v2:finding f1 -->".into(),
-            }];
-            let mut post = written(FeedbackKind::PrComment, &body);
-            post.id = "pr-comment:900".into();
-            for hidden in [post.clone(), finding] {
-                let flow = ready();
-                hidden_on_the_pull_request(&flow, hidden);
-                holds(&flow);
-            }
+        fn a_read_that_fails_merges_nothing_and_is_made_again() {
             let flow = ready();
-            hidden_on_the_pull_request(&flow, post);
-            flow.wrote(&Step::ReviewSaved {
-                k: 1,
-                status: "clean".into(),
-                round: 1,
-                score: "5/5".into(),
-                head: HEAD.into(),
-                blockers: 0,
-                actions: 0,
-                settled: 0,
-                ids: Vec::new(),
-                comment: format!("https://github.com/{REPO}/pull/{PR}#issuecomment-900"),
-            });
-            merges(&flow);
-        }
-
-        #[test]
-        fn an_issue_comment_that_cannot_be_read_back_holds_the_head_until_a_session_had_it() {
-            let gone = hidden_on_the_issue(Hidden::Comment { id: "901".into() });
-            let flow = ready();
-            flow.rig.fake.set_activity(REPO, 8, gone.clone());
-            holds(&flow);
-
-            let flow = ready();
-            flow.rig.fake.set_activity(REPO, 8, gone);
-            flow.rig.write(&flow.run, forwarded());
-            merges(&flow);
-        }
-
-        #[test]
-        fn a_body_edit_a_later_edit_hides_holds_the_head_until_a_session_had_it() {
-            let hidden = hidden_on_the_issue(Hidden::BodyEdit {
-                edited_at: EARLY.into(),
-            });
-            let refused = Step::BodyEditDropped {
-                edited_at: EARLY.into(),
-            };
-            for event in [None, Some(step(&refused))] {
-                let flow = ready();
-                flow.rig.fake.set_activity(REPO, 8, hidden.clone());
-                if let Some(event) = event {
-                    flow.rig.write(&flow.run, event);
-                }
-                holds(&flow);
-            }
-            let flow = ready();
-            flow.rig.fake.set_activity(REPO, 8, hidden);
-            flow.wrote(&Step::BodyEditForwarded {
-                edited_at: EARLY.into(),
-            });
-            merges(&flow);
-        }
-
-        #[test]
-        fn what_an_earlier_run_sent_is_counted_and_what_it_only_meant_to_send_is_not() {
-            let (owed, launched) = (owed(), launched(None));
-            let moved = |from, to| Event::StateChanged { from, to };
-            let started = moved(State::PrOpen, State::Building);
-            let stuck = moved(State::Building, State::Stuck);
-            let again = moved(State::Stuck, State::Building);
-            let turn = turn();
-            let failed = Event::Stuck {
-                reason: "session-failed-at-launch".into(),
-                branch: None,
-                commits_ahead: None,
-            };
-            let regate = Event::RegateRelaunching {
-                attempt: 2,
-                branch: BRANCH.into(),
-                message: "the gate failed".into(),
-            };
-            let legacy = Event::FeedbackForwarding {
-                n: 1,
-                run_ordinal: None,
-                items: vec!["900".into()],
-                message: "do not merge this".into(),
-            };
-            for (events, delivered) in [
-                (vec![legacy], false),
-                (vec![owed.clone()], false),
-                (vec![owed.clone(), stuck.clone()], false),
-                (vec![owed.clone(), started.clone(), stuck.clone()], false),
-                (
-                    vec![
-                        owed.clone(),
-                        stuck.clone(),
-                        again.clone(),
-                        launched.clone(),
-                        turn.clone(),
-                    ],
-                    false,
-                ),
-                (
-                    vec![owed.clone(), regate, launched.clone(), turn.clone()],
-                    false,
-                ),
-                (vec![owed.clone(), launched.clone(), stuck.clone()], false),
-                (
-                    vec![owed.clone(), launched.clone(), stuck.clone(), turn.clone()],
-                    false,
-                ),
-                (
-                    vec![
-                        owed.clone(),
-                        started.clone(),
-                        launched.clone(),
-                        failed.clone(),
-                        stuck.clone(),
-                    ],
-                    false,
-                ),
-                (
-                    vec![
-                        owed.clone(),
-                        started.clone(),
-                        launched.clone(),
-                        launched.clone(),
-                        turn.clone(),
-                    ],
-                    false,
-                ),
-                (
-                    vec![
-                        owed.clone(),
-                        started.clone(),
-                        launched.clone(),
-                        failed,
-                        stuck.clone(),
-                        again,
-                        launched.clone(),
-                        turn.clone(),
-                    ],
-                    false,
-                ),
-                (vec![owed.clone(), launched.clone(), turn.clone()], true),
-                (
-                    vec![
-                        owed.clone(),
-                        started.clone(),
-                        launched.clone(),
-                        turn.clone(),
-                        stuck.clone(),
-                    ],
-                    true,
-                ),
-                (vec![owed, launched, started, turn], true),
-            ] {
-                let flow = after(&events);
-                on_the_pull_request(&flow, FeedbackKind::PrComment, "do not merge this");
-                if delivered {
-                    merges(&flow);
-                } else {
-                    holds(&flow);
-                }
-            }
+            flow.rig.fake.fail(Op::InstructorWrote, 1);
+            assert!(matches!(flow.step(), Next::Later(Some(_))));
+            assert!(flow.merges().is_empty());
+            flow.rig.fake.set_instructor_wrote(REPO, PR, true);
+            flow.rig.clock.advance(PR_EVERY);
+            held_for(10, &flow, WORDS);
         }
     }
 }

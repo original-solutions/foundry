@@ -135,22 +135,21 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 7. The pull request is the factory's own, open and not a draft, from a branch of the same repository into the default branch.
 8. The default branch has not moved since the suite and the council ran, and its ruleset is as [Before you turn it on](#before-you-turn-it-on) says.
 9. GitHub says the pull request can be merged, with no conflict.
-10. It has no unresolved review thread, no review asks for changes, and every instruction an instructor wrote has reached a build session.
+10. It has no unresolved review thread, no review asks for changes, and no instructor has written on the pull request, or on its issue since the build began.
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
 
-**Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails, with two exceptions: when it cannot read the instructors' feedback, or the message for the squash commit, it merges nothing, the card gives no reason, and it tries again on a later pass.
+**Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails, with two exceptions: when it cannot read what the instructors wrote, or the message for the squash commit, it merges nothing, the card gives no reason, and it tries again on a later pass.
 
-An instructor's comment, review or edit of the issue body that no build session was given, and that no later step will give one, is a final reason for that commit. The card says "Not merged by the factory: an instructor's comment or review has not reached a build session." This covers, for example:
+The factory merges only a pull request no instructor has written on, for an issue no instructor has written on since its build began. Whether a build session was given the words does not matter: once an instructor has written, a person merges. The card says "Not merged by the factory: an instructor has written on this pull request, or on its issue since the build began." What counts:
 
-- a comment written on the pull request before the gate passed
-- a comment or review that somebody else edited, so the factory cannot tell what the instructor wrote
-- a comment for a build that was decided but never started, or whose session ended before it finished a turn
-- a comment or an edit of the issue body whose sending was cut short, so the factory cannot tell whether the session got it
-- a comment that an earlier attempt was not given, when **Resume** continued that attempt's session
+- On the pull request, at any time: an instructor's review in any state, a dismissed one too, an inline comment, or a comment in the conversation. One review does not count: an approval with no text and no inline comment of an instructor's.
+- On the issue, since the build began: an instructor's comment written or edited since then, and any edit of the issue body by an instructor, whoever wrote the issue or edited it last. The build began when the first attempt started, or the first of the attempts **Resume** continued, less one minute. An edit history of the body that the factory cannot read in full for that time holds the merge too.
 
-The text of an approving review does not count, and neither does an edit by somebody who is not an instructor.
+A comment or a review counts by its author alone, whoever edited it later and whatever it says. Deleting it takes it back. The factory posts as its GitHub App, which is no instructor. A project whose factory, sessions or reviews post with an instructor's own login never merges by itself, so give the factory [its App](#which-github-credential-a-project-uses), and a login that is no instructor, first.
 
-The factory also merges nothing while the issue is closed, or while it is still about to send the builder an instructor's comment, a failed round or a conflict. The card gives no reason for these, nor for feedback or a squash message it could not read.
+The factory does not look at an instructor's edit of the pull request's title or body, or of somebody else's comment, at words written anywhere else, or at words written between its last read and the merge.
+
+The factory also merges nothing while the issue is closed, or while it is still about to send the builder an instructor's comment, a failed round or a conflict. The card gives no reason for these, nor for what it could not read.
 
 The protected paths are `.github/`, `.dw/`, `.claude/`, `.review.md`, `CLAUDE.md`, `AGENTS.md` and `.gitmodules`, at any depth, and every symlink and submodule. Add your own as path prefixes under `merge.protected`:
 

@@ -4117,7 +4117,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -4142,10 +4142,10 @@ mod a_comment_made_while_the_gate_waits {
             since: &str,
             floor: &str,
             _: &[String],
-        ) -> Result<crate::factory::github::PrFeedback, crate::factory::github::TrackerError>
+        ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
         {
             assert!(!since.is_empty() && !floor.is_empty());
-            Ok(Default::default())
+            Ok(vec![])
         }
 
         fn activity_since(
@@ -4167,7 +4167,6 @@ mod a_comment_made_while_the_gate_waits {
                 comments,
                 body_edit: None,
                 dropped: vec![],
-                hidden: vec![],
             })
         }
     }
@@ -7000,7 +6999,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -7025,13 +7024,13 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
             _since: &str,
             _floor: &str,
             _instructors: &[String],
-        ) -> Result<crate::factory::github::PrFeedback, crate::factory::github::TrackerError>
+        ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
         {
             use crate::factory::github::read::{Feedback, FeedbackKind};
             if !self.1 {
-                return Ok(Default::default());
+                return Ok(vec![]);
             }
-            let items = vec![Feedback {
+            Ok(vec![Feedback {
                 id: "review:11".into(),
                 author: "tom".into(),
                 kind: FeedbackKind::Review {
@@ -7041,9 +7040,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                 body: "Please rename it.".into(),
                 inline: vec![],
                 inline_unread: 0,
-            }];
-            let hidden = vec![];
-            Ok(crate::factory::github::PrFeedback { items, hidden })
+            }])
         }
 
         fn activity_since(
@@ -7058,7 +7055,6 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
                 comments: vec![],
                 body_edit: None,
                 dropped: vec![],
-                hidden: vec![],
             })
         }
     }
@@ -17600,7 +17596,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())
@@ -17636,13 +17632,10 @@ mod feedback_and_the_fleets_slots {
             _: &str,
             _: &str,
             _: &[String],
-        ) -> Result<crate::factory::github::PrFeedback, TrackerError> {
+        ) -> Result<Vec<crate::factory::github::Feedback>, TrackerError> {
             let free = self.book.runs_free(1);
             self.free_during_reads.lock().unwrap().push(free);
-            Ok(crate::factory::github::PrFeedback {
-                items: self.found.clone(),
-                hidden: Vec::new(),
-            })
+            Ok(self.found.clone())
         }
 
         fn activity_since(
@@ -17656,7 +17649,6 @@ mod feedback_and_the_fleets_slots {
                 comments: Vec::new(),
                 body_edit: None,
                 dropped: Vec::new(),
-                hidden: Vec::new(),
             })
         }
     }

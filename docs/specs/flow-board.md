@@ -250,7 +250,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
      | 9 | `GitHub did not say the pull request is mergeable after three reads.` |
      | 10 | `the pull request has an unresolved review thread.` |
      | 10 | `a review requests changes.` |
-     | 10 | `an instructor's comment or review has not reached a build session.` |
+     | 10 | `an instructor has written on this pull request, or on its issue since the build began.` |
      | Any, when its evidence cannot be read | `<what> could not be read.` |
      | The merge GitHub refused (CN9) | `GitHub refused the merge: <message>.` |
      | The merge whose answer was lost (CN9) | `the answer to its merge was lost, so it will not send it again.` |

@@ -287,7 +287,6 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
 
-use super::delivered::Delivered;
 use super::progress::{
     Fixes, Live, Seen, feedback_name, live_workspaces, pending_relaunch, read_progress, step_text,
     text_stop,
@@ -306,7 +305,7 @@ use super::{
     session_id, settle_send, workspace_id,
 };
 use crate::factory::github::read::{
-    Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind, Hidden,
+    Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
     InlineComment as ItemInline, is_safe_branch_name,
 };
 use crate::factory::github::{OtherKind, TrackerError};
@@ -484,12 +483,6 @@ pub enum Skip {
     SessionGone,
 }
 
-fn forward_floor(events: &[RunEvent]) -> String {
-    let first = events.first().map_or(0, |event| event.ms);
-    comment_floor(events)
-        .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first)[..19]))
-}
-
 fn comment_floor(events: &[RunEvent]) -> Option<String> {
     let at = events
         .iter()
@@ -532,7 +525,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     if decided {
         return skip(Skip::Relaunching);
     }
-    let Some(thread) = seen.thread_id.clone() else {
+    let (Some(thread), Some(first)) = (seen.thread_id.clone(), events.first()) else {
         return skip(Skip::NoSession);
     };
     // `state_changed` is the commit marker, so a stuck decision or posted questions without it
@@ -596,7 +589,8 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     {
         return Ok(done(0, false, false));
     }
-    let since = forward_floor(&events);
+    let since = comment_floor(&events)
+        .unwrap_or_else(|| format!("{}Z", &crate::factory::ledger::format_ts(first.ms)[..19]));
     let activity =
         ctx.tracker()?
             .activity_since(ctx.repo(), issue, &since, &ctx.config.instructors)?;
@@ -953,7 +947,7 @@ fn second_before(ms: u64) -> String {
 
 /// The id feedback on the issue carries, so that it cannot collide with a review's or a pull
 /// request comment's.
-pub(super) fn issue_comment_feedback_id(id: &str) -> String {
+fn issue_comment_feedback_id(id: &str) -> String {
     format!("issue-comment:{id}")
 }
 
@@ -1257,10 +1251,24 @@ fn read_and_decide(
             Err(reason) => return Ok(FeedbackStep::Waiting { reason }),
         }
     }
-    let window = ReadWindow::of(&log, since_ms, reached_ms);
+    let since = second_before(since_ms);
+    let pr_since = second_before(reached_ms);
+    let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
+    let floor = second_before(reached_ms.max(clean_floor));
     let read = due || log.found;
     let items = if read {
-        match new_feedback(ctx, run, events, seen, last.pr, &window) {
+        match new_feedback(
+            ctx,
+            run,
+            events,
+            seen,
+            last.pr,
+            ReadWindow {
+                since: &since,
+                pr_since: &pr_since,
+                floor: &floor,
+            },
+        ) {
             Ok(items) => items,
             // A read that fails waits for the next one too.
             Err(error) => {
@@ -1454,129 +1462,14 @@ fn record_read(
 
 const REVIEW_GATE_FINDING_MARKER: &str = "<!-- review-gate-v2:finding ";
 
-struct ReadWindow {
-    since: String,
-    pr_since: String,
-    floor: String,
-}
-
-impl ReadWindow {
-    fn of(log: &ReadLog, since_ms: u64, reached_ms: u64) -> ReadWindow {
-        let clean_floor = log.clean.unwrap_or(0).saturating_sub(CLEAN_READ_MARGIN_MS);
-        ReadWindow {
-            since: second_before(since_ms),
-            pr_since: second_before(reached_ms),
-            floor: second_before(reached_ms.max(clean_floor)),
-        }
-    }
-
-    fn whole(conversation: &[Vec<RunEvent>], next: &ReadWindow) -> ReadWindow {
-        let floors = conversation.iter().map(|events| forward_floor(events));
-        ReadWindow {
-            since: floors.fold(next.since.clone(), String::min),
-            pr_since: second_before(0),
-            floor: second_before(0),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct ReadFeedback {
-    reviewed: Vec<Item>,
-    hidden: Vec<Item>,
-    activity: Activity,
-}
-
-impl ReadFeedback {
-    fn within(mut self, window: &ReadWindow) -> ReadFeedback {
-        self.reviewed
-            .retain(|item| item.created_at > window.pr_since && item.created_at >= window.floor);
-        self.activity
-            .comments
-            .retain(|comment| comment.created_at > window.since);
-        self
-    }
+struct ReadWindow<'a> {
+    since: &'a str,
+    pr_since: &'a str,
+    floor: &'a str,
 }
 
 pub(super) fn waiting(events: &[RunEvent]) -> bool {
     round_pending(events) || conflicts_pending(events) || ReadLog::read(events).found
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BeforeMerge {
-    Clear,
-    Found,
-    Undelivered,
-    Closed,
-    NotOpen,
-}
-
-pub(super) fn before_a_merge(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    events: &[RunEvent],
-    pr: u64,
-) -> Result<BeforeMerge, RunError> {
-    let seen = read_progress(events);
-    let Some((since_ms, reached_ms)) = feedback_window(&seen) else {
-        return Ok(BeforeMerge::NotOpen);
-    };
-    let generation = ctx.held()?;
-    let now = clock_ms(ctx);
-    if ctx.tracker()?.issue(ctx.repo(), run.issue())?.closed {
-        return Ok(BeforeMerge::Closed);
-    }
-    let window = ReadWindow::of(&ReadLog::read(events), since_ms, reached_ms);
-    let conversation = super::resumed::conversation(ctx, run, events)?;
-    let read = read_feedback(ctx, run, pr, &ReadWindow::whole(&conversation, &window))?;
-    let history = ctx.ledger.issue_events(ctx.repo(), run.issue())?;
-    let gate = review_gate_comment_ids(&history);
-    let next = read.clone().within(&window);
-    let sent = already_sent(&seen);
-    if !unsent_items(next, &gate, |id| sent.contains(id)).is_empty() {
-        record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
-        return Ok(BeforeMerge::Found);
-    }
-    let delivered = Delivered::by_every_run(&history);
-    let refused = conversation
-        .iter()
-        .flat_map(|events| read_progress(events).dropped);
-    let changed = read.activity.dropped.iter().map(|dropped| &dropped.id);
-    let changed = changed
-        .cloned()
-        .chain(refused)
-        .any(|id| !delivered.comment(&id));
-    let edit = read.activity.body_edit.as_ref();
-    let body_edit = edit.is_some_and(|edit| !delivered.body_edit(&edit.edited_at));
-    let hidden_activity = read.activity.hidden.iter().any(|hidden| match hidden {
-        Hidden::Comment { id } => !delivered.comment(id),
-        Hidden::BodyEdit { edited_at } => !delivered.body_edit(edited_at),
-    });
-    let mut on_the_pr = read.hidden.iter();
-    let hidden_feedback =
-        on_the_pr.any(|item| !gate.contains(&item.id) && !delivered.item(&item.id));
-    let hidden = hidden_activity || hidden_feedback;
-    let unsent = unsent_items(read, &gate, |id| delivered.item(id));
-    if changed || body_edit || hidden || !unsent.is_empty() {
-        return Ok(BeforeMerge::Undelivered);
-    }
-    Ok(BeforeMerge::Clear)
-}
-
-fn already_sent(seen: &Seen) -> std::collections::BTreeSet<String> {
-    let attempted = seen
-        .sends
-        .iter()
-        .filter(|(_, sent)| sent.typed || sent.may_have_typed());
-    let attempted = attempted.filter_map(|(key, _)| match Forward::of_key(key)? {
-        Forward::Comment(id) => Some(id),
-        Forward::BodyEdit(_) => None,
-    });
-    let told = seen.forwarded.iter().chain(&seen.dropped).cloned();
-    let comments = told
-        .chain(attempted)
-        .map(|id| issue_comment_feedback_id(&id));
-    comments.chain(seen.feedback_sent.iter().cloned()).collect()
 }
 
 fn review_gate_comment_ids(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
@@ -1618,61 +1511,51 @@ fn new_feedback(
     events: &[RunEvent],
     seen: &Seen,
     pr: u64,
-    window: &ReadWindow,
+    window: ReadWindow<'_>,
 ) -> Result<Vec<Item>, RunError> {
-    let read = read_feedback(ctx, run, pr, window)?;
-    let sent = already_sent(seen);
-    let gate = review_gate_comment_ids(events);
-    Ok(unsent_items(read, &gate, |id| sent.contains(id)))
-}
-
-fn read_feedback(
-    ctx: &RunContext<'_>,
-    run: &RunId,
-    pr: u64,
-    window: &ReadWindow,
-) -> Result<ReadFeedback, RunError> {
     let instructors = &ctx.config.instructors;
-    let on_the_pr =
+    let reviewed =
         ctx.tracker()?
-            .pr_feedback(ctx.repo(), pr, &window.pr_since, &window.floor, instructors)?;
+            .pr_feedback(ctx.repo(), pr, window.pr_since, window.floor, instructors)?;
     let activity =
         ctx.tracker()?
-            .activity_since(ctx.repo(), run.issue(), &window.since, instructors)?;
-    Ok(ReadFeedback {
-        reviewed: on_the_pr.items,
-        hidden: on_the_pr.hidden,
-        activity,
-    })
-}
-
-fn unsent_items(
-    read: ReadFeedback,
-    review_gate_ids: &std::collections::BTreeSet<String>,
-    had: impl Fn(&str) -> bool,
-) -> Vec<Item> {
-    let from_pr = read
-        .reviewed
+            .activity_since(ctx.repo(), run.issue(), window.since, instructors)?;
+    let review_gate_ids = review_gate_comment_ids(events);
+    let from_pr = reviewed
         .into_iter()
         .filter(|item| !is_review_gate_item(item) && !review_gate_ids.contains(&item.id));
-    let from_issue = read.activity.comments.into_iter().map(|comment| Item {
-        id: issue_comment_feedback_id(&comment.id),
-        author: comment.author,
-        kind: ItemKind::IssueComment,
-        created_at: comment.created_at,
-        body: comment.body,
-        inline: vec![],
-        inline_unread: 0,
-    });
+    let from_issue = activity
+        .comments
+        .into_iter()
+        .filter(|comment| {
+            !seen.forwarded.contains(&comment.id)
+                && !seen.dropped.contains(&comment.id)
+                && !forward_may_have_typed(seen, &comment.id)
+        })
+        .map(|comment| Item {
+            id: issue_comment_feedback_id(&comment.id),
+            author: comment.author,
+            kind: ItemKind::IssueComment,
+            created_at: comment.created_at,
+            body: comment.body,
+            inline: vec![],
+            inline_unread: 0,
+        });
     let mut items: Vec<Item> = Vec::new();
     for item in from_pr.chain(from_issue) {
-        if !had(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
+        if !seen.feedback_sent.contains(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
             items.push(item);
         }
     }
     // Stable, so items of the same second keep the order they were read in.
     items.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-    items
+    Ok(items)
+}
+
+fn forward_may_have_typed(seen: &Seen, comment_id: &str) -> bool {
+    seen.sends
+        .get(&format!("forward-comment {comment_id}"))
+        .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
 fn to_message(item: &Item) -> messages::Feedback {
@@ -2629,7 +2512,6 @@ mod tests {
             comments,
             body_edit: None,
             dropped: vec![],
-            hidden: vec![],
         }
     }
 
@@ -2850,7 +2732,6 @@ mod tests {
                 comments: vec![],
                 body_edit: Some(edit(EDITED, "tom", "new")),
                 dropped: vec![],
-                hidden: vec![],
             });
             nothing_starts(&world);
         }
@@ -2865,7 +2746,6 @@ mod tests {
                 comments: vec![],
                 body_edit: Some(edit(EDITED, "tom", "new")),
                 dropped: vec![],
-                hidden: vec![],
             });
             nothing_starts(&world);
         }
@@ -6308,7 +6188,6 @@ mod tests {
             comments,
             body_edit,
             dropped: vec![],
-            hidden: vec![],
         });
     }
 
@@ -6323,7 +6202,6 @@ mod tests {
                     reason: *reason,
                 })
                 .collect(),
-            hidden: vec![],
         });
     }
 
@@ -7689,7 +7567,6 @@ mod tests {
                     id: "7".into(),
                     reason: DropReason::EditedByOther,
                 }],
-                hidden: vec![],
             });
             allow(&world, 2);
             assert_eq!(forward_in(&world), outcome(1, false));
@@ -7725,7 +7602,6 @@ mod tests {
                     id: "7".into(),
                     reason: DropReason::EditedByOther,
                 }],
-                hidden: vec![],
             });
             world
                 .rig
@@ -7871,7 +7747,6 @@ mod tests {
                     id: "7".into(),
                     reason: DropReason::EditedByOther,
                 }],
-                hidden: vec![],
             });
             assert_eq!(forward_in(&world), skipped(Skip::SessionGone));
             assert!(posted(&world).is_empty());
@@ -9346,35 +9221,6 @@ mod tests {
                     format!("activity {ISSUE} {since} tom"),
                 ]
             );
-        }
-
-        #[test]
-        fn feedback_someone_else_edited_never_starts_a_round() {
-            let (world, _, _, t3) = reviewed_pr_open_world(501);
-            let at = at_ms(t3 + 30_000);
-            let hidden = pr_comment(601, &at, "rename it");
-            let run = &world.run;
-            let fake = &world.rig.fake;
-            fake.set_hidden_feedback(REPO, 12, vec![hidden]);
-            world.set_activity(Activity {
-                comments: vec![],
-                body_edit: None,
-                dropped: vec![],
-                hidden: vec![
-                    Hidden::Comment { id: "602".into() },
-                    Hidden::BodyEdit { edited_at: at },
-                ],
-            });
-            let events = world.rig.events(run);
-            let seen = read_progress(&events);
-            let (since, reached) = feedback_window(&seen).unwrap();
-            let window = ReadWindow::of(&ReadLog::read(&events), since, reached);
-            let read = read_feedback(&world.rig.ctx(), run, 12, &window).unwrap();
-            assert_eq!((read.hidden.len(), read.activity.hidden.len()), (1, 2));
-            assert_eq!(world.go(), FeedbackStep::None);
-            assert!(world.decisions().is_empty());
-            assert!(world.starts().is_empty());
-            assert!(world.rig.worker.calls().is_empty());
         }
 
         #[test]
