@@ -134,8 +134,8 @@ Press `W`, or the header of **Up next**, to see why issues are not moving. The v
 The board remembers how you left it. When cards have moved since, a bar at the bottom left says how many and what became of them, such as "5 changes in 26m · 2 need you · 1 ready for merge · 2 merged". It shows nothing on your first visit, and nothing while the board is as you left it.
 
 - Each changed card has a flag on its top edge, such as **from Building**, **new**, **unblocked**, **session died** or **now conflicts**.
-- **Next**, or `N`, opens the most pressing change and marks it seen. Press it again to walk through the rest that are still on the board, starting with what needs you. What left the board is in the list, and **Mark all seen** clears it.
-- Click the bar's text, or press `C`, for the whole list. It also names what left the board, and says **Merged** when the pull request was merged. Click a line to go to its card.
+- **Next**, or `N`, opens the most pressing change and marks it seen. Press it again to walk through the rest that are still on the board, starting with what needs you. What left the board is in the list.
+- Click the bar's text, or press `C`, for the whole list. It also names what left the board, and says **Merged** when the pull request was merged. Click a line to go to its card. A line for an issue that left the board opens the issue on GitHub in a new tab and marks it seen.
 - Opening a card's peek, its terminal or its issue marks it seen too. **Mark all seen** clears the bar.
 
 A card that moved and moved back is not a change. With a filter on, the bar counts only what the filter shows. Your last look is kept in this browser, so your phone and your computer each keep their own.
