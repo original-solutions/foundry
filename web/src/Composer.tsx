@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
-import { sessionDefaults, startEffort } from "./accounts";
+import { CODEX_SKILLS, codexOn, codexPick, notInstalled, providerLabel, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
@@ -121,18 +121,26 @@ export function Composer({
   const heldHubs = fleet ? Object.fromEntries(Object.entries(everyHeld).filter(([id]) => id === fleet.me || fleet.machines.some((m) => m.id === id))) : everyHeld;
   const allSkills = hubSkills(heldHubs);
   const machineSkills = repeating ? undefined : hubOf(heldHubs, machine, listed.data?.me);
-  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: machineSkills ?? allSkills, box });
+  const runsOn = repeating || machine === "choose" || machine === "vims" ? undefined : (machine ?? view?.here ?? listed.data?.me);
+  const codexThere = codexOn(view?.state, view?.here, runsOn);
+  const installed = codexThere === "missing" ? undefined : codexThere;
+  const provider: SessionProvider = installed !== undefined && draft.provider === "codex" ? "codex" : "claude";
+  const codex = installed && provider === "codex" ? codexPick(installed.models, draft.codexModel, draft.codexEffort) : undefined;
+  const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: codex ? [] : (machineSkills ?? allSkills), box });
   useEffect(() => {
     if (backRef) backRef.current = dismiss;
   });
-  const machineName = machine === "vims" ? "Vims" : (listed.data?.machines.find((m) => m.id === (machine ?? listed.data?.me))?.name ?? machine ?? "This machine");
+  const listedName = listed.data?.machines.find((m) => m.id === (machine ?? listed.data?.me))?.name ?? machine;
+  const machineName = machine === "vims" ? "Vims" : (listedName ?? "This machine");
   const { create, step, made } = launch;
   const warning = create.data?.warning ?? null;
   const capabilities = view?.state.capabilities ?? {};
   const here = view?.here;
   const takesEffort = repeating || effortTaken(machine, { capabilities, here });
   const effort = draft.effort ?? startEffort(sessionDefaults(settings?.accounts).effort);
-  const sentEffort = takesEffort ? effort : undefined;
+  const sentEffort = codex ? codex.effort : takesEffort ? effort : undefined;
+  const shownModel = codex ? codex.model : model;
+  const startModel = shownModel.trim();
   const sent = each.run.isPending ? each.run.variables : undefined;
   const busy = create.isPending || each.run.isPending || sched.pending;
   const tooBig = attaching && machine !== undefined && machine !== "choose" && machine !== "vims" ? files.find((f) => f.size > MAX_CARRIED_FILE) : undefined;
@@ -145,7 +153,7 @@ export function Composer({
     if (next.files.length > 0) setSplit(false);
   };
   const { prompt, suggestions, suggested, chosen, taken, shown, branch, items, plan, ready, startOff, noSkill } = composerPlan({
-    draft,
+    draft: codex ? { ...draft, model: codex.model } : draft,
     machine,
     repeating,
     split: split && !onPr,
@@ -159,7 +167,7 @@ export function Composer({
     project,
     workspaces,
     launch: { pending: create.isPending, name: launch.name },
-    skills: { all: allSkills, there: machineSkills && { name: machineName, hub: machineSkills } },
+    skills: codex ? { all: [], there: undefined } : { all: allSkills, there: machineSkills && { name: machineName, hub: machineSkills } },
   });
   const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const ended = each.run.data;
@@ -217,7 +225,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: model.trim(), effort: sentEffort, capabilities, here, prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: startModel, effort: sentEffort, provider, capabilities, here, prompt: p.prompt }));
       each.run.mutate(inputs, {
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
@@ -229,8 +237,9 @@ export function Composer({
         base: onPr ? "" : base.trim(),
         name: chosen,
         where: whereOf(machine),
-        model: model.trim(),
+        model: startModel,
         effort: sentEffort,
+        provider,
         capabilities,
         here,
         prompt,
@@ -368,17 +377,32 @@ export function Composer({
             <span className="flex items-center gap-1.5">
               with
               <ModelPicker
-                model={model}
-                onModel={(picked) => change({ model: picked })}
+                model={shownModel}
+                models={codex?.models}
+                providers={{
+                  current: provider,
+                  offered: installed !== undefined,
+                  missing: codexThere === "missing" ? notInstalled("codex", listedName ?? "this machine") : undefined,
+                  onPick: (picked) => change({ provider: picked }),
+                }}
+                onModel={(picked) => change(codex ? { codexModel: picked } : { model: picked })}
                 trigger={(open) => (
-                  <button type="button" aria-label={`Model ${model}`} className={`${inlineField} flex items-center gap-1`}>
-                    {model}
+                  <button type="button" aria-label={`Model ${shownModel}`} className={`${inlineField} flex items-center gap-1`}>
+                    {shownModel || "Model name"}
                     {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
                   </button>
                 )}
               />
             </span>
-            <EffortPicker aria-label="Effort" value={sentEffort} disabled={!takesEffort} onChange={(picked) => change({ effort: picked })} className={`${inlineField} font-sans`} />
+            <EffortPicker
+              aria-label="Effort"
+              value={sentEffort}
+              unset={codex ? "auto" : undefined}
+              efforts={codex?.efforts}
+              disabled={codex ? codex.efforts.length === 0 : !takesEffort}
+              onChange={(picked) => change(codex ? { codexEffort: picked } : { effort: picked })}
+              className={`${inlineField} font-sans`}
+            />
             {schedules && (
               <ScheduleFields
                 ref={scheduler}
@@ -446,12 +470,13 @@ export function Composer({
         ))}
         {attaching && filesHint && <p className="px-1 text-xs text-amber-300">{filesHint}</p>}
         {noSkill && <p className="px-1 text-xs text-amber-300">{noSkill}</p>}
+        {codex && machineSkills && machineSkills.length > 0 && <p className="px-1 text-xs text-neutral-400">{CODEX_SKILLS}</p>}
 
         {plan && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1 text-xs text-neutral-500">
               <SplitButton count={plan.length} split disabled={busy} onToggle={() => setSplit(false)} />
-              <span>A workspace for each item, with Claude at work on it.</span>
+              <span>A workspace for each item, with {providerLabel(provider)} at work on it.</span>
             </div>
             <PlannedList plan={plan} at={sent ? each.at : undefined} started={each.started} />
           </div>
@@ -496,7 +521,7 @@ export function Composer({
           </p>
         )}
         <p aria-live="polite" className="px-1 text-xs text-neutral-400 min-h-4">
-          {create.isPending && (step === "branch" ? (onPr ? `Making ${shown} on PR #${pr}'s branch…` : `Making ${branch} from ${base.trim() || "the default branch"}…`) : prompt ? `Starting ${model.trim()} on your task…` : `Starting ${model.trim()}…`)}
+          {create.isPending && (step === "branch" ? (onPr ? `Making ${shown} on PR #${pr}'s branch…` : `Making ${branch} from ${base.trim() || "the default branch"}…`) : prompt ? `Starting ${startModel} on your task…` : `Starting ${startModel}…`)}
           {sent && `Starting ${each.at + 1} of ${sent.length}: ${sent[each.at]?.name}…`}
         </p>
         {trouble && (

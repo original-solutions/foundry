@@ -2,18 +2,19 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { dots, groupAccounts, providerLabel, sessionDefaults, startEffort, tones, words } from "./accounts";
-import { accentButton, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, type AddAccountOpen } from "./AddAccount";
+import { CODEX_SKILLS, codexOn, codexPick, dots, groupAccounts, isKey, notInstalled, payLabel, providerLabel, sessionDefaults, startEffort, tones, words, type SessionProvider } from "./accounts";
+import { accentButton, AddAccount, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
 import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
-import type { AccountStatus, IdentityKey } from "./generated/wire";
+import { CODEX_OPEN } from "./generated/limits";
+import type { AccountKind, AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
 import { takesStartChoices } from "./machineAccess";
-import { ModelPicker, popover } from "./ModelPicker";
+import { ModelPicker, popover, type ProviderChoice } from "./ModelPicker";
 import { button, useReturnFocus } from "./Modal";
 
 const card = `absolute top-[max(16px,calc(50vh-262px))] inset-x-0 mx-auto z-50 flex w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-32px)] flex-col items-start overflow-clip rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
@@ -26,6 +27,7 @@ interface Where {
 
 interface Signed {
   identity: IdentityKey;
+  kind: AccountKind;
   email: string;
   status: AccountStatus;
 }
@@ -39,19 +41,39 @@ function Field({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function EffortSection({ value, takes, onPick }: { value?: string; takes: boolean; onPick: (effort: string) => void }) {
+function EffortSection({ value, takes, efforts, unset, onPick }: { value?: string; takes: boolean; efforts?: readonly string[]; unset?: string; onPick: (effort: string) => void }) {
   return (
     <div className="flex w-full shrink-0 flex-col items-start gap-2 border-t border-(--set-border) px-3 pt-2.5 pb-3">
       <span className="text-[11px] whitespace-nowrap text-(--set-dim)">Effort</span>
-      <EffortPicker aria-label="Effort" value={value} disabled={!takes} onChange={onPick} className={`h-8 w-full shrink-0 rounded-md bg-(--set-raised) text-[12px] text-(--set-text) ${outlined}`} />
+      <EffortPicker aria-label="Effort" value={value} efforts={efforts} unset={unset} disabled={!takes} onChange={onPick} className={`h-8 w-full shrink-0 rounded-md bg-(--set-raised) text-[12px] text-(--set-text) ${outlined}`} />
     </div>
   );
 }
 
-function ModelAndEffort({ model, effort, takesEffort, onModel, onEffort }: { model: string; effort?: string; takesEffort: boolean; onModel: (model: string) => void; onEffort: (effort: string) => void }) {
+function ModelAndEffort({
+  model,
+  models,
+  effort,
+  efforts,
+  takesEffort,
+  providers,
+  onModel,
+  onEffort,
+}: {
+  model: string;
+  models?: string[];
+  effort?: string;
+  efforts?: readonly string[];
+  takesEffort: boolean;
+  providers: ProviderChoice;
+  onModel: (model: string) => void;
+  onEffort: (effort: string) => void;
+}) {
   return (
     <ModelPicker
       model={model}
+      models={models}
+      providers={providers}
       onModel={onModel}
       keepOpen
       trigger={(open) => (
@@ -59,12 +81,12 @@ function ModelAndEffort({ model, effort, takesEffort, onModel, onEffort }: { mod
           type="button"
           className={`flex h-[34px] w-fit shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 outline-1 outline-offset-[-0.5px] outline-solid ${open ? "outline-(--set-accent)" : "outline-(--set-border)"}`}
         >
-          <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{`${providerLabel("claude")} · ${model} · ${effort ?? "auto"}`}</span>
+          <span className="text-[13px] font-medium whitespace-nowrap text-(--set-text)">{[providerLabel(providers.current), model.trim(), effort ?? "auto"].filter((part) => part !== "").join(" · ")}</span>
           {open ? <ChevronUpIcon className="text-(--set-muted)" /> : <ChevronIcon className="text-(--set-muted)" />}
         </button>
       )}
     >
-      <EffortSection value={effort} takes={takesEffort} onPick={onEffort} />
+      <EffortSection value={effort} takes={takesEffort} efforts={efforts} unset={providers.current === "codex" ? "auto" : undefined} onPick={onEffort} />
     </ModelPicker>
   );
 }
@@ -73,6 +95,7 @@ function AccountMenu({
   machine,
   signed,
   current,
+  pays,
   automatic,
   open,
   onOpenChange,
@@ -80,7 +103,8 @@ function AccountMenu({
 }: {
   machine: string;
   signed: Signed[];
-  current: Signed;
+  current?: Signed;
+  pays?: string;
   automatic: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -90,7 +114,8 @@ function AccountMenu({
     <DropdownMenu.Root modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger className="flex w-fit shrink-0 items-center gap-1.5 pt-0.5">
         <span className="text-[12px] whitespace-nowrap text-(--set-dim)">Account</span>
-        <span className="text-[12px] font-medium whitespace-nowrap text-(--set-text)">{automatic ? `${current.email} (automatic)` : current.email}</span>
+        <span className="text-[12px] font-medium whitespace-nowrap text-(--set-text)">{current === undefined ? "Pick an account" : automatic ? `${current.email} (automatic)` : current.email}</span>
+        {pays && <span className="text-[12px] whitespace-nowrap text-(--set-dim)">{pays}</span>}
         <ChevronDownSmallIcon className="text-(--set-muted)" />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
@@ -98,9 +123,9 @@ function AccountMenu({
           <DropdownMenu.Label className="flex w-full shrink-0 items-start px-2.5 pt-1.5 pb-2">
             <span className="text-[11px] whitespace-nowrap text-(--set-dim)">{`Signed in on ${machine}`}</span>
           </DropdownMenu.Label>
-          <DropdownMenu.RadioGroup value={current.identity} onValueChange={(identity) => onPick(identity as IdentityKey)} className="flex w-full flex-col gap-px">
+          <DropdownMenu.RadioGroup value={current?.identity ?? ""} onValueChange={(identity) => onPick(identity as IdentityKey)} className="flex w-full flex-col gap-px">
             {signed.map((entry) => {
-              const on = entry.identity === current.identity;
+              const on = entry.identity === current?.identity;
               return (
                 <DropdownMenu.RadioItem
                   key={entry.identity}
@@ -121,14 +146,15 @@ function AccountMenu({
   );
 }
 
-type Refusal = "account_at_limit" | "account_signed_out" | "account_failed" | "no_account";
+type Refusal = "account_at_limit" | "account_signed_out" | "account_failed" | "account_turn_failed" | "no_account";
 
-const REFUSALS: readonly Refusal[] = ["account_at_limit", "account_signed_out", "account_failed", "no_account"];
+const REFUSALS: readonly Refusal[] = ["account_at_limit", "account_signed_out", "account_failed", "account_turn_failed", "no_account"];
 
 function refusalOf(error: unknown): { reason: Refusal; message: string } | undefined {
   if (!(error instanceof ApiError)) return undefined;
   const reason = REFUSALS.find((r) => r === error.reason);
-  return reason ? { reason, message: error.message } : undefined;
+  if (reason === undefined || (reason === "account_turn_failed" && !CODEX_OPEN.sessions)) return undefined;
+  return { reason, message: error.message };
 }
 
 const action = "text-[12px] font-semibold whitespace-nowrap disabled:opacity-50";
@@ -146,7 +172,7 @@ function RefusedNotice({ reason, message, onTryAgain, onSignIn, onPick }: { reas
           {message}
         </p>
         <div className="flex w-fit shrink-0 items-start gap-3.5">
-          {atLimit && (
+          {(atLimit || reason === "account_turn_failed") && (
             <button type="button" onClick={onTryAgain} className={`${action} ${tone}`}>
               Try again
             </button>
@@ -165,11 +191,12 @@ function RefusedNotice({ reason, message, onTryAgain, onSignIn, onPick }: { reas
   );
 }
 
-function StaticAccount({ children }: { children: ReactNode }) {
+function StaticAccount({ pays, children }: { pays?: string; children: ReactNode }) {
   return (
     <div className="flex w-fit shrink-0 items-center gap-1.5 pt-0.5">
       <span className="text-[12px] whitespace-nowrap text-(--set-dim)">Account</span>
       <span className="text-[12px] font-medium whitespace-nowrap text-(--set-text)">{children}</span>
+      {pays && <span className="text-[12px] whitespace-nowrap text-(--set-dim)">{pays}</span>}
     </div>
   );
 }
@@ -202,6 +229,9 @@ export function NewSession({
   const [refusals, setRefusals] = useState<string[]>([]);
   const [model, setModel] = useState<string>();
   const [effort, setEffort] = useState<string>();
+  const [wanted, setWanted] = useState<SessionProvider>("claude");
+  const [codexModel, setCodexModel] = useState<string>();
+  const [codexEffort, setCodexEffort] = useState<string>();
   const [account, setAccount] = useState<IdentityKey>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
@@ -211,23 +241,33 @@ export function NewSession({
   const start = useMutation({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
   });
-  const chosenModel = model ?? defaults.model;
-  const choosing = machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here);
-  const chosenEffort = choosing ? (effort ?? startEffort(defaults.effort)) : undefined;
+  const codexHere = codexOn(fleet, view?.here, machine?.id);
+  const installed = codexHere === "missing" ? undefined : codexHere;
+  const provider: SessionProvider = installed === undefined ? "claude" : wanted;
+  const codex = installed && provider === "codex" ? codexPick(installed.models, codexModel, codexEffort) : undefined;
+  const chosenModel = codex?.model ?? model ?? defaults.model;
+  const choosing = codex !== undefined || (machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here));
+  const chosenEffort = codex ? codex.effort : choosing ? (effort ?? startEffort(defaults.effort)) : undefined;
+  const nameless = codex !== undefined && codex.model.trim() === "";
 
   const signed: Signed[] =
     machine === undefined
       ? []
-      : groupAccounts(fleet?.accounts, fleet?.settings.accounts).enabled.flatMap((identity) => {
+      : groupAccounts(fleet?.accounts, fleet?.settings.accounts, undefined, provider).enabled.flatMap((identity) => {
           const record = identity.signins.find((s) => s.machine === machine.id)?.record;
-          return record ? [{ identity: identity.identity, email: identity.email, status: record.status }] : [];
+          return record ? [{ identity: identity.identity, kind: identity.kind, email: identity.email, status: record.status }] : [];
         });
   const gateway = machine === undefined ? undefined : fleet?.held[machine.id]?.gateway?.url;
-  const gatewayed = gateway === "stored" || gateway === "install";
+  const gatewayed = codex === undefined && (gateway === "stored" || gateway === "install");
   const picked = signed.find((s) => s.identity === account);
   const current = picked ?? signed[0];
+  const claudeOrder = fleet?.settings.accounts?.providers?.claude?.order ?? [];
+  const unsure = provider === "claude" && picked === undefined && current !== undefined && isKey(current.kind) && !claudeOrder.includes(current.identity) ? current : undefined;
+  const pays = CODEX_OPEN.sessions && current !== undefined && !unsure ? payLabel(current.kind) : undefined;
+  const hub = codex !== undefined && machine !== undefined && (fleet?.held[machine.id]?.hub ?? []).length > 0;
   const menu = !gatewayed && current !== undefined && machine !== undefined && choosing;
   const refusal = refusalOf(start.error);
+  const SignInAgain = codex ? AddAccount : AddClaudeAccount;
 
   const change = (next: boolean) => {
     sending.current?.abort();
@@ -238,6 +278,9 @@ export function NewSession({
       setRefusals([]);
       setModel(undefined);
       setEffort(undefined);
+      setWanted("claude");
+      setCodexModel(undefined);
+      setCodexEffort(undefined);
       setAccount(undefined);
     } else onClose?.();
     setMenuOpen(false);
@@ -245,9 +288,10 @@ export function NewSession({
     start.reset();
   };
   const send = (tryAgain: boolean) => {
-    if (start.isPending) return;
+    if (start.isPending || nameless) return;
     const pick: SessionPick = {
-      model: chosenModel,
+      model: codex ? codex.model.trim() : chosenModel,
+      ...(codex ? { provider } : {}),
       ...(chosenEffort === undefined ? {} : { effort: chosenEffort }),
       ...(picked === undefined || gatewayed || !choosing ? {} : { account: picked.identity }),
       ...(tryAgain && choosing && !gatewayed ? { try_again: true } : {}),
@@ -262,6 +306,12 @@ export function NewSession({
         },
       },
     );
+  };
+  const pickProvider = (next: SessionProvider) => {
+    if (next === provider) return;
+    setWanted(next);
+    setAccount(undefined);
+    start.reset();
   };
   const pickAccount = (identity: IdentityKey) => {
     setAccount(identity);
@@ -328,23 +378,36 @@ export function NewSession({
                 ))}
               </FirstPrompt>
               <Field title="Model">
-                <ModelAndEffort model={chosenModel} effort={chosenEffort} takesEffort={choosing} onModel={setModel} onEffort={setEffort} />
+                <ModelAndEffort
+                  model={chosenModel}
+                  models={codex?.models}
+                  effort={chosenEffort}
+                  efforts={codex?.efforts}
+                  takesEffort={codex ? codex.efforts.length > 0 : choosing}
+                  providers={{ current: provider, offered: installed !== undefined, missing: codexHere === "missing" && machine ? notInstalled("codex", machine.name) : undefined, onPick: pickProvider }}
+                  onModel={codex ? setCodexModel : setModel}
+                  onEffort={codex ? setCodexEffort : setEffort}
+                />
                 {gatewayed ? (
                   <StaticAccount>Gateway</StaticAccount>
                 ) : current && machine && !choosing ? (
-                  <StaticAccount>{`${current.email} (automatic)`}</StaticAccount>
+                  !unsure && <StaticAccount pays={pays}>{`${current.email} (automatic)`}</StaticAccount>
                 ) : current && machine ? (
-                  <AccountMenu machine={machine.name} signed={signed} current={current} automatic={picked === undefined} open={menuOpen} onOpenChange={setMenuOpen} onPick={pickAccount} />
+                  <AccountMenu machine={machine.name} signed={signed} current={unsure ? undefined : current} pays={pays} automatic={picked === undefined} open={menuOpen} onOpenChange={setMenuOpen} onPick={pickAccount} />
                 ) : machine ? (
                   <StaticAccount>{`None signed in on ${machine.name}`}</StaticAccount>
                 ) : null}
+                {unsure && !gatewayed && (
+                  <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{`This machine's own Claude login if it has one that is not disabled or removed in Foundry, otherwise ${unsure.email} (API key). Pick an account to be sure.`}</p>
+                )}
+                {hub && <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{CODEX_SKILLS}</p>}
               </Field>
               {refusal ? (
                 <RefusedNotice
                   reason={refusal.reason}
                   message={refusal.message}
                   onTryAgain={() => send(true)}
-                  onSignIn={machine ? () => setSigningIn({ selected: machine.id, email: picked?.email }) : undefined}
+                  onSignIn={machine ? () => setSigningIn({ ...(codex ? { provider } : {}), selected: machine.id, email: picked?.email }) : undefined}
                   onPick={menu ? () => setMenuOpen(true) : undefined}
                 />
               ) : start.isError && (
@@ -355,12 +418,12 @@ export function NewSession({
             </div>
             <div className="flex w-full shrink-0 items-center justify-end gap-2 border-t border-(--set-border) px-5 py-3">
               <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
-              <button type="submit" disabled={start.isPending} className={accentButton}>
+              <button type="submit" disabled={start.isPending || nameless} className={accentButton}>
                 Start session
               </button>
             </div>
           </form>
-          <AddClaudeAccount open={signingIn} onClose={() => setSigningIn(undefined)} onSignedIn={start.reset} machines={view?.machines ?? []} here={view?.here} />
+          <SignInAgain open={signingIn} onClose={() => setSigningIn(undefined)} onSignedIn={start.reset} machines={view?.machines ?? []} here={view?.here} />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

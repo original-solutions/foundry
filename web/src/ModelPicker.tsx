@@ -1,17 +1,70 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { CheckIcon, PencilIcon, SearchIcon } from "./accountIcons";
-import { KNOWN_MODELS, providerLabel } from "./accounts";
+import { KNOWN_MODELS, providerLabel, type SessionProvider } from "./accounts";
 import { outlined, shadow } from "./AddAccount";
 
 export const popover = `z-50 flex items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 
-function ModelRows({ model, onPick }: { model: string; onPick: (model: string) => void }) {
-  const known = KNOWN_MODELS.includes(model);
+export interface ProviderChoice {
+  current: SessionProvider;
+  offered: boolean;
+  missing?: string;
+  onPick: (provider: SessionProvider) => void;
+}
+
+const row = "flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-[12px] whitespace-nowrap";
+const chosenRow = "bg-(--set-raised) font-semibold text-(--set-text)";
+
+function ProviderRail({ current, offered, missing, onPick }: ProviderChoice) {
+  return (
+    <>
+      {offered ? (
+        <div role="group" aria-label="Provider" className="flex w-full shrink-0 flex-col items-start gap-0.5">
+          {(["claude", "codex"] as const).map((provider) => (
+            <button key={provider} type="button" aria-pressed={provider === current} onClick={() => onPick(provider)} className={`${row} text-left ${provider === current ? chosenRow : "text-(--set-muted)"}`}>
+              {providerLabel(provider)}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div data-testid="provider" className={`${row} ${chosenRow}`}>
+          {providerLabel("claude")}
+        </div>
+      )}
+      {missing && <p className="w-full px-2.5 py-1 text-[11px] leading-[15px] break-words text-(--set-dim)">{missing}</p>}
+    </>
+  );
+}
+
+function TypedModel({ model, onModel, onDone }: { model: string; onModel: (model: string) => void; onDone: () => void }) {
+  return (
+    <div className="flex w-full shrink-0 items-center gap-2 px-3 py-2.5">
+      <PencilIcon className="text-(--set-dim)" />
+      <input
+        autoFocus
+        aria-label="Model"
+        placeholder="Model name"
+        value={model}
+        onChange={(event) => onModel(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          onDone();
+        }}
+        className="min-w-0 flex-1 bg-transparent py-1 text-[13px] text-(--set-text) outline-none placeholder:text-(--set-dim)"
+      />
+    </div>
+  );
+}
+
+function ModelRows({ model, models, onPick }: { model: string; models?: string[]; onPick: (model: string) => void }) {
+  const listed = models ?? KNOWN_MODELS;
+  const known = listed.includes(model);
   const [search, setSearch] = useState("");
   const [custom, setCustom] = useState(!known);
   const needle = search.trim().toLowerCase();
-  const shown = KNOWN_MODELS.filter((m) => m.toLowerCase().includes(needle));
+  const shown = listed.filter((m) => m.toLowerCase().includes(needle));
   return (
     <div className="flex w-full shrink-0 flex-col items-start">
       <div className="flex w-full shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5">
@@ -39,7 +92,7 @@ function ModelRows({ model, onPick }: { model: string; onPick: (model: string) =
             </button>
           ))}
         </div>
-        {custom ? (
+        {models === undefined && (custom ? (
           <div className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[3px] ${known ? "" : "bg-(--set-raised)"}`}>
             <PencilIcon className="text-(--set-dim)" />
             <input
@@ -62,7 +115,7 @@ function ModelRows({ model, onPick }: { model: string; onPick: (model: string) =
             <PencilIcon />
             Custom model…
           </button>
-        )}
+        ))}
       </div>
     </div>
   );
@@ -70,6 +123,8 @@ function ModelRows({ model, onPick }: { model: string; onPick: (model: string) =
 
 export function ModelPicker({
   model,
+  models,
+  providers,
   onModel,
   trigger,
   children,
@@ -77,6 +132,8 @@ export function ModelPicker({
   disabled = false,
 }: {
   model: string;
+  models?: string[];
+  providers?: ProviderChoice;
   onModel: (model: string) => void;
   trigger: (open: boolean) => ReactElement;
   children?: ReactNode;
@@ -84,22 +141,24 @@ export function ModelPicker({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const pick = (next: string) => {
-    onModel(next);
+  const done = () => {
     if (!keepOpen) setOpen(false);
   };
+  const pick = (next: string) => {
+    onModel(next);
+    done();
+  };
+  const provider = providers?.current ?? "claude";
   return (
     <Popover.Root open={open} onOpenChange={(next) => setOpen(next && !disabled)}>
       <Popover.Trigger asChild>{trigger(open)}</Popover.Trigger>
       <Popover.Portal>
         <Popover.Content data-page-anchored="" data-testid="model-picker-popover" side="bottom" align="start" sideOffset={3} collisionPadding={8} className={`${popover} w-[460px] max-w-[calc(100vw-16px)] max-md:flex-col`}>
           <div className="mr-[-0.5px] box-content flex w-[119.5px] shrink-0 flex-col items-start gap-0.5 self-stretch border-r border-(--set-border) p-1.5 max-md:mr-0 max-md:mb-[-0.5px] max-md:h-auto max-md:w-[calc(100%-12px)] max-md:border-r-0 max-md:border-b">
-            <div data-testid="provider" className="flex w-full shrink-0 items-center gap-2 rounded-md bg-(--set-raised) px-2.5 py-[7px] text-[12px] font-semibold whitespace-nowrap text-(--set-text)">
-              {providerLabel("claude")}
-            </div>
+            <ProviderRail {...(providers ?? { current: "claude", offered: false, onPick: () => {} })} />
           </div>
           <div className="flex min-w-0 flex-1 flex-col items-start max-md:w-full">
-            <ModelRows model={model} onPick={pick} />
+            {models?.length === 0 ? <TypedModel model={model} onModel={onModel} onDone={done} /> : <ModelRows key={provider} model={model} models={models} onPick={pick} />}
             {children}
           </div>
         </Popover.Content>

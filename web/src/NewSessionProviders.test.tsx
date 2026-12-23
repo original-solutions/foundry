@@ -98,10 +98,11 @@ async function accountMenu(dialog: HTMLElement) {
   fireEvent.pointerDown(accountTrigger(dialog), { button: 0, ctrlKey: false });
   return within(await screen.findByTestId("account-menu"));
 }
-const listed = (menu: ReturnType<typeof within>) => menu.getAllByRole("menuitemradio").map((item) => item.querySelector("span")?.textContent);
-const models = (popover: ReturnType<typeof within>) => within(popover.getByRole("group", { name: "Models" })).getAllByRole("button").map((b) => b.textContent);
-const effortOf = (popover: ReturnType<typeof within>) => popover.getByRole<HTMLSelectElement>("combobox", { name: "Effort" });
-const efforts = (popover: ReturnType<typeof within>) => [...effortOf(popover).options].map((o) => o.value).filter((v) => v !== "");
+type Menu = Awaited<ReturnType<typeof picker>>;
+const listed = (menu: Menu) => menu.getAllByRole("menuitemradio").map((item) => item.querySelector("span")?.textContent);
+const models = (popover: Menu) => within(popover.getByRole("group", { name: "Models" })).getAllByRole("button").map((b) => b.textContent);
+const effortOf = (popover: Menu) => popover.getByRole<HTMLSelectElement>("combobox", { name: "Effort" });
+const efforts = (popover: Menu) => [...effortOf(popover).options].map((o) => o.value).filter((v) => v !== "");
 const startButton = (dialog: HTMLElement) => within(dialog).getByRole<HTMLButtonElement>("button", { name: "Start session" });
 const UNSURE = "This machine's own Claude login if it has one that is not disabled or removed in Foundry, otherwise Billing (API key). Pick an account to be sure.";
 
@@ -173,7 +174,7 @@ describe("where New Session offers Codex", () => {
 
 describe("Codex's models and efforts in New Session", () => {
   it("lists the machine's models and only the efforts of the one chosen", async () => {
-    const { dialog, popover } = await onCodex({ settings: { default_model: "sonnet", default_effort: "max" } });
+    const { dialog, popover } = await onCodex({ settings: { defaults: { provider: "claude", model: "sonnet", effort: "high" } } });
     expect(models(popover)).toEqual(["gpt-5-codex", "gpt-5-mini"]);
     expect(popover.queryByRole("button", { name: "Custom model…" })).toBeNull();
     expect(efforts(popover)).toEqual(["low", "high"]);
@@ -188,7 +189,7 @@ describe("Codex's models and efforts in New Session", () => {
 
   it("takes any model name and offers every effort when the machine reports no models", async () => {
     const calls = mockFetch(json(201, { id: "s2" }));
-    const { dialog, popover } = await onCodex({ agents: [{ provider: "codex" }], settings: { default_model: "sonnet" } });
+    const { dialog, popover } = await onCodex({ agents: [{ provider: "codex" }], settings: { defaults: { provider: "claude", model: "sonnet", effort: "high" } } });
     const name = popover.getByRole<HTMLInputElement>("textbox", { name: "Model" });
     expect(name.value).toBe("");
     expect(efforts(popover)).toEqual([...EFFORTS]);
@@ -250,10 +251,10 @@ describe("the accounts New Session lists for a provider", () => {
     const calls = mockFetch(json(201, { id: "s2" }));
     const dialog = await dialogOf({ accounts: [login, claudeKey, plan] });
     fireEvent.click((await accountMenu(dialog)).getByRole("menuitemradio", { name: /Billing/ }));
-    const popover = await picker(dialog);
-    fireEvent.click(popover.getByRole("button", { name: "Codex" }));
+    await waitFor(() => expect(document.activeElement).toBe(accountTrigger(dialog)));
+    fireEvent.click((await picker(dialog)).getByRole("button", { name: "Codex" }));
     expect(accountTrigger(dialog).textContent).toBe("AccountWork (automatic)Subscription");
-    fireEvent.click(popover.getByRole("button", { name: "Claude" }));
+    fireEvent.click((await picker(dialog)).getByRole("button", { name: "Claude" }));
     expect(accountTrigger(dialog).textContent).toBe("Accountalex@acme.dev (automatic)Subscription");
     fireEvent.click(startButton(dialog));
     await waitFor(() => expect(calls).toHaveLength(1));
