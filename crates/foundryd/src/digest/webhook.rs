@@ -2596,52 +2596,49 @@ mod webhook {
 
         use super::*;
 
+        fn write_trail(
+            world: &World,
+            slot: u64,
+            then: impl IntoIterator<Item = (u64, TrailEvent)>,
+        ) {
+            let schedule = ScheduleId::random();
+            let fired = TrailEvent::Fired {
+                name: "nightly-deps".to_owned(),
+            };
+            let placed = TrailEvent::Placed {
+                machine: world.me,
+                workspace: WorkspaceId::random(),
+            };
+            let started = TrailEvent::Started {
+                session: SessionId::random(),
+                limit_minutes: 10,
+                on_limit: OnLimit::Stop,
+            };
+            let start = [(0, fired), (1, placed), (SECOND, started)];
+            for (after, event) in start.into_iter().chain(then) {
+                let event = ScheduleEvent {
+                    schedule,
+                    slot: EpochMs(slot),
+                    at: EpochMs(slot + after),
+                    event,
+                };
+                let mut store = world.store.lock().unwrap();
+                store
+                    .write_own_factory(world.me, FactoryBody::ScheduleEvent(event))
+                    .unwrap();
+            }
+        }
+
         #[tokio::test(start_paused = true)]
         async fn the_digest_itself_is_posted_once_naming_the_schedule_whose_slot_ended() {
             let stub = Stub::ok().await;
             let world =
                 World::answered(&stub, FakeWall::at(noon())).digesting(crate::digest::since);
-            let schedule = ScheduleId::random();
-            let slot = ms("2026-07-01T09:00:00Z");
-            for (after, event) in [
-                (
-                    0,
-                    TrailEvent::Fired {
-                        name: "nightly-deps".to_owned(),
-                    },
-                ),
-                (
-                    1,
-                    TrailEvent::Placed {
-                        machine: world.me,
-                        workspace: WorkspaceId::random(),
-                    },
-                ),
-                (
-                    SECOND,
-                    TrailEvent::Started {
-                        session: SessionId::random(),
-                        limit_minutes: 10,
-                        on_limit: OnLimit::Stop,
-                    },
-                ),
-                (MINUTE, TrailEvent::Ended { code: Some(0) }),
-            ] {
-                world
-                    .store
-                    .lock()
-                    .unwrap()
-                    .write_own_factory(
-                        world.me,
-                        FactoryBody::ScheduleEvent(ScheduleEvent {
-                            schedule,
-                            slot: EpochMs(slot),
-                            at: EpochMs(slot + after),
-                            event,
-                        }),
-                    )
-                    .unwrap();
-            }
+            write_trail(
+                &world,
+                ms("2026-07-01T09:00:00Z"),
+                [(MINUTE, TrailEvent::Ended { code: Some(0) })],
+            );
 
             world.poster.tick().await;
             world.poster.tick().await;
@@ -2651,6 +2648,43 @@ mod webhook {
             assert_eq!(
                 posted[0].1,
                 "Scheduled sessions\nnightly-deps, tower, ended"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_scheduled_session_stopped_at_its_limit_is_posted_once() {
+            let stub = Stub::ok().await;
+            let now = crate::wall::system_ms();
+            let world = World::answered(&stub, FakeWall::at(now));
+            let slot = now - 20 * MINUTE;
+            write_trail(
+                &world,
+                slot,
+                [
+                    (
+                        11 * MINUTE,
+                        TrailEvent::OverLimit {
+                            action: OnLimit::Stop,
+                            limit_minutes: 10,
+                        },
+                    ),
+                    (12 * MINUTE, TrailEvent::Ended { code: Some(0) }),
+                ],
+            );
+
+            world.poster.tick().await;
+            world.poster.tick().await;
+
+            assert_eq!(
+                stub.bodies(),
+                [json!({
+                    "fleet": "tower",
+                    "kind": "scheduled_over_limit",
+                    "title": "Scheduled session over its limit",
+                    "what": "The scheduled session of nightly-deps on tower passed its 10-minute limit",
+                    "link": "http://100.64.0.7:7420/",
+                    "at": rfc3339(EpochMs(slot + 11 * MINUTE)),
+                })]
             );
         }
 
