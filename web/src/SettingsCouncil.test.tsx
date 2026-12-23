@@ -1,16 +1,23 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
-import { COUNCIL_SETTINGS_SINCE } from "./generated/limits";
-import type { CouncilSettings } from "./generated/wire";
+import { COUNCIL_SETTINGS_SINCE, EFFORTS } from "./generated/limits";
+import type { AgentHeldModel, CouncilSettings, MachineHeld } from "./generated/wire";
 import { SettingsCouncil } from "./SettingsCouncil";
 import { settingsToFind } from "./settingSpots";
-import { settings } from "./test-fixtures";
+import { ME, OTHER, settings } from "./test-fixtures";
 import { fakeDaemon, json, pageProps, renderApp, type Reply } from "./test-utils";
 
-afterEach(() => vi.unstubAllGlobals());
+const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
+
+vi.mock("./generated/limits", async (importOriginal) => ({ ...(await importOriginal<typeof import("./generated/limits")>()), CODEX_OPEN: open }));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  Object.assign(open, { builds: false, seats: false, sessions: false });
+});
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "sonnet", effort: "medium" };
 const overview: FactoryOverview = { settings: factory, projects: [] };
@@ -329,6 +336,188 @@ describe("council", () => {
       const target = row(model("Intent"));
       expect(scrolled.mock.contexts).toEqual([target]);
       expect(lit.mock.contexts).toEqual([target]);
+    });
+  });
+});
+
+describe("a council seat on Codex", () => {
+  const NOTE = "One vendor: these seats can share blind spots.";
+  const HALF = "Choose a Codex model and an effort for this seat.";
+  const codex = { model: "gpt-5.6-sol", effort: "high" };
+  const holding = (...models: AgentHeldModel[]): MachineHeld => ({ logins: [], skill: true, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "claude", models: [{ model: "opus" }] }, { provider: "codex", models }] }) as MachineHeld;
+  const reported = { [ME]: holding({ model: "gpt-5.6-sol", efforts: ["high", "low"] }), [OTHER]: holding({ model: "gpt-5.6-sol", efforts: ["medium"] }, { model: "gpt-5.5-codex", efforts: ["low"] }) };
+  const machinesNamed = [ME, OTHER].map((id) => ({ id, name: id, address: "", key: "" }));
+
+  const field = (lens: Lens, label: string) => within(seat(lens)).getByLabelText(label) as HTMLSelectElement;
+  const maybe = (lens: Lens, label: string) => within(seat(lens)).queryByLabelText(label);
+  const pick = (lens: Lens, label: string, value: string) => fireEvent.change(field(lens, label), { target: { value } });
+  const offered = (lens: Lens, label: string) => [...field(lens, label).options].map((o) => o.value).filter((v) => v !== "");
+
+  async function showSeats(council: CouncilSettings | undefined, answers: Response[] = [], held: Record<string, MachineHeld> = {}) {
+    const daemon = fakeDaemon({ "GET /api/factory": loaded }, ...answers);
+    const state = { ...emptyState, synced: true, held, settings: settings({ machines: machinesNamed, ...(council && { council }) }) };
+    await renderApp(<SettingsCouncil {...pageProps({ state })} />);
+    await screen.findByRole("region", { name: "Intent" });
+    return daemon.calls;
+  }
+
+  describe("while seats are shut", () => {
+    it("offers no agent, always shows the note, and posts no codex, whether or not builds are open", async () => {
+      open.builds = true;
+      const calls = await showSeats({ correctness: { model: "opus", codex } }, [json(200, { settings: {} })], reported);
+      expect(screen.queryByLabelText("Agent")).toBeNull();
+      expect(screen.queryByLabelText("Codex model")).toBeNull();
+      expect(model("Correctness").textContent).toBe("opus");
+      expect(screen.getByText(NOTE)).toBeDefined();
+      fireEvent.change(effort("Intent"), { target: { value: "low" } });
+      await save();
+      expect(posted(calls)[0]!.body).toEqual({ correctness: { model: "opus" }, shipping_risk: {}, intent: { effort: "low" } });
+    });
+  });
+
+  describe("while seats are open", () => {
+    beforeEach(() => {
+      open.seats = true;
+    });
+
+    it("starts every seat on Claude, with its Claude rows and no Codex ones", async () => {
+      await showSeats(undefined);
+      for (const lens of LENSES) {
+        expect(chosen(field(lens, "Agent"))).toBe("Claude");
+        expect([...field(lens, "Agent").options].map((o) => o.textContent)).toEqual(["Claude", "Codex"]);
+        expect(maybe(lens, "Model")).not.toBeNull();
+        expect(maybe(lens, "Codex model")).toBeNull();
+        expect(maybe(lens, "Codex effort")).toBeNull();
+      }
+      expect(bar()).toBeNull();
+    });
+
+    it("posts the Codex model and effort chosen beside the Claude ones, says them in the bar, and shows the seat on Codex after", async () => {
+      const answer: CouncilSettings = { correctness: { model: "opus", effort: "max", codex: { model: "gpt-5.5-codex", effort: "low" } }, shipping_risk: {}, intent: {} };
+      const calls = await showSeats({ correctness: { model: "opus", effort: "max" } }, [json(200, { settings: answer })], reported);
+      pick("Correctness", "Agent", "codex");
+      expect(maybe("Correctness", "Model")).toBeNull();
+      expect(maybe("Correctness", "Effort")).toBeNull();
+      pick("Correctness", "Codex model", "gpt-5.5-codex");
+      pick("Correctness", "Codex effort", "low");
+      expect(change("Correctness agent")).toContain("Correctness agent Claude → Codex");
+      expect(change("Correctness Codex model")).toContain("Correctness Codex model empty → gpt-5.5-codex");
+      expect(change("Correctness Codex effort")).toContain("Correctness Codex effort empty → low");
+      await save();
+      expect(posted(calls)[0]).toMatchObject({ url: "/api/council/settings" });
+      expect(posted(calls)[0]!.body).toEqual(answer);
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(field("Correctness", "Agent").value).toBe("codex");
+      expect(field("Correctness", "Codex model").value).toBe("gpt-5.5-codex");
+      expect(field("Correctness", "Codex effort").value).toBe("low");
+    });
+
+    it("posts null when a person puts a seat back on Claude, and shows the Claude model and effort it kept", async () => {
+      const calls = await showSeats({ intent: { model: "opus", effort: "max", codex } }, [json(200, { settings: { intent: { model: "opus", effort: "max" } } })], reported);
+      expect(field("Intent", "Codex model").value).toBe("gpt-5.6-sol");
+      expect(field("Intent", "Codex effort").value).toBe("high");
+      pick("Intent", "Agent", "claude");
+      expect(model("Intent").textContent).toBe("opus");
+      expect(effort("Intent").value).toBe("max");
+      expect(within(bar()!).getAllByRole("listitem").map((li) => li.getAttribute("aria-label"))).toEqual(["Intent agent"]);
+      await save();
+      expect(posted(calls)[0]!.body).toEqual({ correctness: {}, shipping_risk: {}, intent: { model: "opus", effort: "max", codex: null } });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(field("Intent", "Agent").value).toBe("claude");
+    });
+
+    it("posts no codex for a seat nobody moved off Claude, and keeps one already on Codex", async () => {
+      const calls = await showSeats({ correctness: { codex } }, [json(200, { settings: { correctness: { codex }, intent: { effort: "low" } } })]);
+      fireEvent.change(effort("Intent"), { target: { value: "low" } });
+      await save();
+      const body = posted(calls)[0]!.body as Record<string, object>;
+      expect(body).toEqual({ correctness: { codex }, shipping_risk: {}, intent: { effort: "low" } });
+      expect("codex" in body.intent!).toBe(false);
+    });
+
+    it("has nothing to save when a seat goes to Codex and back before a save", async () => {
+      await showSeats(undefined);
+      pick("Intent", "Agent", "codex");
+      pick("Intent", "Codex model", "gpt-5.6-sol");
+      pick("Intent", "Agent", "claude");
+      expect(bar()).toBeNull();
+    });
+
+    it.each([
+      ["neither", {}, "Codex model"],
+      ["a model alone", { "Codex model": "gpt-5.6-sol" }, "Codex effort"],
+      ["a model of spaces", { "Codex model": "  ", "Codex effort": "low" }, "Codex model"],
+      ["an effort alone", { "Codex effort": "low" }, "Codex model"],
+    ])("sends nothing with %s chosen, and says so on the field that is missing", async (_, given, missing) => {
+      const calls = await showSeats(undefined);
+      pick("Shipping risk", "Agent", "codex");
+      for (const [label, value] of Object.entries(given)) pick("Shipping risk", label, value);
+      await save();
+      expect(posted(calls)).toEqual([]);
+      expect(row(field("Shipping risk", missing)).textContent).toContain(HALF);
+      expect(bar()).not.toBeNull();
+      expect(seat("Intent").textContent).not.toContain(HALF);
+    });
+
+    it("drops the half-choice sentence once the seat goes back to Claude or gets its value", async () => {
+      await showSeats(undefined);
+      pick("Intent", "Agent", "codex");
+      await save();
+      expect(seat("Intent").textContent).toContain(HALF);
+      pick("Intent", "Codex model", "gpt-5.6-sol");
+      expect(seat("Intent").textContent).not.toContain(HALF);
+    });
+
+    it("puts the daemon's refusal of a seat's codex on that seat", async () => {
+      await showSeats(undefined, [json(400, { error: "This fleet cannot run Codex yet.", field: "intent_codex" })]);
+      pick("Intent", "Agent", "codex");
+      pick("Intent", "Codex model", "gpt-5.6-sol");
+      pick("Intent", "Codex effort", "low");
+      await save();
+      expect(row(field("Intent", "Codex model")).textContent).toContain("This fleet cannot run Codex yet.");
+    });
+
+    it("offers every model a machine of the fleet reports for Codex, with every effort reported for it", async () => {
+      await showSeats(undefined, [], { ...reported, gone: holding({ model: "gpt-old", efforts: ["max"] }) });
+      pick("Correctness", "Agent", "codex");
+      expect(offered("Correctness", "Codex model")).toEqual(["gpt-5.6-sol", "gpt-5.5-codex"]);
+      pick("Correctness", "Codex model", "gpt-5.6-sol");
+      expect(offered("Correctness", "Codex effort")).toEqual(["low", "medium", "high"]);
+      pick("Correctness", "Codex effort", "high");
+      pick("Correctness", "Codex model", "gpt-5.5-codex");
+      expect(offered("Correctness", "Codex effort")).toEqual(["low"]);
+      expect(field("Correctness", "Codex effort").value).toBe("");
+    });
+
+    it("offers every effort for a model reported with none", async () => {
+      await showSeats(undefined, [], { [ME]: holding({ model: "gpt-5.6-sol" }) });
+      pick("Correctness", "Agent", "codex");
+      pick("Correctness", "Codex model", "gpt-5.6-sol");
+      expect(offered("Correctness", "Codex effort")).toEqual([...EFFORTS]);
+    });
+
+    it("takes a typed model and every effort when no machine reports a Codex model", async () => {
+      await showSeats(undefined, [], { [ME]: holding() });
+      pick("Correctness", "Agent", "codex");
+      expect(field("Correctness", "Codex model").tagName).toBe("INPUT");
+      expect(offered("Correctness", "Codex effort")).toEqual([...EFFORTS]);
+    });
+
+    it("still shows a held model and effort no machine reports", async () => {
+      await showSeats({ correctness: { codex: { model: "gpt-older", effort: "max" } } }, [], reported);
+      expect(field("Correctness", "Codex model").value).toBe("gpt-older");
+      expect(field("Correctness", "Codex effort").value).toBe("max");
+    });
+
+    it("shows the one-vendor note with three seats on one agent, and not with mixed agents", async () => {
+      await showSeats(undefined);
+      expect(screen.getByText(NOTE)).toBeDefined();
+      pick("Correctness", "Agent", "codex");
+      expect(screen.queryByText(NOTE)).toBeNull();
+      pick("Shipping risk", "Agent", "codex");
+      expect(screen.queryByText(NOTE)).toBeNull();
+      pick("Intent", "Agent", "codex");
+      expect(screen.getByText(NOTE)).toBeDefined();
     });
   });
 });
