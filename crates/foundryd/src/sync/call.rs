@@ -42,9 +42,9 @@ use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
-    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
-    MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, RESUME_COMMENTS_SINCE,
-    SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
+    DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE,
+    ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
+    RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -135,6 +135,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "issues", "search"] => ISSUE_SEARCH_SINCE,
         ["", "api", "workspaces", _, "factory", "director"]
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
+        ["", "api", "machines", _, "director", "work"] => DIRECTOR_THREAD_SINCE,
         ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         _ => MIN_PROTOCOL,
@@ -845,7 +846,7 @@ mod tests {
     }
 
     mod director_thread {
-        use foundry_proto::messages::DIRECTOR_CALLS_SINCE;
+        use foundry_proto::messages::{DIRECTOR_CALLS_SINCE, DIRECTOR_THREAD_SINCE};
 
         use super::*;
 
@@ -858,6 +859,15 @@ mod tests {
             }
             let other = format!("/api/machines/{machine}/usage");
             assert_eq!(needs(&other, b"{}"), MIN_PROTOCOL);
+        }
+
+        #[test]
+        fn an_entrys_work_needs_director_thread_since() {
+            let id = uuid::Uuid::new_v4();
+            let work = format!("/api/machines/{id}/director/work");
+            assert_eq!(needs(&work, b"{}"), DIRECTOR_THREAD_SINCE);
+            let usage = format!("/api/machines/{id}/usage");
+            assert_eq!(needs(&usage, b"{}"), MIN_PROTOCOL);
         }
     }
 

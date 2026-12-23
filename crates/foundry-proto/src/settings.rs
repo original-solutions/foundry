@@ -1896,6 +1896,8 @@ pub struct Schedule {
 
 impl Schedule {
     pub const DEFAULT_LIMIT_MINUTES: u32 = 120;
+    pub const LIMIT_MINUTES: std::ops::RangeInclusive<u32> = 1..=1440;
+    pub const LIMIT_OUT_OF_RANGE: &str = "a schedule's limit is 1 to 1440 minutes";
 
     pub fn limit_minutes(&self) -> u32 {
         self.limit_minutes.unwrap_or(Self::DEFAULT_LIMIT_MINUTES)

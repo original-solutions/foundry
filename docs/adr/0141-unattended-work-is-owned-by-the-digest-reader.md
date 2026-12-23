@@ -17,17 +17,15 @@ The factory builds issues and schedules start sessions while nobody watches. Wor
 
 These parts are decided here and built by other issues. Until each lands, Foundry does not do what the rows above say of it.
 
-- #2007 enforces `Schedule.on_limit`: it ends or raises a session past its limit. Today the field is stored and nothing acts on it.
 - #2011 shows the digest on a page. Today only `GET /api/digest` serves it.
 - #2011 also hands `digest::since` to the webhook poster in `daemon.rs`. Until then the poster sends attention items only, and no digest.
 - #1980 builds the merge the factory makes under `factory.autonomy: merge` and council.md CN8, and the `merge-recorded` step that records it. Until then the factory merges nothing itself, whatever `autonomy` says, and the list of merges the factory made is empty.
-- #2006 and #2007 write a schedule's trail: #2006 when a slot fires, is placed, starts, changes state and ends, #2007 when it goes over its limit and is archived. Until then nothing writes one, so the digest's `scheduled` and `wedged_slots`, and `GET /api/schedules/{id}/runs`, are empty.
 
 ## Consequences
 
 - An item nobody reads stays unread. Foundry does not escalate it, and no record says who saw it.
 - The digest lists what the machine that serves it holds. A machine that has not synced lately answers with less.
-- Reading the digest costs more as the run history grows. For each run ever recorded it reads the stuck, state-change and finished events to see whether one is after `from`, whatever `from` is. Finding the changed runs with one query needs an index on a run event's time, which is a store migration of its own: #2171.
+- Reading the digest's runs costs what changed since `from`, not what the fleet has ever run. One query, on an index over a run event's name and time, names the runs with a stuck, state-change or finished event after `from`, and only those are read. A run event whose time cannot be read counts as changed whatever `from` is, so its run is read, and left out with a warning, each time. The index is written with each run event stored or synced. The time selects runs and never orders them.
 - A merge the factory made is listed apart from a person's, by the `merge-recorded` step CN8's path writes.
 - A ruleset can require the gate only where the gate runs as GitHub Actions checks. A gate Foundry runs itself posts no check, so there the ruleset blocks force pushes and direct pushes, not the merge of a pull request whose gate failed.
 - Branches other than the default one are not held: a build session could push to any of them with its token.
@@ -35,4 +33,5 @@ These parts are decided here and built by other issues. Until each lands, Foundr
 ## Code
 
 - `crates/foundryd/src/digest.rs`: `since`
+- `crates/foundryd/src/store/factory.rs`: `runs_changed`
 - `crates/foundryd/src/schedule.rs`: `fire_due`

@@ -587,17 +587,16 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         tokio::task::spawn_blocking(move || crate::skills::sweep_library(&home)).await?;
     }
     sessions.adopt().await;
-    sessions.login().hold(
-        me,
-        store.clone(),
-        match &seams.user_home {
-            Some(home) => claude_auth::default_location(None, Some(home.clone().into())),
-            None => claude_auth::default_location(
-                std::env::var_os(claude_auth::CONFIG_DIR_VAR),
-                std::env::var_os("HOME"),
-            ),
-        },
-    );
+    let default_claude = match &seams.user_home {
+        Some(home) => claude_auth::default_location(None, Some(home.clone().into())),
+        None => claude_auth::default_location(
+            std::env::var_os(claude_auth::CONFIG_DIR_VAR),
+            std::env::var_os("HOME"),
+        ),
+    };
+    sessions
+        .login()
+        .hold(me, store.clone(), default_claude.clone());
 
     let dialer = seams
         .dialer
@@ -753,6 +752,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone());
+    let director_thread_routes =
+        api::director_thread::router(store.clone(), me, secrets.clone(), default_claude);
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
     let away_routes = api::away_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
@@ -803,6 +804,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             machine_settings: machine_settings_routes,
             machine_priority: machine_priority_routes,
             director: director_routes,
+            director_thread: director_thread_routes,
             council: council_routes,
             away: away_routes,
             accounts: account_routes,
@@ -1406,6 +1408,9 @@ mod tests {
                 model: "opus".into(),
                 prompt: None,
                 effort: None,
+                origin: None,
+                limit_minutes: None,
+                on_limit: None,
             },
             Vec::new(),
         );
@@ -2674,6 +2679,107 @@ mod tests {
                     std::env::var_os("HOME"),
                 )
             );
+        }
+
+        mod director_work {
+            use foundry_proto::director_thread::{DirectorEvent, DirectorEventKind, DirectorWork};
+            use foundry_proto::factory::FactoryBody;
+            use foundry_proto::ids::{ProjectId, WorkspaceId};
+            use foundry_proto::record::{AnyRecord, Record, Workspace};
+            use foundry_proto::settings::Stamp;
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_built_node_takes_its_default_claude_folder_as_one_that_holds_work() {
+                let dir = tempfile::tempdir().unwrap();
+                make_home(&dir.path().join("data")).unwrap();
+                let (project, id) = (ProjectId::random(), WorkspaceId::random());
+                let claude = dir
+                    .path()
+                    .join("user/.claude/projects")
+                    .join(format!("-data-worktrees-{project}-{id}"));
+                std::fs::create_dir_all(&claude).unwrap();
+                let node = build(NodeConfig {
+                    seams: Seams {
+                        user_home: Some(dir.path().join("user")),
+                        ..Seams::default()
+                    },
+                    ..config(dir.path())
+                })
+                .await
+                .unwrap();
+                node.store
+                    .lock()
+                    .unwrap()
+                    .write_own(|version| {
+                        AnyRecord::Workspace(Record {
+                            owner: node.me,
+                            version,
+                            deleted: true,
+                            body: Workspace {
+                                id,
+                                project,
+                                name: "fac/12-1-d1".into(),
+                                branch: String::new(),
+                                base: "main".into(),
+                                setup: None,
+                            },
+                        })
+                    })
+                    .unwrap();
+                let stamp = Stamp {
+                    seq: 1,
+                    by: node.me,
+                };
+                let event = FactoryBody::DirectorEvent(DirectorEvent {
+                    place: stamp,
+                    at: "2026-12-22T09:00:00.000Z".into(),
+                    project: None,
+                    issue: None,
+                    run: None,
+                    event: DirectorEventKind::DraftMade,
+                    text: "Draft made".into(),
+                    work: Some(DirectorWork {
+                        machine: node.me,
+                        transcript: claude.join("gone.jsonl").to_str().unwrap().into(),
+                        turn: None,
+                    }),
+                });
+                node.store
+                    .lock()
+                    .unwrap()
+                    .write_own_factory(node.me, event)
+                    .unwrap();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let app = node
+                    .app
+                    .clone()
+                    .into_make_service_with_connect_info::<SocketAddr>();
+                let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+                let body = serde_json::json!({ "stamp": stamp }).to_string();
+                let request = format!(
+                    "POST /api/machines/{}/director/work HTTP/1.1\r\nHost: localhost:{PORT}\r\n\
+                     Connection: close\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    node.me,
+                    body.len()
+                );
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut answer = String::new();
+                tokio::time::timeout(Duration::from_secs(20), stream.read_to_string(&mut answer))
+                    .await
+                    .expect("the route answers in time")
+                    .unwrap();
+                server.abort();
+
+                assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+                assert!(answer.ends_with(r#"{"state":"gone"}"#), "{answer}");
+            }
         }
 
         mod away {

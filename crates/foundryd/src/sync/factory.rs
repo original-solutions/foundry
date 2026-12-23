@@ -2062,6 +2062,7 @@ mod tests {
                     answer: DirectorAnswer::Failed {
                         reason: "The session ended.".into(),
                     },
+                    work: None,
                 }),
                 FactoryBody::DirectorSummary(DirectorSummary {
                     place: place(4),
