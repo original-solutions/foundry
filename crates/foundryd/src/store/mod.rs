@@ -167,6 +167,13 @@ const MIGRATIONS: &[&str] = &[
              CASE WHEN json_valid(record) THEN json_extract(record, '$.body.at') END
          )
          WHERE kind = 'schedule_event';",
+    "CREATE TABLE director_covered (
+         entry TEXT PRIMARY KEY NOT NULL
+     );
+     CREATE TABLE director_covers_read (
+         summary TEXT PRIMARY KEY NOT NULL,
+         version INTEGER NOT NULL
+     );",
 ];
 
 /// The session row with an id, by the records table's key.
@@ -334,6 +341,7 @@ impl From<Arc<Mutex<Store>>> for SharedStore {
 pub(crate) enum Op {
     Apply(&'static str),
     ApplyFactory,
+    DirectorThread,
     SessionTurn,
     SessionsOf,
     Since,

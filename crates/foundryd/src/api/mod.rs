@@ -168,6 +168,7 @@ mod council_review;
 pub mod council_settings;
 pub mod digest;
 mod director;
+pub mod director_save;
 pub mod director_settings;
 pub mod director_thread;
 mod error;

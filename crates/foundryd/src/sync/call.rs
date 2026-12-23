@@ -41,10 +41,10 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE, ISSUE_SEARCH_SINCE,
-    MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage, RESUME_COMMENTS_SINCE,
-    SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
+    ACCOUNTS_SINCE, COUNCIL_SETTLE_SINCE, Call, DIRECTOR_SAVE_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, HOSTS_SINCE,
+    ISSUE_SEARCH_SINCE, MACHINE_SETTINGS_SINCE, MIN_PROTOCOL, PROTOCOL, PeerMessage,
+    RESUME_COMMENTS_SINCE, SETTLE_SINCE, STORAGE_SINCE, UPDATES_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -137,6 +137,17 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         | ["", "api", "workspaces", _, "factory", "director", "state"] => DIRECTOR_SINCE,
         ["", "api", "machines", _, "director", "work"] => DIRECTOR_THREAD_SINCE,
         ["", "api", "factory", "runs", _, "settle"] => COUNCIL_SETTLE_SINCE,
+        [
+            "",
+            "api",
+            "director",
+            "summaries",
+            _,
+            _,
+            "learnings",
+            _,
+            "save",
+        ] => DIRECTOR_SAVE_SINCE,
         _ => MIN_PROTOCOL,
     }
 }
@@ -1983,6 +1994,37 @@ mod tests {
                 other => panic!("issue search not refused as older: {other:?}"),
             }
             assert!(lock(&dialed).is_empty(), "an issue search was sent");
+        }
+    }
+
+    mod director_save {
+        use foundry_proto::messages::DIRECTOR_SAVE_SINCE;
+
+        use super::*;
+
+        const SAVE: &str =
+            "/api/director/summaries/42/0b7e4c1e-5d0f-4a53-9a30-2f4d1c8f6a11/learnings/0/save";
+
+        #[test]
+        fn a_proposal_save_needs_director_save_since_and_its_neighbours_do_not() {
+            assert_eq!(needs(SAVE, b""), DIRECTOR_SAVE_SINCE);
+            assert_eq!(needs(&format!("{SAVE}/more"), b""), MIN_PROTOCOL);
+            assert_eq!(needs("/api/director/summaries", b""), MIN_PROTOCOL);
+        }
+
+        #[tokio::test]
+        async fn a_proposal_save_to_a_coordinator_below_director_save_since_is_older_and_not_sent()
+        {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, DIRECTOR_SAVE_SINCE - 1, link);
+            match peers.call(old, SAVE, None, b"").await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("a proposal save not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty(), "a proposal save was sent");
         }
     }
 }
