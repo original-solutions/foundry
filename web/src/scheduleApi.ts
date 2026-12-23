@@ -1,5 +1,6 @@
 import { get, post, refused, type Schedule, type When } from "./api";
 import { safeBranch } from "./branch";
+import { SCHEDULE_LIMIT_DEFAULT, SCHEDULE_LIMIT_MAX, SCHEDULE_LIMIT_MIN } from "./generated/limits";
 import type { ScheduleAsk, ScheduleChange, ScheduleSlot, SlotEnd } from "./generated/rest";
 import type { OnLimit } from "./generated/wire";
 
@@ -43,15 +44,13 @@ export interface Limit {
   then: OnLimit;
 }
 
-export const LIMIT_AT_MOST = 1440;
-
-export const limitOf = (s: Pick<Schedule, "limit_minutes" | "on_limit">) => ({ minutes: s.limit_minutes ?? 120, then: s.on_limit ?? "stop" }) satisfies Limit;
+export const limitOf = (s: Pick<Schedule, "limit_minutes" | "on_limit">) => ({ minutes: s.limit_minutes ?? SCHEDULE_LIMIT_DEFAULT, then: s.on_limit ?? "stop" }) satisfies Limit;
 
 export const minutesOf = (typed: string) => (/^\d+$/.test(typed) ? Number(typed) : undefined);
 
-export const limitInRange = ({ minutes }: Limit) => minutes !== undefined && minutes >= 1 && minutes <= LIMIT_AT_MOST;
+export const limitInRange = ({ minutes }: Limit) => minutes !== undefined && minutes >= SCHEDULE_LIMIT_MIN && minutes <= SCHEDULE_LIMIT_MAX;
 
-export const limitOutOfRange = `Stop after is 1 to ${LIMIT_AT_MOST} minutes.`;
+export const limitOutOfRange = `Stop after is ${SCHEDULE_LIMIT_MIN} to ${SCHEDULE_LIMIT_MAX} minutes.`;
 
 export function limitChange(from: Limit, to: Limit): Pick<ScheduleChange, "limit_minutes" | "on_limit"> {
   return { ...(to.minutes === from.minutes ? {} : { limit_minutes: to.minutes }), ...(to.then === from.then ? {} : { on_limit: to.then }) };

@@ -6,7 +6,7 @@ use foundry_proto::messages::{
     LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE,
     SKILLS_SINCE, STORAGE_SINCE,
 };
-use foundry_proto::settings::{DirectorSettings, EFFORTS, KNOWN_MODELS, Limits};
+use foundry_proto::settings::{DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule};
 use serde_json::{Value, json};
 
 use crate::api::files::MAX_FILE;
@@ -48,6 +48,21 @@ fn build() -> String {
         ("MIN_PROTOCOL", None, json!(MIN_PROTOCOL)),
         ("HOSTS_SINCE", None, json!(HOSTS_SINCE)),
         ("SCHEDULES_SINCE", None, json!(SCHEDULES_SINCE)),
+        (
+            "SCHEDULE_LIMIT_DEFAULT",
+            None,
+            json!(Schedule::DEFAULT_LIMIT_MINUTES),
+        ),
+        (
+            "SCHEDULE_LIMIT_MIN",
+            None,
+            json!(Schedule::LIMIT_MINUTES.start()),
+        ),
+        (
+            "SCHEDULE_LIMIT_MAX",
+            None,
+            json!(Schedule::LIMIT_MINUTES.end()),
+        ),
         ("SKILLS_SINCE", None, json!(SKILLS_SINCE)),
         ("LESSONS_SINCE", None, json!(LESSONS_SINCE)),
         ("ACCOUNTS_SINCE", None, json!(ACCOUNTS_SINCE)),
