@@ -7060,6 +7060,23 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     pub(super) fn reviewed_pr_open(rig: &mut Rig, issue: u64) -> RunId {
+        let run = gate_results_posted(rig, issue);
+        rig.ledger
+            .write(
+                &run,
+                &Event::StateChanged {
+                    from: State::Building,
+                    to: State::PrOpen,
+                },
+                &Cause::new(CauseStep::Start, "test"),
+            )
+            .unwrap();
+        rig.hub.issue(issue, &["factory:pr-open"]);
+        rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
+        run
+    }
+
+    fn gate_results_posted(rig: &mut Rig, issue: u64) -> RunId {
         let run = RunId::new(REPO, issue, 1).unwrap();
         let write = |event: Event| {
             rig.ledger
@@ -7110,8 +7127,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         ] {
             note(text);
         }
-        moved(State::Building, State::PrOpen);
-        rig.hub.issue(issue, &["factory:pr-open"]);
+        rig.hub.issue(issue, &["factory:building"]);
         rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
         rig.hub.lock().pulls.insert(12, format!("fac/{issue}-1"));
         run
@@ -7315,10 +7331,11 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
         }
 
         #[test]
-        fn a_run_at_pr_open_whose_pull_request_is_not_read_says_it_is_being_read() {
-            let (mut rig, run) = gated(RUNNING, "BLOCKED");
-            rig.hub.lock().pulls.remove(&12);
-            rig.pass();
+        fn a_run_just_moved_to_pr_open_says_its_pull_request_is_being_read() {
+            let mut rig = Rig::new();
+            let run = gate_results_posted(&mut rig, 8);
+            let report = rig.pass();
+            assert_eq!(report.failed, None, "{report:?}");
             let live = live(&rig, &run);
             assert_eq!(live.step, "pr-open");
             assert_eq!(
@@ -17724,6 +17741,7 @@ mod feedback_and_the_fleets_slots {
                 base_ref: "main".into(),
                 head_sha: SHA.into(),
                 mergeable: crate::factory::github::Mergeable::Mergeable,
+                merge_state: crate::factory::github::MergeState::Clean,
                 created_at: "2026-10-29T05:50:00Z".into(),
             }))
         }

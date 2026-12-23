@@ -17,9 +17,10 @@ use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, ChangedFile, ChangedFiles, CheckState, CheckStatus,
     EditEntry, EditHistory, FactoryIdentity, Feedback, IssueDetail, IssueLabels, IssueSnapshot,
-    IssueSummary, LabelChange, LabelName, Listing, Mergeable, OpenPullRequest, PullFile,
-    PullRequest, PullSummary, SnapshotIssue, Timeline, TimelineNode, edited_since, factory_state,
-    is_instructor, judge_approval, judge_claimed_approval, text_changes_since, timeline_reaches,
+    IssueSummary, LabelChange, LabelName, Listing, MergeState, Mergeable, OpenPullRequest,
+    PullFile, PullRequest, PullSummary, SnapshotIssue, Timeline, TimelineNode, edited_since,
+    factory_state, is_instructor, judge_approval, judge_claimed_approval, text_changes_since,
+    timeline_reaches,
 };
 use super::write::{IssueComment, OwnComment, Retried};
 use super::{
@@ -444,6 +445,7 @@ impl FakePull {
                 base_ref: "main".into(),
                 head_sha: head_sha.into(),
                 mergeable: Mergeable::Mergeable,
+                merge_state: MergeState::Clean,
                 created_at: "2026-01-01T00:00:00Z".into(),
             },
             title: String::new(),

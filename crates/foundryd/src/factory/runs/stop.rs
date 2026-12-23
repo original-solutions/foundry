@@ -41,7 +41,7 @@
 //! - Call [`reconcile`] for every run of the project that is not `triage` or `needs-info`,
 //!   before `building::advance` and after `resume::advance` (as the runner calls `watch`
 //!   before `advance`): for a `building` run, a `pr-open` run (its pull request read once per
-//!   [`PR_EVERY`] when the context carries a snapshot, and every pass when it does not), a run
+//!   [`PR_EVERY`] or [`PR_WAITING_EVERY`] when the context carries a snapshot, and every pass when it does not), a run
 //!   whose stuck path this step began, and a finished run, which
 //!   costs no read of GitHub unless the fleet still shows a workspace of a stuck one. A stuck
 //!   run's issue is read only while a workspace of it is kept, and the pass is to read it no
@@ -66,7 +66,7 @@
 //! 3. A `pr-open` run: a pull request merged, closed or gone ends it (`end_run`, as merged or
 //!    closed); an open one with a closed issue abandons it. Nothing else is judged: a person's
 //!    work on a pull request is feedback. With a snapshot, the issue is open while the snapshot
-//!    holds it, and the pull request, once read open, is not read again for [`PR_EVERY`]: the
+//!    holds it, and the pull request, once read open, is not read again for [`PR_EVERY`] or [`PR_WAITING_EVERY`]: the
 //!    run is `Unchanged` in between, unless its issue has left the snapshot and a live read
 //!    finds it closed, when the pull request is read at once to tell its merge from a person's
 //!    close.
@@ -190,12 +190,14 @@ use super::progress::{
 };
 use super::stuck::StuckCode;
 use super::{
-    Closing, Progress, RunContext, RunError, Stop, StuckEnd, abandon, closed_issue,
+    Closing, MergeAnswer, Progress, RunContext, RunError, Stop, StuckEnd, abandon, closed_issue,
     closed_issue_live, end_own_merge, end_run, finish_decision, finish_reason, go_stuck,
     issue_detail, machine_gone, moved_on_by_closing, progress_from, recorded_code,
     recorded_decision, session_id, without_session, workspace_id,
 };
-use crate::factory::github::{IssueDetail, Mergeable, TrackerError};
+use crate::factory::github::{
+    IssueDetail, MergeState, Mergeable, PullRequest, PullSummary, TrackerError,
+};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::ledger::steps::Step;
@@ -203,10 +205,23 @@ use crate::factory::lifecycle::State;
 use crate::factory::messages::STOPPED_BY_HAND;
 use crate::factory::worker::Target;
 use crate::factory::worker::{Guard, WorkerError};
+use crate::workspaces::{Checks, Review};
 
 /// How long a `pr-open` run's pull request, read open, is not read again: a pull request can
 /// merge or close without moving its issue's `updatedAt`.
 pub const PR_EVERY: Duration = Duration::from_secs(5 * 60);
+
+pub const PR_WAITING_EVERY: Duration = Duration::from_secs(60);
+
+const NEW_COMMITS: &str = "New commits since the gate passed";
+const IS_DRAFT: &str = "The pull request is a draft";
+const BEHIND_BASE: &str = "Behind its base branch";
+const CHECKS_RUNNING: &str = "Checks still running";
+const CHECKS_FAILING: &str = "Checks failing";
+const CHANGES_ASKED: &str = "A reviewer asked for changes";
+const NEEDS_REVIEW: &str = "Needs a review";
+const BRANCH_RULES: &str = "Blocked by the branch's rules on GitHub";
+const WORKING_OUT: &str = "GitHub is working out whether it can merge";
 
 /// What [`request`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -561,7 +576,10 @@ pub fn reconcile(ctx: &RunContext<'_>, run: &RunId) -> Result<ReconcileStep, Run
     }
     match seen.state {
         Some(State::PrOpen) => pr_open(ctx, run, &events, &seen),
-        Some(State::Building) => building(ctx, run, &events, &seen),
+        Some(State::Building) => {
+            ctx.reads().forget_pull_request(run);
+            building(ctx, run, &events, &seen)
+        }
         _ => Ok(ReconcileStep::Skipped {
             why: "not-building",
         }),
@@ -583,11 +601,11 @@ fn pr_open(
         });
     };
     let now = ctx.clock.now();
-    // With a snapshot, a pull request read open is read again once `PR_EVERY` has passed. In
+    // With a snapshot, a pull request read open is read again once its interval has passed. In
     // between, only the issue is asked about, by the snapshot (a live read when it has left
     // it): an open one leaves the run as it is, and a closed one has the pull request read at
     // once, since its merge may be what closed it.
-    let kept = ctx.snapshot.is_some() && ctx.reads().pull_request_holds(run, now, PR_EVERY);
+    let kept = ctx.snapshot.is_some() && ctx.reads().pull_request_holds(run, now);
     let closed = if kept {
         let closed = issue_detail(ctx, run.issue())?.read().closed;
         if !closed {
@@ -598,7 +616,7 @@ fn pr_open(
         None
     };
     let pull = ctx.tracker()?.pull_request(ctx.repo(), last.pr)?;
-    if pull.as_ref().is_none_or(|pull| !pull.open) {
+    let Some(open) = pull.as_ref().filter(|pull| pull.open) else {
         if let Wound::Waiting(workspaces) = wind_up(
             ctx,
             run,
@@ -613,11 +631,15 @@ fn pr_open(
         let at = progress_from(run, CauseStep::Watch, &bare, State::PrOpen);
         end_run(ctx, &at, &last.url, pull.as_ref(), CauseStep::Watch)?;
         return Ok(ReconcileStep::Ended);
-    }
-    let conflicting = pull
-        .as_ref()
-        .is_some_and(|pull| pull.mergeable == Mergeable::Conflicting);
-    ctx.reads().keep_pull_request(run, now, conflicting);
+    };
+    let gated = seen.pass.as_ref().map(|pass| pass.sha.as_str());
+    let before = ctx.reads().merge_answer(run);
+    let merge = merge_answer(open, gated, before, || {
+        ctx.tracker()?
+            .pull_request_summary(ctx.repo(), last.pr)
+            .map_err(RunError::from)
+    });
+    ctx.reads().keep_pull_request(run, now, merge);
     let closed = match closed {
         Some(closed) => closed,
         None => issue_detail(ctx, run.issue())?.read().closed,
@@ -626,6 +648,61 @@ fn pr_open(
         return abandoned(ctx, run, events, seen);
     }
     Ok(ReconcileStep::Unchanged)
+}
+
+fn merge_answer(
+    pull: &PullRequest,
+    gated: Option<&str>,
+    before: Option<MergeAnswer>,
+    summary: impl FnOnce() -> Result<PullSummary, RunError>,
+) -> MergeAnswer {
+    let answer = |blocked| MergeAnswer {
+        conflicting: false,
+        blocked,
+        again_after: PR_EVERY,
+    };
+    if pull.mergeable == Mergeable::Conflicting {
+        return MergeAnswer {
+            conflicting: true,
+            ..answer(None)
+        };
+    }
+    if gated.is_none_or(|sha| !sha.eq_ignore_ascii_case(&pull.head_sha)) {
+        return answer(Some(NEW_COMMITS));
+    }
+    if pull.is_draft {
+        return answer(Some(IS_DRAFT));
+    }
+    match pull.merge_state {
+        MergeState::Behind => answer(Some(BEHIND_BASE)),
+        MergeState::Blocked => match summary() {
+            Ok(summary) if summary.pr.checks == Checks::Pending => MergeAnswer {
+                again_after: PR_WAITING_EVERY,
+                ..answer(Some(CHECKS_RUNNING))
+            },
+            Ok(summary) => answer(Some(match (summary.pr.checks, summary.pr.review) {
+                (Checks::Failing, _) => CHECKS_FAILING,
+                (_, Review::ChangesRequested) => CHANGES_ASKED,
+                (_, Review::Required) => NEEDS_REVIEW,
+                _ => BRANCH_RULES,
+            })),
+            Err(error) => {
+                tracing::debug!(pull = pull.number, %error, "could not read why a pull request is blocked");
+                answer(Some(BRANCH_RULES))
+            }
+        },
+        MergeState::Unknown => MergeAnswer {
+            conflicting: pull.mergeable == Mergeable::Unknown
+                && before.is_some_and(|before| before.conflicting),
+            blocked: before.map_or(Some(WORKING_OUT), |before| before.blocked),
+            again_after: PR_WAITING_EVERY,
+        },
+        MergeState::Clean
+        | MergeState::Dirty
+        | MergeState::Draft
+        | MergeState::HasHooks
+        | MergeState::Unstable => answer(None),
+    }
 }
 
 /// The runner's `watch` for a building run, and what a person's label or assignee means.
@@ -2815,6 +2892,15 @@ mod tests {
 
             fn gated_run() -> (Rig, RunId) {
                 let (mut rig, run) = pr_open_run();
+                rig.write(
+                    &run,
+                    Event::GateCommand {
+                        attempt: 1,
+                        command: "cargo test".into(),
+                        exit_code: 0,
+                        duration_ms: 5,
+                    },
+                );
                 rig.step(&run, &format!("gate-passed {SHA} 1"));
                 rig.snapshot = Some(snapshot_holding(&["factory:pr-open"], &[], UPDATED));
                 github_says(&rig, |_| {});
@@ -3119,6 +3205,25 @@ mod tests {
                 pass(&rig, &run);
                 assert_eq!(blocked(&rig, &run), None);
                 rig.ctx().reads().forget_pull_request(&run);
+                assert_eq!(
+                    blocked(&rig, &run).as_deref(),
+                    Some("Reading the pull request…")
+                );
+            }
+
+            #[test]
+            fn a_run_back_at_pr_open_after_a_round_is_not_shown_the_answer_from_before_it() {
+                let (mut rig, run) = gated_run();
+                pass(&rig, &run);
+                assert_eq!(blocked(&rig, &run), None);
+                rig.write(&run, round_decision());
+                rig.moved(&run, State::PrOpen, State::Building);
+                rig.write(&run, round_decision());
+                rig.fake.set_labels(REPO, ISSUE, &["factory:building"]);
+                rig.fake.set_assignees(REPO, ISSUE, &[LOGIN]);
+                with_feedback_workspace(&mut rig, None);
+                pass(&rig, &run);
+                rig.moved(&run, State::Building, State::PrOpen);
                 assert_eq!(
                     blocked(&rig, &run).as_deref(),
                     Some("Reading the pull request…")

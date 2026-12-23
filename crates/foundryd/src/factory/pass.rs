@@ -2762,6 +2762,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner)
                                 .conflicting(&run),
+                        merge_blocked: (state == Some(State::PrOpen))
+                            .then(|| {
+                                self.memo
+                                    .reads
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .merge_blocked(&run)
+                            })
+                            .flatten(),
                         run,
                     });
                 }
@@ -3877,6 +3886,10 @@ pub(crate) mod testing {
                     }
                 }
                 (Some("pr"), Some("list")) => Ok("[]".into()),
+                (Some("pr"), Some("ready")) => {
+                    state.undrafted.insert(number(2).unwrap_or(0));
+                    Ok(String::new())
+                }
                 (Some("pr"), Some("view")) => {
                     let n = number(2).unwrap_or(0);
                     let head = state

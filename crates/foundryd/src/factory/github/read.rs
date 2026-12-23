@@ -221,6 +221,33 @@ impl Mergeable {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeState {
+    Behind,
+    Blocked,
+    Clean,
+    Dirty,
+    Draft,
+    HasHooks,
+    Unstable,
+    Unknown,
+}
+
+impl MergeState {
+    fn named(name: Option<&str>) -> Self {
+        match name {
+            Some("BEHIND") => Self::Behind,
+            Some("BLOCKED") => Self::Blocked,
+            Some("CLEAN") => Self::Clean,
+            Some("DIRTY") => Self::Dirty,
+            Some("DRAFT") => Self::Draft,
+            Some("HAS_HOOKS") => Self::HasHooks,
+            Some("UNSTABLE") => Self::Unstable,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// One pull request, as `gh pr view` reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequest {
@@ -239,6 +266,7 @@ pub struct PullRequest {
     /// The commit the head branch points at, as GitHub reports it.
     pub head_sha: String,
     pub mergeable: Mergeable,
+    pub merge_state: MergeState,
     /// When it was opened, as GitHub writes it: `YYYY-MM-DDTHH:MM:SSZ`.
     pub created_at: String,
 }
@@ -392,6 +420,8 @@ struct RawPullRequest {
     #[serde(rename = "headRefOid")]
     head_ref_oid: String,
     mergeable: String,
+    #[serde(rename = "mergeStateStatus", default)]
+    merge_state_status: serde_json::Value,
     #[serde(rename = "createdAt")]
     created_at: String,
 }
@@ -988,7 +1018,7 @@ pub fn pull_request<G: Gh + ?Sized>(
         "--repo".into(),
         repo.into(),
         "--json".into(),
-        "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt"
+        "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,mergeStateStatus,createdAt"
             .into(),
     ];
     let stdout = match gh.gh(&args) {
@@ -1031,6 +1061,7 @@ pub fn pull_request<G: Gh + ?Sized>(
         base_ref: raw.base_ref_name,
         head_sha: raw.head_ref_oid,
         mergeable: Mergeable::named(&raw.mergeable),
+        merge_state: MergeState::named(raw.merge_state_status.as_str()),
         created_at: raw.created_at,
     }))
 }

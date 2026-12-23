@@ -5987,6 +5987,7 @@ mod tests {
             stop_requested: false,
             gate_machine: None,
             conflict: false,
+            merge_blocked: None,
             gate_attempt: None,
         });
         status
@@ -6696,6 +6697,7 @@ mod tests {
             stop_requested: false,
             gate_machine: None,
             conflict: false,
+            merge_blocked: None,
             gate_attempt: None,
         });
         let record = FactoryRecord {

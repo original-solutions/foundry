@@ -1553,6 +1553,9 @@ pub struct LiveRun {
     pub conflict: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub merge_blocked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub gate_attempt: Option<u32>,
 }
 
@@ -2752,6 +2755,7 @@ pub(crate) mod tests {
                 stop_requested: false,
                 gate_machine: None,
                 conflict: false,
+                merge_blocked: None,
                 gate_attempt: Some(2),
             }],
             held_up: vec![
