@@ -3090,37 +3090,20 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn one_failed_read_of_the_models_keeps_them_and_is_tried_again_after_a_minute() {
-            let rig = rig_of(VERSION);
-            let known = [codex("0.179.0", listed())];
-            agents_become(&rig, &known).await;
-            let printed = rig.dir.path().join("printed.json");
-            let aside = rig.dir.path().join("aside.json");
-            for reads in [4, 8] {
-                std::fs::rename(&printed, &aside).unwrap();
-                read_after(&rig, CLAUDE_READ_EVERY, reads).await;
-                assert_eq!(agents(&rig), known, "kept when a read fails");
-                std::fs::rename(&aside, &printed).unwrap();
-                read_after(&rig, UNKNOWN_AFTER, reads + 2).await;
-                assert_eq!(agents(&rig), known);
-            }
-            checks(&rig, 12).await;
-            assert_eq!(calls(rig.dir.path()).len(), 10, "a good read lasts");
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn models_that_cannot_be_read_for_a_minute_are_dropped_and_the_version_stays() {
+        async fn a_failed_read_of_known_models_empties_the_list_at_once_and_is_tried_after_a_minute()
+         {
             let rig = rig_of(VERSION);
             agents_become(&rig, &[codex("0.179.0", listed())]).await;
             let printed = rig.dir.path().join("printed.json");
             let aside = rig.dir.path().join("aside.json");
             std::fs::rename(&printed, &aside).unwrap();
             read_after(&rig, CLAUDE_READ_EVERY, 4).await;
-            read_after(&rig, UNKNOWN_AFTER, 6).await;
-            agents_become(&rig, &[codex("0.179.0", Vec::new())]).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", Vec::new())]);
             std::fs::rename(&aside, &printed).unwrap();
-            read_after(&rig, UNKNOWN_AFTER, 8).await;
-            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            read_after(&rig, UNKNOWN_AFTER, 6).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
+            checks(&rig, 12).await;
+            assert_eq!(calls(rig.dir.path()).len(), 6, "a good read lasts");
         }
 
         #[tokio::test(start_paused = true)]
