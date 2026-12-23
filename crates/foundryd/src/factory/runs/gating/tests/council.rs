@@ -349,10 +349,11 @@ impl Flow {
 
     fn next_run(self, head: &str, resumed: Option<&str>) -> Flow {
         let review = self.rig.config.review;
+        let next = run_id(self.run.attempt() + 1);
         let (mut rig, run, hub) = on_in(
             built_claimed_for(
                 self.rig,
-                run_id(2),
+                next,
                 &machine().to_string(),
                 Some(BRANCH),
                 resumed,

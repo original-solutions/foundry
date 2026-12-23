@@ -145,6 +145,7 @@ An instructor's comment, review or edit of the issue body that no build session 
 - a comment written on the pull request before the gate passed
 - a comment or review that somebody else edited, so the factory cannot tell what the instructor wrote
 - a comment for a build that was decided but never started, or whose session ended before it finished a turn
+- a comment or an edit of the issue body whose sending was cut short, so the factory cannot tell whether the session got it
 - a comment that an earlier attempt was not given, when **Resume** continued that attempt's session
 
 The text of an approving review does not count, and neither does an edit by somebody who is not an instructor.

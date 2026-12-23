@@ -696,7 +696,7 @@ mod merging {
         WorkflowRun,
     };
     use crate::factory::github::{NoPoster, TrackerError};
-    use crate::factory::ledger::events::{Event, names};
+    use crate::factory::ledger::events::{Event, ResumedFrom, names};
     use crate::factory::ledger::steps::{Ruled, Ruling};
     use crate::factory::runs::activity::merge_note;
     use crate::factory::runs::gating::GateStep;
@@ -704,7 +704,7 @@ mod merging {
         BOT, Flow, NEXT, begin, done_with, passed, poster, tracker, verdict,
     };
     use crate::factory::runs::gating::tests::{BASE_TIP, BRANCH, HEAD, machine};
-    use crate::factory::runs::testing::{LOGIN, REPO, project_id};
+    use crate::factory::runs::testing::{LOGIN, REPO, project_id, run_id};
     use foundry_proto::settings::SharedSettings;
 
     const PR: u64 = 12;
@@ -2243,13 +2243,54 @@ mod merging {
             }
         }
 
-        fn sent() -> Event {
-            Event::FeedbackForwarding {
+        fn owed() -> Event {
+            Event::FeedbackRelaunching {
                 n: 1,
-                run_ordinal: None,
+                branch: BRANCH.into(),
                 items: vec!["900".into()],
                 message: "do not merge this".into(),
             }
+        }
+
+        fn launched(from: Option<u32>) -> Event {
+            Event::SessionLaunched {
+                thread_id: "11111111-2222-3333-4444-555555555555".into(),
+                worktree: None,
+                branch: Some(BRANCH.into()),
+                model_instance: None,
+                model: None,
+                model_options: None,
+                resumed_from: from.map(|attempt| ResumedFrom {
+                    run: run_id(attempt).to_string(),
+                    branch: BRANCH.into(),
+                }),
+                base: None,
+                title: None,
+            }
+        }
+
+        fn turn() -> Event {
+            step(&Step::TurnRead { n: 1 })
+        }
+
+        fn forwarded() -> Event {
+            Event::CommentForwarded {
+                comment_id: "901".into(),
+            }
+        }
+
+        fn after(events: &[Event]) -> Flow {
+            let flow = begin(Review::Council);
+            for event in events {
+                flow.rig.write(&flow.run, event.clone());
+            }
+            let mut flow = flow.second_run(HEAD);
+            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+            allowed(flow)
+        }
+
+        fn after_a_round() -> Flow {
+            after(&[owed(), launched(None), turn()])
         }
 
         fn step(step: &Step) -> Event {
@@ -2275,9 +2316,8 @@ mod merging {
                 on_the_pull_request(&flow, kind.clone(), "do not merge this");
                 holds(&flow);
 
-                let flow = ready();
+                let flow = after_a_round();
                 on_the_pull_request(&flow, kind, "do not merge this");
-                flow.rig.write(&flow.run, sent());
                 merges(&flow);
             }
         }
@@ -2309,10 +2349,7 @@ mod merging {
             for activity in [on_the_issue(), unread()] {
                 let flow = ready();
                 flow.rig.fake.set_activity(REPO, 8, activity);
-                let forwarded = Event::CommentForwarded {
-                    comment_id: "901".into(),
-                };
-                flow.rig.write(&flow.run, forwarded);
+                flow.rig.write(&flow.run, forwarded());
                 merges(&flow);
             }
         }
@@ -2334,23 +2371,122 @@ mod merging {
             assert_eq!(issue, [format!("8 {at} tom")]);
         }
 
-        fn resumed(events: &[Event]) -> (Flow, String) {
-            let flow = begin(Review::Council);
+        const LATE: &str = "2999-01-01T00:00:00Z";
+
+        fn resumed(events: &[Event], times: u32) -> (Flow, String) {
+            let mut flow = begin(Review::Council);
             for event in events {
                 flow.rig.write(&flow.run, event.clone());
             }
             let first = flow.rig.ledger.read(&flow.run).unwrap()[0].ms;
             let start = crate::factory::ledger::format_ts(first)[..19].to_string() + "Z";
-            let mut flow = flow.resumed_run(HEAD, "2999-01-01T00:00:00Z");
+            for _ in 0..times {
+                flow = flow.resumed_run(HEAD, LATE);
+            }
+            assert_eq!(flow.run, run_id(times + 1));
             assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
             (allowed(flow), start)
         }
 
+        fn send(step_of: fn(String) -> Step, key: &str) -> Event {
+            step(&step_of(key.to_owned()))
+        }
+
+        fn intent(key: &str) -> Event {
+            send(|key| Step::SendIntent { key, count: 1 }, key)
+        }
+
+        fn sends(key: &str) -> [(Vec<Event>, bool); 5] {
+            let refused = send(|key| Step::SendRefused { key }, key);
+            let typed = send(|key| Step::SendTyped { key }, key);
+            [
+                (vec![intent(key)], false),
+                (vec![intent(key), refused.clone()], false),
+                (vec![intent(key), intent(key), refused.clone()], false),
+                (vec![intent(key), typed.clone()], true),
+                (vec![intent(key), refused, intent(key), typed], true),
+            ]
+        }
+
+        #[test]
+        fn a_send_that_only_may_have_reached_the_session_holds_the_head() {
+            let edit = format!("forward-body-edit body-edit-forwarded {EARLY}");
+            let gone = hidden_on_the_issue(Hidden::Comment { id: "901".into() });
+            for (activity, key) in [
+                (on_the_issue(), "forward-comment 901"),
+                (gone, "forward-comment 901"),
+                (edited(), edit.as_str()),
+            ] {
+                for (events, delivered) in sends(key) {
+                    let (earlier, _) = resumed(&events, 1);
+                    let own = ready();
+                    for event in &events {
+                        own.rig.write(&own.run, event.clone());
+                    }
+                    for flow in [earlier, own] {
+                        flow.rig.fake.set_activity(REPO, 8, activity.clone());
+                        if delivered {
+                            merges(&flow);
+                        } else {
+                            holds(&flow);
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_comment_that_resumed_a_run_counts_once_its_session_finished_a_turn() {
+            let moved = |from, to| Event::StateChanged { from, to };
+            let stuck = moved(State::Building, State::Stuck);
+            for (ending, delivered) in [
+                (vec![], false),
+                (vec![stuck.clone()], false),
+                (vec![stuck.clone(), turn()], false),
+                (vec![turn()], true),
+                (vec![turn(), stuck], true),
+            ] {
+                let mut flow = begin(Review::Council);
+                flow.run = run_id(2);
+                let floor = Event::CommentFloor { at: LATE.into() };
+                let started = moved(State::Stuck, State::Building);
+                let start = [forwarded(), launched(Some(1)), floor, started];
+                for event in start.into_iter().chain(ending) {
+                    flow.rig.write(&flow.run, event);
+                }
+                let mut flow = flow.resumed_run(HEAD, LATE);
+                assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+                let flow = allowed(flow);
+                flow.rig.fake.set_activity(REPO, 8, on_the_issue());
+                if delivered {
+                    merges(&flow);
+                } else {
+                    holds(&flow);
+                }
+            }
+        }
+
+        #[test]
+        fn a_run_resumed_twice_answers_for_the_first_run() {
+            for (events, delivered) in [(vec![], false), (vec![forwarded()], true)] {
+                let (flow, start) = resumed(&events, 2);
+                flow.rig.fake.set_activity(REPO, 8, on_the_issue());
+                let mark = flow.rig.fake.feedback_reads().len();
+                if delivered {
+                    merges(&flow);
+                } else {
+                    holds(&flow);
+                }
+                let reads = flow.rig.fake.feedback_reads().split_off(mark);
+                let issue = reads.iter().find(|(op, _)| *op == Op::ActivitySince);
+                let read = issue.map(|(_, line)| line.clone());
+                assert_eq!(read, Some(format!("8 {start} tom")));
+            }
+        }
+
         #[test]
         fn a_resumed_run_answers_for_what_the_run_it_continues_was_not_given() {
-            let forwarded = Event::CommentForwarded {
-                comment_id: "901".into(),
-            };
+            let forwarded = forwarded();
             let dropped = step(&Step::CommentDropped { id: "901".into() });
             let given = step(&Step::BodyEditForwarded {
                 edited_at: EARLY.into(),
@@ -2376,7 +2512,7 @@ mod merging {
                 (covered, vec![given], true),
             ] {
                 let said = format!("{activity:?} {events:?}");
-                let (flow, start) = resumed(&events);
+                let (flow, start) = resumed(&events, 1);
                 flow.rig.fake.set_activity(REPO, 8, activity);
                 let mark = flow.rig.fake.feedback_reads().len();
                 if delivered {
@@ -2437,9 +2573,8 @@ mod merging {
                 hidden_on_the_pull_request(&flow, written(kind.clone(), "looks good"));
                 holds(&flow);
 
-                let flow = ready();
+                let flow = after_a_round();
                 hidden_on_the_pull_request(&flow, written(kind, "looks good"));
-                flow.rig.write(&flow.run, sent());
                 merges(&flow);
             }
         }
@@ -2486,10 +2621,7 @@ mod merging {
 
             let flow = ready();
             flow.rig.fake.set_activity(REPO, 8, gone);
-            let forwarded = Event::CommentForwarded {
-                comment_id: "901".into(),
-            };
-            flow.rig.write(&flow.run, forwarded);
+            flow.rig.write(&flow.run, forwarded());
             merges(&flow);
         }
 
@@ -2519,28 +2651,12 @@ mod merging {
 
         #[test]
         fn what_an_earlier_run_sent_is_counted_and_what_it_only_meant_to_send_is_not() {
-            let owed = Event::FeedbackRelaunching {
-                n: 1,
-                branch: BRANCH.into(),
-                items: vec!["900".into()],
-                message: "do not merge this".into(),
-            };
-            let launched = Event::SessionLaunched {
-                thread_id: "11111111-2222-3333-4444-555555555555".into(),
-                worktree: None,
-                branch: Some(BRANCH.into()),
-                model_instance: None,
-                model: None,
-                model_options: None,
-                resumed_from: None,
-                base: None,
-                title: None,
-            };
+            let (owed, launched) = (owed(), launched(None));
             let moved = |from, to| Event::StateChanged { from, to };
             let started = moved(State::PrOpen, State::Building);
             let stuck = moved(State::Building, State::Stuck);
             let again = moved(State::Stuck, State::Building);
-            let turn = step(&Step::TurnRead { n: 1 });
+            let turn = turn();
             let failed = Event::Stuck {
                 reason: "session-failed-at-launch".into(),
                 branch: None,
@@ -2551,8 +2667,14 @@ mod merging {
                 branch: BRANCH.into(),
                 message: "the gate failed".into(),
             };
+            let legacy = Event::FeedbackForwarding {
+                n: 1,
+                run_ordinal: None,
+                items: vec!["900".into()],
+                message: "do not merge this".into(),
+            };
             for (events, delivered) in [
-                (vec![sent()], true),
+                (vec![legacy], false),
                 (vec![owed.clone()], false),
                 (vec![owed.clone(), stuck.clone()], false),
                 (vec![owed.clone(), started.clone(), stuck.clone()], false),
@@ -2621,13 +2743,7 @@ mod merging {
                 ),
                 (vec![owed, launched, started, turn], true),
             ] {
-                let flow = begin(Review::Council);
-                for event in &events {
-                    flow.rig.write(&flow.run, event.clone());
-                }
-                let mut flow = flow.second_run(HEAD);
-                assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
-                let flow = allowed(flow);
+                let flow = after(&events);
                 on_the_pull_request(&flow, FeedbackKind::PrComment, "do not merge this");
                 if delivered {
                     merges(&flow);

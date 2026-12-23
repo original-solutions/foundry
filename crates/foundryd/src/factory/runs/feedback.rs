@@ -287,6 +287,7 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::SessionState;
 
+use super::delivered::Delivered;
 use super::progress::{
     Fixes, Live, Seen, feedback_name, live_workspaces, pending_relaunch, read_progress, step_text,
     text_stop,
@@ -952,7 +953,7 @@ fn second_before(ms: u64) -> String {
 
 /// The id feedback on the issue carries, so that it cannot collide with a review's or a pull
 /// request comment's.
-fn issue_comment_feedback_id(id: &str) -> String {
+pub(super) fn issue_comment_feedback_id(id: &str) -> String {
     format!("issue-comment:{id}")
 }
 
@@ -1528,114 +1529,54 @@ pub(super) fn before_a_merge(
     let window = ReadWindow::of(&ReadLog::read(events), since_ms, reached_ms);
     let conversation = super::resumed::conversation(ctx, run, events)?;
     let read = read_feedback(ctx, run, pr, &ReadWindow::whole(&conversation, &window))?;
-    let sent = sent_by_every_run(ctx, run)?;
-    let gate = review_gate_comment_ids(&sent.events);
+    let history = ctx.ledger.issue_events(ctx.repo(), run.issue())?;
+    let gate = review_gate_comment_ids(&history);
     let next = read.clone().within(&window);
-    if !unsent_items(next, &seen, &gate).is_empty() {
+    let sent = already_sent(&seen);
+    if !unsent_items(next, &gate, |id| sent.contains(id)).is_empty() {
         record_read(ctx, run, generation, now, Some(ReadResult::Found))?;
         return Ok(BeforeMerge::Found);
     }
-    let mut ever = seen_by_the_conversation(&conversation);
-    ever.feedback_sent = sent.items;
-    let body_edit = read.activity.body_edit.as_ref();
-    let body_edit = body_edit.is_some_and(|edit| !ever.body_edits.contains(&edit.edited_at));
-    let changed = read.activity.dropped.iter().map(|dropped| &dropped.id);
-    let changed = changed.chain(&ever.dropped).any(|id| !had(&ever, id));
-    let hidden_activity = read.activity.hidden.iter().any(|hidden| match hidden {
-        Hidden::Comment { id } => !had(&ever, id),
-        Hidden::BodyEdit { edited_at } => !ever.body_edits.contains(edited_at),
-    });
-    let hidden_feedback = read
-        .hidden
+    let delivered = Delivered::by_every_run(&history);
+    let refused = conversation
         .iter()
-        .any(|item| !gate.contains(&item.id) && !ever.feedback_sent.contains(&item.id));
+        .flat_map(|events| read_progress(events).dropped);
+    let changed = read.activity.dropped.iter().map(|dropped| &dropped.id);
+    let changed = changed
+        .cloned()
+        .chain(refused)
+        .any(|id| !delivered.comment(&id));
+    let edit = read.activity.body_edit.as_ref();
+    let body_edit = edit.is_some_and(|edit| !delivered.body_edit(&edit.edited_at));
+    let hidden_activity = read.activity.hidden.iter().any(|hidden| match hidden {
+        Hidden::Comment { id } => !delivered.comment(id),
+        Hidden::BodyEdit { edited_at } => !delivered.body_edit(edited_at),
+    });
+    let mut on_the_pr = read.hidden.iter();
+    let hidden_feedback =
+        on_the_pr.any(|item| !gate.contains(&item.id) && !delivered.item(&item.id));
     let hidden = hidden_activity || hidden_feedback;
-    if changed || body_edit || hidden || !unsent_items(read, &ever, &gate).is_empty() {
+    let unsent = unsent_items(read, &gate, |id| delivered.item(id));
+    if changed || body_edit || hidden || !unsent.is_empty() {
         return Ok(BeforeMerge::Undelivered);
     }
     Ok(BeforeMerge::Clear)
 }
 
-fn seen_by_the_conversation(conversation: &[Vec<RunEvent>]) -> Seen {
-    let mut ever = Seen::default();
-    for events in conversation {
-        let seen = read_progress(events);
-        let typed = seen
-            .sends
-            .keys()
-            .filter_map(|key| key.strip_prefix(FORWARD_COMMENT_SEND))
-            .filter(|id| forward_may_have_typed(&seen, id));
-        ever.forwarded.extend(typed.map(str::to_owned));
-        ever.forwarded.extend(seen.forwarded);
-        ever.dropped.extend(seen.dropped);
-        let edits = seen.body_edits.into_iter();
-        ever.body_edits
-            .extend(edits.filter(|at| !refused_body_edit(events, at)));
-    }
-    ever
-}
-
-struct SentByEveryRun {
-    events: Vec<RunEvent>,
-    items: std::collections::BTreeSet<String>,
-}
-
-fn sent_by_every_run(ctx: &RunContext<'_>, run: &RunId) -> Result<SentByEveryRun, RunError> {
-    let events = ctx.ledger.issue_events(ctx.repo(), run.issue())?;
-    let mut runs: std::collections::BTreeMap<&RunId, Vec<RunEvent>> =
-        std::collections::BTreeMap::new();
-    for event in &events {
-        runs.entry(&event.run).or_default().push(event.clone());
-    }
-    let items = runs.values().flat_map(|events| launched_with(events));
-    let items = items.collect();
-    Ok(SentByEveryRun { events, items })
-}
-
-fn launched_with(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
-    let mut delivered = std::collections::BTreeSet::new();
-    let mut owed = Vec::new();
-    let mut launched = Vec::new();
-    for event in events {
-        match event.event.as_str() {
-            names::SESSION_LAUNCHED => launched = std::mem::take(&mut owed),
-            names::REGATE_RELAUNCHING => {
-                owed.clear();
-                launched.clear();
-            }
-            _ if turn_read(event) => delivered.extend(std::mem::take(&mut launched)),
-            _ => match Event::from_parts(&event.event, &event.data) {
-                Some(Event::FeedbackForwarding { items, .. }) => delivered.extend(items),
-                Some(Event::FeedbackRelaunching { items, .. }) => owed = items,
-                Some(Event::StateChanged { to, .. }) if to != State::Building => {
-                    owed.clear();
-                    launched.clear();
-                }
-                _ => {}
-            },
-        }
-    }
-    delivered
-}
-
-fn turn_read(event: &RunEvent) -> bool {
-    step_text(event).is_some_and(|text| matches!(Step::parse(&text), Step::TurnRead { .. }))
-}
-
-fn refused_body_edit(events: &[RunEvent], at: &str) -> bool {
-    events.iter().any(|event| {
-        step_text(event).is_some_and(
-            |text| matches!(Step::parse(&text), Step::BodyEditDropped { edited_at } if edited_at == at),
-        )
-    })
-}
-
-fn had(seen: &Seen, comment_id: &str) -> bool {
-    seen.forwarded.contains(comment_id)
-        || seen
-            .feedback_sent
-            .contains(&issue_comment_feedback_id(comment_id))
-        || forward_may_have_typed(seen, comment_id)
+fn already_sent(seen: &Seen) -> std::collections::BTreeSet<String> {
+    let attempted = seen
+        .sends
+        .iter()
+        .filter(|(_, sent)| sent.typed || sent.may_have_typed());
+    let attempted = attempted.filter_map(|(key, _)| match Forward::of_key(key)? {
+        Forward::Comment(id) => Some(id),
+        Forward::BodyEdit(_) => None,
+    });
+    let told = seen.forwarded.iter().chain(&seen.dropped).cloned();
+    let comments = told
+        .chain(attempted)
+        .map(|id| issue_comment_feedback_id(&id));
+    comments.chain(seen.feedback_sent.iter().cloned()).collect()
 }
 
 fn review_gate_comment_ids(events: &[RunEvent]) -> std::collections::BTreeSet<String> {
@@ -1680,7 +1621,9 @@ fn new_feedback(
     window: &ReadWindow,
 ) -> Result<Vec<Item>, RunError> {
     let read = read_feedback(ctx, run, pr, window)?;
-    Ok(unsent_items(read, seen, &review_gate_comment_ids(events)))
+    let sent = already_sent(seen);
+    let gate = review_gate_comment_ids(events);
+    Ok(unsent_items(read, &gate, |id| sent.contains(id)))
 }
 
 fn read_feedback(
@@ -1705,48 +1648,31 @@ fn read_feedback(
 
 fn unsent_items(
     read: ReadFeedback,
-    seen: &Seen,
     review_gate_ids: &std::collections::BTreeSet<String>,
+    had: impl Fn(&str) -> bool,
 ) -> Vec<Item> {
     let from_pr = read
         .reviewed
         .into_iter()
         .filter(|item| !is_review_gate_item(item) && !review_gate_ids.contains(&item.id));
-    let from_issue = read
-        .activity
-        .comments
-        .into_iter()
-        .filter(|comment| {
-            !seen.forwarded.contains(&comment.id)
-                && !seen.dropped.contains(&comment.id)
-                && !forward_may_have_typed(seen, &comment.id)
-        })
-        .map(|comment| Item {
-            id: issue_comment_feedback_id(&comment.id),
-            author: comment.author,
-            kind: ItemKind::IssueComment,
-            created_at: comment.created_at,
-            body: comment.body,
-            inline: vec![],
-            inline_unread: 0,
-        });
+    let from_issue = read.activity.comments.into_iter().map(|comment| Item {
+        id: issue_comment_feedback_id(&comment.id),
+        author: comment.author,
+        kind: ItemKind::IssueComment,
+        created_at: comment.created_at,
+        body: comment.body,
+        inline: vec![],
+        inline_unread: 0,
+    });
     let mut items: Vec<Item> = Vec::new();
     for item in from_pr.chain(from_issue) {
-        if !seen.feedback_sent.contains(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
+        if !had(&item.id) && !items.iter().any(|kept| kept.id == item.id) {
             items.push(item);
         }
     }
     // Stable, so items of the same second keep the order they were read in.
     items.sort_by(|a, b| a.created_at.cmp(&b.created_at));
     items
-}
-
-const FORWARD_COMMENT_SEND: &str = "forward-comment ";
-
-fn forward_may_have_typed(seen: &Seen, comment_id: &str) -> bool {
-    seen.sends
-        .get(&format!("{FORWARD_COMMENT_SEND}{comment_id}"))
-        .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
 fn to_message(item: &Item) -> messages::Feedback {
