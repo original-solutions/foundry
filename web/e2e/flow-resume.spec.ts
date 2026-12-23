@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import { MAX_FILE_BYTES } from "../src/generated/limits";
 
 interface HeldUp {
   run: string;
@@ -270,6 +271,29 @@ for (const colorScheme of ["light", "dark"] as const) {
         Cancel: pane.getByRole("button", { name: "Cancel", exact: true }),
       };
       for (const [name, text] of Object.entries(texts)) expect.soft(await contrast(pane, text), `${name}'s contrast with the page`).toBeGreaterThanOrEqual(4.5);
+    });
+
+    test("the amber lines under a terminal are readable", async ({ page }) => {
+      const { board, session } = stuckBoard();
+      board.api["GET /api/machine"] = { ...(board.api["GET /api/machine"] as object), id: session.owner };
+      await serve(page, board);
+      await page.goto(`${process.env.FOUNDRY_E2E_URL}/terminals/${String(session.body.terminal)}`);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+
+      const pane = page.getByTestId("terminal-pane");
+      const status = pane.getByText("Not attached yet; trying again", { exact: true });
+      const trouble = pane.getByText("video.mov is over 25 MB; nothing was sent", { exact: true });
+      await expect(status).toBeVisible();
+      const files = await page.evaluateHandle((size) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array(size)], "video.mov"));
+        return transfer;
+      }, MAX_FILE_BYTES + 1);
+      await pane.dispatchEvent("drop", { dataTransfer: files });
+      await expect(trouble).toBeVisible();
+      await picture(page, "amber");
+
+      for (const [name, text] of Object.entries({ status, trouble })) expect.soft(await contrast(text.locator(".."), text), `the ${name} line's contrast with its strip`).toBeGreaterThanOrEqual(4.5);
     });
   });
 }

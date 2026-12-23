@@ -1845,6 +1845,7 @@ describe("the background of an ended or stuck session's page", () => {
     fireEvent.drop(pane, { dataTransfer: { types: ["Files"], files: [big], items: [{ kind: "file" }] } });
   };
   const backgrounds = (element: Element) => [...element.classList].filter((name) => name.startsWith("bg-"));
+  const ambers = (element: Element) => [...element.classList].filter((name) => name.startsWith("text-amber-"));
   const strip = (pane: HTMLElement, text: string) => {
     const found = [...pane.children].find((child) => child.textContent?.includes(text));
     if (!found) throw new Error(`no strip says ${text}`);
@@ -1882,12 +1883,25 @@ describe("the background of an ended or stuck session's page", () => {
   });
 
   it.each([
-    ["follows the theme", undefined, ["bg-neutral-950"]],
-    ["stays the Flow terminal colour in the Flow look", "flow", []],
-  ] as const)("%s for the line that says a file was not sent", async (_, look, expected) => {
+    ["follows the theme", undefined, ["bg-neutral-950"], ["text-amber-300"]],
+    ["stays the Flow terminal colour in the Flow look", "flow", [], ["text-amber-400"]],
+  ] as const)("%s for the line that says a file was not sent, in an amber that reads on it", async (_, look, background, amber) => {
     const pane = await show([live, session()], { look, running: true });
     refuse(pane);
-    expect(backgrounds(strip(pane, "video.mov"))).toEqual(expected);
+    expect(backgrounds(strip(pane, "video.mov"))).toEqual(background);
+    expect(ambers(strip(pane, "video.mov"))).toEqual(amber);
+  });
+
+  it.each([
+    ["follows the theme", undefined, ["bg-neutral-950"], ["text-amber-300"]],
+    ["stays the Flow terminal colour in the Flow look", "flow", [], ["text-amber-400"]],
+  ] as const)("%s for the line that says the terminal lost its connection, in an amber that reads on it", async (_, look, background, amber) => {
+    const pane = await show([live, session()], { look, running: true });
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1006));
+    expect(backgrounds(strip(pane, "Disconnected; reconnecting"))).toEqual(background);
+    expect(ambers(strip(pane, "Disconnected; reconnecting"))).toEqual(amber);
   });
 
   it("stays the Flow terminal colour under a terminal in the Flow look", async () => {
