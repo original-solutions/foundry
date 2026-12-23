@@ -50,7 +50,6 @@ export type DirectorMode = NeedsInfoMode | StuckRetryMode | DisputedFindingMode;
 
 export const directorModeText: Record<DirectorMode, string> = { off: "Off", draft: "Draft", send: "Send", rule: "Rule" };
 
-const noEffectYet = "This is saved, but has no effect yet.";
 
 export const directorCopy = {
   paused: { label: "Pause Director", help: "Drafts stay. Nothing is sent, and no ruling is asked." },
@@ -58,8 +57,8 @@ export const directorCopy = {
   stuck_retry: { label: "Stuck on a fault that is not the run's", help: "A server error from the model, or a required check that is red on main too. The factory writes the retry itself." },
   disputed_finding: { label: "Disputed finding", help: "When a build session disputes a review finding, the Director rules on it with no person: wrong, stands or unsure." },
   answers_per_issue: { label: "Answers per issue", help: "A run that stops again after the Director answered goes to you." },
-  compact_at: { label: "Compact at", help: "The Director's conversation is built again from its records when it reaches this many tokens.", note: noEffectYet },
-  days_kept: { label: "Days kept", help: "Events older than this are summarised by a hand-off, then discarded.", note: noEffectYet },
+  compact_at: { label: "Compact at", help: "The Director's conversation is built again from its records when it reaches this many tokens." },
+  days_kept: { label: "Days kept", help: "Events older than this are summarised by a hand-off, then discarded." },
 } as const;
 
 export const defaultsCopy = {
@@ -122,15 +121,14 @@ export const spotOn =
     return (spots[page] as readonly string[]).includes(at) ? { mark: at, kept: false } : undefined;
   };
 
-function setting(page: string, where: string, field: { key: string; label: string; help: string; note?: string }, value: string | undefined, also = ""): Setting {
-  const help = field.note ? `${field.help} ${field.note}` : field.help;
+function setting(page: string, where: string, field: { key: string; label: string; help: string }, value: string | undefined, also = ""): Setting {
   return {
     label: field.label,
     where,
-    help,
+    help: field.help,
     ...(value !== undefined && { value }),
     href: `${page}#${field.key}`,
-    words: [field.label, where, help, value ?? "", also].join(" "),
+    words: [field.label, where, field.help, value ?? "", also].join(" "),
   };
 }
 
