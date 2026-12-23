@@ -142,7 +142,7 @@ function RunEndedPane({ session, flow }: { session: SettledRecord; flow: boolean
   const { state } = useFleetView();
   const stuck = flow ? undefined : stuckBuild(state.records, state.factory, session.terminal);
   return (
-    <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col overflow-y-auto bg-black"}>
+    <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col overflow-y-auto bg-neutral-950"}>
       <div className="m-auto flex w-full max-w-md flex-col items-center gap-1 p-6 text-center">
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
@@ -173,7 +173,7 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
     return () => releaseTerminalFocus(focus);
   }, [flow, active, shut]);
   return (
-    <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-black"}>
+    <div data-testid="terminal-pane" className={flow ? "flex flex-col bg-(--flow-term)" : "flex h-full flex-col bg-neutral-950"}>
       <div className="m-auto flex max-w-md flex-col items-center gap-1 p-6 text-center">
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
@@ -556,7 +556,7 @@ const LivePane = memo(function LivePane({
         />
       )}
       {trouble && (
-        <div className="flex items-center gap-2 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">
+        <div className={`flex items-center gap-2 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400 ${flow ? "" : "bg-neutral-950"}`}>
           <span className="min-w-0 flex-1 truncate">{trouble}</span>
           <button type="button" aria-label="Dismiss" onClick={() => setTrouble(null)} className="text-neutral-500 hover:text-neutral-200">
             ×
@@ -564,7 +564,7 @@ const LivePane = memo(function LivePane({
         </div>
       )}
       {status && (statusLine || !status.ended) && (
-        <div className="flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400">
+        <div className={`flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs text-amber-400 ${flow ? "" : "bg-neutral-950"}`}>
           <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : status.text}</span>
           {status.ended && actions && (
             <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
@@ -575,7 +575,7 @@ const LivePane = memo(function LivePane({
         </div>
       )}
       {stuck && status?.ended && statusLine && (
-        <div className="max-h-1/2 shrink-0 overflow-y-auto border-t border-neutral-800 px-3 py-2">
+        <div className="max-h-1/2 shrink-0 overflow-y-auto border-t border-neutral-800 bg-neutral-950 px-3 py-2">
           <StuckRun held={stuck} />
         </div>
       )}
