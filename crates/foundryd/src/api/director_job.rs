@@ -853,6 +853,10 @@ mod director_thread {
         json!({"workspace": workspace, "start": asked("hand-off", files)})
     }
 
+    fn note_2(session: &ThreadSession) -> Value {
+        json!({"session": session, "files": [{"name": "note-2.txt", "text": "two"}], "line": NEXT})
+    }
+
     #[tokio::test]
     async fn a_machines_conversation_keeps_one_folder_and_one_workspace_id() {
         let f = Fx::new(TURN).await;
@@ -937,6 +941,81 @@ mod director_thread {
             "two.txt"
         };
         assert_eq!(names(&f.conversation()), [kept, "workspace"]);
+    }
+
+    async fn queued_in_turn<A, B>(
+        f: &Fx,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> (A, B) {
+        let held = f.api.thread_turns.lock().await;
+        let (mut first, mut second) = (std::pin::pin!(first), std::pin::pin!(second));
+        let waits = Duration::from_millis(300);
+        assert!(
+            tokio::time::timeout(waits, &mut first).await.is_err(),
+            "the first call did not wait its turn"
+        );
+        assert!(
+            tokio::time::timeout(waits, &mut second).await.is_err(),
+            "the second call did not wait its turn"
+        );
+        drop(held);
+        tokio::join!(first, second)
+    }
+
+    #[tokio::test]
+    async fn a_message_queued_behind_a_new_conversation_leaves_its_folder_alone() {
+        let f = Fx::new(TURN).await;
+        let old = f.started(conversation(&[("note-1.txt", "one")])).await;
+        f.until_rest(&old, 1).await;
+
+        let (new, (status, said)) = queued_in_turn(
+            &f,
+            f.started(conversation(&[("new.txt", "new")])),
+            f.call("send", note_2(&old)),
+        )
+        .await;
+
+        assert_eq!(status, 410, "{said}");
+        assert_ne!(new.session, old.session);
+        assert_eq!(names(&f.conversation()), ["new.txt", "workspace"]);
+        f.until_rest(&new, 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_new_conversation_queued_behind_a_message_keeps_none_of_its_files() {
+        let f = Fx::new(TURN).await;
+        let old = f.started(conversation(&[("note-1.txt", "one")])).await;
+        f.until_rest(&old, 1).await;
+
+        let ((status, said), new) = queued_in_turn(
+            &f,
+            f.call("send", note_2(&old)),
+            f.started(conversation(&[("new.txt", "new")])),
+        )
+        .await;
+
+        assert_eq!(status, 204, "{said}");
+        assert_ne!(new.session, old.session);
+        assert_eq!(names(&f.conversation()), ["new.txt", "workspace"]);
+    }
+
+    #[tokio::test]
+    async fn a_message_queued_behind_the_end_of_its_part_brings_no_folder_back() {
+        let f = Fx::new(TURN).await;
+        let part = f
+            .started(hand_off(WorkspaceId::random(), &[("part.txt", "the part")]))
+            .await;
+        f.until_rest(&part, 1).await;
+        let ending =
+            json!({"kind": "hand-off", "workspace": part.workspace, "session": part.session});
+
+        let ((ended, _), (status, said)) =
+            queued_in_turn(&f, f.call("end", ending), f.call("send", note_2(&part))).await;
+
+        assert_eq!(ended, 204);
+        assert_eq!(status, 410, "{said}");
+        assert!(f.hand_offs().is_empty());
     }
 
     #[tokio::test]

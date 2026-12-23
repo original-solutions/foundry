@@ -8675,6 +8675,44 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn one_ended_again_after_its_folder_went_brings_no_folder_back() {
+            let f = Fx::new("- wait_input\n").await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            let own = folder(&f.sessions_dir(), id);
+            let forgotten = || {
+                let state = crate::sessions::lock(&f.sessions.inner.factory);
+                !state.workspaces.contains_key(&id) && !state.done_with.contains(&id)
+            };
+            f.sessions.end_thread_session(id).await.unwrap();
+            until("the session to be swept", || !own.exists() && forgotten()).await;
+            assert!(f.sessions.holds_thread(id).await.unwrap());
+
+            f.sessions.end_thread_session(id).await.unwrap();
+
+            assert!(!own.exists());
+            assert!(forgotten());
+        }
+
+        #[tokio::test]
+        async fn nothing_is_kept_for_one_whose_folder_is_gone() {
+            let f = Fx::new("- wait_input\n").await;
+            let id = start(&f, WorkspaceId::random(), ThreadSessionKind::Conversation).await;
+            f.sessions.end_factory_session(id).await.unwrap();
+            until("the session to end", || {
+                f.state(id).is_some_and(SessionState::is_ended)
+            })
+            .await;
+            let own = folder(&f.sessions_dir(), id);
+            std::fs::remove_dir_all(&own).unwrap();
+
+            f.sessions.inner.keep_transcript(id, "/t/late.jsonl").await;
+            assert!(!own.exists());
+
+            f.sessions.end_thread_session(id).await.unwrap();
+            assert!(!own.exists());
+        }
+
+        #[tokio::test]
         async fn one_forgotten_before_a_restart_is_still_forgotten_after_it() {
             let mut f = Fx::new("- wait_input\n").await;
             let (alone, together) = (WorkspaceId::random(), WorkspaceId::random());

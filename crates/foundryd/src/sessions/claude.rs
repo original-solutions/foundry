@@ -3151,9 +3151,18 @@ mod tests {
         }
 
         #[test]
-        fn the_unchecked_reason_says_what_a_seat_may_read() {
+        fn the_unchecked_reason_is_true_of_a_seat_and_of_a_director_session() {
             assert!(SEAT_UNCHECKED.contains("refused"), "{SEAT_UNCHECKED}");
-            assert!(SEAT_UNCHECKED.contains("workspace"), "{SEAT_UNCHECKED}");
+            assert!(
+                SEAT_UNCHECKED.contains("only inside the folders Foundry gave it"),
+                "{SEAT_UNCHECKED}"
+            );
+            for of_a_seat_alone in ["council", "seat", "message"] {
+                assert!(
+                    !SEAT_UNCHECKED.contains(of_a_seat_alone),
+                    "{SEAT_UNCHECKED}"
+                );
+            }
         }
     }
 
@@ -4123,6 +4132,8 @@ mod tests {
                 "sessions/*/council-refused",
                 "sessions/*/reach.json",
                 "sessions/*/asked-by-comment",
+                "sessions/*/transcript",
+                "sessions/*/done",
                 "clones/*/config*",
                 "clones/*/commondir",
                 "clones/*/hooks/**",
