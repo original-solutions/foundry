@@ -1,6 +1,6 @@
-# 112. Foundry never holds a model credential
+# 112. Foundry never holds a subscription's credential
 
-Status: accepted, 2026-12-16
+Status: accepted, 2026-12-16; amended 2026-12-23
 
 ## Context
 
@@ -15,18 +15,23 @@ The spec re-fetched the terms on 2026-12-13 (its "Terms this rests on"):
 
 The spec's conclusion: "So an account is signed in on each machine through the vendor's flow, Foundry holds no token, and no rule picks a second account because the first hit its limit."
 
+An API key is not a subscription. The vendor issues it to be put in a program, and OpenAI names it as the way to authenticate automation. Foundry already kept one kind, the `gateway` key, as a machine secret. `docs/specs/agent-providers.md` extends that to a provider's own key.
+
 ## Decision
 
-- Claude Code holds the credential (A2). Each sign-in is its own Claude Code configuration directory, `$FOUNDRY_HOME/accounts/<local id>`, made by the unmodified `claude auth login` in an ordinary terminal with `CLAUDE_CONFIG_DIR` set to it. The person finishes the sign-in in Anthropic's flow, in their browser. Foundry starts the sign-in and reads the status. It never reads, copies or sends a token.
+- The vendor's CLI holds a subscription's credential (A2). Each sign-in is its own Claude Code configuration directory, `$FOUNDRY_HOME/accounts/<local id>`, made by the unmodified `claude auth login` in an ordinary terminal with `CLAUDE_CONFIG_DIR` set to it. The person finishes the sign-in in Anthropic's flow, in their browser. Foundry starts the sign-in and reads the status. It never reads, copies or sends a token.
 - What Foundry reads from `claude auth status --json` is an allowlist: `loggedIn`, `email`, `orgId`, `subscriptionType` and `planTier`. The raw JSON is never stored or logged, and no field of an `AccountRecord` holds a secret.
 - A start uses one account, picked by one rule (A6): the account the person picked, if any. Otherwise the first identity in the preference order that is not Disabled and has a sign-in on the target machine. That sign-in must be Ready, or the start is refused with the reason. A sign-in that is Signed out, At limit or Failed is never skipped, so no start moves to a second account because the first cannot be used. The factory follows the same rule with no pick, and a refusal pauses its run.
 - At limit (A10) is set when a session on that sign-in sends `StopFailure` with `"error": "rate_limit"`, and cleared by the next completed model turn on that sign-in. "Try again" lets one start go ahead on the same account and leaves At limit in place until that turn completes. An `auth status` check never clears it. Nothing supplies a reset time, so there is no timed clear.
 - A gateway stays a per-machine mode outside the account list (A12). Its settings page says the gateway is for upstreams the person is permitted to call, and that Anthropic's Usage Policy prohibits services that route requests through consumer subscriptions.
+- An API key may be kept as a machine secret, as the `gateway` key is: in the secret store of the machine that uses it, added there by a person, and given to a session in its environment only. No record, log line, error or API response holds it. It is an account of kind `api_key` or `endpoint`. A subscription's token, a `CLAUDE_CODE_OAUTH_TOKEN`, a Codex access token and an `auth.json` are never kept this way.
+- A start never moves from a subscription to a key by itself.
 
 ## Code
 
+- `crates/foundryd/src/secrets.rs`: `storable`, `is_hidden_name`
 - `crates/foundryd/src/accounts.rs`: `SignIns`, `sweep`
-- `crates/foundry-proto/src/factory.rs`: `read_auth_status`, `RawAuthStatus`, `AuthStatus`, `SignIn`, `AccountRecord`, `AtLimit`
+- `crates/foundry-proto/src/factory.rs`: `read_auth_status`, `RawAuthStatus`, `AuthStatus`, `SignIn`, `AccountRecord`, `AtLimit`, `AccountKind`
 - `crates/foundryd/src/claude_auth.rs`: `CONFIG_DIR_VAR`
 - `crates/foundryd/src/sessions/claude.rs`: `rule`, `chosen`, `judged`, `barred`, `Refusal`, `Refusal::AtLimit`, `TurnEnd`, `after_turn`, `status_after`
 - `crates/foundryd/src/sessions/hooks.rs`: `RATE_LIMIT`, `limit_by`
