@@ -1873,6 +1873,7 @@ mod tests {
                         id: SessionId(Uuid::from_u128(0x51)),
                         workspace: WorkspaceId(Uuid::from_u128(0x52)),
                         terminal: TerminalId(Uuid::from_u128(0x53)),
+                        provider: Provider::Claude,
                         model: "fable".into(),
                         state,
                         name: None,

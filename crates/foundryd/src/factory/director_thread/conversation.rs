@@ -977,7 +977,7 @@ mod tests {
     };
     use foundry_proto::factory::{
         DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, FactorySettings,
-        RunEvent, RunId,
+        Provider, RunEvent, RunId,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{AnyRecord, Record, Session};
@@ -987,8 +987,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        Conversation, Driver, RECORDS_BYTES, REPLY_LIMIT_MS, SIZE_GRACE_MS, START_RETRY_MS, cut,
-        ruling_in_flight, run, running,
+        Conversation, Driver, NOTE_BYTES, RECORDS_BYTES, REPLY_LIMIT_MS, SIZE_GRACE_MS,
+        START_RETRY_MS, cut, ruling_in_flight, run, running,
     };
     use crate::clock::Clock;
     use crate::factory::director_thread::sessions::{
@@ -1182,6 +1182,7 @@ mod tests {
                 id: SessionId(Uuid::from_u128(n)),
                 workspace: WorkspaceId(Uuid::from_u128(501)),
                 terminal: TerminalId(Uuid::from_u128(502)),
+                provider: Provider::Claude,
                 model: "fable".into(),
                 state,
                 name: None,
@@ -2613,6 +2614,16 @@ mod tests {
             let given = cut(&[vec!["{\"n\":1}".into(), huge], vec!["{\"n\":2}".into()]]);
             assert_eq!(left_out(&given), Some(2));
             assert_eq!(given.lines().skip(1).collect::<Vec<_>>(), ["{\"n\":2}"]);
+        }
+
+        #[test]
+        fn a_newest_record_that_leaves_no_room_for_its_line_break_is_left_out() {
+            let old = "o".repeat(RECORDS_BYTES);
+            let room = RECORDS_BYTES - NOTE_BYTES;
+            let given = |newest: usize| cut(&[vec![old.clone(), "n".repeat(newest)]]);
+            assert_eq!(left_out(&given(room - 1)), Some(1));
+            assert_eq!(left_out(&given(room)), Some(2));
+            assert!(given(room - 1).len() <= RECORDS_BYTES);
         }
     }
 
