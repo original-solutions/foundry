@@ -437,6 +437,58 @@ describe("SettingsAccounts key and endpoint", () => {
     expect(sent[1]).toEqual(sent[0]);
   });
 
+  const lostOnce = async (then: () => Response) => {
+    let sent = 0;
+    const fake = daemon({ "POST /api/machines/:id/accounts/key": (_init, path) => (!path.includes("/w5/") ? json(200, {}) : sent++ === 0 ? json(504, {}) : then()) });
+    const view = await page();
+    openForm("Codex", "Endpoint");
+    type("Label", "Work");
+    type("API key", KEY);
+    type("Endpoint URL", URL_);
+    tick("name-w5");
+    press("Add endpoint");
+    await waitFor(() => expect(results()[1]).toBe(`name-w5${unsure}`));
+    return { ...view, fake };
+  };
+  const stillLocked = () => {
+    expect([input("Label").readOnly, input("Endpoint URL").readOnly]).toEqual([true, true]);
+    expect(within(dialog()).getByRole("button", { name: "Done" })).toBeDefined();
+    expect(within(dialog()).queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(input("API key").value).toBe(KEY);
+  };
+
+  it("still cannot say whether a machine has the key when it goes offline before the retry", async () => {
+    const { goes, fake } = await lostOnce(() => json(200, {}));
+    tick("name-w5");
+    tick("name-w4");
+    goes("w5", "offline");
+    press("Add endpoint");
+    await waitFor(() => expect(results().slice(0, 2)).toEqual(["name-w4Endpoint stored.", `name-w5Offline${unsure}`]));
+    expect(box("name-w5").checked).toBe(false);
+    expect(bodies(fake, "/key").map(([path]) => path)).toEqual(["/api/machines/w5/accounts/key", "/api/machines/w4/accounts/key"]);
+    stillLocked();
+  });
+
+  it("keeps the doubt and the locks when the retry is refused, until the machine stores it", async () => {
+    let refusing = true;
+    await lostOnce(() => (refusing ? json(409, { error: "Work is already on name-w5. Remove it to use another key." }) : json(200, {})));
+    const doubted = "name-w5Work is already on name-w5. Remove it to use another key.An earlier try may have stored it. Check whether the account's row shows name-w5 before you remove it or add it there again.";
+    const refusedAgain = async () => {
+      tick("name-w5");
+      press("Add endpoint");
+      await waitFor(() => expect(results()[1]).toBe(doubted));
+      expect(box("name-w5").checked).toBe(false);
+      stillLocked();
+    };
+    await refusedAgain();
+    await refusedAgain();
+    refusing = false;
+    tick("name-w5");
+    press("Add endpoint");
+    await waitFor(() => expect(results()[1]).toBe("name-w5Endpoint stored."));
+    expect(box("name-w5").checked).toBe(true);
+  });
+
   it("stops waiting for a machine that never answers, and cannot say whether it stored the key", async () => {
     const limit = new AbortController();
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);

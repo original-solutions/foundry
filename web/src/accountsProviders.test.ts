@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addKey, fullOrder, groupAccounts, moved, providerLabel, saveOrder, sendAction, startSignIn, withAction, withOrder } from "./accounts";
+import { accountsSummary, addKey, fullOrder, groupAccounts, moved, providerLabel, saveOrder, sendAction, startSignIn, withAction, withOrder } from "./accounts";
 import type { AccountKind, AccountRecord, AccountSettings, Provider } from "./generated/wire";
 import { fakeDaemon, json } from "./test-utils";
 
@@ -62,6 +62,30 @@ describe("accounts of each provider", () => {
   it("carries each account's kind, a record without one being a sign-in", () => {
     const kinds = groupAccounts([...both, record("codex", "key/2", "endpoint")], undefined, undefined, "codex").enabled.map((i) => [i.identity, i.kind]);
     expect(kinds).toEqual([["chatgpt/Work", "subscription"], ["key/1", "api_key"], ["key/2", "endpoint"]]);
+  });
+
+  const limited = (provider: Provider, identity: string): AccountRecord => ({ ...record(provider, identity), status: "at_limit" });
+
+  it.each([
+    ["nothing at all", [], "None"],
+    ["Claude only", [record("claude", "org/a"), record("claude", "org/b")], "Claude · 2 accounts"],
+    ["Codex only", [record("codex", "chatgpt/Work")], "Codex · 1 account"],
+    ["Codex only, at its limit", [limited("codex", "chatgpt/Work"), record("codex", "key/1", "api_key")], "Codex · 2 accounts · 1 at limit"],
+    ["both", both, "Claude and Codex · 3 accounts"],
+    ["both, each with one at its limit", [limited("claude", "org/a"), ...both.slice(1), limited("codex", "chatgpt/Zed")], "Claude and Codex · 4 accounts · 2 at limit"],
+  ] as const)("sums up %s in the settings list", (_name, records, line) => {
+    expect(accountsSummary([...records], undefined)).toBe(line);
+  });
+
+  it("sums up only enabled accounts, by each provider's own Disabled", () => {
+    expect(accountsSummary(both, { providers: { claude: { disabled: ["org/a"] }, codex: { disabled: ["key/1"] } } })).toBe("Codex · 1 account");
+    expect(accountsSummary(both, { providers: { claude: { disabled: ["org/a"] }, codex: { disabled: ["key/1", "chatgpt/Work"] } } })).toBe("None");
+  });
+
+  it("sums up Claude alone while Codex is not open", () => {
+    open.sessions = false;
+    expect(accountsSummary([limited("codex", "chatgpt/Zed"), ...both], undefined)).toBe("Claude · 1 account");
+    expect(accountsSummary([record("codex", "chatgpt/Work")], undefined)).toBe("None");
   });
 
   it("names both providers", () => {

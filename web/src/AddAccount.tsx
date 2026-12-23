@@ -214,11 +214,13 @@ function outcomeWords(outcome: KeyOutcome, machine: string, endpoint: boolean) {
   }
 }
 
+const mayAlreadyHold = (machine: string) => `An earlier try may have stored it. Check whether the account's row shows ${machine} before you remove it or add it there again.`;
+
 const wentOffline = (machine: string) => `${machine} went offline before the key was sent, so it is not stored there.`;
 
 const firstUse = (machine: string) => `Before the factory can use this key on ${machine}, start one session there with it picked and choose Try again. Claude Code asks once whether to use the key. This costs one short model call.`;
 
-function KeyMachine({ machine, held, ticked, outcome, sending, last, endpoint, first, onTick }: { machine: MachineView; held: boolean; ticked: boolean; outcome: KeyOutcome | undefined; sending: boolean; last: boolean; endpoint: boolean; first: boolean; onTick: (ticked: boolean) => void }) {
+function KeyMachine({ machine, held, ticked, outcome, doubted, sending, last, endpoint, first, onTick }: { machine: MachineView; held: boolean; ticked: boolean; outcome: KeyOutcome | undefined; doubted: boolean; sending: boolean; last: boolean; endpoint: boolean; first: boolean; onTick: (ticked: boolean) => void }) {
   const online = machine.status === "online";
   const stored = outcome?.state === "stored";
   const locked = !online || held;
@@ -232,6 +234,7 @@ function KeyMachine({ machine, held, ticked, outcome, sending, last, endpoint, f
       {outcome && (
         <p role={outcome.state === "refused" || outcome.state === "unconfirmed" ? "alert" : "status"} className={`pl-[23px] text-[12px] leading-[17px] ${outcomeTone[outcome.state]}`}>
           {outcomeWords(outcome, machine.name, endpoint)}
+          {outcome.state === "refused" && doubted && <span className="block text-(--set-warn)">{mayAlreadyHold(machine.name)}</span>}
         </p>
       )}
       {stored && first && <p className={`pl-[23px] ${muted}`}>{firstUse(machine.name)}</p>}
@@ -245,6 +248,7 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   const [address, setAddress] = useState("");
   const [secret, setSecret] = useState("");
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [doubted, setDoubted] = useState<Record<string, boolean>>({});
   const [outcomes, setOutcomes] = useState<Record<string, KeyOutcome>>({});
   const held = new Set(open.held ?? []);
   const label = open.email ?? typed.trim();
@@ -253,7 +257,7 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   const stored = (machine: string) => outcomes[machine]?.state === "stored";
   const wanted = machines.filter((m) => ticked[m.id] && !stored(m.id) && !held.has(m.id));
   const targets = wanted.filter((m) => m.status === "online");
-  const mayHaveIt = machines.some((m) => stored(m.id) || outcomes[m.id]?.state === "unconfirmed");
+  const mayHaveIt = machines.some((m) => stored(m.id) || doubted[m.id]);
   const fixed = sending || mayHaveIt;
   const missing = !labelled(label) ? labelRule : endpoint && url === "" ? "Type the endpoint's URL" : key === "" ? "Paste the key" : targets.length === 0 ? "Tick a machine" : undefined;
   const send = async () => {
@@ -261,8 +265,10 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
     const sent = await Promise.all(
       wanted.map(async ({ id: machine, name, status }) => {
         const settle = (outcome: KeyOutcome) => setOutcomes((now) => ({ ...now, [machine]: outcome }));
+        const untick = () => setTicked((now) => ({ ...now, [machine]: false }));
         if (status !== "online") {
-          settle({ state: "refused", message: wentOffline(name) });
+          if (doubted[machine]) untick();
+          settle(doubted[machine] ? { state: "unconfirmed" } : { state: "refused", message: wentOffline(name) });
           return false;
         }
         settle({ state: "storing" });
@@ -271,9 +277,11 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
           settle({ state: "stored" });
           return true;
         } catch (error) {
-          if (error instanceof Unconfirmed) {
+          const unsure = error instanceof Unconfirmed;
+          if (unsure || doubted[machine]) untick();
+          if (unsure) {
             settle({ state: "unconfirmed" });
-            setTicked((now) => ({ ...now, [machine]: false }));
+            setDoubted((now) => ({ ...now, [machine]: true }));
           } else settle({ state: "refused", message: error instanceof Error ? error.message : String(error) });
           return false;
         }
@@ -310,6 +318,7 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
               held={held.has(m.id)}
               ticked={ticked[m.id] ?? false}
               outcome={outcomes[m.id]}
+              doubted={doubted[m.id] ?? false}
               sending={sending}
               last={at === machines.length - 1}
               endpoint={endpoint}

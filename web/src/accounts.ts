@@ -54,10 +54,12 @@ export function groupAccounts(records: AccountRecord[] | undefined, settings: Ac
 }
 
 export function accountsSummary(records: AccountRecord[] | undefined, settings: AccountSettings | undefined): string {
-  const { enabled } = groupAccounts(records, settings);
-  if (enabled.length === 0) return "None";
+  const providers: Provider[] = CODEX_OPEN.sessions ? ["claude", "codex"] : ["claude"];
+  const used = providers.map((provider) => ({ provider, enabled: groupAccounts(records, settings, undefined, provider).enabled })).filter((p) => p.enabled.length > 0);
+  if (used.length === 0) return "None";
+  const enabled = used.flatMap((p) => p.enabled);
   const atLimit = enabled.filter((i) => i.signins.some((s) => s.record.status === "at_limit")).length;
-  const line = `Claude · ${plural(enabled.length, "account")}`;
+  const line = `${used.map((p) => providerLabel(p.provider)).join(" and ")} · ${plural(enabled.length, "account")}`;
   return atLimit > 0 ? `${line} · ${atLimit} at limit` : line;
 }
 
