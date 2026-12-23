@@ -298,6 +298,7 @@ fn machine_allows(
 ) -> Result<(), NotAsked> {
     let unlimited = SharedSettings {
         limits: Default::default(),
+        paused: crate::factory::placing::paused(settings),
         ..settings.clone()
     };
     if let Some(why) = why_not(store, &unlimited, online, owner)? {
