@@ -934,6 +934,39 @@ mod an_instructors_comment {
         );
     }
 
+    mod a_machine_at_its_limits {
+        use super::*;
+
+        fn full(rig: &Rig) {
+            let mut store = rig.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.limits.insert(builder_machine(), limits(1));
+            assert!(store.apply_settings(settings).unwrap());
+            store
+                .apply(
+                    &AnyRecord::MachineSample(sample(builder_machine(), 1).with(|s| {
+                        s.load_per_core = 1.5;
+                        s.free_data_volume = Bytes(5_000_000_000);
+                    })),
+                    builder_machine(),
+                )
+                .unwrap();
+        }
+
+        #[test]
+        fn a_comment_asks_the_resume_on_that_poll() {
+            let mut rig = Rig::new();
+            let run = resumable(&mut rig);
+            full(&rig);
+            let id = tom(&rig, "try again", FIRST);
+            clean(&mut rig);
+            assert_eq!(asker(&rig, &run), Some(id));
+            assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+            assert_eq!(failures(&rig), Vec::<String>::new());
+        }
+    }
+
     mod the_review_found {
         use super::*;
         use crate::factory::worker::{ResumeRefused, Resumed};

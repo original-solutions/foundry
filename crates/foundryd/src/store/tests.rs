@@ -1301,6 +1301,36 @@ fn sessions_of_gives_one_owners_sessions_not_deleted_and_leaves_out_a_row_it_can
     assert_eq!(store.sessions_of(me).unwrap(), vec![first, failed]);
 }
 
+mod sessions_and_deleted {
+    use super::*;
+
+    #[test]
+    fn a_deleted_session_of_the_owner_is_read_only_by_the_read_that_asks_for_it() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let mut gone = session_at(me, 1, 40, 60, 70);
+        gone.deleted = true;
+        let kept = session_at(me, 2, 41, 61, 71);
+        let mut theirs = session_at(peer, 1, 42, 62, 72);
+        theirs.deleted = true;
+        for (record, owner) in [(&gone, me), (&kept, me), (&theirs, peer)] {
+            store
+                .apply(&AnyRecord::Session(record.clone()), owner)
+                .unwrap();
+        }
+        insert_unreadable(
+            &store,
+            me,
+            3,
+            "session",
+            r#"{"state":"from-a-newer-build"}"#,
+        );
+
+        assert_eq!(store.sessions_of(me).unwrap(), vec![kept.clone()]);
+        assert_eq!(store.sessions_and_deleted_of(me).unwrap(), [gone, kept]);
+    }
+}
+
 /// A session record of `owner` with its id, workspace and terminal numbered.
 fn session_at(
     owner: MachineId,
