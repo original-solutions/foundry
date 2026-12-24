@@ -5,11 +5,15 @@ use super::gate_sessions::gate_session_in_ci::built_at;
 use super::review_sessions::review_session::result;
 use super::*;
 use crate::factory::config::Review;
-use crate::factory::council::shadow_marker;
+use crate::factory::council::{RUNS_BRANCH_GONE, shadow_marker};
 use crate::factory::github::NoPoster;
 use crate::factory::github::fake::{FakePull, Op};
-use crate::factory::github::read::{CheckState, Mergeable};
+use crate::factory::github::read::{
+    BranchRules, CheckState, CheckStatus, ChecksRule, Mergeable, PullHead,
+    ReviewState as PullReviews, RulesetView, RunPull, WorkflowRun,
+};
 use crate::factory::placing::Alone;
+use crate::factory::runs::gating::UNSEEN_PASSES;
 use crate::factory::runs::{RunReads, shadow};
 use crate::factory::worker::{
     CouncilFindingState, CouncilNoRun, CouncilReviewRead, CouncilReviewStart, FileRead, ReviewState,
@@ -1424,6 +1428,65 @@ mod told {
     }
 
     #[test]
+    fn a_branch_deleted_during_the_review_is_said_at_once_and_is_no_failed_read() {
+        let mut side = Side::running();
+        side.flow.rig.fake.put_pull_head(
+            REPO,
+            12,
+            PullHead {
+                branch: String::new(),
+                retargeted: false,
+                shared: false,
+                gone: true,
+            },
+        );
+        side.reads(passed());
+        let text = side.only_comment();
+        assert_eq!(would(&text), format!("{WOULD} yes."));
+        assert!(text.contains(RUNS_BRANCH_GONE), "{text}");
+        assert!(
+            text.contains("branch was deleted, so GitHub can no longer show"),
+            "{text}"
+        );
+        assert!(!text.contains("could not be read"), "{text}");
+    }
+
+    #[test]
+    fn a_read_that_fails_once_is_read_again_before_the_comment_is_posted() {
+        for op in [
+            Op::DefaultBranch,
+            Op::PullHead,
+            Op::BranchRules,
+            Op::ReviewState,
+        ] {
+            let mut side = Side::running();
+            side.flow.rig.fake.fail(op, 1);
+            side.reads(passed());
+            assert!(side.comments().is_empty(), "{op:?}");
+            side.reads(passed());
+            let text = side.only_comment();
+            assert_eq!(would(&text), format!("{WOULD} yes."), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_keeps_failing_is_said_in_the_comment() {
+        let mut side = Side::running();
+        side.flow.rig.fake.fail(Op::ReviewState, 100);
+        side.reads(passed());
+        for _ in 2..UNSEEN_PASSES {
+            side.reads(passed());
+            assert!(side.comments().is_empty());
+        }
+        side.reads(passed());
+        let text = side.only_comment();
+        assert!(
+            text.contains("It fails: the pull request's review threads could not be read."),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_finding_a_person_settled_would_not_merge() {
         let mut side = Side::running();
         side.reads(finds(&["c1"]));
@@ -1490,14 +1553,87 @@ mod told {
     }
 
     #[test]
-    fn what_the_shadow_does_not_read_is_said() {
-        let text = told(|_| ());
+    fn the_rules_the_runs_and_the_reviews_are_told_with_their_result() {
+        let line = |text: &str, start: &str| {
+            text.lines()
+                .find(|line| line.starts_with(start))
+                .unwrap_or_else(|| panic!("no line starts {start:?} in {text}"))
+                .to_owned()
+        };
+        let text = told(|side| {
+            let fake = &side.flow.rig.fake;
+            let url = |name: &str| format!("https://github.com/rawphp/softfac/actions/runs/{name}");
+            let status = |name: &str| CheckStatus {
+                name: name.into(),
+                state: CheckState::Passed,
+                conclusion: String::new(),
+                url: Some(url(name)),
+            };
+            fake.put_actions_checks(REPO, HEAD, vec![status("lint"), status("test")]);
+            for name in ["lint", "test"] {
+                fake.put_workflow_run(
+                    REPO,
+                    &url(name),
+                    WorkflowRun {
+                        event: "pull_request".into(),
+                        head_sha: HEAD.into(),
+                        pulls: vec![RunPull {
+                            number: 12,
+                            base_ref: "main".into(),
+                        }],
+                        head_branch: Some(BRANCH.into()),
+                        head_repo: Some(REPO.into()),
+                    },
+                );
+            }
+            fake.put_branch_rules(
+                REPO,
+                "main",
+                BranchRules {
+                    rulesets: vec![7],
+                    checks: vec![ChecksRule {
+                        ruleset: 7,
+                        contexts: vec!["test".into()],
+                        strict: true,
+                    }],
+                },
+            );
+            fake.put_ruleset(
+                REPO,
+                7,
+                RulesetView {
+                    name: "main".into(),
+                    current_user_can_bypass: Some("always".into()),
+                },
+            );
+            fake.put_review_state(
+                REPO,
+                12,
+                PullReviews {
+                    threads: vec![true, false],
+                    reviews: Vec::new(),
+                },
+            );
+        });
         assert!(
-            text.contains(
-                "- 10. Review threads: not read by the shadow. Reviews: not read by the shadow."
+            line(&text, "- 3.")
+                .ends_with("The checks' workflow runs: all from this pull request. It holds."),
+            "{text}"
+        );
+        assert!(
+            line(&text, "- 8.").ends_with(
+                "Its rulesets require checks and up-to-date branches: yes. Whether the merging \
+                 login can bypass them: main always. It fails: the ruleset main can be bypassed \
+                 by the merging login."
             ),
             "{text}"
         );
+        assert_eq!(
+            line(&text, "- 10."),
+            "- 10. Unresolved review threads: 1. Reviews that request changes: 0. It fails: the \
+             pull request has an unresolved review thread."
+        );
+        assert!(!text.contains("not read by"), "{text}");
     }
 }
 

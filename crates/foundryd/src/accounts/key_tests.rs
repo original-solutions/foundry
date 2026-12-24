@@ -593,10 +593,15 @@ fn each_provider_has_its_own_removed_set_and_live_rows() {
         at_limit: None,
         removed,
     };
-    let live = live_of(on.me, Provider::Codex);
-    assert!(live(&row(on.me, Provider::Codex, false)));
-    assert!(!live(&row(on.me, Provider::Codex, true)));
-    assert!(!live(&row(on.me, Provider::Claude, false)));
-    assert!(!live(&row(on.peer, Provider::Codex, false)));
+    let kept = kept_of(on.me, Provider::Codex);
+    assert!(kept(&row(on.me, Provider::Codex, false)));
+    assert!(!kept(&row(on.me, Provider::Codex, true)));
+    assert!(!kept(&row(on.me, Provider::Claude, false)));
+    assert!(!kept(&row(on.peer, Provider::Codex, false)));
+    assert!(!live_of(on.me, Provider::Codex)(&row(
+        on.me,
+        Provider::Codex,
+        false
+    )));
     assert!(!live_here(on.me)(&row(on.me, Provider::Claude, false)));
 }
