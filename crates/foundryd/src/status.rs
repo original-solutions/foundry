@@ -388,6 +388,40 @@ mod tests {
         }
     }
 
+    mod ran_model {
+        use super::*;
+
+        fn line_of(ran_model: Option<&str>) -> String {
+            let mac = MachineId::random();
+            let AnyRecord::Session(mut record) = session(mac, SessionState::Working, false) else {
+                unreachable!()
+            };
+            record.body.ran_model = ran_model.map(str::to_owned);
+            let id = record.body.id;
+            let out = render(
+                &[sample(mac, 3, 0.4242, 2), AnyRecord::Session(record)],
+                &settings(&[(mac, "trilogy-mac")]),
+                None,
+            );
+            out.lines()
+                .find(|line| line.contains(&id.to_string()))
+                .unwrap()
+                .to_owned()
+        }
+
+        #[test]
+        fn a_session_line_shows_the_version_that_ran_as_stored() {
+            let line = line_of(Some("claude-opus-5-6"));
+            assert!(line.ends_with("  working  claude-opus-5-6"), "{line}");
+        }
+
+        #[test]
+        fn a_session_line_with_no_version_shows_the_asked_model() {
+            let line = line_of(None);
+            assert!(line.ends_with("  working  opus"), "{line}");
+        }
+    }
+
     #[test]
     fn a_named_machine_shows_its_name_state_and_numbers() {
         let mac = MachineId::random();
