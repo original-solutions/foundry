@@ -608,7 +608,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
         {card.column === "need" && <NeedPart card={card} edit={edit} />}
         {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
-        <MergeActions card={card} projects={projects} />
+        <MergeActions card={card} projects={projects} peek />
         {mergeable(card) && <MergeBrief card={card} projects={projects} />}
         {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
         <div className="flex items-center justify-between gap-2 leading-[normal]">

@@ -1,4 +1,4 @@
-# 152. A project names the machines that may build it, and what is placed decides whether the list applies
+# 153. A project names the machines that may build it, and what is placed decides whether the list applies
 
 Status: accepted, 2026-12-24
 

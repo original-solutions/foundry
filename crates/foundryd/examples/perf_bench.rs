@@ -217,6 +217,7 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         unreadable: vec![],
         gate_infra_detail: vec![],
         director_token_missing: vec![],
+        queue: None,
     }
 }
 

@@ -9,7 +9,7 @@ import { Shell, type ShellValue } from "../pages";
 import { TerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon as daemonWith, json, renderApp, type Routes, withFleet } from "../test-utils";
-import type { RunRuling } from "../generated/wire";
+import type { RunQueue, RunRuling } from "../generated/wire";
 import { FlowCard } from "./FlowCard";
 import { FactoryContext } from "../factory";
 import { FlowPeek } from "./FlowPeek";
@@ -2729,5 +2729,22 @@ describe("flow peek waiting for the Director's token", () => {
   it("shows no waiting line for another activity", async () => {
     const drawer = await peekWith(runCard({ activity: "ruling" }, "building"), [studio, forge]);
     expect(within(drawer).queryByText(/token is not set/)).toBeNull();
+  });
+});
+
+describe("flow peek with the merge queue on", () => {
+  const PR = "https://github.com/o/r/pull/7";
+  const queued = (queue: RunQueue) => runCard({ run: "o__r__42__1", step: "pr-open", pr_url: PR, queue }, "merge", { prUrl: PR });
+
+  it("takes a waiting card out of the queue, with Merge next and Open PR beside it", async () => {
+    const daemon = fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) }, json(200, {}));
+    const { drawer } = await peek(queued({ state: "waiting", head: "1".repeat(40), place: 2 }));
+    expect(within(drawer).getByText("2 in the queue")).toBeDefined();
+    expect(within(drawer).queryByRole("button", { name: "Merge" })).toBeNull();
+    expect(within(drawer).getByRole("button", { name: "Merge next" })).toBeDefined();
+    expect(within(drawer).getByRole("link", { name: "Open PR" })).toBeDefined();
+    fireEvent.click(within(drawer).getByRole("button", { name: "Take out of the queue" }));
+    await within(drawer).findByRole("button", { name: "Taken out" });
+    expect(daemon.calls.map((c) => [c.method, c.url, c.body])).toEqual([["POST", "/api/factory/runs/o__r__42__1/queue", { do: "take-out" }]]);
   });
 });

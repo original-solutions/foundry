@@ -23,7 +23,9 @@ use super::{
 };
 use crate::factory::config;
 use crate::factory::director_records::Move;
-use crate::factory::github::{OwnComment, Tracker, TrackerError, newest_opening};
+use crate::factory::github::{
+    Commenting, FactoryIdentity, OwnComment, TrackerError, newest_opening,
+};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
     Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
@@ -31,6 +33,7 @@ use crate::factory::ledger::events::{
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
+use crate::factory::merged_hold::{self, Judged};
 use crate::factory::messages::{self, Message};
 use crate::factory::pass::{Book, launched};
 use crate::factory::resume_asks::{New, ResumeAskError, used_by};
@@ -46,9 +49,11 @@ const RESUMED_BY_A_PERSON: &str = "A person resumed the run before the retry was
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResumedStep {
     Left,
+    Held(String),
     Withdrawn(String),
     Failed(ResumeFailure),
     Waiting,
+    WaitsFor(String),
     Resumed,
 }
 
@@ -99,6 +104,7 @@ pub struct Asking<'a> {
     pub project: ProjectId,
     pub book: &'a Book,
     pub online: &'a dyn Fn() -> BTreeSet<MachineId>,
+    pub holds: &'a dyn Fn() -> bool,
     pub asked_by: ResumeAsker,
     pub message: Option<String>,
 }
@@ -109,6 +115,7 @@ pub enum NotAsked {
     Refused(String),
     LeaseLost(String),
     NoRoom(String),
+    Held(String),
     NoTracker,
     Tracker(TrackerError),
     Store(StoreError),
@@ -146,23 +153,33 @@ struct Resumable {
 pub fn ask<P>(
     asking: Asking<'_>,
     run: &RunId,
-    tracker: impl FnOnce(&SharedSettings) -> Option<(P, Option<String>)>,
+    tracker: impl FnOnce(&SharedSettings) -> Option<(P, FactoryIdentity)>,
 ) -> Result<(), NotAsked>
 where
     P: Deref,
-    P::Target: Tracker,
+    P::Target: Commenting,
 {
     let found = resumable(asking.ledger, run)?;
     let settings = asking.ledger.lock().settings()?;
-    let (tracker, bot) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
+    let (tracker, identity) = tracker(&settings).ok_or(NotAsked::NoTracker)?;
     let bots = known_apps(
         &asking.ledger.director_records(),
         found.director_accepted.as_ref(),
-        bot,
+        identity.bots.first().cloned(),
     )?;
-    issue_allows(&*tracker, run, &found.approved_at, &bots)?;
-    let online = (asking.online)();
     let asks = asking.ledger.resume_asks();
+    if asks.read(run)?.is_some_and(|held| held.record.starting()) {
+        return Err(already(run));
+    }
+    issue_allows(
+        &*tracker,
+        &asking,
+        run,
+        &identity,
+        &found.approved_at,
+        &bots,
+    )?;
+    let online = (asking.online)();
     let by_comment = matches!(asking.asked_by, ResumeAsker::Comment { .. })
         || asks
             .read_any(run)?
@@ -260,14 +277,20 @@ fn left_stuck(issue: u64, closed: bool, labels: &[String]) -> Option<String> {
     if closed {
         return Some(format!("issue {issue} is closed"));
     }
-    let stuck = State::Stuck.label();
-    (!labels.iter().any(|label| label == stuck))
-        .then(|| format!("issue {issue} no longer carries {stuck}"))
+    let stuck = State::Stuck;
+    (!has_label(labels, stuck))
+        .then(|| format!("issue {issue} no longer carries {}", stuck.label()))
 }
 
-fn issue_allows<T: Tracker + ?Sized>(
+fn has_label(labels: &[String], state: State) -> bool {
+    labels.iter().any(|label| label == state.label())
+}
+
+fn issue_allows<T: Commenting + ?Sized>(
     tracker: &T,
+    asking: &Asking<'_>,
     run: &RunId,
+    identity: &FactoryIdentity,
     approved_at: &str,
     bots: &[String],
 ) -> Result<(), NotAsked> {
@@ -281,6 +304,21 @@ fn issue_allows<T: Tracker + ?Sized>(
         return refused(why);
     }
     let instructors = config::instructors(tracker, repo)?.map_err(NotAsked::Refused)?;
+    match merged_hold::judge(asking.ledger, tracker, repo, issue, &instructors)? {
+        Judged::Clear => {}
+        Judged::Waits(why) => return Err(NotAsked::NoRoom(why)),
+        Judged::Held(pull) => {
+            if !(asking.holds)() {
+                return Err(NotAsked::LeaseLost(format!(
+                    "the lease was lost before issue {issue} was put back to {}, so it was not",
+                    State::Proposed.label()
+                )));
+            }
+            merged_hold::put_back(tracker, repo, issue, identity, pull.number)
+                .map_err(NotAsked::NoRoom)?;
+            return Err(NotAsked::Held(merged_hold::reason(issue, pull.number)));
+        }
+    }
     match tracker.text_check(repo, issue, approved_at, &instructors, bots)? {
         TextCheck::Unchanged => Ok(()),
         _ => refused(text_changed(issue)),
@@ -473,6 +511,85 @@ fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(
         })
 }
 
+fn unanswered(
+    ctx: &RunContext<'_>,
+    held: &StoredResumeAsk,
+    before: &Seen,
+    refused: &ResumeRefused,
+) -> Result<ResumedStep, RunError> {
+    let ask = &held.record;
+    let lost = asking_comment(ask).is_none() && lost_for_long(ctx, before);
+    if !lost && !unanswered_for_long(ctx, held) {
+        return Ok(ResumedStep::Waiting);
+    }
+    finish(
+        ctx,
+        ask,
+        ResumeState::Failed {
+            cause: ResumeFailure::Unreachable,
+            reason: Some(ctx.hide(refused.reason())),
+        },
+    )?;
+    Ok(ResumedStep::Failed(ResumeFailure::Unreachable))
+}
+
+fn held_for_a_merge(
+    ctx: &RunContext<'_>,
+    held: &StoredResumeAsk,
+    next: &RunId,
+    before: &Seen,
+) -> Result<Option<ResumedStep>, RunError> {
+    let ask = &held.record;
+    let (repo, issue, tracker) = (ctx.repo(), ask.run.issue(), ctx.tracker()?);
+    let judged = merged_hold::judge(ctx.ledger, tracker, repo, issue, &ctx.config.instructors)?;
+    let pr = match judged {
+        Judged::Clear => return Ok(None),
+        Judged::Waits(why) => return Ok(Some(ResumedStep::WaitsFor(why))),
+        Judged::Held(pull) => pull.number,
+    };
+    match ctx.worker()?.already_resumed(ask.session, next) {
+        Ok(Some(_)) => return Ok(None),
+        Ok(None) | Err(ResumeRefused::Refused(_)) => {}
+        Err(unsure) => return unanswered(ctx, held, before, &unsure).map(Some),
+    }
+    ctx.held()?;
+    let identity = ctx.project.identity();
+    if let Err(why) = merged_hold::put_back(tracker, repo, issue, &identity, pr) {
+        return Ok(Some(ResumedStep::WaitsFor(why)));
+    }
+    end_held(ctx, ask, pr).map(Some)
+}
+
+fn moved_by_the_hold(
+    ctx: &RunContext<'_>,
+    ask: &ResumeAsk,
+) -> Result<Option<ResumedStep>, RunError> {
+    let (repo, issue) = (ctx.repo(), ask.run.issue());
+    let own = newest_own(ctx, issue)?;
+    let Some(pr) = own.and_then(|own| merged_hold::told(&own.body)) else {
+        return Ok(None);
+    };
+    let instructors = &ctx.config.instructors;
+    match merged_hold::judge(ctx.ledger, ctx.tracker()?, repo, issue, instructors)? {
+        Judged::Held(pull) if pull.number == pr => end_held(ctx, ask, pr).map(Some),
+        Judged::Waits(why) => Ok(Some(ResumedStep::WaitsFor(why))),
+        Judged::Held(_) | Judged::Clear => Ok(None),
+    }
+}
+
+fn end_held(ctx: &RunContext<'_>, ask: &ResumeAsk, pr: u64) -> Result<ResumedStep, RunError> {
+    let why = merged_hold::reason(ask.run.issue(), pr);
+    let state = match ask.asked_by {
+        ResumeAsker::Card { .. } => ResumeState::Failed {
+            cause: ResumeFailure::Refused,
+            reason: Some(why.clone()),
+        },
+        _ => ResumeState::Deleted,
+    };
+    finish(ctx, ask, state)?;
+    Ok(ResumedStep::Held(why))
+}
+
 pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedStep, RunError> {
     let ask = &held.record;
     let run = &ask.run;
@@ -494,6 +611,12 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
     } else {
         let detail = ctx.tracker()?.issue(ctx.repo(), run.issue())?;
         if let Some(why) = left_stuck(run.issue(), detail.closed, &detail.labels) {
+            if !detail.closed
+                && has_label(&detail.labels, State::Proposed)
+                && let Some(step) = moved_by_the_hold(ctx, ask)?
+            {
+                return Ok(step);
+            }
             finish(ctx, ask, ResumeState::Deleted)?;
             return Ok(ResumedStep::Withdrawn(why));
         }
@@ -502,13 +625,16 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
             ctx.reads().forget_unanswered(run);
         }
         let mut stops = None;
-        if let ResumeAsker::Comment { login, .. } = &ask.asked_by
-            && !already_started(ctx, ask, &next)?
-        {
+        if !already_started(ctx, ask, &next)? {
             if paused {
                 return Ok(ResumedStep::Waiting);
             }
-            stops = no_longer_allowed(ctx, run, login, &before)?;
+            if let Some(step) = held_for_a_merge(ctx, held, &next, &before)? {
+                return Ok(step);
+            }
+            if let ResumeAsker::Comment { login, .. } = &ask.asked_by {
+                stops = no_longer_allowed(ctx, run, login, &before)?;
+            }
         }
         let answer = if let Some(why) = stops {
             match ctx.worker()?.already_resumed(ask.session, &next) {
@@ -562,21 +688,7 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
                 return Ok(ResumedStep::Failed(cause));
             }
             Err(_) if paused => return Ok(ResumedStep::Waiting),
-            Err(refused) => {
-                let lost = asking_comment(ask).is_none() && lost_for_long(ctx, &before);
-                if lost || unanswered_for_long(ctx, held) {
-                    finish(
-                        ctx,
-                        ask,
-                        ResumeState::Failed {
-                            cause: ResumeFailure::Unreachable,
-                            reason: Some(ctx.hide(refused.reason())),
-                        },
-                    )?;
-                    return Ok(ResumedStep::Failed(ResumeFailure::Unreachable));
-                }
-                return Ok(ResumedStep::Waiting);
-            }
+            Err(refused) => return unanswered(ctx, held, &before, &refused),
         }
     };
     let missing = missing(ctx, ask, &before, &events, session.as_ref())?;
@@ -913,7 +1025,8 @@ fn clear_draft(ctx: &RunContext<'_>, run: &RunId) {
 
 #[cfg(test)]
 mod a_repo_whose_owner_has_capitals {
-    use std::collections::BTreeMap;
+    use crate::factory::github::Tracker;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::factory::Provider;
@@ -926,7 +1039,7 @@ mod a_repo_whose_owner_has_capitals {
     use super::*;
     use crate::factory::github::fake::TextChecked;
     use crate::factory::github::read::case_sensitive::CaseSensitive;
-    use crate::factory::github::{FakeTracker, IssueLabels, Retried, forward_tracker};
+    use crate::factory::github::{FakeTracker, IssueLabels, MergedHold, Retried, forward_tracker};
     use crate::factory::github_repo;
     use crate::factory::ledger::events::Outcome;
     use crate::factory::ledger::testing::{T0, ledger, open_store, ticking};
@@ -954,8 +1067,21 @@ mod a_repo_whose_owner_has_capitals {
         }
     }
 
+    impl Commenting for GitHub {
+        fn hide(&self, text: &str) -> String {
+            text.to_owned()
+        }
+    }
+
+    fn nobody() -> FactoryIdentity {
+        FactoryIdentity {
+            logins: Vec::new(),
+            bots: Vec::new(),
+        }
+    }
+
     impl Tracker for GitHub {
-        forward_tracker!(rest => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        forward_tracker!(rest => label_writes, snapshot, list_issues, issue, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
         fn issue_labels(
             &self,
@@ -963,6 +1089,17 @@ mod a_repo_whose_owner_has_capitals {
             numbers: &[u64],
         ) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
             Tracker::issue_labels(&self.issues, repo, numbers)
+        }
+
+        fn merged_hold(
+            &self,
+            _repo: &str,
+            _issue: u64,
+            _prs: &BTreeSet<u64>,
+            _branches: &BTreeSet<String>,
+            _instructors: &[String],
+        ) -> Result<MergedHold, TrackerError> {
+            Ok(MergedHold::Clear)
         }
 
         fn retry_stuck(
@@ -996,11 +1133,12 @@ mod a_repo_whose_owner_has_capitals {
                     project: self.project,
                     book: &Book::default(),
                     online: &|| BTreeSet::from([me]),
+                    holds: &|| true,
                     asked_by: ResumeAsker::Card { machine: me },
                     message: None,
                 },
                 &self.run,
-                |_| Some((github, None)),
+                |_| Some((github, nobody())),
             )
         }
 

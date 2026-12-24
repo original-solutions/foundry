@@ -768,6 +768,10 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
+    let director_issues: conversation::Issues = {
+        let leases = leases.clone();
+        Arc::new(move |repo| leases.issues(repo))
+    };
     let director_threads: Arc<dyn ThreadSessions> = Arc::new(FleetThreads::new(
         crate::api::factory::reach(&placing),
         tokio::runtime::Handle::current(),
@@ -967,6 +971,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 store: store.clone(),
                 hide,
                 wall: Arc::new(crate::wall::system_ms),
+                issues: director_issues,
                 clock: clock.clone(),
                 acts: coordinator.clone(),
                 sessions: director_threads,
