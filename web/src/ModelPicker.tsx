@@ -10,19 +10,20 @@ export interface ProviderChoice {
   current: SessionProvider;
   offered: boolean;
   missing?: string;
+  disabled?: boolean;
   onPick: (provider: SessionProvider) => void;
 }
 
 const row = "flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-[12px] whitespace-nowrap";
 const chosenRow = "bg-(--set-raised) font-semibold text-(--set-text)";
 
-function ProviderRail({ current, offered, missing, onPick }: ProviderChoice) {
+function ProviderRail({ current, offered, missing, disabled, onPick }: ProviderChoice) {
   return (
     <>
       {offered ? (
         <div role="group" aria-label="Provider" className="flex w-full shrink-0 flex-col items-start gap-0.5">
           {(["claude", "codex"] as const).map((provider) => (
-            <button key={provider} type="button" aria-pressed={provider === current} onClick={() => onPick(provider)} className={`${row} text-left ${provider === current ? chosenRow : "text-(--set-muted)"}`}>
+            <button key={provider} type="button" aria-pressed={provider === current} disabled={disabled} onClick={() => onPick(provider)} className={`${row} text-left disabled:opacity-50 ${provider === current ? chosenRow : "text-(--set-muted)"}`}>
               {providerLabel(provider)}
             </button>
           ))}

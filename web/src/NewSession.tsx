@@ -98,6 +98,7 @@ function AccountMenu({
   pays,
   automatic,
   open,
+  disabled,
   onOpenChange,
   onPick,
 }: {
@@ -107,12 +108,13 @@ function AccountMenu({
   pays?: string;
   automatic: boolean;
   open: boolean;
+  disabled: boolean;
   onOpenChange: (open: boolean) => void;
   onPick: (identity: IdentityKey) => void;
 }) {
   return (
     <DropdownMenu.Root modal={false} open={open} onOpenChange={onOpenChange}>
-      <DropdownMenu.Trigger className="flex w-fit shrink-0 items-center gap-1.5 pt-0.5">
+      <DropdownMenu.Trigger disabled={disabled} className="flex w-fit shrink-0 items-center gap-1.5 pt-0.5 disabled:opacity-50">
         <span className="text-[12px] whitespace-nowrap text-(--set-dim)">Account</span>
         <span className="text-[12px] font-medium whitespace-nowrap text-(--set-text)">{current === undefined ? "Pick an account" : automatic ? `${current.email} (automatic)` : current.email}</span>
         {pays && <span className="text-[12px] whitespace-nowrap text-(--set-dim)">{pays}</span>}
@@ -130,7 +132,8 @@ function AccountMenu({
                 <DropdownMenu.RadioItem
                   key={entry.identity}
                   value={entry.identity}
-                  className="flex w-full shrink-0 cursor-default items-center gap-2 rounded-md px-2.5 py-2 text-left outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:bg-(--set-raised)"
+                  disabled={disabled}
+                  className="flex w-full shrink-0 cursor-default items-center gap-2 rounded-md px-2.5 py-2 text-left outline-none select-none data-disabled:opacity-50 data-highlighted:bg-(--set-raised) data-[state=checked]:bg-(--set-raised)"
                 >
                   <span className="flex-1 font-flow-mono text-[12px] text-(--set-text)">{entry.email}</span>
                   <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-[3px] ${dots[entry.status]}`} />
@@ -241,6 +244,7 @@ export function NewSession({
   const start = useMutation({
     mutationFn: (input: { pick: SessionPick; prompt?: string; files: File[]; signal: AbortSignal }) => sendThenStart(workspace, input.pick, input.prompt, input.files, input.signal),
   });
+  const locked = CODEX_OPEN.sessions && start.isPending;
   const codexHere = codexOn(fleet, view?.here, machine?.id);
   const installed = codexHere === "missing" ? undefined : codexHere;
   const provider: SessionProvider = installed === undefined ? "claude" : wanted;
@@ -308,13 +312,13 @@ export function NewSession({
     );
   };
   const pickProvider = (next: SessionProvider) => {
-    if (next === provider || start.isPending) return;
+    if (next === provider || locked) return;
     setWanted(next);
     setAccount(undefined);
     start.reset();
   };
   const pickAccount = (identity: IdentityKey) => {
-    if (CODEX_OPEN.sessions && start.isPending) return;
+    if (locked) return;
     setAccount(identity);
     start.reset();
   };
@@ -385,7 +389,7 @@ export function NewSession({
                   effort={chosenEffort}
                   efforts={codex?.efforts}
                   takesEffort={codex ? codex.efforts.length > 0 : choosing}
-                  providers={{ current: provider, offered: installed !== undefined, missing: codexHere === "missing" && machine ? notInstalled("codex", machine.name) : undefined, onPick: pickProvider }}
+                  providers={{ current: provider, offered: installed !== undefined, missing: codexHere === "missing" && machine ? notInstalled("codex", machine.name) : undefined, disabled: locked, onPick: pickProvider }}
                   onModel={codex ? setCodexModel : setModel}
                   onEffort={codex ? setCodexEffort : setEffort}
                 />
@@ -394,7 +398,7 @@ export function NewSession({
                 ) : current && machine && !choosing ? (
                   !unsure && <StaticAccount pays={pays}>{`${current.email} (automatic)`}</StaticAccount>
                 ) : current && machine ? (
-                  <AccountMenu machine={machine.name} signed={signed} current={unsure ? undefined : current} pays={pays} automatic={picked === undefined} open={menuOpen} onOpenChange={setMenuOpen} onPick={pickAccount} />
+                  <AccountMenu machine={machine.name} signed={signed} current={unsure ? undefined : current} pays={pays} automatic={picked === undefined} open={menuOpen} disabled={locked} onOpenChange={setMenuOpen} onPick={pickAccount} />
                 ) : machine ? (
                   <StaticAccount>{`None signed in on ${machine.name}`}</StaticAccount>
                 ) : null}

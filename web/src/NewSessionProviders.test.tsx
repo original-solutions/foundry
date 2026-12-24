@@ -147,6 +147,16 @@ describe("New Session before Codex opens", () => {
     await waitFor(() => expect(startButton(dialog).disabled).toBe(false));
   });
 
+  it("leaves the accounts enabled while a start is pending", async () => {
+    codexOpen.sessions = false;
+    fakeDaemon({}, new Promise<Response>(() => {}));
+    const dialog = await dialogOf();
+    fireEvent.click(startButton(dialog));
+    await waitFor(() => expect(startButton(dialog).disabled).toBe(true));
+    expect((accountTrigger(dialog) as HTMLButtonElement).disabled).toBe(false);
+    expect((await accountMenu(dialog)).getAllByRole("menuitemradio").map((item) => item.getAttribute("aria-disabled"))).not.toContain("true");
+  });
+
   it("shows the default model name as stored, an empty one included", async () => {
     codexOpen.sessions = false;
     const dialog = await dialogOf({ settings: { defaults: { provider: "claude", model: "", effort: "high" } } });
@@ -419,10 +429,11 @@ describe("a Codex start New Session was refused", () => {
 });
 
 describe("a start New Session has sent and not heard back from", () => {
-  async function pendingStart(machine?: Machine) {
+  async function pendingStart(machine?: Machine, before: (dialog: HTMLElement) => Promise<unknown> = async () => {}) {
     let answer: (reply: Response) => void = () => {};
     const calls = fakeDaemon({}, new Promise<Response>((resolve) => (answer = resolve))).calls;
     const { dialog, popover } = await onCodex(machine);
+    await before(dialog);
     fireEvent.click(startButton(dialog));
     await waitFor(() => expect(startButton(dialog).disabled).toBe(true));
     const ends = async () => {
@@ -443,10 +454,39 @@ describe("a start New Session has sent and not heard back from", () => {
   });
 
   it("keeps its account, and starts once", async () => {
-    const { dialog, ends } = await pendingStart();
-    fireEvent.click((await accountMenu(dialog)).getByRole("menuitemradio", { name: /Metered/ }));
+    const { dialog, ends } = await pendingStart(undefined, accountMenu);
+    fireEvent.click(within(screen.getByTestId("account-menu")).getByRole("menuitemradio", { name: /Metered/ }));
     expect(accountTrigger(dialog).textContent).toBe("AccountWork (automatic)Subscription");
     await ends();
+  });
+});
+
+describe("the provider and account choices while a Codex start is pending", () => {
+  const providers = (popover: Menu) => within(popover.getByRole("group", { name: "Provider" })).getAllByRole<HTMLButtonElement>("button").map((b) => b.disabled);
+
+  it("show as disabled, and can be used again once it is refused", async () => {
+    let answer: (reply: Response) => void = () => {};
+    fakeDaemon({}, new Promise<Response>((resolve) => (answer = resolve)));
+    const { dialog, popover } = await onCodex();
+    const trigger = accountTrigger(dialog) as HTMLButtonElement;
+    expect([...providers(popover), trigger.disabled]).toEqual([false, false, false]);
+    fireEvent.click(startButton(dialog));
+    await waitFor(() => expect([...providers(popover), trigger.disabled]).toEqual([true, true, true]));
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    expect(screen.queryByTestId("account-menu")).toBeNull();
+    answer(json(503, { error: "Work has completed no turn.", reason: "account_turn_failed" }));
+    await within(dialog).findByRole("button", { name: "Try again" });
+    expect([...providers(popover), trigger.disabled]).toEqual([false, false, false]);
+  });
+
+  it("disable the accounts of a menu that was already open", async () => {
+    fakeDaemon({}, new Promise<Response>(() => {}));
+    const { dialog } = await onCodex();
+    const menu = await accountMenu(dialog);
+    const off = () => menu.getAllByRole("menuitemradio").map((item) => item.getAttribute("aria-disabled"));
+    expect(off()).toEqual([null, null]);
+    fireEvent.click(startButton(dialog));
+    await waitFor(() => expect(off()).toEqual(["true", "true"]));
   });
 });
 
