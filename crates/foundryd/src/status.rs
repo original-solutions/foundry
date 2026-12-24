@@ -281,7 +281,7 @@ fn write_machine_lines(
                 "  session {}  {}  {}",
                 r.body.id,
                 wire_name(r.body.state),
-                r.body.model
+                r.body.ran_model.as_ref().unwrap_or(&r.body.model)
             );
         }
     }

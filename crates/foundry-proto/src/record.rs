@@ -213,6 +213,7 @@ impl Identity for MachineSample {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum AnyRecord {
     Workspace(Record<Workspace>),
     Terminal(Record<Terminal>),
