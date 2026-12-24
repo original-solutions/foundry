@@ -441,6 +441,7 @@ impl Job {
                 pull_request_body: &pull_request_body,
                 findings: &findings,
                 message: &message,
+                unseen_commits: self.start.unseen_commits,
             }),
         }
     }
