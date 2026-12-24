@@ -114,6 +114,16 @@ pub(super) fn too_large(limit: usize) -> Response {
     )
 }
 
+pub(super) fn misdirected(named: impl Into<Option<MachineId>>) -> Response {
+    let named = named
+        .into()
+        .map_or_else(|| "no machine".to_owned(), |id| format!("machine {id}"));
+    error(
+        StatusCode::MISDIRECTED_REQUEST,
+        format!("this call names {named}, not this one, and is not carried on"),
+    )
+}
+
 /// The most bytes of the body of a `POST` to `path` that is carried.
 fn body_limit(path: &str) -> usize {
     match path

@@ -11,7 +11,7 @@ use crate::factory::ledger::steps::{
     CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, PERSON_AT_FOUNDRY, RoundKind, Step,
     council_number,
 };
-use crate::factory::text::short_sha;
+use crate::factory::text::{digits, short_sha};
 use crate::factory::worker::{CouncilFindingHeld, CouncilFindingState};
 use crate::secrets::is_login;
 use crate::store::StoreError;
@@ -1947,10 +1947,7 @@ fn count_of(text: &str) -> Result<Option<u64>, Unreadable> {
     if text == "-" {
         return Ok(None);
     }
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Unreadable);
-    }
-    text.parse().map(Some).map_err(|_| Unreadable)
+    digits(text).map(Some).ok_or(Unreadable)
 }
 
 pub fn diff_facts(raw: &[u8]) -> Result<Vec<FileFact>, Unreadable> {

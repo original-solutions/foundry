@@ -4899,6 +4899,10 @@ async fn a_carried_create_naming_another_machine_is_refused_and_never_carried_on
         serde_json::json!({"project": project, "base": "main", "name": "far", "machine": peer});
     let reply = carried(&daemon, "/api/workspaces", Some(body)).await;
     assert_eq!(reply.status, 421, "{}", reply.body);
+    assert_eq!(
+        reply.json()["error"],
+        format!("this call names machine {peer}, not this one, and is not carried on")
+    );
     assert!(
         daemon
             .records()
@@ -4912,6 +4916,10 @@ async fn a_carried_create_naming_another_machine_is_refused_and_never_carried_on
         reply.status, 421,
         "a carried create names its owner: {}",
         reply.body
+    );
+    assert_eq!(
+        reply.json()["error"],
+        "this call names no machine, not this one, and is not carried on"
     );
     assert!(
         daemon

@@ -13,6 +13,7 @@ use super::session_job::{
 pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
 use crate::factory::messages::Message;
+use crate::factory::text::digits;
 use crate::factory::worker::{DirectorCitation, DirectorResult, DirectorStart};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
@@ -150,19 +151,12 @@ pub(crate) fn read_result(text: &str, run: &str, head: &str) -> Option<DirectorR
     serde_json::from_str(lines.next()?).ok()
 }
 
-fn number(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
-}
-
 pub(crate) fn director_run(run: &str) -> bool {
     let mut parts = run.split('-');
     let mut next = || parts.next();
-    let issue = next().and_then(number);
-    let attempt = next().and_then(number);
-    let k = next().and_then(|k| k.strip_prefix('d')).and_then(number);
+    let issue: Option<u64> = next().and_then(digits);
+    let attempt: Option<u64> = next().and_then(digits);
+    let k: Option<u64> = next().and_then(|k| k.strip_prefix('d')).and_then(digits);
     matches!((issue, attempt, k, next()), (Some(i), Some(a), Some(k), None) if i > 0 && a > 0 && k > 0)
 }
 

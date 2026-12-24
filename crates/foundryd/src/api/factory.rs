@@ -155,10 +155,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::accounts::can_run;
+use super::actions::conflict;
 use super::carry::{self, Owner, Worker};
 use super::{
-    Api, ApiError, created, director_job, edit_status, error, no_route, on_store, parse_id,
-    unprocessable, unprocessable_field,
+    Api, ApiError, created, director_job, edit_status, no_route, on_store, parse_id, unprocessable,
+    unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
@@ -505,13 +506,7 @@ struct Create {
 async fn create(api: &Api, body: &Bytes) -> Result<Response, ApiError> {
     let create: Create = read(body)?;
     if create.machine != api.peers.me() {
-        return Ok(error(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!(
-                "this call names machine {}, not this one, and is not carried on",
-                create.machine
-            ),
-        ));
+        return Ok(carry::misdirected(create.machine));
     }
     let made = api
         .workspaces
@@ -672,9 +667,7 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
             StatusCode::GONE,
             "The conversation is gone".into(),
         )),
-        FactoryResumed::Unrestored(reason) => {
-            Err(ApiError::Rejected(StatusCode::CONFLICT, redact(&reason)))
-        }
+        FactoryResumed::Unrestored(reason) => Err(conflict(redact(&reason))),
         FactoryResumed::NotTakenUp(reason) => Ok((
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": redact(&reason), "reason": UNANSWERED })),
@@ -709,10 +702,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
         .workspaces
         .start_in(id, move |worktree| async move {
             if arbiters.busy(id) {
-                return Err(ApiError::Rejected(
-                    StatusCode::CONFLICT,
-                    "a ruling runs in this workspace".to_owned(),
-                ));
+                return Err(conflict("a ruling runs in this workspace".to_owned()));
             }
             // Only the project's factory sessions that run here are read, each by its id, and
             // the one with the lowest version answers.
@@ -735,8 +725,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             if let Some(session) = found {
                 let gated = sessions.is_gate_session(session);
                 if gated != matches!(factory, Begin::Gate(_)) {
-                    return Err(ApiError::Rejected(
-                        StatusCode::CONFLICT,
+                    return Err(conflict(
                         "a factory session of another kind already runs in this workspace"
                             .to_owned(),
                     ));
@@ -923,10 +912,7 @@ async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
     api.rounds.stop(id);
     api.sessions.end_factory(id).await?;
     if !api.arbiters.begin(id, ask) {
-        return Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            crate::factory::arbiter::RULING_STOPPED.to_owned(),
-        ));
+        return Err(conflict(crate::factory::arbiter::RULING_STOPPED.to_owned()));
     }
     Ok(StatusCode::ACCEPTED.into_response())
 }
@@ -1902,10 +1888,6 @@ async fn hand_back_session(
         .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(keyboard_refusal)?;
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-fn conflict(message: String) -> ApiError {
-    ApiError::Rejected(StatusCode::CONFLICT, message)
 }
 
 async fn stop_run(
