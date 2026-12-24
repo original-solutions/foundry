@@ -14,13 +14,16 @@ interface List {
 
 type Block = { kind: "paragraph"; text: string } | { kind: "heading"; level: number; text: string } | { kind: "fence"; text: string } | { kind: "list"; list: List };
 
-const FENCE_OPEN = /^ {0,3}```/;
-const FENCE_CLOSE = /^ {0,3}```\s*$/;
+const FENCE_OPEN = /^ {0,3}(`{3,})[^`]*$/;
+const FENCE_CLOSE = /^ {0,3}(`{3,})\s*$/;
 const HEADING = /^ {0,3}(#{1,6}) +(\S.*)$/;
 const ITEM = /^( *)(?:(-)|(\d{1,9})\.) +(\S.*)$/;
 const HEADINGS = ["h3", "h4", "h5", "h6"] as const;
 
 const blank = (line: string) => line.trim() === "";
+const opensFence = (line: string) => FENCE_OPEN.exec(line)?.[1].length ?? 0;
+const closesFence = (line: string, run: number) => (FENCE_CLOSE.exec(line)?.[1].length ?? 0) >= run;
+const boldEdge = (char: string | undefined) => char !== undefined && char !== "*" && !/\s/.test(char);
 
 interface Marker {
   indent: number;
@@ -36,7 +39,7 @@ function marker(line: string): Marker | null {
 }
 
 function startsBlock(line: string, inParagraph: boolean): boolean {
-  if (FENCE_OPEN.test(line) || HEADING.test(line)) return true;
+  if (opensFence(line) || HEADING.test(line)) return true;
   const item = marker(line);
   return item !== null && (!inParagraph || !item.ordered || item.start === 1);
 }
@@ -69,7 +72,7 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
       at = next;
       continue;
     }
-    if (FENCE_OPEN.test(line) || HEADING.test(line) || !last) return [list, at];
+    if (opensFence(line) || HEADING.test(line) || !last) return [list, at];
     last.lines.push(line.trim());
     at += 1;
   }
@@ -86,9 +89,10 @@ function parseBlocks(text: string): Block[] {
       at += 1;
       continue;
     }
-    if (FENCE_OPEN.test(line)) {
+    const run = opensFence(line);
+    if (run) {
       let end = at + 1;
-      while (end < lines.length && !FENCE_CLOSE.test(lines[end])) end += 1;
+      while (end < lines.length && !closesFence(lines[end], run)) end += 1;
       blocks.push({ kind: "fence", text: lines.slice(at, end + 1).join("\n") });
       at = end + 1;
       continue;
@@ -146,7 +150,7 @@ function closingBold(text: string, from: number): number {
       at = close < 0 ? at + run : close + run;
       continue;
     }
-    if (at > from && text.startsWith("**", at) && !/\s/.test(text[at - 1])) return at;
+    if (at > from && text.startsWith("**", at) && boldEdge(text[at - 1]) && text[at + 2] !== "*") return at;
     at += 1;
   }
   return -1;
@@ -160,6 +164,7 @@ function inline(text: string): ReactNode[] {
     plain = "";
   };
   let at = 0;
+  let boldCloses = true;
   while (at < text.length) {
     if (text[at] === "`") {
       const run = ticks(text, at);
@@ -178,9 +183,10 @@ function inline(text: string): ReactNode[] {
       at = close + run;
       continue;
     }
-    if (text.startsWith("**", at) && at + 2 < text.length && !/\s/.test(text[at + 2])) {
+    if (boldCloses && text.startsWith("**", at) && text[at - 1] !== "*" && boldEdge(text[at + 2])) {
       const close = closingBold(text, at + 2);
       if (close < 0) {
+        boldCloses = false;
         plain += "**";
         at += 2;
         continue;
