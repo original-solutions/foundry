@@ -139,4 +139,13 @@ describe("Try again at the head of the column", () => {
     now(of(status("p 1", stopped)));
     expect(within(container).queryByRole("alert")).toBeNull();
   });
+
+  it("draws Try again in a row, so that a phone's flex-1 widens it and does not flatten it", () => {
+    answering(() => json(200, {}));
+    head(of(status("p 1", stopped)));
+    const row = (again().parentElement as HTMLElement).className.split(" ");
+    for (const look of ["flex", "w-full"]) expect(row).toContain(look);
+    expect(row).not.toContain("flex-col");
+    for (const look of ["h-[26px]", "max-md:h-10", "max-md:flex-1"]) expect(again().className).toContain(look);
+  });
 });
