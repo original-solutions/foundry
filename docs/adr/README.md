@@ -151,3 +151,4 @@
 - [149. A build session whose suite runs elsewhere is refused the whole suite, as guidance and not as a bound](0149-a-build-session-whose-suite-runs-elsewhere-is-refused-the-whole-suite.md)
 - [150. A fence, a hidden answer and a read-only session's write check each have one owner](0150-a-safety-rule-on-text-has-one-owner.md)
 - [151. A link out of a credential folder holds a machine from factory builds](0151-a-link-out-of-a-credential-folder-holds-a-machine.md)
+- [152. A merged pull request holds its issue until an instructor edits the body](0152-a-merged-pull-request-holds-its-issue-until-an-instructor-edits-the-body.md)

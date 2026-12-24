@@ -2623,18 +2623,26 @@ fn newest_is_last_edit(
 /// Whether the body's edit history can be trusted for every edit at or after `since`: the
 /// entries come newest first, so when it is cut off the oldest one shown must be before `since`.
 fn edits_whole_since(issue: &ApprovalIssue, since: &str) -> bool {
-    let edits = &issue.user_content_edits;
+    body_edits_whole_since(
+        &issue.user_content_edits,
+        issue.last_edited_at.as_deref(),
+        issue.editor.as_ref(),
+        since,
+    )
+}
+
+fn body_edits_whole_since(
+    edits: &EditHistory,
+    last_edited_at: Option<&str>,
+    editor: Option<&Actor>,
+    since: &str,
+) -> bool {
     let reaches_back = !is_cut_off(edits.total_count, edits.nodes.len())
         || edits
             .nodes
             .last()
             .is_some_and(|oldest| oldest.edited_at.as_str() < since);
-    reaches_back
-        && newest_is_last_edit(
-            edits,
-            issue.last_edited_at.as_deref(),
-            issue.editor.as_ref(),
-        )
+    reaches_back && newest_is_last_edit(edits, last_edited_at, editor)
 }
 
 /// [`TextCheck`] with `Unjudged` split by the history that is short, so a refusal can name it.
@@ -3387,6 +3395,184 @@ pub fn text_edited_since<G: Gh + ?Sized>(
 ) -> Result<bool, TrackerError> {
     require_utc_second(&graphql_args(), "`since`", since)?;
     Ok(edited_since(&read_history(gh, repo, issue)?, since))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergedPull {
+    pub number: u64,
+    pub merged_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergedHold {
+    Clear,
+    Held(MergedPull),
+    EditsCut(MergedPull),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyHistory {
+    #[serde(default)]
+    pub last_edited_at: Option<String>,
+    #[serde(default)]
+    pub editor: Option<Actor>,
+    pub user_content_edits: EditHistory,
+}
+
+pub fn judge_merged_hold(
+    merges: impl IntoIterator<Item = MergedPull>,
+    body: &BodyHistory,
+    instructors: &[String],
+) -> MergedHold {
+    let newest = merges
+        .into_iter()
+        .max_by(|a, b| (&a.merged_at, a.number).cmp(&(&b.merged_at, b.number)));
+    let Some(newest) = newest else {
+        return MergedHold::Clear;
+    };
+    let whole = body_edits_whole_since(
+        &body.user_content_edits,
+        body.last_edited_at.as_deref(),
+        body.editor.as_ref(),
+        &newest.merged_at,
+    );
+    if !whole {
+        return MergedHold::EditsCut(newest);
+    }
+    let lifted = body.user_content_edits.nodes.iter().any(|edit| {
+        edit.edited_at > newest.merged_at && is_human_instructor(edit.editor.as_ref(), instructors)
+    });
+    if lifted {
+        MergedHold::Clear
+    } else {
+        MergedHold::Held(newest)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct MergesAnswer {
+    data: MergesData,
+}
+
+#[derive(serde::Deserialize)]
+struct MergesData {
+    repository: MergesRepository,
+}
+
+#[derive(serde::Deserialize)]
+struct MergesRepository {
+    issue: BodyHistory,
+    #[serde(flatten)]
+    found: BTreeMap<String, MergesFound>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum MergesFound {
+    #[serde(rename_all = "camelCase")]
+    OnBranch {
+        total_count: u64,
+        nodes: Vec<MergeOnBranch>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Pull {
+        number: u64,
+        state: String,
+        merged_at: Option<String>,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergeOnBranch {
+    number: u64,
+    merged_at: Option<String>,
+    is_cross_repository: bool,
+}
+
+fn merges_query(prs: &BTreeSet<u64>, branches: usize) -> String {
+    let variables: String = (0..branches).map(|n| format!(", $b{n}: String!")).collect();
+    let pulls: String = prs
+        .iter()
+        .map(|pr| format!(" p{pr}: pullRequest(number: {pr}) {{ number state mergedAt }}"))
+        .collect();
+    let on_branches: String = (0..branches)
+        .map(|n| {
+            format!(
+                " b{n}: pullRequests(headRefName: $b{n}, states: [MERGED], first: {HISTORY_PAGE}) {{ totalCount nodes {{ number mergedAt isCrossRepository }} }}"
+            )
+        })
+        .collect();
+    format!(
+        "query($owner: String!, $name: String!, $number: Int!{variables}) {{ repository(owner: $owner, name: $name) {{ issue(number: $number) {{ lastEditedAt editor {{ __typename login }} userContentEdits(first: {HISTORY_PAGE}) {{ totalCount nodes {{ editedAt editor {{ __typename login }} }} }} }}{pulls}{on_branches} }} }}"
+    )
+}
+
+pub fn merged_hold<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    prs: &BTreeSet<u64>,
+    branches: &BTreeSet<String>,
+    instructors: &[String],
+) -> Result<MergedHold, TrackerError> {
+    if prs.is_empty() && branches.is_empty() {
+        return Ok(MergedHold::Clear);
+    }
+    let expected = "a GraphQL response with the issue's edits and every pull request asked for";
+    let mut args = issue_query_args(repo, &merges_query(prs, branches.len()), issue)?;
+    for (n, branch) in branches.iter().enumerate() {
+        args.extend(["-f".to_string(), format!("b{n}={branch}")]);
+    }
+    let answer: MergesAnswer = gh_json(gh, &args, expected)?;
+    let MergesRepository {
+        issue: body,
+        mut found,
+    } = answer.data.repository;
+    let unreadable = || parse_error(&args, expected);
+    let merged = |number: u64, merged_at: Option<String>| {
+        let merged_at = merged_at.ok_or_else(unreadable)?;
+        require_utc_second(&args, "a merge time", &merged_at)?;
+        Ok::<_, TrackerError>(MergedPull { number, merged_at })
+    };
+    let mut merges = Vec::new();
+    for pr in prs {
+        match found.remove(&format!("p{pr}")) {
+            Some(MergesFound::Pull {
+                number,
+                state,
+                merged_at,
+            }) if number == *pr => match state.as_str() {
+                "MERGED" => merges.push(merged(number, merged_at)?),
+                "OPEN" | "CLOSED" => {}
+                _ => return Err(unreadable()),
+            },
+            _ => return Err(unreadable()),
+        }
+    }
+    for n in 0..branches.len() {
+        match found.remove(&format!("b{n}")) {
+            Some(MergesFound::OnBranch { total_count, nodes })
+                if total_count == nodes.len() as u64 =>
+            {
+                for pull in nodes.into_iter().filter(|pull| !pull.is_cross_repository) {
+                    merges.push(merged(pull.number, pull.merged_at)?);
+                }
+            }
+            _ => return Err(unreadable()),
+        }
+    }
+    let times = body
+        .user_content_edits
+        .nodes
+        .iter()
+        .map(|edit| edit.edited_at.as_str())
+        .chain(body.last_edited_at.as_deref());
+    for at in times {
+        require_utc_second(&args, "an edit time", at)?;
+    }
+    Ok(judge_merged_hold(merges, &body, instructors))
 }
 
 /// What the instructors wrote on the issue after `since`.
@@ -9107,6 +9293,245 @@ mod tests {
             matches!(&error, TrackerError::Other { kind: OtherKind::Parse, message: m } if m.contains("returned unexpected output"))
         );
         assert!(fake.calls().is_empty());
+    }
+
+    mod merged_hold_of_an_issue {
+        use super::*;
+
+        const MERGED: &str = LABELED;
+
+        fn asked() -> (BTreeSet<u64>, BTreeSet<String>) {
+            (
+                BTreeSet::from([12]),
+                BTreeSet::from(["fac/6-1".to_string()]),
+            )
+        }
+
+        fn reply(pull: Value, on_branch: Value, edits: Value) -> Value {
+            let newest = edits["nodes"][0].clone();
+            json!({"data": {"repository": {
+                "issue": {
+                    "lastEditedAt": newest["editedAt"],
+                    "editor": newest["editor"],
+                    "userContentEdits": edits,
+                },
+                "p12": pull,
+                "b0": on_branch,
+            }}})
+        }
+
+        fn pull(state: &str, merged_at: Option<&str>) -> Value {
+            json!({"number": 12, "state": state, "mergedAt": merged_at})
+        }
+
+        fn on_branch(pulls: &[(u64, &str, bool)], total: usize) -> Value {
+            let nodes: Vec<Value> = pulls
+                .iter()
+                .map(|(number, at, fork)| {
+                    json!({"number": number, "mergedAt": at, "isCrossRepository": fork})
+                })
+                .collect();
+            json!({"totalCount": total, "nodes": nodes})
+        }
+
+        fn created() -> Value {
+            edits_json(&newest_first(&[e(CREATED, "tom")]), 1)
+        }
+
+        fn read(answer: Value) -> (Result<MergedHold, TrackerError>, Vec<Vec<String>>) {
+            let fake = FakeTracker::answering([Answer::ok(answer.to_string())]);
+            let (prs, branches) = asked();
+            let found = fake.merged_hold(REPO, 6, &prs, &branches, &names(&["Tom"]));
+            (found, fake.calls())
+        }
+
+        fn found(answer: Value) -> MergedHold {
+            read(answer).0.unwrap()
+        }
+
+        fn held(number: u64, at: &str) -> MergedHold {
+            MergedHold::Held(MergedPull {
+                number,
+                merged_at: at.into(),
+            })
+        }
+
+        #[test]
+        fn asks_for_every_pull_request_branch_and_edit_in_one_call() {
+            let (answer, calls) = read(reply(
+                pull("MERGED", Some(MERGED)),
+                on_branch(&[], 0),
+                created(),
+            ));
+            assert_eq!(answer.unwrap(), held(12, MERGED));
+            assert_eq!(calls.len(), 1);
+            let call = calls[0].join(" ");
+            for part in [
+                "p12: pullRequest(number: 12) { number state mergedAt }",
+                "b0: pullRequests(headRefName: $b0, states: [MERGED], first: 100)",
+                "$b0: String!",
+                "b0=fac/6-1",
+                "issue(number: $number)",
+                "userContentEdits(first: 100)",
+            ] {
+                assert!(call.contains(part), "{part} is not in {call}");
+            }
+        }
+
+        #[test]
+        fn reads_nothing_for_an_issue_whose_runs_name_no_work() {
+            let fake = FakeTracker::new();
+            assert_eq!(
+                fake.merged_hold(
+                    REPO,
+                    6,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                    &names(&["tom"])
+                )
+                .unwrap(),
+                MergedHold::Clear
+            );
+            assert!(fake.calls().is_empty());
+        }
+
+        #[test]
+        fn is_clear_while_no_pull_request_of_a_run_has_merged() {
+            for state in ["OPEN", "CLOSED"] {
+                assert_eq!(
+                    found(reply(pull(state, None), on_branch(&[], 0), created())),
+                    MergedHold::Clear
+                );
+            }
+        }
+
+        #[test]
+        fn counts_a_merged_pull_request_on_a_branch_but_not_one_from_a_fork() {
+            assert_eq!(
+                found(reply(
+                    pull("CLOSED", None),
+                    on_branch(&[(14, AFTER, false), (15, LATER, true)], 2),
+                    created(),
+                )),
+                held(14, AFTER)
+            );
+        }
+
+        #[test]
+        fn is_lifted_only_by_an_instructors_edit_after_the_newest_merge() {
+            let after_two_merges = |edits: &[Edit]| {
+                found(reply(
+                    pull("MERGED", Some(MERGED)),
+                    on_branch(&[(12, MERGED, false), (14, AFTER, false)], 2),
+                    edits_json(&newest_first(edits), edits.len()),
+                ))
+            };
+            for (at, by, lifted) in [
+                (LATER, "tom", true),
+                (LATER, "eve", false),
+                (AFTER, "tom", false),
+                (LABELED, "tom", false),
+                (BEFORE, "tom", false),
+            ] {
+                let expected = if lifted {
+                    MergedHold::Clear
+                } else {
+                    held(14, AFTER)
+                };
+                assert_eq!(
+                    after_two_merges(&[e(CREATED, "eve"), e(at, by)]),
+                    expected,
+                    "{by} at {at}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_app_that_carries_an_instructors_login_lifts_nothing() {
+            assert_eq!(
+                found(reply(
+                    pull("MERGED", Some(MERGED)),
+                    on_branch(&[], 0),
+                    edits_json(
+                        &newest_first(&[e(CREATED, "tom"), e(AFTER, Who::Bot("tom"))]),
+                        2
+                    ),
+                )),
+                held(12, MERGED)
+            );
+        }
+
+        #[test]
+        fn a_list_of_edits_cut_off_before_the_merge_is_not_judged() {
+            let cut = |oldest: &str| {
+                found(reply(
+                    pull("MERGED", Some(MERGED)),
+                    on_branch(&[], 0),
+                    edits_json(&newest_first(&[e(oldest, "eve"), e(LATER, "eve")]), 150),
+                ))
+            };
+            assert_eq!(
+                cut(AFTER),
+                MergedHold::EditsCut(MergedPull {
+                    number: 12,
+                    merged_at: MERGED.into()
+                })
+            );
+            assert_eq!(cut(BEFORE), held(12, MERGED));
+        }
+
+        #[test]
+        fn an_answer_that_leaves_something_out_is_an_error() {
+            let whole = reply(pull("MERGED", Some(MERGED)), on_branch(&[], 0), created());
+            let without = |path: &str| {
+                let mut answer = whole.clone();
+                answer["data"]["repository"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(path);
+                answer
+            };
+            for (what, answer) in [
+                ("the pull request", without("p12")),
+                ("the branch", without("b0")),
+                ("the issue", without("issue")),
+                (
+                    "the merge time",
+                    reply(pull("MERGED", None), on_branch(&[], 0), created()),
+                ),
+                (
+                    "a known state",
+                    reply(pull("QUEUED", None), on_branch(&[], 0), created()),
+                ),
+                (
+                    "a merge time in UTC",
+                    reply(
+                        pull("MERGED", Some("yesterday")),
+                        on_branch(&[], 0),
+                        created(),
+                    ),
+                ),
+                (
+                    "every pull request on the branch",
+                    reply(
+                        pull("CLOSED", None),
+                        on_branch(&[(14, AFTER, false)], 101),
+                        created(),
+                    ),
+                ),
+                (
+                    "an edit time in UTC",
+                    reply(
+                        pull("CLOSED", None),
+                        on_branch(&[], 0),
+                        edits_json(&newest_first(&[e("yesterday", "tom")]), 1),
+                    ),
+                ),
+            ] {
+                let (found, calls) = read(answer);
+                assert!(is_parse_error_of(found.err(), &calls[0]), "without {what}");
+            }
+        }
     }
 
     #[test]

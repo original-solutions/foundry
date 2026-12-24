@@ -15,14 +15,15 @@ use foundry_proto::factory::{RunId, TurnMode};
 
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
-    Activity, Actor, ApprovalIssue, Blocker, BranchRules, ChangedFile, ChangedFiles, CheckState,
-    CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry, EditHistory, FactoryIdentity,
-    Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LabelChange,
-    LabelName, Listing, MAX_COMPARED_FILES, MergeState, Mergeable, OpenPullRequest, PullFile,
-    PullHead, PullRequest, PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun,
-    ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since,
-    factory_state, full_id, is_instructor, judge_approval, judge_claimed_approval, plain_label,
-    text_changes_since, timeline_reaches,
+    Activity, Actor, ApprovalIssue, Blocker, BodyHistory, BranchRules, ChangedFile, ChangedFiles,
+    CheckState, CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry, EditHistory,
+    FactoryIdentity, Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot,
+    IssueSummary, LabelChange, LabelName, Listing, MAX_COMPARED_FILES, MergeState, Mergeable,
+    MergedHold, MergedPull, OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary,
+    PullToMerge, RefAsked, RefCheck, RefJob, RefRun, ReviewState, RulesetView, SnapshotIssue,
+    Timeline, TimelineNode, WorkflowRun, edited_since, factory_state, full_id, is_instructor,
+    judge_approval, judge_claimed_approval, judge_merged_hold, plain_label, text_changes_since,
+    timeline_reaches,
 };
 use super::write::{
     IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge, TreeCommit,
@@ -190,7 +191,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -240,6 +241,7 @@ pub enum Op {
     ClaimedApproval,
     TextCheck,
     TextEditedSince,
+    MergedHold,
     OpenBlockers,
     TextBlockers,
     ActivitySince,
@@ -343,6 +345,7 @@ impl Op {
             | Op::ClaimedApproval
             | Op::TextCheck
             | Op::TextEditedSince
+            | Op::MergedHold
             | Op::OpenBlockers
             | Op::TextBlockers
             | Op::ActivitySince
@@ -525,6 +528,7 @@ struct Repo {
     written_on: BTreeMap<u64, InstructorWords>,
     authors: BTreeMap<u64, Actor>,
     merges: BTreeMap<u64, (Actor, String)>,
+    merged_at: BTreeMap<u64, String>,
     refusals: BTreeMap<u64, String>,
     labels: Vec<String>,
     label_writes: u64,
@@ -540,6 +544,7 @@ struct Repo {
 }
 
 pub const SQUASHED_AS: &str = "5151515151515151515151515151515151515151";
+const MERGED_AT: &str = "2026-01-01T00:00:00Z";
 
 fn person(login: &str) -> Actor {
     Actor {
@@ -1379,6 +1384,18 @@ impl FakeGitHub {
         });
     }
 
+    pub fn merge_at(&self, repo: &str, pr: u64, branch: &str, at: &str) {
+        self.edit(repo, |known| {
+            let fake = known
+                .pulls
+                .entry(pr)
+                .or_insert_with(|| FakePull::new(pr, branch, SQUASHED_AS));
+            fake.pull.merged = true;
+            fake.pull.open = false;
+            known.merged_at.insert(pr, at.to_owned());
+        });
+    }
+
     pub fn merged_by(&self, repo: &str, pr: u64, by: Actor, sha: &str) {
         self.edit(repo, |at| {
             if let Some(fake) = at.pulls.get_mut(&pr) {
@@ -1885,6 +1902,45 @@ impl Tracker for FakeGitHub {
             repo,
             |at| Ok(edited_since(&at.issue(issue)?.history, since)),
         )
+    }
+
+    fn merged_hold(
+        &self,
+        repo: &str,
+        issue: u64,
+        prs: &BTreeSet<u64>,
+        branches: &BTreeSet<String>,
+        instructors: &[String],
+    ) -> Result<MergedHold, TrackerError> {
+        if prs.is_empty() && branches.is_empty() {
+            return Ok(MergedHold::Clear);
+        }
+        self.read(Op::MergedHold, issue.to_string(), repo, |at| {
+            let history = &at.issue(issue)?.history;
+            let merges = at
+                .pulls
+                .iter()
+                .filter(|(number, fake)| {
+                    fake.pull.merged
+                        && (prs.contains(number)
+                            || !fake.pull.cross_repository
+                                && branches.contains(&fake.pull.head_ref))
+                })
+                .map(|(number, _)| MergedPull {
+                    number: *number,
+                    merged_at: at
+                        .merged_at
+                        .get(number)
+                        .cloned()
+                        .unwrap_or_else(|| MERGED_AT.to_owned()),
+                });
+            let body = BodyHistory {
+                last_edited_at: history.last_edited_at.clone(),
+                editor: history.editor.clone(),
+                user_content_edits: history.user_content_edits.clone(),
+            };
+            Ok(judge_merged_hold(merges, &body, instructors))
+        })
     }
 
     fn open_blockers(&self, repo: &str, issue: u64) -> Result<Vec<Blocker>, TrackerError> {
@@ -2859,7 +2915,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -3694,7 +3750,7 @@ mod fake_github_typed_calls {
                 CreateQueueRef, DeleteQueueRef, MergeIntoQueueRef, CommitTree, SetPullLabel;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
-                TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
+                TextEditedSince, MergedHold, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
                 PullRequestText, PullRequestSummary, OpenPullRequestsOnHead, BranchMerged, OpenPullRequestsClosing, Checks,
                 PullRequestFiles, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
                 ReviewState, InstructorWrote,
