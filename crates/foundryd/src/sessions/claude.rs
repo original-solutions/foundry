@@ -1743,6 +1743,11 @@ impl Login {
         let _ = self.codex.set(codex);
     }
 
+    #[cfg(test)]
+    pub(crate) fn codex(&self) -> Option<&[String]> {
+        self.codex.get().map(Vec::as_slice)
+    }
+
     async fn check_codex(&self, held: &Held, record: &AccountRecord) -> Answer {
         let codex = self.codex.get().map(Vec::as_slice).unwrap_or_default();
         let login = codex_auth::signed_in(codex, Path::new(&record.directory)).await;

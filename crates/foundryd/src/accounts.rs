@@ -271,6 +271,11 @@ impl SignIns {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn codex(&self) -> Option<&[String]> {
+        self.inner.codex.get().map(Vec::as_slice)
+    }
+
     pub fn me(&self) -> MachineId {
         self.inner.me
     }
@@ -5102,6 +5107,35 @@ pub(crate) mod codex_sign_in {
             for marker in [SIGNING_IN, ADDING, REMOVING] {
                 assert!(!folder.join(marker).exists(), "{marker}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_label_whose_folder_lost_its_config_comes_back_with_a_fresh_one() {
+        for whole_folder in [false, true] {
+            let rig = Rig::new();
+            let record = rig.had(AccountStatus::Ready);
+            let folder = PathBuf::from(&record.directory);
+            if whole_folder {
+                std::fs::remove_dir_all(&folder).unwrap();
+            } else {
+                std::fs::remove_file(folder.join("config.toml")).unwrap();
+                std::fs::remove_file(folder.join("auth.json")).unwrap();
+            }
+            rig.finishes();
+
+            assert_eq!(rig.signed().await.1, signed_in());
+
+            assert_eq!(rig.folders(), std::slice::from_ref(&folder));
+            assert_eq!(
+                std::fs::read_to_string(folder.join("config.toml")).unwrap(),
+                codex_auth::CONFIG
+            );
+            assert!(folder.join("auth.json").exists());
+            assert_eq!(
+                folder.join("sessions").join("one.jsonl").exists(),
+                !whole_folder
+            );
         }
     }
 
