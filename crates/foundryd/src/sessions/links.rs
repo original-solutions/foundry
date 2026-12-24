@@ -10,7 +10,7 @@ use crate::sandbox::CREDENTIALS_REASON;
 #[cfg(test)]
 mod tests;
 
-const OPENED: [&str; 6] = [
+pub(super) const OPENED: [&str; 6] = [
     claude::CACHE,
     "clones",
     "worktrees",

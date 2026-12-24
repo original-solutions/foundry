@@ -10486,6 +10486,37 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn the_look_for_links_knows_each_part_of_foundrys_home_a_session_may_read() {
+            let mut f = Fx::new(HELD).await;
+            let workspace = foundry_proto::record::Workspace {
+                id: WorkspaceId::random(),
+                project: ProjectId::random(),
+                name: "a".into(),
+                branch: "a".into(),
+                base: "main".into(),
+                setup: None,
+            };
+            let trees = crate::workspaces::folder_in(f.data.path(), &workspace);
+            std::fs::create_dir_all(&trees).unwrap();
+            f.worktree = tempfile::tempdir_in(&trees).unwrap();
+            let data = PathBuf::from(real(f.data.path()));
+            let mut known = crate::sessions::links::OPENED;
+            known.sort_unstable();
+            for kind in [Start::Build, Start::Resumed, Start::Gate] {
+                let id = start(&f, kind).await.unwrap();
+                let settings = settings(&f, id);
+                let mut parts: Vec<&str> = paths(&settings, "allowRead")
+                    .into_iter()
+                    .filter_map(|path| Path::new(path).strip_prefix(&data).ok())
+                    .map(|part| part.iter().next().unwrap().to_str().unwrap())
+                    .collect();
+                parts.sort_unstable();
+                parts.dedup();
+                assert_eq!(parts, known, "{kind:?} {settings}");
+            }
+        }
+
+        #[tokio::test]
         async fn a_sandboxed_session_is_given_the_credentials_to_refuse_and_the_hub_to_read() {
             let f = Fx::new(HELD).await;
             let home = PathBuf::from(real(f.git_home.path()));
