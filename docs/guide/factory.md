@@ -307,7 +307,7 @@ When the Director cannot tell whether a disputed review finding needs a change, 
 
 Only an instructor's comment answers. If you paste two lines for the same finding, the newer one counts. If the issue goes to `factory:ready` with a question still open, no run starts: the label goes back to `factory:stuck`, and the factory comments once to say which question is open.
 
-Findings the Director was sure about are listed under the question as already decided. They are applied once you have answered: the factory posts the ones that need no change on the pull request as the project's **Director** login, for your decision, and gives the others to the build session to fix.
+Findings the Director was sure about are listed under the question as already decided. They are applied once you have answered: the factory posts the ones that need no change on the pull request as the project's **Director** login, for your decision, and gives the others to the build session to fix. If someone pushed to the pull request after the Director ruled, the ones that need no change are not posted, and the next review can raise them again.
 
 A comment on the issue does not answer, and does not resume the run while the question is open.
 

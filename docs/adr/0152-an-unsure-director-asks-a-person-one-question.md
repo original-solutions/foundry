@@ -15,10 +15,11 @@ When the Director ruled `unsure` on a disputed finding, the run stopped with eve
 - The question is a step on the run that asked, `director-asked`. The answers are a step on the run they start, `director-answered`, which repeats the question so that it can be read without the earlier run.
 - An answer is read only from the pull request's conversation, only from an instructor, and only when it is written after the stop. The newest line for a finding counts. The Director login is not an instructor, so the factory's own `settle` lines answer nothing.
 - `factory:ready` with a question open is held where the issue is claimed, before an attempt is spent. The label goes back to `factory:stuck` and the factory posts one comment that points to the question. The pointer does not carry the marker, since it asks nothing new.
-- The certain rulings wait for the answer instead of being applied at the stop. A `wrong` one posted at once would settle a finding on a pull request that may yet change. The coordinator posts them as the Director login when the question is answered, in the same marked comment a ruling posts, so a second try finds the first and posts nothing. It makes the same check of the login a ruling makes, and looks for the earlier comment under that login. A ruling that a comment of this run or an earlier attempt already gives for this head is not posted again. With no Director token on the coordinator the claim waits and the project's status says why.
+- The certain rulings wait for the answer instead of being applied at the stop. A `wrong` one posted at once would settle a finding on a pull request that may yet change. The coordinator posts them as the Director login when the question is answered, in the same marked comment a ruling posts, so a second try finds the first and posts nothing. It makes the same check of the login a ruling makes, and looks for the earlier comment under that login. A ruling that a comment of this run or an earlier attempt already gives for this head is not posted again. A `wrong` ruling holds only for the head the Director read: when the pull request's head has moved, it is neither posted nor recorded as decided, and the next review can raise the finding again. With no Director token on the coordinator the claim waits and the project's status says why.
 - A comment on the issue resumes no run while its question is open, because the question is answered on the pull request.
-- An answer belongs to the run it starts, and a resume of that run is told it again. A later fresh attempt is told it only when no session was, or when it carries on the pull request the question was about. Once an attempt opened its pull request for review, or a newer answer exists, the older answer is not repeated: it would tell a session to do work that is done.
+- An answer belongs to the run it starts, and a person's resume of that run is told it again. A run that carries on an earlier run's branch also records where it came from, so a resume is known by the comment floor only a resume writes. A later fresh attempt is told it only when no session was, or when it carries on the pull request the question was about. Once an attempt opened its pull request for review, or a newer answer exists, the older answer is not repeated: it would tell a session to do work that is done.
 - `<!-- foundry-decision <N>-<attempt> -->` is a marker of its own, apart from `foundry-arbiter`, because a reader such as the merge queue must tell "a person must decide" from "the Director decided".
+- The comment gives each ruling once. The stop's reason names the `unsure` findings, the decided list has the others, and the last output is the build session's message alone, so no ruling reads as the build session's words.
 - The web reads `RunDecision` on a live run and on a held-up one, behind `DIRECTOR_QUESTION_SINCE`.
 - A run stopped `arbiter-unsure` with no `director-asked` step stopped before this decision. It is answered as it was then, and `factory:ready` starts it.
 
@@ -32,12 +33,13 @@ When the Director ruled `unsure` on a disputed finding, the run stopped with eve
 ## Code
 
 - `crates/foundryd/src/factory/decision.rs`: `questions`, `complete`, `decided`, `comment`, `pointer`, `answers`, `open`, `marker`, `is_marker`
-- `crates/foundryd/src/factory/runs/question.rs`: `hold`, `given`, `waits`, `waive`, `answered_paragraph`
+- `crates/foundryd/src/factory/runs/question.rs`: `hold`, `given`, `waits`, `moved`, `waive`, `answered_paragraph`
 - `crates/foundryd/src/factory/pass/stuck_comments.rs`: `stuck_session`
 - `crates/foundryd/src/factory/github/mod.rs`: `ruling_poster`
 - `crates/foundryd/src/factory/runs/ruling.rs`: `ask_person`
 - `crates/foundryd/src/factory/ledger/steps.rs`: `DirectorAsked`, `DirectorAnswered`
 - `crates/foundryd/src/factory/runs/activity.rs`: `decision_now`
-- `crates/foundryd/src/factory/arbiter.rs`: `first_message`, `is_posted`
+- `crates/foundryd/src/factory/arbiter.rs`: `first_message`, `is_posted`, `asks_text`
+- `crates/foundryd/src/factory/runs/resumed.rs`: `resumed_by_person`
 - `crates/foundry-proto/src/factory.rs`: `RunDecision`
 - `crates/foundry-proto/src/messages.rs`: `DIRECTOR_QUESTION_SINCE`
