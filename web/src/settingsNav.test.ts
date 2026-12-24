@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FactorySettings, Lesson, MachineHeld, MachineSample, Project, ProjectFactory, Schedule } from "./api";
 import type { MachineView } from "./fleet";
-import type { AccountRecord } from "./generated/wire";
+import type { AccountRecord, AwaySettings } from "./generated/wire";
 import { settingsLine } from "./factory";
 import type { Notify } from "./notify";
 import { navEntries, type NavEntry, type NavInput } from "./settingsNav";
@@ -241,5 +241,43 @@ describe("navEntries", () => {
 
   it("lists machines only under Machines", () => {
     expect(entries().filter((e) => e.machines !== undefined).map((e) => e.category)).toEqual(["machines"]);
+  });
+});
+
+describe("unattended work", () => {
+  const away: AwaySettings = { digest_at: "07:30", zone: "Europe/Warsaw", notify: [] };
+  const three = [machine("m1", { acting: true, rank: 1 }), machine("m2", { rank: 2 }), machine("m3", { rank: 3 })];
+  const secrets = (...ids: string[]) => Object.fromEntries(["m1", "m2", "m3"].map((id) => [id, { notify_webhook: ids.includes(id) } as MachineHeld]));
+  const summary = (extra: Partial<NavInput>) => entry("notifications", { machines: three, ...extra }).summary;
+
+  it("keeps the Notifications summary as it is while away was never saved", () => {
+    expect(summary({ held: secrets("m1", "m2") })).toBe("cards · catch-up");
+  });
+
+  it("adds the digest time and how many machines hold the webhook", () => {
+    expect(summary({ away, held: secrets("m1", "m2") })).toBe("cards · catch-up · digest 07:30 · webhook on 2 of 3");
+  });
+
+  it("says no webhook when no machine holds it, or none has said", () => {
+    expect(summary({ away, held: secrets() })).toBe("cards · catch-up · digest 07:30 · no webhook");
+    expect(summary({ away })).toBe("cards · catch-up · digest 07:30 · no webhook");
+  });
+
+  it("says when the acting coordinator is not one of the machines that hold it", () => {
+    expect(summary({ away, held: secrets("m2") })).toBe("cards · catch-up · digest 07:30 · webhook on 1 of 3 · not on the coordinator");
+    expect(summary({ away, held: secrets("m1") })).toBe("cards · catch-up · digest 07:30 · webhook on 1 of 3");
+  });
+
+  it("claims nothing about the coordinator while no machine is acting", () => {
+    expect(summary({ away, held: secrets("m2"), machines: three.map((m) => ({ ...m, acting: false })) })).toBe("cards · catch-up · digest 07:30 · webhook on 1 of 3");
+  });
+
+  it("counts only the machines in the coordinator order", () => {
+    const machines = [three[0], three[1], machine("m3")];
+    expect(summary({ away, machines, held: secrets("m1", "m3") })).toBe("cards · catch-up · digest 07:30 · webhook on 1 of 2");
+  });
+
+  it("keeps all off in front when every browser choice is off", () => {
+    expect(summary({ away, notify: { cards: false, desktop: false, away: false } })).toBe("all off · digest 07:30 · no webhook");
   });
 });

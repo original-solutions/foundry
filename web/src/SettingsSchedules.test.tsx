@@ -1,13 +1,14 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Schedule, When } from "./api";
 import { emptyState, type MachineView } from "./fleet";
-import { SCHEDULES_SINCE } from "./generated/limits";
-import type { AccountSettings, Capabilities } from "./generated/wire";
+import { AWAY_SINCE, SCHEDULES_SINCE } from "./generated/limits";
+import type { ScheduleSlot, SlotEvent } from "./generated/rest";
+import type { AccountSettings, Capabilities, TrailEvent } from "./generated/wire";
 import { SettingsSchedules } from "./SettingsSchedules";
 import { settings } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -42,14 +43,16 @@ function Harness({
   onSchedule,
   accounts,
   capabilities = {},
+  protocols,
 }: {
   machines?: MachineView[];
   onSchedule?: (when: When) => void;
   accounts?: AccountSettings;
   capabilities?: Record<string, Capabilities>;
+  protocols?: Record<string, number>;
 }) {
   const [seq, setSeq] = useState(1);
-  const state = { ...emptyState, synced: true, settings: settings({ seq, ...(accounts ? { accounts } : {}) }), capabilities };
+  const state = { ...emptyState, synced: true, settings: settings({ seq, ...(accounts ? { accounts } : {}) }), capabilities, ...(protocols ? { protocols } : {}) };
   return (
     <>
       <button type="button" onClick={() => setSeq((s) => s + 1)}>
@@ -80,7 +83,7 @@ describe("SettingsSchedules", () => {
     const on = row("Bump the deps");
     expect(on.textContent).toContain("demo");
     expect(on.textContent).toContain("Weekdays at 09:00 · Australia/Brisbane");
-    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus");
+    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · 120 min, then end");
     expect(on.textContent).toContain("Next run Tue 1 Dec, 09:00");
     expect(on.textContent).toContain("Last fired Mon 30 Nov, 09:00");
     expect(on.textContent).not.toContain("and run the tests");
@@ -116,11 +119,14 @@ describe("SettingsSchedules", () => {
       "Run now Triage the new issues",
       "Resume Triage the new issues",
       "Edit Triage the new issues",
+      "History Triage the new issues",
       "Remove Triage the new issues",
       "Run now Bump the deps",
       "Pause Bump the deps",
       "Edit Bump the deps",
+      "History Bump the deps",
       "Remove Bump the deps",
+      "History Summarise the week",
       "Remove Summarise the week",
     ]);
   });
@@ -789,8 +795,8 @@ describe("SettingsSchedules edit", () => {
     mockFetch(listed(paused, active, orphan));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    expect(within(on).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Pause", "Edit", "Remove"]);
-    expect(within(row("Triage the new issues")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Resume", "Edit", "Remove"]);
+    expect(within(on).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Pause", "Edit", "History", "Remove"]);
+    expect(within(row("Triage the new issues")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Resume", "Edit", "History", "Remove"]);
     expect(edit(on)!.getAttribute("aria-label")).toBe("Edit Bump the deps");
     expect(edit(row("Summarise the week"))).toBeNull();
   });
@@ -1081,8 +1087,8 @@ describe("SettingsSchedules effort", () => {
     mockFetch(listed({ ...active, effort: "max" }, paused));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · max");
-    expect(row("Triage the new issues").querySelectorAll("p")[1].textContent).toBe("demo · Every week on Mon at 08:30 · Australia/Brisbane · opus");
+    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · max · 120 min, then end");
+    expect(row("Triage the new issues").querySelectorAll("p")[1].textContent).toBe("demo · Every week on Mon at 08:30 · Australia/Brisbane · opus · 120 min, then end");
   });
 
   it("opens Edit with a Model picker and the schedule's effort", async () => {
@@ -1232,5 +1238,205 @@ describe("SettingsSchedules effort", () => {
     await runOn(on, "m2");
     await within(row("Bump the deps")).findByText("Started");
     expect(calls.find((c) => c.url.endsWith("/sessions"))!.body).toEqual({ model: "opus", prompt: "Bump the deps\nand run the tests" });
+  });
+});
+
+describe("unattended work", () => {
+  const MIN = 60_000;
+  const by = (writer: string, at: number, event: TrailEvent): SlotEvent => ({ writer, writer_name: `${writer}-name`, at, event });
+  const fired = by("hub", MON_9AM, { event: "fired", name: "nightly-deps" });
+  const placed = by("hub", MON_9AM + 1000, { event: "placed", machine: "w1", workspace: "ws1" });
+  const started = by("w1", MON_9AM + MIN, { event: "started", session: "se1", limit_minutes: 10, on_limit: "stop" });
+  const w1: MachineView = { id: "w1", name: "worker-one", listed: true, status: "online", acting: false, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] };
+
+  const openHistory = async (answer: Response, over: Partial<Parameters<typeof Harness>[0]> = {}, entry: Entry = active) => {
+    const calls = mockFetch(listed(entry), answer);
+    await renderApp(<Harness machines={[w1]} {...over} />);
+    const name = entry.prompt.split("\n")[0]!;
+    fireEvent.click(await screen.findByRole("button", { name: `History ${name}` }));
+    return calls;
+  };
+  const shown = async () => {
+    const list = await screen.findByRole("list", { name: "History of Bump the deps" });
+    return within(list)
+      .getAllByRole("group")
+      .map((slot) => [slot.getAttribute("aria-label"), ...within(slot).queryAllByRole("listitem").map((e) => e.textContent)]);
+  };
+
+  it("ends a row's second line with its limit and what happens then", async () => {
+    mockFetch(listed({ ...active, limit_minutes: 45, on_limit: "notify" }, { ...paused, effort: "max", on_limit: "notify" }, orphan));
+    await renderApp(<Harness />);
+    await screen.findByRole("listitem", { name: "Bump the deps" });
+    const line = (name: string) => row(name).querySelectorAll("p")[1].textContent;
+    expect(line("Bump the deps")).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · 45 min, then tell");
+    expect(line("Triage the new issues")).toMatch(/ · opus · max · 120 min, then tell$/);
+    expect(line("Summarise the week")).toMatch(/ · opus · 120 min, then end$/);
+  });
+
+  it("lists a schedule's runs newest first, each with its machine, its end, how long it took and its events in words", async () => {
+    const slots: ScheduleSlot[] = [
+      { slot: TUE_9AM, end: "not_started", events: [by("hub", TUE_9AM + MIN, { event: "fired", name: "nightly-deps" })] },
+      {
+        slot: MON_9AM,
+        end: "ended",
+        transcript: "kept",
+        events: [
+          fired,
+          placed,
+          started,
+          by("w1", MON_9AM + MIN, { event: "first_prompt", transcript: "/t/se1.jsonl" }),
+          by("w1", MON_9AM + 2 * MIN, { event: "state", to: "working" }),
+          by("w1", MON_9AM + 3 * MIN, { event: "state", to: "waiting_for_you", waiting_for: "Bash" }),
+          by("w1", MON_9AM + 11 * MIN, { event: "over_limit", action: "stop", limit_minutes: 10 }),
+          by("w1", MON_9AM + 12 * MIN, { event: "ended", code: 143 }),
+          by("w1", MON_9AM + 12 * MIN, { event: "limit_done", action: "stop" }),
+        ],
+      },
+    ];
+    const calls = await openHistory(json(200, { slots }));
+    expect(await shown()).toEqual([
+      ["Tue 1 Dec, 09:00"],
+      [
+        "Mon 30 Nov, 09:00",
+        "Mon 30 Nov, 09:00 fired",
+        "Mon 30 Nov, 09:00 placed on worker-one",
+        "Mon 30 Nov, 09:01 started with a 10-minute limit, then end",
+        "Mon 30 Nov, 09:01 first prompt · /t/se1.jsonl",
+        "Mon 30 Nov, 09:02 working",
+        "Mon 30 Nov, 09:03 waiting for you, waiting for Bash",
+        "Mon 30 Nov, 09:11 over its limit after 10 minutes",
+        "Mon 30 Nov, 09:12 ended (143)",
+        "Mon 30 Nov, 09:12 stopped at its limit",
+      ],
+    ]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · ended · 11m 0s");
+    expect(screen.getByRole("group", { name: "Tue 1 Dec, 09:00" }).querySelector("p")!.textContent).toBe("Tue 1 Dec, 09:00 · fired at Tue 1 Dec, 09:01, not started");
+    expect(calls.at(-1)).toMatchObject({ url: "/api/schedules/s1/runs", method: "GET" });
+  });
+
+  it("words a run that was told at its limit, could not be stopped, was prompted by a person or was archived", async () => {
+    const slots: ScheduleSlot[] = [
+      {
+        slot: MON_9AM,
+        end: "archived",
+        events: [
+          fired,
+          placed,
+          by("w1", MON_9AM + MIN, { event: "started", session: "se1", limit_minutes: 90, on_limit: "notify" }),
+          by("w1", MON_9AM + MIN, { event: "first_prompt" }),
+          by("w1", MON_9AM + MIN, { event: "prompted" }),
+          by("w1", MON_9AM + MIN, { event: "limit_done", action: "notify" }),
+          by("w1", MON_9AM + MIN, { event: "stop_failed" }),
+          by("w1", MON_9AM + 2 * MIN, { event: "ended" }),
+          by("w1", MON_9AM + 3 * MIN, { event: "archived" }),
+        ],
+      },
+    ];
+    await openHistory(json(200, { slots }));
+    const [[, ...events]] = await shown();
+    expect(events.slice(2).map((e) => e!.replace(/^.*?:\d\d /, ""))).toEqual(["started with a 90-minute limit, then tell", "first prompt", "prompted by a person", "told at its limit", "could not stop it", "ended", "archived"]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · archived · 1m 0s");
+  });
+
+  it("names the machine a run was placed on last when it was placed twice", async () => {
+    const moved = by("hub", MON_9AM + 2000, { event: "placed", machine: "w2", workspace: "ws2" });
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, end: "running", events: [fired, placed, moved] }] }), { machines: [w1, { ...w1, id: "w2", name: "worker-two" }] });
+    expect((await shown())[0]!.slice(2)).toEqual(["Mon 30 Nov, 09:00 placed on worker-one", "Mon 30 Nov, 09:00 placed on worker-two"]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toMatch(/^Mon 30 Nov, 09:00 · worker-two · /);
+  });
+
+  it("says why a run could not be placed, and names no machine for it", async () => {
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, end: "place_failed", events: [fired, by("hub", MON_9AM, { event: "place_failed", reason: "no room" })] }] }));
+    expect(await shown()).toEqual([["Mon 30 Nov, 09:00", "Mon 30 Nov, 09:00 fired", "Mon 30 Nov, 09:00 could not place: no room"]]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · placement failed");
+  });
+
+  it.each([
+    ["gone", "first prompt · transcript gone"],
+    ["elsewhere", "first prompt · /t/se1.jsonl on w1-name"],
+  ] as const)("shows a transcript that is %s as that", async (transcript, words) => {
+    const slot: ScheduleSlot = { slot: MON_9AM, end: "running", transcript, events: [fired, placed, started, by("w1", MON_9AM + MIN, { event: "first_prompt", transcript: "/t/se1.jsonl" })] };
+    await openHistory(json(200, { slots: [slot] }));
+    expect((await shown())[0]!.at(-1)).toBe(`Mon 30 Nov, 09:01 ${words}`);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · worker-one · still running");
+  });
+
+  it("words each run's end as the daemon sends it", async () => {
+    const ends = [
+      ["archived", "archived"],
+      ["ended", "ended"],
+      ["place_failed", "placement failed"],
+      ["not_started", "fired at Mon 30 Nov, 09:00, not started"],
+      ["running", "still running"],
+    ] as const;
+    const slots: ScheduleSlot[] = ends.map(([end], day) => ({ slot: MON_9AM + day * 24 * 60 * MIN, end, events: [fired, placed] }));
+    await openHistory(json(200, { slots }));
+    const list = await screen.findByRole("list", { name: "History of Bump the deps" });
+    const lines = within(list).getAllByRole("group").map((slot) => slot.querySelector("p")!.textContent!.split(" · ").at(-1));
+    expect(lines).toEqual(ends.map(([, words]) => words));
+  });
+
+  it("takes whether a run started from the daemon's end, not from its events", async () => {
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, end: "running", events: [fired] }] }));
+    expect(await shown()).toEqual([["Mon 30 Nov, 09:00", "Mon 30 Nov, 09:00 fired"]]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · still running");
+  });
+
+  it("still lists a not-started run's events when it has more than its firing", async () => {
+    await openHistory(json(200, { slots: [{ slot: MON_9AM, end: "not_started", events: [fired, started] }] }));
+    expect(await shown()).toEqual([["Mon 30 Nov, 09:00", "Mon 30 Nov, 09:00 fired", "Mon 30 Nov, 09:01 started with a 10-minute limit, then end"]]);
+    expect(screen.getByRole("group", { name: "Mon 30 Nov, 09:00" }).querySelector("p")!.textContent).toBe("Mon 30 Nov, 09:00 · fired at Mon 30 Nov, 09:00, not started");
+  });
+
+  it("says a schedule has no runs yet, for an orphan too, and hides the list again", async () => {
+    await openHistory(json(200, { slots: [] }), {}, orphan);
+    const button = screen.getByRole("button", { name: "History Summarise the week" });
+    expect(await screen.findByText("No runs yet.")).toBeDefined();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(button);
+    expect(screen.queryByText("No runs yet.")).toBeNull();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("says why the history could not be read", async () => {
+    await openHistory(json(500, { error: "store is closed" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not read the history: store is closed");
+  });
+
+  it("says the history is loading, then reads it again while it is open, keeping it if that fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    let answer: (response: Response) => void = () => {};
+    const first = new Promise<Response>((resolve) => (answer = resolve));
+    const { calls } = fakeDaemon({}, listed(active), first, json(200, { slots: [{ slot: MON_9AM, events: [fired, placed, started] }] }), json(500, { error: "store is closed" }));
+    await renderApp(<Harness machines={[w1]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "History Bump the deps" }));
+    expect(await screen.findByText("Loading…")).toBeDefined();
+    await act(async () => answer(json(200, { slots: [] })));
+    expect(await screen.findByText("No runs yet.")).toBeDefined();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await screen.findByRole("list", { name: "History of Bump the deps" })).toBeDefined();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(calls).toHaveLength(4);
+    expect(screen.getByRole("list", { name: "History of Bump the deps" })).toBeDefined();
+    expect(screen.queryByText(/Could not read the history/)).toBeNull();
+  });
+
+  it("keeps History readable while the acting coordinator is too old to change a schedule", async () => {
+    mockFetch(listed(active), json(200, { slots: [] }));
+    await renderApp(<Harness machines={[{ ...w1, acting: true }]} protocols={{ w1: SCHEDULES_SINCE - 1 }} />);
+    expect((await screen.findByRole("button", { name: "Edit Bump the deps" })).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "History Bump the deps" }));
+    expect(await screen.findByText("No runs yet.")).toBeDefined();
+  });
+
+  it("locks only the limit fields in Edit while the acting coordinator does not know them", async () => {
+    mockFetch(listed(active));
+    await renderApp(<Harness machines={[{ ...w1, acting: true }]} protocols={{ w1: AWAY_SINCE - 1 }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Bump the deps" }));
+    expect(screen.getByLabelText("Stop after").hasAttribute("disabled")).toBe(true);
+    expect(screen.getByLabelText("Task").hasAttribute("disabled")).toBe(false);
+    expect(row("Bump the deps").textContent).toContain(`once the acting coordinator speaks protocol ${AWAY_SINCE}`);
   });
 });

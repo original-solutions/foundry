@@ -11018,6 +11018,14 @@ mod limit {
         until("limit_done to be written", || !done(run).is_empty()).await;
     }
 
+    async fn until_exit_applied(run: &Run) {
+        run.f.until_state(run.id, SessionState::Finished).await;
+        until("the exit to be applied", || {
+            run.f.sessions.inner.live(run.id).is_none()
+        })
+        .await;
+    }
+
     async fn restart(run: &mut Run, before_adopt: impl FnOnce(&Sessions)) {
         let f = &mut run.f;
         f.server.abort();
@@ -11312,7 +11320,7 @@ mod limit {
         let mut run = scheduled_with("- wait_input\n- exit: 0\n", Some((None, None))).await;
         working(&run).await;
         run.f.enter(run.id).await;
-        run.f.until_state(run.id, SessionState::Finished).await;
+        until_exit_applied(&run).await;
         note(
             &run.f,
             run.schedule,
@@ -11393,7 +11401,7 @@ mod limit {
             .await;
             working(&run).await;
             run.f.enter(run.id).await;
-            run.f.until_state(run.id, SessionState::Finished).await;
+            until_exit_applied(&run).await;
             over_notify(&run);
             restart(&mut run, |_| {}).await;
             assert!(done(&run).is_empty());
@@ -12506,5 +12514,222 @@ mod limit {
             task.is_finished()
         })
         .await;
+    }
+
+    mod away {
+        use foundry_proto::settings::{AwayKind, AwaySettings};
+
+        use super::*;
+        use crate::attention::Attention;
+        use crate::coordinator::Coordinator;
+        use crate::digest::webhook::{Parts, Poster};
+        use crate::raise::{Item, Kind};
+        use crate::secrets::NOTIFY_WEBHOOK;
+
+        const LIMIT: u32 = 10;
+
+        struct NoDialer;
+
+        impl Dialer for NoDialer {
+            fn dial(&self, _machine: &Machine) -> BoxFuture<'static, std::io::Result<Conn>> {
+                Box::pin(async { Err(std::io::Error::other("no machine is dialled")) })
+            }
+        }
+
+        async fn started_with_its_prompt() -> Run {
+            let f = Fixture::new(ALIVE).await;
+            let clock = Arc::new(FakeClock::new());
+            let now = crate::wall::system_ms();
+            let wall = Arc::new(Wall(AtomicU64::new(now)));
+            let _ = f.sessions.inner.clock.set(clock.clone());
+            let _ = f.sessions.inner.wall.set(wall.clone());
+            let schedule_id = ScheduleId::random();
+            let slot = EpochMs(now - MINUTE_MS);
+            set_schedule(
+                &f,
+                1,
+                Some(schedule(schedule_id, Some(LIMIT), Some(OnLimit::Stop))),
+            );
+            let choice = StartChoice {
+                origin: Some(Origin::Scheduled {
+                    schedule: schedule_id,
+                    slot,
+                }),
+                limit_minutes: Some(LIMIT),
+                on_limit: Some(OnLimit::Stop),
+                ..StartChoice::default()
+            };
+            let id = f
+                .sessions
+                .start_chosen(
+                    WorkspaceId::random(),
+                    f.worktree.path(),
+                    MODEL,
+                    None,
+                    &choice,
+                )
+                .await
+                .unwrap();
+            let run = Run {
+                f,
+                clock,
+                wall,
+                id,
+                schedule: schedule_id,
+                slot,
+            };
+            until("started to be written", || !trail(&run).is_empty()).await;
+            prompt(&run).await;
+            run
+        }
+
+        async fn prompt(run: &Run) {
+            let body = r#"{"hook_event_name":"UserPromptSubmit","session_id":"conv-1","transcript_path":"/t/conv-1.jsonl","prompt":"go"}"#;
+            assert_eq!(
+                loopback_hook(&run.f, run.id, body).await,
+                StatusCode::NO_CONTENT
+            );
+        }
+
+        fn node(run: &Run) -> (Peers, Arc<Coordinator>, Arc<Attention>) {
+            let (me, store) = (run.f.me, run.f.store.clone());
+            let peers = Peers::new(me, store.clone(), Arc::new(NoDialer));
+            let coordinator = Arc::new(Coordinator::new(me, store.clone(), peers.clone()));
+            peers.coordinate(coordinator.clone());
+            let attention = Attention::new(me, store, peers.clone(), coordinator.clone());
+            (peers, coordinator, Arc::new(attention))
+        }
+
+        async fn over_limit_items(run: &Run) -> Vec<Item> {
+            let (_, _, attention) = node(run);
+            let mut items = attention.items().await.unwrap();
+            items.retain(|item| item.kind == Kind::ScheduledOverLimit);
+            items
+        }
+
+        async fn posted(run: &Run) -> Vec<serde_json::Value> {
+            let (told, mut posts) = tokio::sync::mpsc::unbounded_channel();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/hook", listener.local_addr().unwrap());
+            let hook = Router::new().fallback(move |body: String| {
+                told.send(body).unwrap();
+                async {}
+            });
+            let hook = tokio::spawn(async move { axum::serve(listener, hook).await });
+            {
+                let mut store = run.f.store.lock().unwrap();
+                let mut held = store.settings().unwrap();
+                held.seq += 1;
+                held.machines = vec![Machine {
+                    id: run.f.me,
+                    name: "tower".into(),
+                    address: "100.64.0.7".into(),
+                    key: Default::default(),
+                }];
+                held.away = Some(AwaySettings {
+                    digest_at: "07:30".into(),
+                    zone: "UTC".into(),
+                    notify: [AwayKind::ScheduledOverLimit].into(),
+                });
+                assert!(store.apply_settings(held).unwrap());
+            }
+            let secrets = Arc::new(MemorySecrets::default());
+            secrets.set(NOTIFY_WEBHOOK, &url).unwrap();
+            let (peers, coordinator, attention) = node(run);
+            let poster = Poster::new(Parts {
+                me: run.f.me,
+                attention,
+                store: run.f.store.clone(),
+                peers,
+                coordinator,
+                secrets,
+                wall: run.wall.clone(),
+                clock: run.clock.clone(),
+                port: 7420,
+                within: Duration::from_secs(10),
+                statuses: crate::api::factory::believed_statuses,
+                failing: Arc::default(),
+            });
+
+            tokio::time::pause();
+            let poster = tokio::spawn(poster.run());
+            let mut bodies = Vec::new();
+            while let Ok(body) = tokio::time::timeout(5 * MINUTE, posts.recv()).await {
+                bodies.push(serde_json::from_str(&body.unwrap()).unwrap());
+            }
+            assert!(!poster.is_finished());
+            poster.abort();
+            hook.abort();
+            tokio::time::resume();
+            bodies
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_session_past_its_10_minutes_is_ended_and_its_item_is_posted() {
+            let run = started_with_its_prompt().await;
+            pass_time(&run, 9 * MINUTE);
+            pass(&run).await;
+            assert!(overs(&run).is_empty());
+            pass_time(&run, MINUTE);
+            pass(&run).await;
+            run.f.until_state(run.id, SessionState::Finished).await;
+            until_done(&run).await;
+
+            let mut held = trail(&run);
+            held.retain(|event| !matches!(event, TrailEvent::State { .. }));
+            assert!(
+                matches!(
+                    held.as_slice(),
+                    [
+                        TrailEvent::Started {
+                            limit_minutes: LIMIT,
+                            on_limit: OnLimit::Stop,
+                            ..
+                        },
+                        TrailEvent::FirstPrompt { .. },
+                        TrailEvent::OverLimit {
+                            action: OnLimit::Stop,
+                            limit_minutes: LIMIT,
+                        },
+                        TrailEvent::Ended { .. },
+                        TrailEvent::LimitDone {
+                            action: OnLimit::Stop,
+                        },
+                    ]
+                ),
+                "{held:?}"
+            );
+
+            let items = over_limit_items(&run).await;
+            assert_eq!(items.len(), 1, "{items:?}");
+            let detail = items[0].detail.as_deref().unwrap();
+            assert!(detail.starts_with("nightly-deps on "), "{detail}");
+            assert!(detail.contains(": stopped after 10 minutes"), "{detail}");
+
+            let posts = posted(&run).await;
+            assert_eq!(posts.len(), 1, "{posts:?}");
+            assert_eq!(posts[0]["kind"], "scheduled_over_limit");
+            assert_eq!(posts[0]["title"], "Scheduled session over its limit");
+            assert_eq!(
+                posts[0]["what"],
+                "The scheduled session of nightly-deps on tower passed its 10-minute limit"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_session_a_person_prompts_before_its_limit_is_left_running() {
+            let run = started_with_its_prompt().await;
+            pass_time(&run, 5 * MINUTE);
+            prompt(&run).await;
+            assert_eq!(count(&run, |event| *event == TrailEvent::Prompted), 1);
+            pass_time(&run, 500 * MINUTE);
+            pass(&run).await;
+            pass(&run).await;
+            assert_eq!(overs(&run), []);
+            assert_eq!(done(&run), []);
+            assert_eq!(run.f.state(run.id), Some(SessionState::Working));
+            assert_eq!(over_limit_items(&run).await, []);
+            assert_eq!(posted(&run).await, Vec::<serde_json::Value>::new());
+        }
     }
 }

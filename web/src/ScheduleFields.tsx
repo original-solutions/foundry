@@ -2,12 +2,14 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { Project, When } from "./api";
 import { scheduleOf } from "./composerPlan";
+import { SCHEDULE_LIMIT_MAX, SCHEDULE_LIMIT_MIN } from "./generated/limits";
 import { inlineField } from "./Modal";
-import { browserZone, clockOf, createSchedule, days, slotText, whenOf, type Day, type NewSchedule } from "./scheduleApi";
+import { browserZone, clockOf, createSchedule, days, limitInRange, limitOf, limitOutOfRange, minutesOf, slotText, whenOf, type Day, type Limit, type NewSchedule } from "./scheduleApi";
 
 interface ScheduleState {
   repeating: boolean;
   sending: NewSchedule | undefined;
+  limitOff: string | undefined;
   pending: boolean;
   scheduled: boolean;
   settled: boolean;
@@ -15,11 +17,54 @@ interface ScheduleState {
   refusal: string | undefined;
 }
 
-export const idleSchedule: ScheduleState = { repeating: false, sending: undefined, pending: false, scheduled: false, settled: false, outcome: undefined, refusal: undefined };
+export const idleSchedule: ScheduleState = { repeating: false, sending: undefined, limitOff: undefined, pending: false, scheduled: false, settled: false, outcome: undefined, refusal: undefined };
 
 export interface ScheduleHandle {
   send: () => void;
   reset: () => void;
+}
+
+export const typedLimit = (limit: Limit) => ({ minutes: String(limit.minutes ?? ""), then: limit.then });
+
+export type TypedLimit = ReturnType<typeof typedLimit>;
+
+export const limitTyped = (typed: TypedLimit): Limit => ({ minutes: minutesOf(typed.minutes), then: typed.then });
+
+export function LimitFields({ limit, disabled, onLimit }: { limit: TypedLimit; disabled: boolean; onLimit: (limit: TypedLimit) => void }) {
+  const outOfRange = !limitInRange(limitTyped(limit));
+  return (
+    <>
+      <label className="flex items-center gap-1.5">
+        Stop after
+        <input
+          type="number"
+          name="limit_minutes"
+          aria-label="Stop after"
+          aria-invalid={outOfRange || undefined}
+          min={SCHEDULE_LIMIT_MIN}
+          max={SCHEDULE_LIMIT_MAX}
+          step={1}
+          value={limit.minutes}
+          disabled={disabled}
+          onChange={(e) => onLimit({ ...limit, minutes: e.target.value })}
+          className={`${inlineField} w-16`}
+        />
+        <span>min</span>
+      </label>
+      <label className="flex items-center gap-1.5">
+        Then
+        <select name="on_limit" aria-label="Then" value={limit.then} disabled={disabled} onChange={(e) => onLimit({ ...limit, then: e.target.value as Limit["then"] })} className={`${inlineField} font-sans`}>
+          <option value="stop">End it</option>
+          <option value="notify">Only tell me</option>
+        </select>
+      </label>
+      {outOfRange && (
+        <span role="alert" className="text-red-400">
+          {limitOutOfRange}
+        </span>
+      )}
+    </>
+  );
 }
 
 export function ScheduleFields({
@@ -50,15 +95,18 @@ export function ScheduleFields({
   const [repeat, setRepeat] = useState<"" | When["every"]>(initial?.every ?? "");
   const [time, setTime] = useState(initial ? clockOf(initial.hour, initial.minute) : "09:00");
   const [day, setDay] = useState<Day>(initial?.every === "week" ? initial.day : "mon");
+  const [typed, setTyped] = useState(() => typedLimit(limitOf({})));
+  const limit = limitTyped(typed);
   const schedule = useMutation({ mutationFn: createSchedule });
   const repeating = repeat !== "";
-  const sending = scheduleOf({ project, base, name, model, effort, prompt, when: repeating ? whenOf(repeat, time, day) : undefined, zone: browserZone() });
+  const sending = scheduleOf({ project, base, name, model, effort, prompt, when: repeating ? whenOf(repeat, time, day) : undefined, zone: browserZone(), limit });
   const scheduled = repeating && schedule.isSuccess && sending !== undefined && JSON.stringify(schedule.variables) === JSON.stringify(sending);
   const outcome =
     scheduled && schedule.data ? (schedule.data.next === null ? "Scheduled." : `Scheduled. Next run ${slotText(schedule.data.next, schedule.variables?.zone ?? browserZone())}.`) : undefined;
   const state: ScheduleState = {
     repeating,
     sending,
+    limitOff: repeating && !limitInRange(limit) ? limitOutOfRange : undefined,
     pending: schedule.isPending,
     scheduled,
     settled: schedule.isError || schedule.isSuccess,
@@ -120,6 +168,7 @@ export function ScheduleFields({
           <span>{browserZone()}</span>
         </label>
       )}
+      {repeating && <LimitFields limit={typed} disabled={off} onLimit={setTyped} />}
     </>
   );
 }

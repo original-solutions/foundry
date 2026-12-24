@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, resumeRun, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, setIssueLabels, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
-import { json } from "./test-utils";
+import { ApiError, resumeRun, type Skill, type SkillId, HIDDEN_BEFORE_FLAG, archiveWorkspace, saveFactorySettings, setIssueLabels, post, closeTerminal, searchIssues, createWorkspace, installUpdate, listMachines, sendFile, sendWorkspaceFile, digest, sessionBriefs, sessionTrail, thisMachine, unsettleSession, forgetSession, workspaceChanges, workspaceCommit, workspaceShipping } from "./api";
+import { json, mockFetch } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -524,5 +524,26 @@ describe("setIssueLabels", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).message).toBe(reason);
     expect((error as ApiError).status).toBe(status);
+  });
+});
+
+describe("unattended work", () => {
+  const empty = { from: 5, needs_you: [], wedged_runs: [], wedged_slots: [], ready: [], merged: [], merged_by_factory: [], held: [], ended: [], scheduled: [] };
+
+  it("reads the digest since a moment from GET /api/digest", async () => {
+    const ready = [{ project: "p1", project_name: "acme/webapp", run: "r1", issue: 7, issue_url: "https://github.com/acme/webapp/issues/7" }];
+    const calls = mockFetch(json(200, { ...empty, ready }));
+    expect(await digest(5)).toEqual({ ...empty, ready });
+    expect(calls).toEqual([{ url: "/api/digest?since=5", method: "GET", body: undefined }]);
+  });
+
+  it("reads a list the daemon left out as empty", async () => {
+    answer(json(200, {}));
+    expect(await digest(5)).toEqual(empty);
+  });
+
+  it("gives back the daemon's reason when the digest cannot be read", async () => {
+    answer(json(503, { error: "the store is busy" }));
+    await expect(digest(5)).rejects.toThrow("the store is busy");
   });
 });

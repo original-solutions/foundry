@@ -196,7 +196,7 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 
 You do not have to watch the board. Foundry tells you once when a session finishes its turn, and once when one needs you. A session needs you when it is waiting for you, stuck after ten minutes with no output, or failed. A session in a live factory run never needs you, since the factory tends it. It raises no toast or alert when it waits, is stuck or failed, the tab does not count it, and the **While you were away** card shows it as the board does. You are still told when it finishes its turn. If its run is then held up, a session in it that already waits, is stuck or failed needs you, and you are told then. You get no toast for a terminal that is on screen.
 
-[**Settings → Notifications**](settings.md) is where you choose how the news reaches you. Open it from Settings' own list, or pick **Settings: Notifications** in the jump palette. A change there takes effect at once.
+[**Settings → Notifications**](settings.md) is where you choose how the news reaches you. Open it from Settings' own list, or pick **Settings: Notifications** in the jump palette. **Cards in the page**, **Desktop alerts** and **Catch-up when you come back** take effect at once. **When nobody is watching** waits in the bar until you save it.
 
 ![Settings → Notifications with Cards in the page and Catch-up when you come back on, Desktop alerts off, and the browser's permission not asked yet](images/settings-notifications.png)
 
@@ -222,7 +222,17 @@ Up to three toasts show at once, the newest on top. A toast for a finished turn 
 
 ### The catch-up
 
-Come back to the page after two minutes or more, in another tab or app, or after closing it, and a **While you were away** card heads the stack. It says how long you were away, then gives one line for each session that changed or needs you, most urgent first. A line shows the state, the turns and tool calls since, and the question or last words. A session that started while you were away is marked **New**. Click a line to open it. The X button, or `Esc`, closes the card. If nothing moved, nothing shows.
+Come back to the page after two minutes or more, in another tab or app, or after closing it, and a **While you were away** card heads the stack. It says how long you were away, then gives one line for each session that changed or needs you, most urgent first. A line shows the state, the turns and tool calls since, and the question or last words. A session that started while you were away is marked **New**. Once Foundry has caught up with a machine after you come back, what its sessions do next is not added to the card, except that a session that comes to need you is added while the card lists a session that changed. Click a line to open it. The X button, or `Esc`, closes the card. If no session moved and the fleet has nothing to list, nothing shows.
+
+Above the sessions, **Fleet** lists what the whole fleet did while you were away. It shows under the same rule as the card, and a heading with nothing under it is left out:
+
+- **Needs you now**: what waits for a person.
+- **Wedged since**: factory runs that got stuck while you were away, and scheduled sessions that got stuck, failed or ran past their limit.
+- **Ready for review**: open pull requests, with what was **Merged**, **Merged by the factory** and **Held** under it.
+- **Ended without a merge**: runs whose pull request was closed unmerged, or whose issue was closed.
+- **Scheduled sessions**: each scheduled run and how it ended, and any that did not start.
+
+A factory run that has since finished is listed only where it finished, unless it got stuck first: its **Wedged since** line stays. A run that has since gone back to building or got stuck, or that a newer attempt has replaced, is left out of **Ready for review**. A run that no longer has a card on the Flow board opens its pull request, or its issue when it has none. A line links to its card, session, pull request or issue while there is one to open. If the fleet's part cannot be read, the card says "Could not read the fleet's digest" with the reason, even when no session moved, and any sessions still show.
 
 ## When something needs you
 
@@ -251,6 +261,13 @@ Everything else that needs a person is a fleet alert. An alert about a terminal 
 - **Gateway refuses session keys** stands while the last session key a machine asked its gateway for was not issued. It names the reason and what to do: enroll the machine, enroll it again after a revoke, set its clock right, or read the daemon log and check the gateway. On a machine started with `FOUNDRY_GATEWAY_KEYS=issued-or-static` it also stands after the gateway answers that the machine is revoked when a session ends and its keys are revoked there. It clears at the next key that gateway issues, or after a revoke at the next key asked for since, and does not show while the machine uses another gateway or none.
 - **Sessions use the static gateway key** stands while a session or a review round on the machine uses the static key and not one issued to it: "a key in a session's environment can be copied and spends the whole pool until it is replaced everywhere". It clears when the last such session or round ends. A machine started with `FOUNDRY_GATEWAY_KEYS=issued-or-static` uses the static key when the gateway refuses it a key for any reason but a revoke. A machine moved from `static` to `issued` or `issued-or-static` shows the item too: a session that started with the static key before the move keeps that key until it ends. In `static` mode, the default, every session that starts uses the static key and the item is not raised. A session started on an issued key before the machine moved to `static` keeps taking issued keys until it ends.
 - **Removed machine not revoked at the gateway** is raised by a machine whose gateway pool still lists a machine you removed from the fleet. It names the removed machine and says to revoke it on the gateway, and **Open Settings** opens the page of the machine that raised it. It stays while the gateway cannot be read, and clears at the first reading of the pool that no longer lists the machine. After `foundryd` restarts, or the machine's gateway URL changes, it is not shown until the pool is read again. Only a machine whose `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static` reads the pool and raises it. On `static`, the default, a machine raises nothing, so on a fleet with only `static` machines no alert does not mean the machine is revoked: check on the gateway. Foundry does not revoke it for you.
+- **Scheduled session over its limit** stands for a scheduled session that ran past its **Stop after** time. It names the schedule and the machine, then says what happened:
+  - `stopped after 120 minutes; Resume it to carry on`. If the session was waiting for a permission, it names the tool: `stopped after 120 minutes while waiting for permission to use Bash; Resume it to carry on`.
+  - `still running past 120 minutes`, when the schedule is set to **Only tell me**, then `ran past 120 minutes and ended` once it ends.
+  - `could not stop it: it is still running`, after three tries. Open its terminal and end it yourself.
+
+  It clears when you **Resume** the session, send it a prompt or archive its workspace.
+- **Webhook not delivering** stands on the acting coordinator after three tries in a row to post failed. It says why the last one failed: a status such as `it answered 500`, `it did not answer within 10 seconds`, or `it could not be reached`. Check the **Notification webhook** address on that machine's page in Settings, and that whatever receives it is up. It clears at the next post that is delivered. It is never posted to the webhook itself.
 - **Placement waiting**, raised by a task that has waited more than five minutes for a machine, has **Open Machines**.
 - **Setting overwritten** has **Open Settings**.
 

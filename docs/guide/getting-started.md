@@ -110,6 +110,13 @@ The **Repeat** menu in the New task dialog, beside the model, turns a task into 
 
 ![The New task dialog set to repeat on weekdays at 09:00, with the branch it will use ending in YYMMDD-HHMM and the Schedule button](images/getting-started-repeat.png)
 
+Nobody may be watching when a scheduled run works, so each run has a time limit:
+
+- **Stop after** is how long a run may take, from 1 to 1440 minutes. It starts at 120. **Schedule** stays off while it is out of range.
+- **Then** is what happens at the limit. **End it** ends the session. **Only tell me** leaves it running. Both put a **Scheduled session over its limit** alert in [Need you](board.md#when-something-needs-you).
+
+A session the limit ended keeps its conversation, and **Resume** carries it on. The limit does not touch a session that has finished its turn and sits idle, and once a person has sent a prompt to a scheduled session, the limit no longer applies to it.
+
 Write the task, pick the project, base and model as for any task, and press **Schedule**. The dialog says "Scheduled. Next run Mon 7 Dec, 09:00." with a **Close** button. The schedule is shared by every machine.
 
 When the time comes, Foundry makes a workspace and starts Claude on the task, on any machine with room. If none has room yet, the run waits in a **waiting for a machine** card, as [Let Foundry choose a machine](machines.md#let-foundry-choose-a-machine) describes. The workspace's name is the one you gave, made safe for a branch, with the date and time of the run after it, such as `update-the-dependencies-and-run-261207-0900`. The box shows the branch it will use with `YYMMDD-HHMM` in place of the date. A time that passed while no machine could start it gives one run when one can, up to ten days late, not one run for each missed time.

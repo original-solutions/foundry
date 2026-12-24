@@ -1,11 +1,13 @@
 import type { FC } from "react";
 import { blockedHint, Choice, type DesktopStatus } from "./AlertsBell";
 import { notifyChoices } from "./notify";
+import { SettingsAway } from "./SettingsAway";
 import { Page, type PageProps } from "./SettingsRow";
 
 const permission: Record<DesktopStatus, string> = { unsupported: "not supported", blocked: "blocked", ask: "not asked yet", allowed: "allowed" };
 
-export const SettingsNotifications: FC<PageProps> = ({ notify: { notify, desktop, onChoose } }) => {
+export const SettingsNotifications: FC<PageProps> = (props) => {
+  const { notify, desktop, onChoose } = props.notify;
   const desktopOn = notify.desktop && desktop === "allowed";
   return (
     <Page title="Notifications" intro="When a session you are not looking at finishes its turn or needs you. Each one reaches you once.">
@@ -28,6 +30,7 @@ export const SettingsNotifications: FC<PageProps> = ({ notify: { notify, desktop
         </div>
       </div>
       <p className="mt-3 text-[11px] leading-4 text-neutral-500">Always on: the tab's title and icon show what needs you, and a screen reader hears each one.</p>
+      <SettingsAway {...props} holds={(machine) => props.state.held[machine]?.notify_webhook} />
     </Page>
   );
 };
