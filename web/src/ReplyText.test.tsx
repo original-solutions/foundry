@@ -344,6 +344,7 @@ describe("ReplyText", () => {
     ["Access is **read**/**write**/**admin**", ["read", "write", "admin"], "Access is read/write/admin"],
     ["Waiting on **#12**/**#14**/**#15**", ["#12", "#14", "#15"], "Waiting on #12/#14/#15"],
     ["Check the **API**/**CLI**s", ["API", "CLI"], "Check the API/CLIs"],
+    ["Copy **.env** and **:wq** to quit", [".env", ":wq"], "Copy .env and :wq to quit"],
   ])("bolds a word next to a slash or a suffix, and still leaves a glob or a power as typed: %s", (text, strong, plain) => {
     const root = shown(text);
     expect(all(root, "strong")).toEqual(strong);
