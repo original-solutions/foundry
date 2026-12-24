@@ -4704,6 +4704,7 @@ mod tests {
             held_since: None,
             title: None,
             resume: None,
+            decision: None,
         }
     }
 
@@ -5992,6 +5993,7 @@ mod tests {
             merge_note: None,
             merge_blocked: None,
             gate_attempt: None,
+            decision: None,
         });
         status
     }
@@ -6704,6 +6706,7 @@ mod tests {
             merge_note: None,
             merge_blocked: None,
             gate_attempt: None,
+            decision: None,
         });
         let record = FactoryRecord {
             owner: served.me,

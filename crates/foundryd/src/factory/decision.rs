@@ -1,5 +1,5 @@
 use super::arbiter::{Ruling, Verdict, for_github};
-use super::text::{code_block, sanitize};
+use super::text::{code_block, digits, sanitize};
 use foundry_proto::factory::RunId;
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,8 @@ pub const MOST_CHOICES: usize = 4;
 pub const NO_CHANGE: &str = "No change is needed.";
 pub const SEND_BACK: &str = "Send it back with an instruction.";
 pub const MARKER_PREFIX: &str = "<!-- foundry-decision";
+const POINTER: &str =
+    "`factory:ready` started no run, because the Director is still waiting for an answer:";
 const INSTRUCTION: &str = "<instruction>";
 const REASON: &str = "<reason>";
 
@@ -85,40 +87,311 @@ pub struct Answer {
     pub by: String,
 }
 
-pub fn questions(_last_message: &str, _rulings: &[Ruling]) -> Vec<Question> {
-    Vec::new()
+pub fn speaks(last_message: &str) -> bool {
+    last_message
+        .lines()
+        .any(|line| line.starts_with(QUESTION_LINE) || line.starts_with(CHOICE_LINE))
 }
 
-pub fn complete(_asked: Vec<Question>, _rulings: &[Ruling]) -> Vec<Question> {
-    Vec::new()
+fn clean(text: &str) -> String {
+    sanitize(text, false).trim().to_string()
 }
 
-pub fn decided(_rulings: &[Ruling]) -> Vec<Decided> {
-    Vec::new()
+fn cut(text: &str, most: usize) -> String {
+    let kept: String = clean(text).chars().take(most).collect();
+    kept.trim_end().to_string()
 }
 
-pub fn marker(_run: &RunId) -> String {
-    String::new()
+fn first_sentence(text: &str) -> &str {
+    for (at, mark) in text.char_indices() {
+        if !matches!(mark, '.' | '!' | '?') {
+            continue;
+        }
+        let end = at + mark.len_utf8();
+        let rest = &text[end..];
+        let next = rest.trim_start();
+        if next.len() < rest.len() && next.starts_with(char::is_uppercase) {
+            return &text[..end];
+        }
+    }
+    text
 }
 
-pub fn is_marker(_line: &str) -> bool {
-    false
+fn is_blank(text: &str) -> bool {
+    text.is_empty() || [INSTRUCTION, REASON, "<one sentence>", "<question>"].contains(&text)
 }
 
-pub fn comment(_asked: &Asked, _notes: &[String]) -> String {
-    String::new()
+fn plain_choices() -> Vec<Choice> {
+    vec![
+        Choice::new(ChoiceKind::Settle, NO_CHANGE),
+        Choice::new(ChoiceKind::Fix, SEND_BACK),
+    ]
 }
 
-pub fn pointer(_asked: &Asked, _open: &[&Question]) -> String {
-    String::new()
+fn usable(choices: impl IntoIterator<Item = Choice>) -> Vec<Choice> {
+    let mut kept: Vec<Choice> = Vec::new();
+    for choice in choices {
+        let choice = Choice::new(
+            choice.kind,
+            &cut(first_sentence(&clean(&choice.text)), TEXT_LIMIT),
+        );
+        if !is_blank(&choice.text) && !kept.contains(&choice) && kept.len() < MOST_CHOICES {
+            kept.push(choice);
+        }
+    }
+    if kept.len() < FEWEST_CHOICES {
+        plain_choices()
+    } else {
+        kept
+    }
 }
 
-pub fn answers(_comments: &[(&str, &str)], _questions: &[Question]) -> Vec<Answer> {
-    Vec::new()
+pub fn questions(last_message: &str, rulings: &[Ruling]) -> Vec<Question> {
+    let mut found: Vec<Question> = Vec::new();
+    let mut choices: Vec<(&str, Choice)> = Vec::new();
+    for line in last_message.lines() {
+        if let Some((id, text)) = line
+            .strip_prefix(QUESTION_LINE)
+            .and_then(|rest| rest.split_once(':'))
+        {
+            if !found.iter().any(|question| question.id == id) {
+                found.push(Question {
+                    id: id.into(),
+                    text: text.into(),
+                    choices: Vec::new(),
+                });
+            }
+        } else if let Some((head, text)) = line
+            .strip_prefix(CHOICE_LINE)
+            .and_then(|rest| rest.split_once(':'))
+            && let Some((id, word)) = head.split_once(' ')
+            && let Some(kind) = ChoiceKind::from_word(word.trim())
+        {
+            choices.push((id, Choice::new(kind, text)));
+        }
+    }
+    for ruling in rulings {
+        let mine: Vec<Choice> = choices
+            .iter()
+            .filter(|(id, _)| *id == ruling.id)
+            .map(|(_, choice)| choice.clone())
+            .collect();
+        match found.iter_mut().find(|question| question.id == ruling.id) {
+            Some(question) => question.choices = mine,
+            None => found.push(Question {
+                id: ruling.id.clone(),
+                text: String::new(),
+                choices: mine,
+            }),
+        }
+    }
+    complete(found, rulings)
 }
 
-pub fn open<'a>(_questions: &'a [Question], _answers: &[Answer]) -> Vec<&'a Question> {
-    Vec::new()
+pub fn complete(asked: Vec<Question>, rulings: &[Ruling]) -> Vec<Question> {
+    rulings
+        .iter()
+        .filter(|ruling| ruling.verdict == Verdict::Unsure)
+        .map(|ruling| {
+            let (text, choices) = asked
+                .iter()
+                .find(|question| question.id == ruling.id)
+                .map(|question| (cut(&question.text, TEXT_LIMIT), question.choices.clone()))
+                .unwrap_or_default();
+            Question {
+                id: ruling.id.clone(),
+                text: if is_blank(&text) {
+                    format!("Does finding {} need a change?", ruling.id)
+                } else {
+                    text
+                },
+                choices: usable(choices),
+            }
+        })
+        .collect()
+}
+
+pub fn decided(rulings: &[Ruling]) -> Vec<Decided> {
+    rulings
+        .iter()
+        .filter(|ruling| ruling.verdict != Verdict::Unsure)
+        .map(|ruling| Decided {
+            id: ruling.id.clone(),
+            stands: ruling.verdict == Verdict::Stands,
+            reason: ruling.reason.clone(),
+        })
+        .collect()
+}
+
+pub fn marker(run: &RunId) -> String {
+    format!("{MARKER_PREFIX} {}-{} -->", run.issue(), run.attempt())
+}
+
+pub fn is_marker(line: &str) -> bool {
+    line.strip_prefix(MARKER_PREFIX)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .and_then(|rest| rest.strip_suffix(" -->"))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(issue, attempt)| {
+            digits::<u64>(issue).is_some() && digits::<u32>(attempt).is_some()
+        })
+}
+
+fn paste_line(id: &str, choice: &Choice) -> String {
+    let text = if *choice == Choice::new(ChoiceKind::Fix, SEND_BACK) {
+        INSTRUCTION.to_string()
+    } else {
+        sanitize(&choice.text, false).replace("<!--", "< !--")
+    };
+    format!("{} {}: {text}", choice.kind.word(), sanitize(id, false))
+}
+
+fn asks(question: &Question) -> String {
+    let choices: Vec<String> = question
+        .choices
+        .iter()
+        .map(|choice| format!("- {}", for_github(&choice.text)))
+        .collect();
+    let lines: Vec<String> = question
+        .choices
+        .iter()
+        .map(|choice| code_block(&paste_line(&question.id, choice)))
+        .collect();
+    format!(
+        "{}\n\nThe choices for finding {}:\n\n{}\n\nTo answer, paste one of these lines in a comment on the pull request:\n\n{}",
+        for_github(&question.text),
+        for_github(&question.id),
+        choices.join("\n"),
+        lines.join("\n\n")
+    )
+}
+
+pub fn comment(asked: &Asked, notes: &[String]) -> String {
+    let mut parts: Vec<String> = asked.questions.iter().map(asks).collect();
+    let mut how = format!(
+        "The pull request to answer on: {}\n\n",
+        for_github(&asked.url)
+    );
+    if asked.questions.len() > 1 {
+        how.push_str("Paste one line for each question. ");
+    }
+    if parts.iter().any(|part| part.contains(INSTRUCTION)) {
+        how.push_str(&format!(
+            "Replace `{INSTRUCTION}` with what the next build session must do. "
+        ));
+    }
+    how.push_str("You can change the words after the colon, on one line. Only an instructor's comment answers. Then set the label back to `factory:ready`. Answering does not edit the issue: to change what the issue asks for, edit the issue.");
+    parts.push(how);
+    if !asked.decided.is_empty() {
+        let lines: Vec<String> = asked
+            .decided
+            .iter()
+            .map(|ruling| {
+                format!(
+                    "- {} {}: {}",
+                    for_github(&ruling.id),
+                    if ruling.stands { "stands" } else { "is waived" },
+                    for_github(&ruling.reason)
+                )
+            })
+            .collect();
+        parts.push(format!(
+            "Already decided by the Director, and applied when you have answered:\n\n{}",
+            lines.join("\n")
+        ));
+    }
+    parts.extend(notes.iter().cloned());
+    parts.join("\n\n")
+}
+
+pub fn is_pointer(body: &str) -> bool {
+    body.starts_with(POINTER)
+}
+
+pub fn pointer(asked: &Asked, open: &[&Question]) -> String {
+    let lines: Vec<String> = open
+        .iter()
+        .map(|question| {
+            format!(
+                "- {}: {}",
+                for_github(&question.id),
+                for_github(&question.text)
+            )
+        })
+        .collect();
+    format!(
+        "{POINTER}\n\n{}\n\nAnswer in a comment on the pull request, {}, with a line from the Director's question above. Then set `factory:ready` again.",
+        lines.join("\n"),
+        for_github(&asked.url)
+    )
+}
+
+fn answer_line(line: &str) -> Option<(ChoiceKind, &str, String)> {
+    let (head, text) = line.trim().split_once(':')?;
+    let (word, id) = head.split_once([' ', '\t'])?;
+    let text = cut(text, ANSWER_LIMIT);
+    (!is_blank(&text)).then_some((ChoiceKind::from_word(word)?, id.trim(), text))
+}
+
+pub fn answers(comments: &[(&str, &str)], questions: &[Question]) -> Vec<Answer> {
+    let lines: Vec<(&str, ChoiceKind, &str, String)> = comments
+        .iter()
+        .flat_map(|(by, body)| body.lines().map(move |line| (*by, line)))
+        .filter_map(|(by, line)| answer_line(line).map(|(kind, id, text)| (by, kind, id, text)))
+        .collect();
+    questions
+        .iter()
+        .filter_map(|question| {
+            lines
+                .iter()
+                .rfind(|(_, _, id, _)| *id == question.id)
+                .map(|(by, kind, _, text)| Answer {
+                    id: question.id.clone(),
+                    kind: *kind,
+                    text: text.clone(),
+                    by: (*by).to_string(),
+                })
+        })
+        .collect()
+}
+
+pub fn open<'a>(questions: &'a [Question], answers: &[Answer]) -> Vec<&'a Question> {
+    questions
+        .iter()
+        .filter(|question| !answers.iter().any(|answer| answer.id == question.id))
+        .collect()
+}
+
+#[cfg(test)]
+pub mod recorded {
+    pub struct Case {
+        pub said: &'static str,
+        pub disputed: &'static [&'static str],
+        pub asked: &'static str,
+    }
+
+    pub const CASES: [Case; 4] = [
+        Case {
+            said: "FACTORY-RULING: f3 unsure: the rollback hazard is real and only documented, but no guard can be built in this change and the cause is the `person@foundry` login that issue criterion 4 fixes, so accepting the restriction or changing the issue is a person's product decision.",
+            disputed: &["f3"],
+            asked: "f3",
+        },
+        Case {
+            said: "FACTORY-RULING: f11 unsure: the stall after a rollback is real, but it comes from the older release's deliberate never-skip rule, which this branch cannot change; whether to accept the documented manual recovery or first ship a release that skips unreadable own rows is a release-order decision for a person.",
+            disputed: &["f11"],
+            asked: "f11",
+        },
+        Case {
+            said: "FACTORY-RULING: f1 stands: with the detail before the command, any detail over about 10 characters pushed the 290-character reason past the 300-character cap and cut the install command; the head fixes it by putting the detail after the command.\nFACTORY-RULING: f2 unsure: the command does fail when ~/rawphp-skills already exists, but issue criterion 1 and the approved spec's OP2 pin this exact literal, and the reviewer's first suggested form would exceed the 300-character reason cap, so changing it is a decision for the spec's owner.",
+            disputed: &["f1", "f2"],
+            asked: "f2",
+        },
+        Case {
+            said: "FACTORY-RULING: f6 unsure: The premise is true and AGENTS.md's rule applies: #2041 does not name edit_rules.rs. But the two rules are the only fix for f4 and f1, because rename runs on the local machine's copy and only the acting coordinator can refuse a stale edit, so removing them reopens both. Widening #2041 or splitting to a follow-up is the issue owner's call; project_removed also refuses an add retried under a removed id, and I could not check whether another open issue edits host_refusal.",
+            disputed: &["f6"],
+            asked: "f6",
+        },
+    ];
 }
 
 #[cfg(test)]
@@ -421,7 +694,7 @@ mod tests {
             assert!(body.contains("What should happen to f4?"), "{body}");
             assert!(body.contains("\nfix f4: Drop it.\n"), "{body}");
             assert!(body.contains("one line for each question"), "{body}");
-            assert!(body.contains("\n\nMachine: w1\n\n"), "{body}");
+            assert!(body.ends_with("\n\nMachine: w1"), "{body}");
         }
 
         #[test]
@@ -538,36 +811,8 @@ mod tests {
 
     mod the_recorded_cases {
         use super::super::super::arbiter::rulings;
+        use super::super::recorded::CASES;
         use super::*;
-
-        struct Case {
-            said: &'static str,
-            disputed: &'static [&'static str],
-            asked: &'static str,
-        }
-
-        const CASES: [Case; 4] = [
-            Case {
-                said: "FACTORY-RULING: f3 unsure: the rollback hazard is real and only documented, but no guard can be built in this change and the cause is the `person@foundry` login that issue criterion 4 fixes, so accepting the restriction or changing the issue is a person's product decision.",
-                disputed: &["f3"],
-                asked: "f3",
-            },
-            Case {
-                said: "FACTORY-RULING: f11 unsure: the stall after a rollback is real, but it comes from the older release's deliberate never-skip rule, which this branch cannot change; whether to accept the documented manual recovery or first ship a release that skips unreadable own rows is a release-order decision for a person.",
-                disputed: &["f11"],
-                asked: "f11",
-            },
-            Case {
-                said: "FACTORY-RULING: f1 stands: with the detail before the command, any detail over about 10 characters pushed the 290-character reason past the 300-character cap and cut the install command; the head fixes it by putting the detail after the command.\nFACTORY-RULING: f2 unsure: the command does fail when ~/rawphp-skills already exists, but issue criterion 1 and the approved spec's OP2 pin this exact literal, and the reviewer's first suggested form would exceed the 300-character reason cap, so changing it is a decision for the spec's owner.",
-                disputed: &["f1", "f2"],
-                asked: "f2",
-            },
-            Case {
-                said: "FACTORY-RULING: f6 unsure: The premise is true and AGENTS.md's rule applies: #2041 does not name edit_rules.rs. But the two rules are the only fix for f4 and f1, because rename runs on the local machine's copy and only the acting coordinator can refuse a stale edit, so removing them reopens both. Widening #2041 or splitting to a follow-up is the issue owner's call; project_removed also refuses an add retried under a removed id, and I could not check whether another open issue edits host_refusal.",
-                disputed: &["f6"],
-                asked: "f6",
-            },
-        ];
 
         #[test]
         fn each_gives_a_question_whose_pasted_lines_answer_it() {

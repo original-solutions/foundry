@@ -38,6 +38,7 @@ pub mod feedback;
 pub mod gating;
 pub mod merging;
 pub mod progress;
+pub mod question;
 pub mod resume;
 pub mod resumed;
 mod round;
@@ -60,6 +61,7 @@ use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
 use foundry_proto::settings::{DirectorSettings, Machine};
 
 use super::config::ProjectConfig;
+use super::decision;
 use super::github::read::factory_state;
 use super::github::{
     self, Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
@@ -587,6 +589,13 @@ impl<'a> RunContext<'a> {
             .post_comment(self.repo(), issue, body)?)
     }
 
+    pub fn post_decision(&self, issue: u64, run: &RunId, body: &str) -> Result<(), RunError> {
+        Ok(self
+            .calls
+            .tracker()?
+            .post_decision(self.repo(), issue, run, body)?)
+    }
+
     /// The issue's status comment, written or edited.
     pub fn upsert_status(&self, issue: u64, body: &str) -> Result<(), RunError> {
         Ok(self.calls.tracker()?.upsert_status_comment(
@@ -927,35 +936,41 @@ pub fn apply_actions(
                         })
                     });
                     let machine = progress::stuck_machine(&at.seen).map(|m| ctx.target_name(m));
-                    let body = match &at.stop {
-                        None => messages::stuck(
-                            "the factory stopped this run",
-                            None,
-                            None,
-                            machine.as_deref(),
-                        ),
-                        Some(stop) => messages::stuck(
-                            &stop.reason,
-                            stop.session_text.as_deref(),
-                            work.as_ref(),
-                            machine.as_deref(),
-                        ),
+                    let asked =
+                        question::asked_of(ctx, &at.run, &StuckCode::from(cause.reason.as_str()))?;
+                    let (why, said) = match &at.stop {
+                        None => ("the factory stopped this run", None),
+                        Some(stop) => (stop.reason.as_str(), stop.session_text.as_deref()),
                     };
                     // A run claimed at a host keeps its stopped workspace for a while (P2c, V7).
                     let host = Target::claimed_host(at.machine.as_deref());
-                    let body = match host {
-                        Some(kind) if at.worktree.is_some() => format!(
-                            "{body}\n\n{}",
-                            messages::kept_on_host(kind, stop::HOST_KEPT_FOR)
-                        ),
-                        _ => body,
-                    };
+                    let kept = host
+                        .filter(|_| at.worktree.is_some())
+                        .map(|kind| messages::kept_on_host(kind, stop::HOST_KEPT_FOR));
                     // The intent is found: the post may have landed, with text this pass no
                     // longer holds (the session's), so a newest comment of ours that opens as a
                     // stuck comment does is taken as it.
-                    if !at.seen.resume_by_comment {
+                    if asked.is_none() && !at.seen.resume_by_comment {
                         ctx.write_step(&at.run, &Step::ResumeByComment, cause)?;
                     }
+                    let post = || match &asked {
+                        Some(asked) => {
+                            let mut notes =
+                                messages::stuck_notes(why, said, work.as_ref(), machine.as_deref());
+                            notes.extend(kept.clone());
+                            let body = decision::comment(asked, &notes);
+                            ctx.post_decision(issue, &at.run, &body)
+                        }
+                        None => {
+                            let body =
+                                messages::stuck(why, said, work.as_ref(), machine.as_deref());
+                            let body = match &kept {
+                                Some(kept) => format!("{body}\n\n{kept}"),
+                                None => body,
+                            };
+                            ctx.post_comment(issue, &body)
+                        }
+                    };
                     match at.seen.stuck_commenting {
                         None => {
                             let above = newest_own_id(ctx, issue)?;
@@ -964,11 +979,17 @@ pub fn apply_actions(
                                 &Step::StuckCommenting { above: Some(above) },
                                 cause,
                             )?;
-                            ctx.post_comment(issue, &body)?;
+                            post()?;
                         }
                         Some(above) => {
-                            if !newest_comment_starts_with(ctx, issue, STUCK_HEADER, above)? {
-                                ctx.post_comment(issue, &body)?;
+                            let landed = match &asked {
+                                Some(_) => newest_decision_is(ctx, issue, &at.run, above)?,
+                                None => {
+                                    newest_comment_starts_with(ctx, issue, STUCK_HEADER, above)?
+                                }
+                            };
+                            if !landed {
+                                post()?;
                             }
                         }
                     }
@@ -1396,6 +1417,17 @@ fn post_once(
         }
     }
     ctx.post_comment(issue, body)
+}
+
+fn newest_decision_is(
+    ctx: &RunContext<'_>,
+    issue: u64,
+    run: &RunId,
+    above: u64,
+) -> Result<bool, RunError> {
+    let marker = decision::marker(run);
+    Ok(newest_own(ctx, issue)?
+        .is_some_and(|own| own.id > above && own.body.lines().last() == Some(marker.as_str())))
 }
 
 /// The first line of every stuck comment, as [`messages::stuck`] opens it.
@@ -2510,6 +2542,25 @@ pub(crate) mod testing {
                     Ok(json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {
                         "nodes": state.closing.clone(),
                     }}}}})
+                    .to_string())
+                }
+                (Some("api"), Some("graphql")) if joined.contains("reviews(last: 50)") => {
+                    let comments: Vec<Value> = state
+                        .comments
+                        .iter()
+                        .map(|(id, author, body)| json!({
+                            "fullDatabaseId": id.to_string(),
+                            "body": body,
+                            "createdAt": created_at(*id),
+                            "author": {"__typename": "User", "login": author},
+                            "lastEditedAt": null,
+                            "editor": null,
+                        }))
+                        .collect();
+                    Ok(json!({"data": {"repository": {"pullRequest": {
+                        "reviews": {"nodes": []},
+                        "comments": {"nodes": comments},
+                    }}}})
                     .to_string())
                 }
                 (Some("api"), Some("graphql")) => Ok(state.approval.clone()),

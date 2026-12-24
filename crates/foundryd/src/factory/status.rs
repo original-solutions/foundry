@@ -746,6 +746,7 @@ mod tests {
             merge_note: None,
             merge_blocked: None,
             gate_attempt: None,
+            decision: None,
         }];
         let held_up = vec![HeldUp {
             draft: None,
@@ -762,6 +763,7 @@ mod tests {
             held_since: None,
             title: None,
             resume: None,
+            decision: None,
         }];
         let foreign = vec![ForeignClaim {
             issue: 8,

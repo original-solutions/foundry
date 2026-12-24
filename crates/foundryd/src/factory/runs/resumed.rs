@@ -22,6 +22,7 @@ use super::{
     RunContext, RunError, STUCK_HEADER, TEXT_STOP_CODES, newest_own, own_comments, recorded_code,
 };
 use crate::factory::config;
+use crate::factory::decision;
 use crate::factory::director_records::Move;
 use crate::factory::github::{OwnComment, Tracker, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -798,7 +799,10 @@ pub(crate) fn stuck_comment(
     issue: u64,
     seen: &Seen,
 ) -> Result<Option<OwnComment>, RunError> {
-    let is_stuck = |own: &OwnComment| own.body.starts_with(STUCK_HEADER);
+    let is_stuck = |own: &OwnComment| {
+        own.body.starts_with(STUCK_HEADER)
+            || own.body.lines().last().is_some_and(decision::is_marker)
+    };
     let Some(above) = seen.stuck_commenting else {
         return Ok(newest_own(ctx, issue)?.filter(is_stuck));
     };

@@ -12,8 +12,11 @@ use super::gating::{GateStep, UNSEEN_PASSES};
 use super::progress::{Seen, read_progress, resume_interrupted, step_text};
 use super::round::stuck_step;
 use super::stuck::StuckCode;
-use super::{RunContext, RunError, Stop, go_stuck, progress_from, recorded_reason, session_id};
+use super::{
+    RunContext, RunError, Stop, go_stuck, progress_from, question, recorded_reason, session_id,
+};
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
+use crate::factory::decision::{self, Question};
 use crate::factory::director_thread::Happened;
 use crate::factory::gate;
 use crate::factory::github::{NoPoster, Poster};
@@ -1683,6 +1686,7 @@ impl Arbiter<'_, '_> {
         work: Option<DirectorWork>,
     ) -> Result<GateStep, RunError> {
         let mut rulings = Vec::new();
+        let mut questions = Vec::new();
         let mut comment = None;
         for line in result.lines().map(str::trim) {
             if let Some(code) = line.strip_prefix("failed ") {
@@ -1703,6 +1707,12 @@ impl Arbiter<'_, '_> {
             {
                 rulings.push(ruling);
             }
+            if let Some(question) = line
+                .strip_prefix("question ")
+                .and_then(|rest| self.question(rest))
+            {
+                questions.push(question);
+            }
         }
         let unsure = rulings
             .iter()
@@ -1715,7 +1725,44 @@ impl Arbiter<'_, '_> {
                 }
             };
         }
+        let whole = log.whole(ask, comment.as_deref(), &rulings);
+        self.ask_person(ask, &whole.rulings, questions)?;
         self.save(log, ask, comment, rulings, work)
+    }
+
+    fn question(&self, rest: &str) -> Option<Question> {
+        let mut question: Question = serde_json::from_str(rest).ok()?;
+        question.text = self.ctx.hide(&question.text);
+        for choice in &mut question.choices {
+            choice.text = self.ctx.hide(&choice.text);
+        }
+        Some(question)
+    }
+
+    fn ask_person(
+        &self,
+        ask: &Ask,
+        rulings: &[arbiter::Ruling],
+        questions: Vec<Question>,
+    ) -> Result<(), RunError> {
+        let asked = decision::Asked {
+            k: ask.k,
+            head: ask.head.clone(),
+            pr: self.pr,
+            url: self.url.clone(),
+            questions: decision::complete(questions, rulings),
+            decided: decision::decided(rulings),
+        };
+        let kept = matches!(
+            question::last(&self.ctx.ledger.read(self.run)?),
+            Some(question::Told::Asked(kept)) if kept.k == ask.k
+        );
+        if asked.questions.is_empty() || kept {
+            return Ok(());
+        }
+        let asked =
+            serde_json::to_string(&asked).map_err(|error| RunError::Invalid(error.to_string()))?;
+        self.write(&Step::DirectorAsked { asked }, "director-asked")
     }
 
     fn ruling(&self, rest: &str) -> Option<arbiter::Ruling> {
@@ -1821,6 +1868,7 @@ impl Arbiter<'_, '_> {
         let whole = log.whole(ask, comment, rulings);
         match arbiter::end(&whole.rulings) {
             arbiter::End::Stuck => {
+                self.ask_person(ask, &whole.rulings, Vec::new())?;
                 let said = self.said()?.unwrap_or_default();
                 let stop = Stop {
                     reason: UNSURE_REASON.into(),

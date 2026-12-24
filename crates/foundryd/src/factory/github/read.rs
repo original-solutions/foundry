@@ -2282,12 +2282,13 @@ pub const HISTORY_PAGE: usize = 100;
 
 /// Any comment containing one of these was written by the factory: the runner's markers, and
 /// Foundry's own (such as its claim comment).
-const MARKER_PREFIXES: [&str; 5] = [
+const MARKER_PREFIXES: [&str; 6] = [
     "<!-- softfac",
     "<!-- foundry:",
     "<!-- foundry-director",
     "<!-- foundry-council",
     "<!-- foundry-merged",
+    crate::factory::decision::MARKER_PREFIX,
 ];
 
 /// Whether `body` was written by the factory.
@@ -10455,6 +10456,15 @@ mod tests {
             )],
         ));
         assert_eq!(got, vec![]);
+    }
+
+    #[test]
+    fn a_decision_comment_is_the_factorys_own_and_answers_nothing() {
+        let marker = crate::factory::decision::marker(
+            &foundry_proto::factory::RunId::new("rawphp/softfac", 8, 1).unwrap(),
+        );
+        assert!(is_factory_comment(&format!("settle F1: x\n\n{marker}")));
+        assert!(!is_factory_comment("foundry-decision"));
     }
 
     #[test]

@@ -1636,6 +1636,9 @@ pub struct LiveRun {
     pub ruling: Option<RunRuling>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub decision: Option<RunDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
@@ -1705,6 +1708,45 @@ pub struct RunRuling {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub could_not_rule: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct RunDecision {
+    pub pr_url: String,
+    pub questions: Vec<RunQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<RunRulingFinding>>")
+    )]
+    pub decided: Vec<RunRulingFinding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct RunQuestion {
+    pub id: String,
+    pub question: String,
+    pub choices: Vec<RunChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub answer: Option<RunAnswer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct RunChoice {
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct RunAnswer {
+    pub kind: String,
+    pub text: String,
+    pub by: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1879,6 +1921,9 @@ pub struct HeldUp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub resume: Option<HeldResume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub decision: Option<RunDecision>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2866,6 +2911,7 @@ pub(crate) mod tests {
                 merge_note: None,
                 merge_blocked: None,
                 gate_attempt: Some(2),
+                decision: None,
             }],
             held_up: vec![
                 HeldUp {
@@ -2883,6 +2929,7 @@ pub(crate) mod tests {
                     held_since: None,
                     title: None,
                     resume: None,
+                    decision: None,
                 },
                 HeldUp {
                     draft: Some(HeldDraft {
@@ -2927,6 +2974,7 @@ pub(crate) mod tests {
                     held_since: None,
                     title: None,
                     resume: None,
+                    decision: None,
                 },
             ],
             gate_infra: vec![other.clone()],
@@ -4628,6 +4676,7 @@ pub(crate) mod tests {
             held_since: None,
             title: None,
             resume: None,
+            decision: None,
         }
     }
 
@@ -5723,6 +5772,53 @@ pub(crate) mod tests {
             assert_eq!(json["could_not_rule"], true, "{json}");
             let read: RunRuling = serde_json::from_value(json).unwrap();
             assert_eq!(read, ruling);
+        }
+
+        #[test]
+        fn a_decision_is_carried_by_a_live_and_a_held_run_and_absent_from_a_record_without_one() {
+            let decision = RunDecision {
+                pr_url: "https://github.com/o/r/pull/12".into(),
+                questions: Vec::new(),
+                decided: Vec::new(),
+            };
+            let live = LiveRun {
+                decision: Some(decision.clone()),
+                ..status().runs[0].clone()
+            };
+            let held = HeldUp {
+                decision: Some(decision.clone()),
+                ..status().held_up[0].clone()
+            };
+            assert_round_trip(&live);
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert!(json["decision"].get("decided").is_none(), "{json}");
+            let mut before = serde_json::to_value(&live).unwrap();
+            before.as_object_mut().unwrap().remove("decision");
+            let read: LiveRun = serde_json::from_value(before.clone()).unwrap();
+            assert_eq!(read.decision, None);
+            assert_eq!(serde_json::to_value(&read).unwrap(), before);
+        }
+
+        #[test]
+        fn a_question_round_trips_with_and_without_its_answer() {
+            let question = |answer| RunQuestion {
+                id: "f1".into(),
+                question: "Should an empty name be kept?".into(),
+                choices: vec![RunChoice {
+                    kind: "settle".into(),
+                    text: "Keep it.".into(),
+                }],
+                answer,
+            };
+            let open = serde_json::to_value(question(None)).unwrap();
+            assert!(!open.as_object().unwrap().contains_key("answer"), "{open}");
+            assert_round_trip(&question(None));
+            assert_round_trip(&question(Some(RunAnswer {
+                kind: "fix".into(),
+                text: "Refuse it.".into(),
+                by: "tom".into(),
+            })));
         }
     }
 

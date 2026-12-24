@@ -1288,6 +1288,16 @@ pub trait Commenting: Tracker {
         write::post_comment(self, repo, issue, body)
     }
 
+    fn post_decision(
+        &self,
+        repo: &str,
+        issue: u64,
+        run: &RunId,
+        body: &str,
+    ) -> Result<(), TrackerError> {
+        write::post_decision(self, repo, issue, run, body)
+    }
+
     /// Posts a comment on pull request `pr`, hidden, ending with [`MARKER`].
     fn comment_on_pr(&self, repo: &str, pr: u64, body: &str) -> Result<(), TrackerError> {
         write::comment_on_pr(self, repo, pr, body)

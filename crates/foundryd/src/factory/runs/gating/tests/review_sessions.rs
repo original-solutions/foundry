@@ -4401,6 +4401,142 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
                 }
 
+                mod an_unsure_question {
+                    use super::*;
+                    use crate::factory::decision::{Asked, Decided};
+                    use crate::factory::runs::question::{Told, last};
+
+                    const BOTH: &str = "F1 is wrong: the test already covers it.\nF2 is wrong: the doc says so.\n\nFACTORY-STOP: stuck";
+                    const QUESTION: &str = r#"question {"id":"F1","text":"Should an empty name be kept?","choices":[{"kind":"settle","text":"Keep it empty."},{"kind":"fix","text":"Refuse an empty name."}]}"#;
+
+                    fn both() -> Flow {
+                        let mut flow = arbitrated();
+                        flow.started();
+                        assert_eq!(
+                            flow.finishes(ReviewState::Done, Some(two_found(1))),
+                            sent_back_at(1)
+                        );
+                        let step = stops(&mut flow, BOTH);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        assert_eq!(rule(&mut flow, &asked), GateStep::Running);
+                        fleet(&mut flow, 2, &[1], None);
+                        flow
+                    }
+
+                    fn kept(flow: &Flow) -> Asked {
+                        match last(&flow.rig.events(&flow.run)) {
+                            Some(Told::Asked(asked)) => asked,
+                            other => panic!("{other:?}"),
+                        }
+                    }
+
+                    fn decision_comment(flow: &Flow) -> String {
+                        let mut comments: Vec<String> = flow
+                            .rig
+                            .sim
+                            .comments()
+                            .into_iter()
+                            .filter(|comment| comment.contains("foundry-decision"))
+                            .collect();
+                        assert_eq!(comments.len(), 1, "{comments:?}");
+                        comments.remove(0)
+                    }
+
+                    #[test]
+                    fn the_question_and_its_choices_reach_the_record_and_the_comment() {
+                        let mut flow = arbitrated();
+                        placed(&mut flow);
+                        let step = finished(
+                            &flow,
+                            &format!("ruling F1 unsure: the spec says nothing\n{QUESTION}\n"),
+                        );
+                        stuck_as(&flow, &step, "arbiter-unsure");
+                        let kept = kept(&flow);
+                        assert_eq!(kept.k, 1);
+                        assert_eq!(kept.head, HEAD);
+                        assert_eq!(kept.url, URL12);
+                        assert_eq!(kept.questions.len(), 1);
+                        assert_eq!(kept.questions[0].text, "Should an empty name be kept?");
+                        let comment = decision_comment(&flow);
+                        assert!(
+                            comment.starts_with("Should an empty name be kept?"),
+                            "{comment}"
+                        );
+                        for line in ["settle F1: Keep it empty.", "fix F1: Refuse an empty name."] {
+                            assert!(comment.lines().any(|it| it == line), "{line} in {comment}");
+                        }
+                        assert!(comment.contains("Refuse an empty name."), "{comment}");
+                        assert!(comment.contains(URL12), "{comment}");
+                        never_leaks(&flow);
+                    }
+
+                    #[test]
+                    fn a_secret_in_a_question_is_hidden_before_it_is_kept() {
+                        let mut flow = arbitrated();
+                        placed(&mut flow);
+                        flow.rig.tracker = Hiding::new(
+                            flow.hub.clone(),
+                            Arc::new(|text: &str| text.replace(ARB_TOKEN, "***")),
+                        );
+                        let said = QUESTION
+                            .replace("an empty name", ARB_TOKEN)
+                            .replace("Refuse", ARB_TOKEN);
+                        finished(
+                            &flow,
+                            &format!("ruling F1 unsure: the spec says nothing\n{said}\n"),
+                        );
+                        assert_eq!(kept(&flow).questions.len(), 1);
+                        never_leaks(&flow);
+                    }
+
+                    #[test]
+                    fn a_certain_ruling_beside_an_unsure_one_is_kept_shown_and_not_asked_about() {
+                        let flow = both();
+                        let step = finished(
+                            &flow,
+                            "ruling F1 unsure: the spec says nothing\nruling F2 wrong: the doc says so\n",
+                        );
+                        stuck_as(&flow, &step, "arbiter-unsure");
+                        let kept = kept(&flow);
+                        assert_eq!(
+                            kept.decided,
+                            [Decided {
+                                id: "F2".into(),
+                                stands: false,
+                                reason: "the doc says so".into()
+                            }]
+                        );
+                        assert_eq!(kept.questions.len(), 1);
+                        assert_eq!(kept.questions[0].id, "F1");
+                        let comment = decision_comment(&flow);
+                        assert!(
+                            comment.contains("- F2 is waived: the doc says so"),
+                            "{comment}"
+                        );
+                        assert!(!comment.contains("settle F2"), "{comment}");
+                        assert!(!comment.contains("fix F2"), "{comment}");
+                    }
+
+                    #[test]
+                    fn a_stop_the_director_is_sure_of_asks_nothing() {
+                        let mut flow = arbitrated();
+                        placed(&mut flow);
+                        ruled(&flow, "ruling F1 stands: the case is not covered");
+                        assert_eq!(last(&flow.rig.events(&flow.run)), None);
+                        assert!(
+                            !flow
+                                .rig
+                                .sim
+                                .comments()
+                                .iter()
+                                .any(|comment| comment.contains("foundry-decision"))
+                        );
+                    }
+                }
+
                 mod an_earlier_attempts_ruling {
                     use super::*;
                     use crate::factory::arbiter::Verdict;
