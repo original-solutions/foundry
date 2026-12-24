@@ -2204,11 +2204,15 @@ pub(super) mod tests {
                 reviewed(&rig, OTHER, &head, Some(&text)).await,
                 failed("the copy's git fetch failed")
             );
+        }
+
+        #[tokio::test]
+        async fn a_round_with_no_base_commit_has_no_diff_so_it_answers_neither() {
             let rig = Rig::new(0);
             let (_, head) = committed(&rig);
             assert_eq!(
-                reviewed(&rig, "", &head, Some(&text)).await,
-                failed("the round has no base commit")
+                reviewed(&rig, "", &head, Some(&verdict("done", &head))).await,
+                ReviewRead::from(ReviewState::Done)
             );
         }
 
