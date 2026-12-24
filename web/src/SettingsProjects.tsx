@@ -11,7 +11,7 @@ import { FACTORY_OFF, factoryKey, keepAnswer, prNumber, runParts, stillKept, use
 import { machineName, type MachineView } from "./fleet";
 import { DIRECTOR_MODEL, FACTORY_DEFAULTS } from "./generated/limits";
 import type { ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig } from "./generated/rest";
-import type { FactorySettings } from "./generated/wire";
+import type { FactorySettings, MergeQueue } from "./generated/wire";
 import { button, dangerButton, field, inlineField, Modal, primaryButton } from "./Modal";
 import { integrationOf, onGithub } from "./integrations";
 import { localTimes } from "./localTimes";
@@ -29,6 +29,8 @@ const keyOn = (id: string) => `${id}:on`;
 const keyLogins = (id: string) => `${id}:logins`;
 const keyPriority = (id: string) => `${id}:priority`;
 const keyDirector = (id: string) => `${id}:director`;
+const keyMergeQueue = (id: string) => `${id}:merge_queue`;
+const keyReleaseManager = (id: string) => `${id}:release_manager`;
 const keyVims = (id: string) => `${id}:vims`;
 const keyTemplate = (id: string) => `${id}:template`;
 const keyGate = (id: string) => `${id}:gate`;
@@ -40,7 +42,8 @@ interface ProjectRefusal extends Refusal {
   runs?: UnendedRun[];
 }
 
-const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id)];
+const queueKeys = (id: string) => [keyMergeQueue(id), keyReleaseManager(id)];
+const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id), ...queueKeys(id)];
 const hostKeys = (id: string) => [keyVims(id), keyTemplate(id), keyGate(id)];
 
 interface HostView {
@@ -73,8 +76,21 @@ const PRIORITIES: { value: Priority; label: string }[] = [
   { value: "low", label: "Low" },
 ];
 
+const MERGE_QUEUES: { value: MergeQueue; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "press", label: "When I press" },
+  { value: "auto", label: "Automatic" },
+];
+
 function flat(id: string, f: ProjectFactory): Values {
-  return { [keyOn(id)]: factoryReads(f), [keyLogins(id)]: showLogins(f.logins), [keyPriority(id)]: f.priority ?? "normal", [keyDirector(id)]: f.director ?? "" };
+  return {
+    [keyOn(id)]: factoryReads(f),
+    [keyLogins(id)]: showLogins(f.logins),
+    [keyPriority(id)]: f.priority ?? "normal",
+    [keyDirector(id)]: f.director ?? "",
+    [keyMergeQueue(id)]: f.merge_queue ?? "off",
+    [keyReleaseManager(id)]: f.release_manager ?? true,
+  };
 }
 
 function flatHost(id: string, h: HostView): Values {
@@ -88,6 +104,8 @@ function fieldsOf(projects: Project[], vimsIds: Set<string>): Field<Values>[] {
     { key: keyLogins(p.id), label: `${p.name} logins`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyDirector(p.id), label: `${p.name} director`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
     { key: keyPriority(p.id), label: `${p.name} priority`, show: (v: boolean | string) => PRIORITIES.find((o) => o.value === v)?.label ?? String(v) },
+    { key: keyMergeQueue(p.id), label: `${p.name} merge queue`, show: (v: boolean | string) => MERGE_QUEUES.find((o) => o.value === v)?.label ?? String(v) },
+    { key: keyReleaseManager(p.id), label: `${p.name} Release Manager orders the queue`, show: onOff },
     ...(vimsIds.has(p.id)
       ? [
           { key: keyVims(p.id), label: `${p.name} overflow to vims`, show: (v: boolean | string) => (v === "paused" ? "paused" : onOff(v)) },
@@ -336,15 +354,17 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
               ...(touched([keyOn(p.id)]) ? factorySwitch(storedFactory, values[keyOn(p.id)] === true) : { on: storedFactory.on, paused: storedFactory.paused }),
               logins: parseLogins(String(values[keyLogins(p.id)])),
               ...(changes.some((c) => c.key === keyDirector(p.id)) ? { director: String(values[keyDirector(p.id)]).trim() } : {}),
+              ...(touched([keyMergeQueue(p.id)]) ? { merge_queue: String(values[keyMergeQueue(p.id)]) as MergeQueue } : {}),
+              ...(touched([keyReleaseManager(p.id)]) ? { release_manager: values[keyReleaseManager(p.id)] === true } : {}),
             },
             changes.some((c) => c.key === keyPriority(p.id)) ? (String(values[keyPriority(p.id)]) as Priority) : undefined,
-            { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]) },
+            { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue },
           );
           return true;
         } catch (e) {
           const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
           const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, director: keyDirector }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, director: keyDirector, merge_queue: keyMergeQueue, release_manager: keyReleaseManager }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
           return false;
         }
@@ -474,7 +494,8 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                     </td>
                   );
                 };
-                const forced = hostKeys(p.id).some((key) => isChanged(key) || isStale(key)) || note?.vimsLogin === true || (note?.key !== undefined && hostKeys(p.id).includes(note.key));
+                const inside = [...hostKeys(p.id), ...queueKeys(p.id)];
+                const forced = inside.some((key) => isChanged(key) || isStale(key)) || note?.vimsLogin === true || (note?.key !== undefined && inside.includes(note.key));
                 const isOpen = forced || open.has(p.id);
                 const on = Boolean(values[keyOn(p.id)]);
                 const overflow = values[keyVims(p.id)] === true;
@@ -685,6 +706,17 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
                         </td>
                       </tr>
                     )}
+                    {isOpen && saved && (
+                      <MergeQueueBlock
+                        project={p}
+                        mode={String(values[keyMergeQueue(p.id)])}
+                        releaseManager={values[keyReleaseManager(p.id)] === true}
+                        locked={factoryReason}
+                        marksOf={(key) => ({ changed: isChanged(key), stale: isStale(key) })}
+                        noteFor={noteFor}
+                        onChange={(key, value) => set(p.id, key, value)}
+                      />
+                    )}
                     {isOpen && onGithub(p.repo) && (
                       <tr className="bg-neutral-900/70">
                         <td colSpan={7} className="px-3 pb-3">
@@ -702,6 +734,96 @@ function Blocks({ projects, context, state, machines, here }: { projects: Projec
       )}
       <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
     </>
+  );
+}
+
+interface QueueGate {
+  open: boolean;
+  waitsFor: string[];
+  refused: string;
+}
+
+async function readQueueGate(project: string): Promise<QueueGate> {
+  const json = await get(`/api/projects/${project}/merge-queue`);
+  return {
+    open: json.open === true,
+    waitsFor: Array.isArray(json.waits_for) ? json.waits_for.filter((name: unknown): name is string => typeof name === "string") : [],
+    refused: typeof json.refused === "string" ? json.refused : "",
+  };
+}
+
+function MergeQueueBlock({
+  project,
+  mode,
+  releaseManager,
+  locked,
+  marksOf,
+  noteFor,
+  onChange,
+}: {
+  project: Project;
+  mode: string;
+  releaseManager: boolean;
+  locked: string | undefined;
+  marksOf: (key: string) => { changed: boolean; stale: boolean };
+  noteFor: (key: string) => ReactNode;
+  onChange: (key: string, value: boolean | string) => void;
+}) {
+  const id = useId();
+  const gate = useQuery({ queryKey: ["merge-queue", project.id], queryFn: () => readQueueGate(project.id), retry: false }).data;
+  if (!gate?.open) return null;
+  const onlyOff = gate.waitsFor.length > 0 || gate.refused !== "";
+  const modeKey = keyMergeQueue(project.id);
+  const managerKey = keyReleaseManager(project.id);
+  return (
+    <tr className="bg-neutral-900/70">
+      <td colSpan={7} className="px-3 pb-3">
+        <div data-testid="merge-queue-block" className="mt-1 border-t border-neutral-800 pt-3">
+          <h4 className="text-xs font-semibold tracking-wide text-neutral-400 uppercase">Merge queue</h4>
+          <Row
+            label="Mode"
+            help="When I press: only a person's press adds a pull request to the queue. Automatic: a ready pull request joins by itself."
+            htmlFor={`${id}-mode`}
+            {...marksOf(modeKey)}
+            note={
+              <>
+                {gate.waitsFor.length > 0 && <p className="mt-1 text-xs text-amber-300">Waits for {gate.waitsFor.join(", ")} to update.</p>}
+                {gate.refused !== "" && <p className="mt-1 text-xs text-amber-300">{gate.refused}</p>}
+                {mode === "auto" && (
+                  <p className="mt-1 text-xs text-neutral-400">
+                    Still waits for a person: a protected path, a criterion that needs a person, an instructor&apos;s words, and a finding settled by a ruling.
+                  </p>
+                )}
+                {noteFor(modeKey)}
+                <LockedReason reason={locked} />
+              </>
+            }
+          >
+            <select id={`${id}-mode`} aria-label={`Merge queue for ${project.name}`} value={mode} disabled={locked !== undefined} onChange={(e) => onChange(modeKey, e.target.value)} className={`${inlineField} font-sans text-xs`}>
+              {MERGE_QUEUES.map((o) => (
+                <option key={o.value} value={o.value} disabled={onlyOff && o.value !== "off"}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </Row>
+          <Row
+            label="Release Manager orders the queue"
+            help="The Release Manager decides the order of the pull requests that wait. Off leaves the order to the queue's rules."
+            htmlFor={`${id}-manager`}
+            {...marksOf(managerKey)}
+            note={
+              <>
+                {noteFor(managerKey)}
+                <LockedReason reason={locked} />
+              </>
+            }
+          >
+            <Switch id={`${id}-manager`} label={`Release Manager orders the queue for ${project.name}`} checked={releaseManager} disabled={locked !== undefined} onChange={(next) => onChange(managerKey, next)} />
+          </Row>
+        </div>
+      </td>
+    </tr>
   );
 }
 
