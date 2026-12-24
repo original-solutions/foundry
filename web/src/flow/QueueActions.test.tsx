@@ -335,6 +335,19 @@ describe("Take out of the queue", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("can be pressed again when the queue moved the card before the answer came", async () => {
+    const { reply, answer } = unanswered();
+    fakeDaemon({}, reply);
+    const { arrives } = board(queued(testing), true);
+    fireEvent.click(press(NAME, drawer()));
+    await waitFor(() => expect(press("Taking out…", drawer()).disabled).toBe(true));
+    arrives(queued(waiting));
+    expect(press("Taking out…", drawer()).disabled).toBe(true);
+    answer(json(200, {}));
+    await waitFor(() => expect(press(NAME, drawer()).disabled).toBe(false));
+    expect(press("Merge next").disabled).toBe(false);
+  });
+
   it("leaves Merge next open once it is done, and the other way round", async () => {
     fakeDaemon({}, json(200, {}), json(200, {}));
     board(queued(waiting), true);
