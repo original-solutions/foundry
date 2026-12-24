@@ -24,6 +24,8 @@ const testing: RunQueue = { state: "testing", head: HEAD, place: 1 };
 const waiting: RunQueue = { state: "waiting", head: HEAD, place: 4 };
 const person: RunQueue = { state: "person", head: HEAD, holds: [CHECK, DOOR] };
 const out: RunQueue = { state: "out", head: HEAD, why: "lint has not finished" };
+const unknown: RunQueue = { state: "unknown", head: HEAD };
+const UNREAD = "A newer Foundry set this card's place in the queue, and this one cannot read it.";
 
 function queued(queue: RunQueue | undefined, extra: Partial<LiveRun> = {}): Placed {
   const item = liveRun({ run: RUN, title: "Fix login", step: "pr-open", pr_url: PR, ...extra, ...(queue && { queue }) });
@@ -91,6 +93,8 @@ describe("a queued card's line", () => {
     ["one hold", { ...person, holds: [CHECK] }, `Waits for you: ${CHECK.text}`],
     ["every hold", person, `Waits for you: ${CHECK.text} ${DOOR.text}`],
     ["out", out, "Not in the queue: lint has not finished"],
+    ["a state from a newer Foundry", unknown, UNREAD],
+    ["a state from a newer Foundry, whatever else it says", { ...unknown, place: 2, why: "a reason", next: true, holds: [CHECK] }, UNREAD],
   ] as [string, RunQueue, string][])("reads %s", (_name, queue, words) => {
     board(queued(queue));
     expect(line()?.textContent).toBe(words);
@@ -109,7 +113,7 @@ describe("a queued card's line", () => {
   it("is in warn only on a card that waits for a person", () => {
     const { arrives } = board(queued(person));
     expect(line()?.className).toContain("text-(--flow-warn)");
-    for (const queue of [testing, waiting, out]) {
+    for (const queue of [testing, waiting, out, unknown]) {
       arrives(queued(queue));
       expect(line()?.className).toContain("text-(--flow-muted)");
     }
@@ -124,6 +128,7 @@ describe("a queued card has no Merge", () => {
     ["waiting", waiting],
     ["person", person],
     ["out", out],
+    ["in a state from a newer Foundry", unknown],
   ] as [string, RunQueue][])("shows Open PR and neither Merge nor Resolve conflicts while %s, on a conflicting pull request too", (_name, queue) => {
     const { arrives } = board(queued(queue));
     for (const extra of [{}, { conflict: true }, today]) {
@@ -134,6 +139,15 @@ describe("a queued card has no Merge", () => {
       expect(open.className).toBe(look(false));
       expect(within(card()).queryByText(today.merge_blocked)).toBeNull();
       expect(card().querySelector("[data-merge-note]")).toBeNull();
+    }
+  });
+
+  it("offers no queue button in a state from a newer Foundry, on the card or in the peek", () => {
+    board(queued({ ...unknown, place: 2, holds: [CHECK] }, { conflict: true }), true);
+    for (const scope of [card(), drawer()]) {
+      expect(line(scope)?.textContent).toBe(UNREAD);
+      expect(within(scope).getByRole("link", { name: "Open PR" }).getAttribute("href")).toBe(PR);
+      for (const name of ["Add to queue", "Merge next", "Marked to merge next", "Take out of the queue", "Merge", "Resolve conflicts"]) expect(missing(name, scope)).toBeNull();
     }
   });
 

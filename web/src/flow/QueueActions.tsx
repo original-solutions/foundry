@@ -27,6 +27,8 @@ function lineOf(queue: RunQueue): string {
       return withReason("Waits for you", (queue.holds ?? []).map((hold) => hold.text).join(" "), ": ");
     case "out":
       return withReason("Not in the queue", queue.why, ": ");
+    case "unknown":
+      return "A newer Foundry set this card's place in the queue, and this one cannot read it.";
   }
 }
 

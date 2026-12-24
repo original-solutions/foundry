@@ -1674,6 +1674,8 @@ pub enum RunQueueState {
     Waiting,
     Person,
     Out,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -6954,6 +6956,36 @@ pub(crate) mod tests {
                     ..queue(RunQueueState::Person)
                 },
             );
+        }
+
+        #[test]
+        fn a_status_with_a_queue_state_from_a_later_build_reads_it_as_unknown_and_keeps_its_other_runs()
+         {
+            use serde_json::json;
+            let mut later = run();
+            later["queue"] = json!({"state": "paused", "head": "abc", "place": 2, "why": "a reason", "until": "soon"});
+            let mut waiting = run();
+            waiting["run"] = "original-solutions__foundry__130__1".into();
+            waiting["queue"] = json!({"state": "waiting", "head": "def", "place": 1});
+            let mut plain = run();
+            plain["run"] = "original-solutions__foundry__131__1".into();
+            let mut status: serde_json::Value = serde_json::from_str(STATUS_BEFORE).unwrap();
+            status["runs"] = json!([waiting.clone(), later, plain.clone()]);
+
+            let read: FactoryStatus = serde_json::from_value(status).unwrap();
+
+            assert_eq!(serde_json::to_value(&read.runs[0]).unwrap(), waiting);
+            assert_eq!(serde_json::to_value(&read.runs[2]).unwrap(), plain);
+            assert_eq!(read.runs.len(), 3);
+            assert_eq!(
+                read.runs[1].queue,
+                Some(RunQueue {
+                    place: Some(2),
+                    why: Some("a reason".into()),
+                    ..queue(RunQueueState::Unknown)
+                })
+            );
+            assert_round_trip(&read);
         }
 
         #[test]

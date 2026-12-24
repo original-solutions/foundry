@@ -353,12 +353,12 @@ function placeOf(card: Draft, prs: FlowInput["prs"]): Column | undefined {
   return stage && COLUMN_OF[stage];
 }
 
-const QUEUE_ORDER: Record<RunQueueState, number> = { testing: 0, waiting: 1, person: 2, out: 3 };
+const QUEUE_ORDER: Record<RunQueueState, number> = { testing: 0, waiting: 1, person: 2, out: 3, unknown: 4 };
 
 function queueOrder(a: FlowCard, b: FlowCard): number {
   const at = (card: FlowCard): [number, number] => {
     const queue = liveOf(card)?.queue;
-    if (queue === undefined) return [4, 0];
+    if (queue === undefined) return [5, 0];
     const placed = queue.state === "testing" || queue.state === "waiting";
     return [QUEUE_ORDER[queue.state], placed ? (queue.place ?? Number.MAX_SAFE_INTEGER) : 0];
   };

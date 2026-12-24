@@ -1304,6 +1304,11 @@ describe("Ready for merge with the merge queue on", () => {
     expect(issues(board)).toEqual(["r3", "r20", "r9", "r11"]);
   });
 
+  it("sorts a state from a newer Foundry after the ones not in the queue and before a run with no queue", () => {
+    const board = build({ statuses: runs(plain(1), queued(4, "unknown", { place: 1 }), queued(3, "unknown", { place: 2 }), queued(9, "out")) });
+    expect(issues(board)).toEqual(["r9", "r3", "r4", "r1"]);
+  });
+
   it("keeps today's order for a project with no queue and for cards with no run", () => {
     const board = build({
       records: [...manualWith("idle", { ws: "m2", version: 8 }), ...manualWith("idle", { ws: "m1", version: 3 })],
