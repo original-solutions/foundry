@@ -6969,6 +6969,26 @@ mod codex_sessions {
             }
         }
 
+        fn running_terminal(&self) -> TerminalId {
+            let id = TerminalId::random();
+            let owner = self.f.me;
+            let write = |version| {
+                AnyRecord::Terminal(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Terminal {
+                        id,
+                        workspace: self.workspace,
+                        state: TerminalState::Running,
+                        exit_code: None,
+                    },
+                })
+            };
+            self.f.store.lock().unwrap().write_own(write).unwrap();
+            id
+        }
+
         fn ended_with_profile(&self, change: impl FnOnce(&mut Session)) -> (Session, Resume) {
             let mut body = self.ended();
             change(&mut body);
@@ -7342,14 +7362,22 @@ mod codex_sessions {
             conversation: None,
             ..c.ended()
         };
+        let [starting, idle] = [SessionState::Starting, SessionState::Idle].map(|state| Session {
+            conversation: None,
+            state,
+            terminal: c.running_terminal(),
+            ..c.ended()
+        });
         let removed = [of(SessionId::random()), of(spent.id)];
         let left = [
             of(kept.id),
+            of(starting.id),
+            of(idle.id),
             write("config.toml".into()),
             write("foundry-mine.config.toml".into()),
             write(format!("{}.config.toml", SessionId::random())),
         ];
-        for body in [kept, spent] {
+        for body in [kept, spent, starting, idle] {
             super::unsettle::put(&c.f, c.f.me, false, body);
         }
 
