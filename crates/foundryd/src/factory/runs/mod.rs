@@ -5449,6 +5449,30 @@ mod tests {
         }
 
         #[test]
+        fn a_stuck_comment_under_a_later_comment_of_the_factory_is_not_posted_again() {
+            let rig = Rig::new();
+            let run = run_id(1);
+            building(&rig, &run);
+            rig.step(&run, "stuck-commenting 0");
+            let said = messages::stuck(&stuck_stop().reason, None, None, None);
+            for body in [said.as_str(), "A comment was dropped."] {
+                rig.tracker.post_comment(REPO, ISSUE, body).unwrap();
+            }
+            let before = rig.sim.comments();
+            let mut at = progress(&rig, &run, State::Building);
+            let _ = go_stuck(
+                &rig.ctx(),
+                ISSUE,
+                &mut at,
+                StuckCode::Other("c".into()),
+                stuck_stop(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(rig.sim.comments(), before);
+        }
+
+        #[test]
         fn a_stuck_comment_intended_and_not_on_the_issue_is_posted() {
             let rig = Rig::new();
             let run = run_id(1);

@@ -6138,6 +6138,24 @@ mod tests {
             );
             assert_eq!(names.prs.into_iter().collect::<Vec<_>>(), [9, 12]);
         }
+
+        #[test]
+        fn names_a_pull_request_only_a_bound_or_an_adopted_line_names() {
+            let read = read_lines(&[
+                line(1, "branch_bound", json!({"pr": 12, "branch": "feat/x"})),
+                line(
+                    2,
+                    "pr_adopted",
+                    json!({"pr": 9, "branch": "feat/y", "run": "acme/app#10/1"}),
+                ),
+            ]);
+            let names = run_names(&read, &read_progress(&read));
+            assert_eq!(names.prs.into_iter().collect::<Vec<_>>(), [9, 12]);
+            assert_eq!(
+                names.branches.into_iter().collect::<Vec<_>>(),
+                ["feat/x", "feat/y"]
+            );
+        }
     }
 
     mod the_ledger_readers {

@@ -115,6 +115,10 @@ fn say(gh: &FakeGitHub, author: &str, body: &str) -> u64 {
 }
 
 fn drafted(rig: &Rig, kind: Kind, attempt: u32, before: Vec<Event>) -> RunId {
+    drafted_naming(rig, kind, attempt, before, &[])
+}
+
+fn drafted_naming(rig: &Rig, kind: Kind, attempt: u32, before: Vec<Event>, apps: &[&str]) -> RunId {
     let run = match kind {
         Kind::Stuck => stuck_on_a_server_error_after(rig, 5, attempt, before),
         Kind::Questions => stopped(
@@ -127,11 +131,15 @@ fn drafted(rig: &Rig, kind: Kind, attempt: u32, before: Vec<Event>) -> RunId {
             },
         ),
     };
-    in_state(rig, kind, &run, DirectorState::Drafted);
+    in_state_naming(rig, kind, &run, DirectorState::Drafted, apps);
     run
 }
 
 fn in_state(rig: &Rig, kind: Kind, run: &RunId, state: DirectorState) {
+    in_state_naming(rig, kind, run, state, &[]);
+}
+
+fn in_state_naming(rig: &Rig, kind: Kind, run: &RunId, state: DirectorState, apps: &[&str]) {
     let (stop, draft) = match kind {
         Kind::Stuck => (
             DirectorStop::StuckRetry {
@@ -157,6 +165,7 @@ fn in_state(rig: &Rig, kind: Kind, run: &RunId, state: DirectorState) {
             title_digest: crate::factory::text::sha256("Build it"),
             body_digest: crate::factory::text::sha256("Build it."),
             comment,
+            apps: apps.iter().map(|app| (*app).to_string()).collect(),
             ..held(run, 1, state)
         },
     );
@@ -607,6 +616,39 @@ fn a_stop_comment_by_another_app_is_no_stop_when_the_projects_own_app_is_known()
         let run = drafted(&rig, kind, 1, vec![kind.commenting(0)]);
 
         is_dead(&gh, &rig, &run, kind, NO_STOP_COMMENT, &format!("{kind:?}"));
+    }
+}
+
+fn around_the_stop_by_the_app(gh: &FakeGitHub, kind: Kind) -> u64 {
+    let claim = say(gh, APP, &claim_text(1));
+    say(gh, APP, &kind.text());
+    say(gh, APP, &status_text());
+    claim
+}
+
+#[test]
+fn a_draft_is_sent_when_the_projects_own_app_posted_the_stop_comment() {
+    for kind in KINDS {
+        let mut rig = Rig::new();
+        rig.project.bot = Some(APP.into());
+        let gh = github(&mut rig, kind.state());
+        let claim = around_the_stop_by_the_app(&gh, kind);
+        let run = drafted(&rig, kind, 1, vec![kind.commenting(claim)]);
+
+        is_sent(&gh, &rig, &run, &format!("{kind:?}"));
+    }
+}
+
+#[test]
+fn a_draft_is_sent_when_only_its_record_names_the_app_that_posted_the_stop_comment() {
+    for kind in KINDS {
+        let mut rig = Rig::new();
+        assert_eq!(rig.project.bot, None);
+        let gh = github(&mut rig, kind.state());
+        let claim = around_the_stop_by_the_app(&gh, kind);
+        let run = drafted_naming(&rig, kind, 1, vec![kind.commenting(claim)], &[APP]);
+
+        is_sent(&gh, &rig, &run, &format!("{kind:?}"));
     }
 }
 

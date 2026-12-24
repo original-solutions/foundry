@@ -24252,6 +24252,28 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
         );
     }
 
+    #[test]
+    fn a_post_under_a_later_comment_of_the_factory_is_not_posted_again() {
+        let mut posted = waiting();
+        pass_at(&mut posted, 30);
+        let body = said(&posted.rig)[0].1.clone();
+        let mut w = waiting();
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        w.rig.hub.comment_as(5, LOGIN, &body);
+        w.rig
+            .hub
+            .comment_as(5, LOGIN, "A comment was dropped.\n\n<!-- softfac -->");
+        let report = pass_at(&mut w, 31);
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(
+            count(&w.rig, &w.run, "ruling-secret-posted 1"),
+            1,
+            "{report:?}"
+        );
+    }
+
     fn issue_reads(rig: &Rig) -> usize {
         rig.hub
             .calls()
