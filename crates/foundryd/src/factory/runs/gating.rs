@@ -513,6 +513,7 @@ pub(super) struct CouncilPass {
     pub(super) head: String,
     pub(super) base: String,
     pub(super) in_ci: bool,
+    pub(super) needs_person: Option<u32>,
     pub(super) end: CouncilEnd,
     pub(super) posted_ms: u64,
 }
@@ -545,6 +546,7 @@ pub(super) fn council_pass(events: &[RunEvent]) -> Option<CouncilPass> {
     }
     Some(CouncilPass {
         in_ci: log.is_ci(pass.attempt),
+        needs_person: log.needing_a_person(pass.attempt, &pass.sha),
         end: council.end.clone()?,
         base: base?,
         posted_ms: posted_ms?,
@@ -957,6 +959,7 @@ struct Req {
     receipt: Option<bool>,
     criteria: Vec<String>,
     needs_person: Vec<receipt::NeedsPerson>,
+    needs_person_unread: bool,
     council: Option<CouncilReq>,
 }
 
@@ -1535,6 +1538,7 @@ impl Log {
                 self.note(attempt, k);
                 if let Some(req) = self.req(Some(k)) {
                     req.needs_person.clear();
+                    req.needs_person_unread = false;
                     if let Some(old) = req.session_id.take() {
                         req.retired.push(old);
                     }
@@ -1756,8 +1760,8 @@ impl Log {
             | Step::ClaimRepairedFinished
             | Step::ClaimRepairedReleased
             | Step::ClaimAssigning
-            | Step::TurnModeRelay
-            | Step::Unknown(_) => {}
+            | Step::TurnModeRelay => {}
+            Step::Unknown(text) => self.unread_needs_person(&text),
             Step::ReviewRequested {
                 attempt,
                 k,
@@ -1974,18 +1978,11 @@ impl Log {
                 self.queued_now = None;
                 self.left_queue(attempt);
                 self.ruled_from.insert(attempt, from);
-                let needs_person = self
-                    .gates
-                    .reqs
-                    .iter()
-                    .rev()
-                    .find(|req| {
-                        req.attempt == from
-                            && req.sha.eq_ignore_ascii_case(&head)
-                            && req.receipt == Some(true)
-                    })
-                    .map(|req| req.needs_person.clone())
-                    .unwrap_or_default();
+                let (needs_person, needs_person_unread) = self
+                    .passing_receipt(from, &head)
+                    .map_or((Vec::new(), true), |req| {
+                        (req.needs_person.clone(), req.needs_person_unread)
+                    });
                 self.gates.reqs.push(Req {
                     attempt,
                     k,
@@ -1994,6 +1991,7 @@ impl Log {
                     session: true,
                     receipt: Some(true),
                     needs_person,
+                    needs_person_unread,
                     ..Req::default()
                 });
                 self.ruled_gate = Some(RuledGate {
@@ -2002,6 +2000,35 @@ impl Log {
                     head: head.to_lowercase(),
                 });
             }
+        }
+    }
+
+    fn passing_receipt(&self, attempt: u32, sha: &str) -> Option<&Req> {
+        self.gates.reqs.iter().rev().find(|req| {
+            req.attempt == attempt && req.sha.eq_ignore_ascii_case(sha) && req.receipt == Some(true)
+        })
+    }
+
+    fn needing_a_person(&self, attempt: u32, sha: &str) -> Option<u32> {
+        let req = self
+            .passing_receipt(attempt, sha)
+            .filter(|req| !req.needs_person_unread)?;
+        u32::try_from(req.needs_person.len()).ok()
+    }
+
+    fn unread_needs_person(&mut self, text: &str) {
+        let mut words = text.split_whitespace();
+        if words.next() != Some("gate-receipt-needs-person") {
+            return;
+        }
+        let k = words.next().and_then(|k| k.parse().ok());
+        let named = self.gates.reqs.iter().rposition(|req| Some(req.k) == k);
+        let req = match named {
+            Some(at) => self.gates.reqs.get_mut(at),
+            None => self.gates.reqs.last_mut(),
+        };
+        if let Some(req) = req {
+            req.needs_person_unread = true;
         }
     }
 
@@ -4330,15 +4357,7 @@ impl Gate<'_, '_> {
             None => comment,
         };
         let needs = log
-            .gates
-            .reqs
-            .iter()
-            .rev()
-            .find(|req| {
-                req.attempt == pass.attempt
-                    && req.sha.eq_ignore_ascii_case(&pass.sha)
-                    && req.receipt == Some(true)
-            })
+            .passing_receipt(pass.attempt, &pass.sha)
             .map(|req| messages::needs_person_section(&pass.sha, &req.needs_person))
             .unwrap_or_default();
         let comment = format!("{comment}{needs}");

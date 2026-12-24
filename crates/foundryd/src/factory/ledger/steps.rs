@@ -80,7 +80,7 @@ pub enum MergeHeld {
     Lost,
 }
 
-pub const MERGE_CONDITIONS: usize = 11;
+pub const MERGE_CONDITIONS: usize = 12;
 
 impl MergeHeld {
     fn parse(text: &str) -> Option<MergeHeld> {
@@ -5961,6 +5961,10 @@ pub(crate) mod merge_forms {
         ),
         (
             "MergeHeld",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 12 1 acceptance criterion needs a person.",
+        ),
+        (
+            "MergeHeld",
             "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 refused Pull Request is not mergeable",
         ),
         (
@@ -6012,7 +6016,7 @@ pub(crate) mod merge_forms {
         ),
         (
             "MergeHeld",
-            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 12 words",
+            "merge-held 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 13 words",
         ),
         (
             "MergeHeld",
