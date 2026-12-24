@@ -395,6 +395,9 @@ fn start_request(workspace: WorkspaceId, start: &FactoryStart, first: &Message) 
     if let Some(run) = &start.run {
         body["run"] = Value::from(run.to_string());
     }
+    if start.suite_elsewhere {
+        body["suite_elsewhere"] = true.into();
+    }
     Request {
         path: format!("/api/workspaces/{workspace}/factory/session"),
         body: Some(body),
@@ -1618,6 +1621,7 @@ mod tests {
                         model: "opus".into(),
                         effort: "high".into(),
                         run: None,
+                        suite_elsewhere: false,
                     };
                     let first = crate::factory::messages::resume_first(None);
                     worker
@@ -1796,6 +1800,7 @@ mod tests {
                 model: "opus".into(),
                 effort: "high".into(),
                 run: None,
+                suite_elsewhere: false,
             },
             &message,
         );
@@ -1856,6 +1861,7 @@ mod tests {
                     model: "opus".into(),
                     effort: "high".into(),
                     run,
+                    suite_elsewhere: false,
                 },
                 &message,
             )
@@ -1874,6 +1880,45 @@ mod tests {
         fn a_start_naming_no_run_sends_no_run_key() {
             let body = start_naming(None);
             assert!(body.as_object().unwrap().get("run").is_none());
+        }
+    }
+
+    mod whole_suite_elsewhere {
+        use super::*;
+
+        fn bodies(suite_elsewhere: bool) -> [Request; 2] {
+            let id = uuid::Uuid::from_u128(0x56);
+            let start = FactoryStart {
+                project: foundry_proto::ids::ProjectId(id),
+                login: "bot".into(),
+                model: "opus".into(),
+                effort: "high".into(),
+                run: None,
+                suite_elsewhere,
+            };
+            let first = Message {
+                line: "/factory-build o/r#5".into(),
+                body: None,
+            };
+            [
+                start_request(WorkspaceId(id), &start, &first),
+                resume_request(SessionId(id), &start, &first, None),
+            ]
+        }
+
+        #[test]
+        fn a_start_and_a_resume_say_so_when_the_suite_runs_elsewhere() {
+            for request in bodies(true) {
+                assert_eq!(request.body.unwrap()["suite_elsewhere"], true);
+            }
+        }
+
+        #[test]
+        fn a_start_and_a_resume_carry_no_such_key_when_it_does_not() {
+            for request in bodies(false) {
+                let body = request.body.unwrap();
+                assert!(body.get("suite_elsewhere").is_none(), "{body}");
+            }
         }
     }
 
@@ -3207,6 +3252,7 @@ mod tests {
                 model: "opus".into(),
                 effort: "high".into(),
                 run: Some(foundry_proto::factory::RunId::new("a/b", 7, 2).unwrap()),
+                suite_elsewhere: false,
             }
         }
 

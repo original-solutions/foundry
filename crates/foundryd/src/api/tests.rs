@@ -2298,6 +2298,7 @@ impl Daemon {
             model: MODEL.into(),
             effort: "high".into(),
             run: None,
+            suite_elsewhere: false,
         };
         let first = crate::factory::messages::Message {
             line: "Build the issue.".into(),

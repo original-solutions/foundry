@@ -42,6 +42,7 @@ fn start() -> FactoryStart {
         model: "opus".into(),
         effort: "high".into(),
         run: None,
+        suite_elsewhere: false,
     }
 }
 

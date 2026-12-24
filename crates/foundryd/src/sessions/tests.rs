@@ -8105,6 +8105,7 @@ mod scheduled {
             args: FactoryArgs::Local,
             hub: None,
             run: None,
+            suite_elsewhere: false,
         }
     }
 
