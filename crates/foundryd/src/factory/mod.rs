@@ -75,6 +75,7 @@ pub mod messages;
 pub mod pass;
 pub mod placing;
 pub mod pressure;
+pub mod queue;
 pub mod resume_asks;
 pub mod runs;
 pub mod status;
