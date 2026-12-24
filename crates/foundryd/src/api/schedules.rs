@@ -42,8 +42,9 @@ use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
 use super::actions::{check_effort, check_limit, read_on_limit};
-use super::digest::{blocking, hidden};
-use super::{ApiError, Body, check_prompt, edit_status, on_store, parse_id, unprocessable};
+use super::{
+    ApiError, Body, blocking, check_prompt, edit_status, hidden, on_store, parse_id, unprocessable,
+};
 use crate::coordinator::{Coordinator, fold};
 use crate::digest::{readable, unreadable};
 use crate::schedule;
@@ -138,7 +139,7 @@ async fn runs(
         slots.map(|trail| run_of(&settings, me, trail)).collect()
     })
     .await?;
-    hidden(schedules.secrets.clone(), &ScheduleRuns { slots }).await
+    hidden::answer(schedules.secrets.clone(), &ScheduleRuns { slots }).await
 }
 
 fn trail_of(store: &Store, id: ScheduleId) -> Result<Vec<StoredScheduleEvent>, StoreError> {

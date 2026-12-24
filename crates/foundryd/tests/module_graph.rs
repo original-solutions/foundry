@@ -2359,3 +2359,108 @@ mod session_wrote_owner {
         }
     }
 }
+
+mod hidden_answer_owner {
+    use super::*;
+
+    const OWNER: &str = "api/hidden.rs";
+
+    const HIDES_ONE_TEXT: &[(&str, usize, &str)] = &[(
+        "api/factory.rs",
+        5,
+        "View::hide, and the ledgers' Hide closures, which hide what is stored and not an answer",
+    )];
+
+    const REFUSAL: &str = "hidden, is not shown";
+
+    fn takes_a_hider(source: &str) -> bool {
+        let tokens = tokens(&strip_test_items(&code_only(source)));
+        tokens.iter().enumerate().any(|(k, token)| {
+            let before = k.checked_sub(1).map_or("", |b| tokens[b].as_str());
+            let path = k.checked_sub(2).map_or("", |b| tokens[b].as_str());
+            let called = tokens.get(k + 1).is_some_and(|next| next == "(");
+            match token.as_str() {
+                "from_secrets" => true,
+                "hider" => called && (before == "." || before == "::" && path != "hidden"),
+                _ => false,
+            }
+        })
+    }
+
+    fn hides_one_text(source: &str) -> usize {
+        let tokens = tokens(&strip_test_items(&code_only(source)));
+        (0..tokens.len())
+            .filter(|k| tokens[*k] == "hide_known")
+            .filter(|k| *k < 2 || tokens[k - 1] != "::" || tokens[k - 2] != "hidden")
+            .count()
+    }
+
+    #[test]
+    fn an_api_answer_is_hidden_or_refused_only_through_the_hidden_module() {
+        let api: Vec<String> = production_files()
+            .into_keys()
+            .filter(|path| path.starts_with("api/"))
+            .collect();
+        assert!(api.len() > 1, "no api files were scanned");
+        let one_text: BTreeMap<String, usize> = api
+            .iter()
+            .filter(|path| *path != OWNER)
+            .map(|path| {
+                let source = fs::read_to_string(src().join(path)).unwrap();
+                (path.clone(), hides_one_text(&source))
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        let listed: BTreeMap<String, usize> = HIDES_ONE_TEXT
+            .iter()
+            .map(|(path, n, _)| (path.to_string(), *n))
+            .collect();
+        assert_eq!(
+            one_text, listed,
+            "secrets::hide_known answers its own words when the store cannot be read, so an answer is hidden through {OWNER}"
+        );
+        let found: BTreeSet<String> = api
+            .into_iter()
+            .filter(|path| takes_a_hider(&fs::read_to_string(src().join(path)).unwrap()))
+            .collect();
+        assert_eq!(
+            found,
+            set(&[OWNER]),
+            "hide an answer with hidden::answer, hidden::shown or hidden::hide_known"
+        );
+        assert_eq!(
+            files_with_string(REFUSAL),
+            set(&[OWNER]),
+            "refuse an answer whose secrets cannot be hidden with hidden::not_shown"
+        );
+    }
+
+    #[test]
+    fn each_way_to_a_hider_is_seen() {
+        for source in [
+            "fn f() { match Hider::from_secrets(&*secrets) { Ok(h) => h, Err(_) => return } }",
+            "fn f() { secrets::Hider::from_secrets(secrets).map_err(|error| error) }",
+            "fn f() { let hider = served\n.secrets\n.hider()\n.unwrap(); }",
+            "fn f() { Secrets::hider(&*secrets); }",
+        ] {
+            assert!(takes_a_hider(source), "{source}");
+        }
+        for source in [
+            "fn f() { let hider = hidden::hider(secrets)?; }",
+            "fn hide_steps(steps: Vec<DirectorStep>, hider: &Hider) {}",
+            "#[cfg(test)]\nmod tests {\n    fn f() { secrets.hider().unwrap(); }\n}\n",
+        ] {
+            assert!(!takes_a_hider(source), "{source}");
+        }
+        for source in [
+            "fn f() { hide_strings(&mut v, &|t| secrets::hide_known(t, &*secrets)); }",
+            "use crate::secrets::{Secrets, hide_known};",
+        ] {
+            assert_eq!(hides_one_text(source), 1, "{source}");
+        }
+        assert_eq!(
+            hides_one_text("fn f() { hidden::hide_known(&mut value, &**secrets) }"),
+            0
+        );
+    }
+}

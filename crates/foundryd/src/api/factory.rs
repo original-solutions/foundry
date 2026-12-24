@@ -156,9 +156,10 @@ use serde_json::{Map, Value};
 
 use super::accounts::can_run;
 use super::carry::{self, Owner, Worker};
+use super::hidden::{self, Unreadable, all_unreadable, hide_strings};
 use super::{
-    Api, ApiError, created, director_job, edit_status, error, no_route, on_store, parse_id,
-    unprocessable, unprocessable_field,
+    Api, ApiError, blocking, created, director_job, edit_status, error, no_route, on_store,
+    parse_id, unprocessable, unprocessable_field,
 };
 use crate::coordinator::{Coordinator, CoordinatorError};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
@@ -1172,7 +1173,7 @@ async fn hidden_state(api: &Api, read: impl Serialize, whose: &str) -> Result<Re
         )
     })?;
     let secrets = api.secrets.clone();
-    let value = blocking(move || hidden(value, secrets.as_deref())).await??;
+    let value = blocking(move || hidden_files(value, secrets.as_deref())).await??;
     Ok(Json(value).into_response())
 }
 
@@ -1263,29 +1264,17 @@ async fn file(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiE
         )
     })?;
     let secrets = api.secrets.clone();
-    let value = blocking(move || hidden(value, secrets.as_deref())).await??;
+    let value = blocking(move || hidden_files(value, secrets.as_deref())).await??;
     Ok(Json(value).into_response())
 }
 
-fn hidden(mut value: Value, secrets: Option<&dyn Secrets>) -> Result<Value, ApiError> {
+fn hidden_files(mut value: Value, secrets: Option<&dyn Secrets>) -> Result<Value, ApiError> {
     secrets
         .ok_or(Unreadable)
-        .and_then(|secrets| {
-            secrets::Hider::from_secrets(secrets).map_err(|error| {
-                tracing::warn!(%error, "answer hidden: the secret store could not be read");
-                Unreadable
-            })
-        })
+        .and_then(hidden::hider)
         .and_then(|hider| hide_answer(&mut value, &|text| hider.hide(text)))
         .map(|()| value)
-        .map_err(|Unreadable| {
-            ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the secret store could not be read, so the answer, which must have the known \
-                 secrets hidden, is not shown"
-                    .to_owned(),
-            )
-        })
+        .map_err(|Unreadable| hidden::not_shown("answer"))
 }
 
 fn hide_answer(value: &mut Value, hide: &dyn Fn(&str) -> String) -> Result<(), Unreadable> {
@@ -1503,132 +1492,11 @@ pub(crate) fn believed_statuses(
     Ok(believed)
 }
 
-/// What joins the strings of a value into the one text [`hide_strings`] hides: a line break on
-/// each side, so the password of a URL is read within its own string, and between them a
-/// character that is no gap and in no secret, so no secret is matched across two strings.
-pub(super) const JOINT: &str = "\n\u{E000}\n";
-
-/// The character between the line breaks of [`JOINT`].
-pub(super) const JOINT_MARK: char = '\u{E000}';
-
-/// The secret store could not be read, so nothing that was to be hidden may be shown.
-#[derive(Debug)]
-pub(super) struct Unreadable;
-
-/// Every string of `value` in order, its objects' keys left out.
-fn strings_of<'a>(value: &'a mut Value, texts: &mut Vec<&'a mut String>) {
-    match value {
-        Value::String(text) => texts.push(text),
-        Value::Array(items) => {
-            for item in items {
-                strings_of(item, texts);
-            }
-        }
-        Value::Object(fields) => {
-            for field in fields.values_mut() {
-                strings_of(field, texts);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-fn all_unreadable(mut value: Value) -> Value {
-    let mut texts = Vec::new();
-    strings_of(&mut value, &mut texts);
-    for text in texts {
-        *text = secrets::HIDDEN_UNREADABLE.to_owned();
-    }
-    value
-}
-
-/// Every string in `value` passed through `hide`, which reads the secret store each time it is
-/// called: the strings are joined by [`JOINT`] and hidden in one call, or each in a call of its
-/// own when one of them holds the joint's middle character or the hidden text no longer splits
-/// into as many. The
-/// keys of its objects stay as they are. A `hide` that answers
-/// [`HIDDEN_UNREADABLE`](secrets::HIDDEN_UNREADABLE) for text that did not say so is a store
-/// that could not be read: [`Unreadable`], and `value` is left as it was, never half hidden.
-pub(super) fn hide_strings(
-    value: &mut Value,
-    hide: &dyn Fn(&str) -> String,
-) -> Result<(), Unreadable> {
-    let mut texts = Vec::new();
-    strings_of(value, &mut texts);
-    texts.retain(|text| !text.is_empty());
-    if texts.is_empty() {
-        return Ok(());
-    }
-    let unread = |text: &str, hidden: &str| {
-        hidden == secrets::HIDDEN_UNREADABLE && text != secrets::HIDDEN_UNREADABLE
-    };
-    // A string with the joint's middle in it is hidden on its own: one that ended with the
-    // joint's start would split back at the wrong place.
-    if !texts.iter().any(|text| text.contains(JOINT_MARK)) {
-        let joined = texts
-            .iter()
-            .map(|text| text.as_str())
-            .collect::<Vec<_>>()
-            .join(JOINT);
-        let hidden = hide(&joined);
-        if unread(&joined, &hidden) {
-            return Err(Unreadable);
-        }
-        let parts: Vec<&str> = hidden.split(JOINT).collect();
-        if parts.len() == texts.len() {
-            for (text, part) in texts.into_iter().zip(parts) {
-                *text = part.to_owned();
-            }
-            return Ok(());
-        }
-    }
-    let mut hidden = Vec::with_capacity(texts.len());
-    for text in &texts {
-        let one = hide(text);
-        if unread(text, &one) {
-            return Err(Unreadable);
-        }
-        hidden.push(one);
-    }
-    for (text, one) in texts.into_iter().zip(hidden) {
-        *text = one;
-    }
-    Ok(())
-}
-
-/// Runs `work` on the blocking pool, as a read of the secret store may block.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(work).await.map_err(|e| {
-        ApiError::Rejected(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("the work did not finish: {e}"),
-        )
-    })
-}
-
 impl View {
     /// `value` with every string in it hidden as [`secrets::hide_known`] hides it, or `503`
     /// when the secret store cannot be read, so nothing of it is shown.
-    async fn hidden(&self, mut value: Value) -> Result<Value, ApiError> {
-        let secrets = self.secrets.clone();
-        blocking(move || match secrets::Hider::from_secrets(&*secrets) {
-            Ok(hider) => hide_strings(&mut value, &|text| hider.hide(text)).map(|()| value),
-            Err(error) => {
-                tracing::warn!(%error, "text hidden: the secret store could not be read");
-                Err(Unreadable)
-            }
-        })
-        .await?
-        .map_err(|Unreadable| {
-            ApiError::Rejected(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the secret store could not be read, so the answer, which must have the known \
-                 secrets hidden, is not shown"
-                    .to_owned(),
-            )
-        })
+    async fn hidden(&self, value: Value) -> Result<Value, ApiError> {
+        hidden::shown(self.secrets.clone(), value).await
     }
 
     /// `value` hidden, as a `200` JSON answer.
@@ -3733,55 +3601,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn strings_are_hidden_in_one_read_each_on_its_own_and_an_unreadable_store_hides_the_whole() {
-        let reads = std::sync::atomic::AtomicUsize::new(0);
-        let token = "ghp_0123456789abcdefghij";
-        let hide = |text: &str| {
-            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            text.replace(token, "***")
-        };
-        let mut value = serde_json::json!({
-            "a": format!("x {token} y"),
-            "b": ["", "plain", {"c": token}],
-            "n": 3,
-        });
-        hide_strings(&mut value, &hide).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({"a": "x *** y", "b": ["", "plain", {"c": "***"}], "n": 3})
-        );
-        assert_eq!(
-            reads.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "one read"
-        );
-
-        // A string that holds the joint, or any of its middle, is hidden on its own, so no
-        // text moves from one string to the next.
-        let mut value = serde_json::json!([format!("a{JOINT}b {token}"), "c"]);
-        hide_strings(&mut value, &hide).unwrap();
-        assert_eq!(value, serde_json::json!([format!("a{JOINT}b ***"), "c"]));
-        assert_eq!(JOINT, format!("\n{JOINT_MARK}\n"));
-        let mut value = serde_json::json!([format!("a\n{JOINT_MARK}"), format!("b {token}")]);
-        hide_strings(&mut value, &hide).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!([format!("a\n{JOINT_MARK}"), "b ***"])
-        );
-
-        let unreadable = |_: &str| crate::secrets::HIDDEN_UNREADABLE.to_owned();
-        let mut value = serde_json::json!({"a": "one", "b": "two"});
-        assert!(hide_strings(&mut value, &unreadable).is_err());
-        let mut value = serde_json::json!({"a": "one"});
-        assert!(hide_strings(&mut value, &unreadable).is_err());
-        // Text that already says so is not taken for a store that cannot be read.
-        let mut value = serde_json::json!({"a": crate::secrets::HIDDEN_UNREADABLE});
-        hide_strings(&mut value, &|text: &str| text.to_owned()).unwrap();
-        let mut value = serde_json::json!({"a": "", "n": 1});
-        hide_strings(&mut value, &unreadable).unwrap();
-    }
-
     mod hidden_answer {
         use super::*;
 
@@ -3860,7 +3679,7 @@ mod tests {
             let store = holding_the_secret();
             let before = store.reads();
 
-            let Ok(shown) = hidden(answer(), Some(&store)) else {
+            let Ok(shown) = hidden_files(answer(), Some(&store)) else {
                 panic!("a readable store refused the answer");
             };
 
@@ -3878,12 +3697,12 @@ mod tests {
             let store = holding_the_secret();
             store.readable(false);
 
-            assert!(refused(hidden(answer(), Some(&store))));
+            assert!(refused(hidden_files(answer(), Some(&store))));
         }
 
         #[test]
         fn the_route_answers_503_and_shows_nothing_with_no_secret_store() {
-            assert!(refused(hidden(answer(), None)));
+            assert!(refused(hidden_files(answer(), None)));
         }
     }
 
