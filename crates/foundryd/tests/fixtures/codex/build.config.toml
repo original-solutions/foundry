@@ -3,7 +3,7 @@ check_for_update_on_startup = false
 model_provider = "foundry"
 approval_policy = "never"
 web_search = "disabled"
-developer_instructions = "The code is in @WORKTREE@, not in the folder you start in. Give that folder as the workdir of every command, and name files by their full path. If it has an AGENTS.md, read it first and follow it."
+developer_instructions = "The code is in @WORKTREE@, not in the folder you start in. Give that folder as the workdir of every command, and name files by their full path."
 default_permissions = "foundry-build"
 
 [features]

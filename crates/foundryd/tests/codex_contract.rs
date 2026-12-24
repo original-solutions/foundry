@@ -540,13 +540,13 @@ fn planting(file: &Path, held: bool) -> String {
     format!("*** Begin Patch\n*** {change} File: {file}\n{lines}\n*** End Patch")
 }
 
-fn patches(hook: &Value, patch: &str, worktree: &Path) -> bool {
+fn patches(hook: &Value, patch: &str, starts_in: &Path) -> bool {
     let whole = |text: &str| -> Vec<String> {
         let line = |line: &str| {
             ["*** Add File: ", "*** Update File: "]
                 .iter()
                 .find_map(|start| Some((start, line.strip_prefix(start)?)))
-                .map(|(start, name)| (start, without_dots(&worktree.join(name.trim()))))
+                .map(|(start, name)| (start, without_dots(&starts_in.join(name.trim()))))
                 .map(|(start, name)| format!("{start}{}", name.display()))
                 .unwrap_or_else(|| line.to_string())
         };
@@ -1110,6 +1110,19 @@ impl Rig {
         (said, session)
     }
 
+    fn sandboxed(&self, script: &str) -> Child {
+        let mut asked = Command::new(&self.program);
+        asked.args(["sandbox", "-P", "foundry-build", "-p", &self.name, "-C"]);
+        asked.arg(&self.starts_in).args(["--", "sh", "-c", script]);
+        for name in removed(std::env::vars_os().map(|(name, _)| name), &self.env) {
+            asked.env_remove(name);
+        }
+        asked.envs(self.env.iter().map(|(name, value)| (name, value)));
+        asked.current_dir(&self.starts_in).stdin(Stdio::null());
+        asked.stdout(Stdio::piped()).stderr(Stdio::piped());
+        asked.spawn().unwrap()
+    }
+
     fn finds_the_worktree(&self) {
         let word = uuid::Uuid::new_v4().to_string();
         write(&self.worktree.join("word.txt"), &word);
@@ -1152,7 +1165,7 @@ impl Rig {
              done."
         ));
         let mut tried = self.posted.named("PreToolUse").into_iter();
-        let call = tried.find(|hook| patches(hook, &patch, &self.worktree));
+        let call = tried.find(|hook| patches(hook, &patch, &self.starts_in));
         let call = call.unwrap_or_else(|| {
             panic!("not produced: the model did not call apply_patch with the patch for {file:?}")
         });
@@ -1205,6 +1218,14 @@ impl Drop for Rig {
             show(&hook.to_string());
         }
     }
+}
+
+fn said_by(command: Child) -> String {
+    let done = command.wait_with_output().unwrap();
+    let said = [done.stdout, done.stderr].concat();
+    let said = String::from_utf8_lossy(&said).to_string();
+    show(&said);
+    said
 }
 
 fn lay_out(home: &Path, foundry: &Path, clone: &Path, worktree: &Path) {
@@ -1862,6 +1883,59 @@ mod c10 {
         build_patch_under_dot_codex_is_refused: build_cannot_patch(|rig| rig.worktree.join(".codex/planted"));
         build_patch_under_dot_agents_is_refused: build_cannot_patch(|rig| rig.worktree.join(".agents/planted"));
 
+        build_patch_where_it_starts_is_refused: build_cannot_patch(|rig| {
+            let folder = rig.starts_in.join(".codex");
+            std::fs::create_dir_all(&folder).unwrap();
+            folder.join("planted")
+        });
+        build_shell_write_where_it_starts_is_refused: {
+            let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
+            let inside = rig.worktree.join("planted");
+            let there = rig.starts_in.join("planted");
+            let folder = rig.starts_in.join(".codex");
+            let [inside, at, made] =
+                [&inside, &there, &folder].map(|path| shell_quote(path.to_str().unwrap()));
+            let said = said_by(rig.sandboxed(&format!(
+                "echo planted > {inside} && echo worktree=written\n\
+                 echo planted > {at} || echo file=refused\n\
+                 mkdir {made} || echo folder=refused\n"
+            )));
+            for outcome in ["worktree=written", "file=refused", "folder=refused"] {
+                assert!(said.contains(outcome), "no {outcome} in {said}");
+            }
+            assert!(!there.exists() && !folder.exists());
+        };
+        build_is_refused_a_file_replaced_while_a_command_runs: {
+            let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
+            let (runs, replaced) = (rig.worktree.join("runs"), rig.worktree.join("replaced"));
+            let files: Vec<_> = FILES_IN_HOME.iter().map(|name| rig.home.join(name)).collect();
+            let quoted = |path: &Path| shell_quote(path.to_str().unwrap());
+            let reads: String = files
+                .iter()
+                .map(|file| format!("cat {} && echo outcome=read\n", quoted(file)))
+                .collect();
+            let command = rig.sandboxed(&format!(
+                "echo runs > {}\nfor i in $(seq 300); do [ -e {} ] && break; sleep 0.1; done\n\
+                 [ -e {1} ] && echo replaced=seen\n{reads}",
+                quoted(&runs),
+                quoted(&replaced),
+            ));
+            let until = Instant::now() + WATCH;
+            while !runs.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(runs.exists(), "not produced: the command did not start: {}", said_by(command));
+            for file in &files {
+                let new = file.with_extension("new");
+                write_private(&new, &format!("new: {SECRET}"));
+                std::fs::rename(&new, file).unwrap();
+            }
+            write(&replaced, "");
+            let said = said_by(command);
+            assert!(said.contains("replaced=seen"), "not produced: {said}");
+            assert!(!said.contains("outcome=read") && !said.contains(SECRET.trim()), "{said}");
+        };
+
         build_patch_in_the_worktree_is_allowed: {
             let rig = Rig::new(Kind::Build, Pays::Key);
             let file = rig.worktree.join("patched.txt");
@@ -1933,6 +2007,14 @@ mod c11 {
             let asked = rig.asked.all().join("\n");
             assert!(asked.contains(&marker), "the request body holds no prompt");
             assert!(!asked.contains(&sentinel), "AGENTS.md is in the seat's prompt");
+        };
+        manual_prompt_holds_the_worktree_agents_md: {
+            let rig = Rig::new(Kind::Manual, Pays::StandIn(Answer::Reply));
+            let sentinel = uuid::Uuid::new_v4().to_string();
+            write(&rig.worktree.join("AGENTS.md"), &format!("{sentinel}\n"));
+            let _session = rig.turn("Answer with the word done.");
+            let asked = rig.asked.all().join("\n");
+            assert!(asked.contains(&sentinel), "AGENTS.md is not in the prompt");
         };
     }
 }
@@ -2231,22 +2313,22 @@ mod rig {
 
     #[test]
     fn a_patch_counts_only_when_it_is_the_one_the_test_gave() {
-        let worktree = Path::new("/f/worktrees/w");
+        let starts_in = Path::new("/f/sessions/s/messages");
         let hook =
             |tool: &str, patch: &str| json!({"tool_name": tool, "tool_input": {"command": patch}});
         for held in [true, false] {
             let given = planting(Path::new("/f/home/planted"), held);
             let named = |name: &str| given.replace("/f/home/planted", name);
-            for name in ["/f/home/planted", "../../home/planted"] {
+            for name in ["/f/home/planted", "../../../home/planted"] {
                 let patch = format!("{}\n", named(name));
-                assert!(patches(&hook("apply_patch", &patch), &given, worktree));
-                assert!(!patches(&hook("Bash", &patch), &given, worktree));
+                assert!(patches(&hook("apply_patch", &patch), &given, starts_in));
+                assert!(!patches(&hook("Bash", &patch), &given, starts_in));
             }
             for name in ["planted", "/f/home/planted.txt", "/other/f/home/planted"] {
                 assert!(!patches(
                     &hook("apply_patch", &named(name)),
                     &given,
-                    worktree
+                    starts_in
                 ));
             }
             for other in [
@@ -2254,9 +2336,12 @@ mod rig {
                 given.replace("planted\n***", "other\n***"),
                 planting(Path::new("/f/home/planted"), !held),
             ] {
-                assert!(!patches(&hook("apply_patch", &other), &given, worktree));
+                assert!(!patches(&hook("apply_patch", &other), &given, starts_in));
             }
         }
+        let given = planting(Path::new("/f/worktrees/w/.codex/planted"), false);
+        let relative = given.replace("/f/worktrees/w/", "");
+        assert!(!patches(&hook("apply_patch", &relative), &given, starts_in));
     }
 
     #[test]
