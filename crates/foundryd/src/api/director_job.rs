@@ -16,6 +16,7 @@ use super::session_job::write_new;
 use super::{Api, ApiError, error, unprocessable};
 use crate::factory::director_thread::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadStart, ThreadState, ThreadTranscript,
+    conversation_folder, thread_folder,
 };
 use crate::factory::messages::Message;
 use crate::secrets::redact;
@@ -95,7 +96,7 @@ async fn start_conversation(
     files: &[ThreadFile],
     line: &str,
 ) -> Result<ThreadSession, ApiError> {
-    let folder = conversation_folder(api);
+    let folder = conversation(api);
     make_folder(&folder, true).await.map_err(unwritten)?;
     let workspace = conversation_workspace(&folder).await.map_err(unwritten)?;
     api.sessions.end_threads_in(workspace).await?;
@@ -192,7 +193,7 @@ pub(super) async fn send(
         ThreadStanding::Ended(reason) => return Ok(error(StatusCode::GONE, reason)),
     }
     let folder = match session.kind {
-        ThreadKind::Conversation => conversation_folder(api),
+        ThreadKind::Conversation => conversation(api),
         ThreadKind::HandOff => hand_off_folder(api, session.workspace),
     };
     let files = hidden(api, files).await?;
@@ -370,16 +371,12 @@ async fn hidden(api: &Api, files: Vec<ThreadFile>) -> Result<Vec<ThreadFile>, Ap
         .collect())
 }
 
-fn thread_folder(api: &Api) -> PathBuf {
-    api.workspaces.data_dir().join("director")
-}
-
-fn conversation_folder(api: &Api) -> PathBuf {
-    thread_folder(api).join("conversation")
+fn conversation(api: &Api) -> PathBuf {
+    conversation_folder(api.workspaces.data_dir())
 }
 
 fn hand_offs(api: &Api) -> PathBuf {
-    thread_folder(api).join("hand-off")
+    thread_folder(api.workspaces.data_dir()).join("hand-off")
 }
 
 fn hand_off_folder(api: &Api, workspace: WorkspaceId) -> PathBuf {

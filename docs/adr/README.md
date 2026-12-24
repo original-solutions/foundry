@@ -146,4 +146,5 @@
 - [144. The Director's work is served only from this machine's own Director workspaces](0144-directors-work-is-served-only-from-its-own-workspaces.md)
 - [145. The Storage page holds the log it has shown, and orders it by row number](0145-the-storage-page-holds-the-log-it-has-shown.md)
 - [146. A Director session with no project is known by its folder, and its gate slot by the coordinator](0146-a-director-session-with-no-project-is-known-by-its-folder.md)
-- [147. A fence, a hidden answer and a read-only session's write check each have one owner](0147-a-safety-rule-on-text-has-one-owner.md)
+- [147. The acting coordinator drives the Director's conversation, and a page reads one reply a message](0147-the-acting-coordinator-drives-the-directors-conversation.md)
+- [148. A fence, a hidden answer and a read-only session's write check each have one owner](0148-a-safety-rule-on-text-has-one-owner.md)

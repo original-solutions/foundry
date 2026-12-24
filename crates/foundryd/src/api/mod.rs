@@ -162,7 +162,7 @@ mod carry;
 #[cfg(test)]
 pub(crate) use arbiter::run_name as review_run_name;
 pub use carry::carries;
-pub(crate) use carry::{answered, not_carried};
+pub(crate) use carry::{answered, not_carried, untaken};
 mod changes;
 mod council_review;
 pub mod council_settings;

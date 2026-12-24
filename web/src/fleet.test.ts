@@ -527,6 +527,38 @@ describe("locate", () => {
   it("finds nothing for a terminal that is not listed", () => {
     expect(locate(machines, "nope")).toBeUndefined();
   });
+
+  describe("the Director conversation", () => {
+    const conversation = (owner: string, extra: { deleted?: boolean; director?: boolean } = {}): AnyRecord => {
+      const record = session(owner, "ds", "dw", "dt", "working", { deleted: extra.deleted });
+      return { ...record, body: { ...record.body, director_thread: extra.director ?? true } } as AnyRecord;
+    };
+
+    it("is found by its terminal with no workspace record, named Director, on the machine that runs it", () => {
+      const found = locate(machines, "dt", undefined, undefined, [conversation(OTHER)]);
+      expect(found).toEqual({
+        machine: machines[1],
+        workspace: { id: "dw", name: "Director", branch: null, base: "", project: "Fleet", projectId: "", sessions: [], shells: [] },
+        session: "ds",
+        relay: true,
+        name: "Director",
+        label: "Working",
+        fullLabel: "Working",
+        glyph: "working",
+      });
+    });
+
+    it("is not found once deleted, on a machine the fleet does not list, by another terminal, or for a session that is not the Director's", () => {
+      expect(locate(machines, "dt", undefined, undefined, [conversation(OTHER, { deleted: true })])).toBeUndefined();
+      expect(locate(machines, "dt", undefined, undefined, [conversation("machine-9")])).toBeUndefined();
+      expect(locate(machines, "nope", undefined, undefined, [conversation(OTHER)])).toBeUndefined();
+      expect(locate(machines, "dt", undefined, undefined, [conversation(OTHER, { director: false })])).toBeUndefined();
+    });
+
+    it("leaves a terminal of a listed workspace as it was", () => {
+      expect(locate(machines, "t1", undefined, undefined, [conversation(OTHER)])?.workspace.name).toBe("fix login");
+    });
+  });
 });
 
 describe("briefs", () => {
