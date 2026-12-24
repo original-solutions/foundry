@@ -644,16 +644,7 @@ fn end_live_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {
 }
 
 fn session_wrote(read: &FileRead, req: &Req) -> bool {
-    let committed = !read.head.eq_ignore_ascii_case(&req.sha);
-    let status: Vec<receipt::StatusPath> = read
-        .status
-        .iter()
-        .map(|path| receipt::StatusPath {
-            path: path.clone(),
-            gitignored: false,
-        })
-        .collect();
-    receipt::gate_session_wrote(committed, &status)
+    receipt::read_only_session_wrote(&req.sha, Some(&read.head), &read.status)
 }
 
 fn stop_council_in(ctx: &RunContext<'_>, req: &Req) -> Result<(), RunError> {

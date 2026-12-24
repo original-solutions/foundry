@@ -431,6 +431,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_gitignored_path_is_not_in_the_status() {
+        let dir = repo();
+        write(dir.path(), ".gitignore", "target/\n");
+        git(dir.path(), &["add", ".gitignore"]);
+        git(dir.path(), &["commit", "-q", "-m", "ignore"]);
+        write(dir.path(), "target/debug/foundryd", "built\n");
+        write(dir.path(), "seen.txt", "1\n");
+        let sha = head(dir.path());
+
+        let read = file_read(&Git::new(), dir.path(), FactoryFile::AcReceipt, &sha, CAP)
+            .await
+            .unwrap();
+
+        assert_eq!(read.status, vec!["seen.txt"]);
+    }
+
+    #[tokio::test]
     async fn a_receipt_names_the_blobs_of_the_commit_and_the_text_of_its_tests_only() {
         let dir = repo();
         let receipt = "criterion: One.\n\

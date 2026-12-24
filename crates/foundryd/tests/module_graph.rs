@@ -2275,3 +2275,87 @@ mod fence_owner {
         }
     }
 }
+
+mod session_wrote_owner {
+    use super::*;
+
+    const OWNER: &str = "factory/receipt.rs";
+
+    const CALLERS: &[(&str, &str)] = &[
+        ("factory/runs/directing.rs", "the director session"),
+        ("factory/runs/gating.rs", "the gate and review sessions"),
+        ("factory/runs/ruling.rs", "the arbiter session"),
+    ];
+
+    const RULE: &str = "read_only_session_wrote";
+
+    const OTHER_STATUSES: &[(&str, &str)] = &[(
+        "factory/ledger/steps.rs",
+        "the words of a run's step, not a worktree's paths",
+    )];
+
+    fn judges_a_worktree_itself(source: &str) -> bool {
+        let tokens = tokens(&strip_test_items(&code_only(source)));
+        let at = |k: usize| tokens.get(k).map_or("", String::as_str);
+        (0..tokens.len()).any(|k| {
+            let listed = at(k) == "status"
+                && at(k + 1) == "."
+                && matches!(
+                    at(k + 2),
+                    "iter" | "into_iter" | "is_empty" | "len" | "first" | "contains"
+                );
+            let read = at(k) == "read" && at(k + 1) == ".";
+            let set = at(k + 3) == "=" && at(k + 4) != "=";
+            let paths = read && at(k + 2) == "status" && at(k + 3) != ")" && !set;
+            let head = read
+                && at(k + 2) == "head"
+                && at(k + 3) == "."
+                && at(k + 4) == "eq_ignore_ascii_case";
+            listed || paths || head
+        })
+    }
+
+    #[test]
+    fn only_the_receipt_decides_whether_a_read_only_session_wrote() {
+        let found: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| names(path, RULE))
+            .collect();
+        let listed: BTreeSet<String> = CALLERS
+            .iter()
+            .map(|(path, _)| path.to_string())
+            .chain([OWNER.to_owned()])
+            .collect();
+        assert_eq!(found, listed);
+        let judges: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| path != OWNER)
+            .filter(|path| judges_a_worktree_itself(&fs::read_to_string(src().join(path)).unwrap()))
+            .collect();
+        let exempt: BTreeSet<String> = OTHER_STATUSES.iter().map(|(p, _)| p.to_string()).collect();
+        assert_eq!(
+            judges, exempt,
+            "ask receipt::{RULE} whether a read-only session wrote"
+        );
+    }
+
+    #[test]
+    fn a_status_judged_by_hand_is_seen() {
+        for source in [
+            "fn f() { let s: Vec<StatusPath> = read\n.status\n.iter()\n.map(path).collect(); }",
+            "fn f() { committed || !read.status.is_empty() }",
+            "fn f() { for path in read.status.into_iter() {} }",
+            "fn f() { for path in &read.status {} }",
+            "fn f() { let paths = &read.status; }",
+            "fn f() { !read.head.eq_ignore_ascii_case(&req.sha) }",
+        ] {
+            assert!(judges_a_worktree_itself(source), "{source}");
+        }
+        for source in [
+            "fn f() { receipt::read_only_session_wrote(at, head, &read.status) }",
+            "#[cfg(test)]\nmod tests {\n    fn f() { read.status.iter(); }\n}\n",
+        ] {
+            assert!(!judges_a_worktree_itself(source), "{source}");
+        }
+    }
+}
