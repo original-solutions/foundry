@@ -57,7 +57,7 @@ Out:
 - Pull requests with no factory run (23 of the 120). A person merges those as today; Q9 says what the queue does when they do.
 - Merging past a ruleset or a required check. Foundry never passes an admin override.
 - GitHub's own merge queue (see "Not GitHub's queue").
-- A project with a required check that runs only for a pull request. It never runs on a candidate, so Q13 stops the queue. Trilogy's supplier portal will be one once its `Growth checks` job is required by a ruleset or named in `required_checks`: it has `if: github.event_name == 'pull_request'`. How such a check counts is left to a later change.
+- A project with a required check that runs only for a pull request. It never runs on a candidate, so Q13 stops the queue. One example is a job with `if: github.event_name == 'pull_request'` that a ruleset requires or `required_checks` names. How such a check counts is left to a later change.
 - Batches that merge several pull requests on one check run.
 - Starting, stopping or reprioritising builds.
 - The Release Manager holding a pull request back. Its order already says what goes after what.
@@ -268,7 +268,7 @@ Two seats noted that with three places the Release Manager is asked only when fi
 
 ## Beside the stuck-runs plan
 
-The plan for why runs get stuck was settled with the council on the same day and has no file in this repo yet. What each takes from the other:
+The plan for why runs get stuck was settled with the council on the same day. Its spec, `stuck-runs.md`, is #2228. What each takes from the other:
 
 - Its Director rules `wrong` more often, when all that is left of a finding is not owed. Q3's hold on a ruling is what it relies on for a person to look.
 - Its **Continue** posts a person's decision under the Director login, with a mark. Q3 reads the mark.
