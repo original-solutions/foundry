@@ -1295,6 +1295,190 @@ mod factory_check {
         );
     }
 
+    mod workflows_the_merge_queue_would_trip_over {
+        use super::*;
+
+        fn repo(config: &str, workflows: &[(&str, &str)]) -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            for made in [".git", ".dw", ".github/workflows"] {
+                std::fs::create_dir_all(dir.path().join(made)).unwrap();
+            }
+            std::fs::write(dir.path().join(".dw/config.yml"), config).unwrap();
+            for (name, text) in workflows {
+                std::fs::write(dir.path().join(".github/workflows").join(name), text).unwrap();
+            }
+            dir
+        }
+
+        fn check_in(dir: &std::path::Path, args: &[&str]) -> Output {
+            let home = tempfile::tempdir().unwrap();
+            isolated(&[&["factory", "check"], args].concat(), &home)
+                .current_dir(dir)
+                .output()
+                .expect("foundryd runs")
+        }
+
+        fn note(name: &str) -> String {
+            format!(
+                "note: .github/workflows/{name}: runs on a push to a foundry-queue-build/ branch; \
+                 leave those branches out before you turn the merge queue on\n"
+            )
+        }
+
+        #[test]
+        fn each_one_a_scratch_branch_starts_prints_a_note_and_the_check_exits_0() {
+            let matching = [
+                ("a-bare.yml", "on: push"),
+                ("a-list.yml", "on: [pull_request, push]"),
+                ("a-null.yaml", "on:\n  push:\n  pull_request:"),
+                ("a-paths.yml", "on: { push: { paths: ['src/**'] } }"),
+                ("a-quoted-key.yml", "'on': push"),
+                ("b-double-star.yml", "on: { push: { branches: ['**'] } }"),
+                ("b-one-string.yml", "on: { push: { branches: '**' } }"),
+                (
+                    "b-prefix.yml",
+                    "on: { push: { branches: [main, 'foundry-queue*/**'] } }",
+                ),
+                ("b-segments.yml", "on: { push: { branches: ['*/*'] } }"),
+                (
+                    "b-signs.yml",
+                    "on: { push: { branches: ['x?foundry-queue-[a-z]+/[0-9]+-1'] } }",
+                ),
+                (
+                    "b-taken-back.yml",
+                    "on: { push: { branches: ['!foundry-queue-build/**', '**'] } }",
+                ),
+                (
+                    "b-with-tags.yml",
+                    "on: { push: { branches: ['**'], tags: ['v*'] } }",
+                ),
+                (
+                    "c-ignore.yml",
+                    "on: { push: { branches-ignore: [main, 'foundry-queue/**'] } }",
+                ),
+                (
+                    "c-ignore-star.yml",
+                    "on: { push: { branches-ignore: ['*'] } }",
+                ),
+            ];
+            let leaving_it_out = [
+                ("d-pull-request.yml", "on: pull_request"),
+                ("d-list.yml", "on: [pull_request, workflow_dispatch]"),
+                (
+                    "d-schedule.yml",
+                    "on: { schedule: [{ cron: '0 4 * * *' }] }",
+                ),
+                (
+                    "e-main.yml",
+                    "on: { push: { branches: [main, 'foundry-queue/**'] } }",
+                ),
+                ("e-star.yml", "on: { push: { branches: ['*'] } }"),
+                (
+                    "e-dot.yml",
+                    "on: { push: { branches: ['foundry-queue.build/**'] } }",
+                ),
+                (
+                    "e-longer.yml",
+                    "on: { push: { branches: ['foundry-queue-build/**/x'] } }",
+                ),
+                (
+                    "e-escaped.yml",
+                    "on: { push: { branches: ['foundry-queue-build/\\**'] } }",
+                ),
+                (
+                    "e-negated.yml",
+                    "on: { push: { branches: ['**', '!foundry-queue-build/**'] } }",
+                ),
+                (
+                    "e-ignored.yml",
+                    "on: { push: { branches-ignore: ['foundry-queue-build/**'] } }",
+                ),
+                ("f-tags.yml", "on: { push: { tags: ['v*.*.*'] } }"),
+                (
+                    "f-tags-ignore.yml",
+                    "on: { push: { tags-ignore: ['v0*'] } }",
+                ),
+                ("g-not-yaml.yml", "on: [push"),
+                ("g-not-a-workflow.md", "on: push"),
+            ];
+            let dir = repo(LOADS, &[&matching[..], &leaving_it_out[..]].concat());
+
+            let out = check_in(dir.path(), &[]);
+
+            assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+            let mut names = matching.map(|(name, _)| name);
+            names.sort_unstable();
+            let expected: String = names.into_iter().map(note).collect();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+            assert_eq!(words(&out.stderr), "");
+        }
+
+        #[test]
+        fn are_those_of_the_repository_the_file_is_in_wherever_the_check_runs() {
+            let dir = repo(LOADS, &[("ci.yml", "on: push")]);
+            std::fs::remove_dir(dir.path().join(".git")).unwrap();
+            std::fs::write(dir.path().join(".git"), "gitdir: elsewhere\n").unwrap();
+            let elsewhere = repo(LOADS, &[("other.yml", "on: push")]);
+            let path = dir.path().join(".dw/config.yml");
+
+            let from_elsewhere = check_in(elsewhere.path(), &[path.to_str().unwrap()]);
+            let from_beside = check_in(&dir.path().join(".dw"), &["config.yml"]);
+
+            for out in [from_elsewhere, from_beside] {
+                assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+                assert_eq!(String::from_utf8_lossy(&out.stdout), note("ci.yml"));
+            }
+        }
+
+        #[test]
+        fn are_not_looked_for_without_a_repository_or_workflows() {
+            let no_repository = repo(LOADS, &[("ci.yml", "on: push")]);
+            std::fs::remove_dir(no_repository.path().join(".git")).unwrap();
+            let no_workflows = repo(LOADS, &[]);
+            std::fs::remove_dir_all(no_workflows.path().join(".github")).unwrap();
+
+            for dir in [no_repository, no_workflows] {
+                let out = check_in(dir.path(), &[]);
+                assert_eq!(out.status.code(), Some(0), "stderr: {}", words(&out.stderr));
+                assert_eq!(words(&out.stdout), "");
+                assert_eq!(words(&out.stderr), "");
+            }
+        }
+
+        #[test]
+        fn print_after_the_files_own_notes_and_beside_an_error_too() {
+            let workflows = [("ci.yml", "on: push")];
+            let noted = repo(&format!("{LOADS}  arbiter: true\n"), &workflows);
+            let refused = repo("factory: {}\n", &workflows);
+
+            let out = check_in(noted.path(), &[]);
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!(
+                    "note: factory.arbiter: is ignored; turn rulings on in Settings → Director\n{}",
+                    note("ci.yml")
+                )
+            );
+
+            let out = check_in(refused.path(), &[]);
+            assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+            assert!(!words(&out.stderr).is_empty(), "no error printed");
+            assert_eq!(String::from_utf8_lossy(&out.stdout), note("ci.yml"));
+        }
+
+        #[test]
+        fn are_not_printed_when_the_file_cannot_be_read() {
+            let dir = repo(LOADS, &[("ci.yml", "on: push")]);
+            std::fs::remove_file(dir.path().join(".dw/config.yml")).unwrap();
+
+            let out = check_in(dir.path(), &[]);
+
+            assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+            assert_eq!(words(&out.stdout), "");
+        }
+
+    }
+
     #[test]
     fn its_help_says_what_it_cannot_check_and_that_it_reads_no_network_or_secret() {
         let out = foundryd(&["factory", "--help"]);
@@ -1322,6 +1506,7 @@ mod factory_check {
             help.contains("logins against its `instructors`"),
             "help: {help}"
         );
+        assert!(help.contains("`foundry-queue-build/`"), "help: {help}");
         assert!(
             help.contains("reads no network and no secret"),
             "help: {help}"

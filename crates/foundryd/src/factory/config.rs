@@ -2492,4 +2492,203 @@ factory:
             );
         }
     }
+
+    mod a_merge_queue_candidate {
+        use super::*;
+
+        const CONFIG: &str = include_str!("../../../../.dw/config.yml");
+        const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
+
+        fn check() -> Value {
+            serde_yaml_ng::from_str(CHECK).unwrap()
+        }
+
+        fn pushes(workflow: &str, branch: &str) -> bool {
+            push_runs_on(&serde_yaml_ng::from_str(workflow).unwrap(), branch)
+        }
+
+        #[test]
+        fn check_runs_on_a_push_to_main_and_to_a_queue_branch() {
+            for branch in [
+                "main",
+                "foundry-queue/1-1",
+                "foundry-queue/2048-17",
+                "foundry-queue/x/y",
+            ] {
+                assert!(push_runs_on(&check(), branch), "{branch}");
+            }
+        }
+
+        #[test]
+        fn check_does_not_run_on_a_push_to_a_queue_build_branch() {
+            for branch in QUEUE_BUILD_BRANCHES {
+                assert!(!push_runs_on(&check(), branch), "{branch}");
+            }
+            for branch in ["foundry-queue-build/1-1", "feature", "foundry-queue"] {
+                assert!(!push_runs_on(&check(), branch), "{branch}");
+            }
+        }
+
+        #[test]
+        fn check_still_runs_on_every_pull_request() {
+            let tree = check();
+            let on = &tree["on"];
+            assert!(on.as_mapping().unwrap().contains_key("pull_request"));
+            assert!(on["pull_request"].is_null(), "{:?}", on["pull_request"]);
+        }
+
+        #[test]
+        fn a_push_has_a_group_of_its_ref_and_commit_and_a_pull_request_keeps_its_number() {
+            let tree = check();
+            assert_eq!(
+                tree["concurrency"]["group"].as_str(),
+                Some(
+                    "check-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}"
+                )
+            );
+            assert_eq!(tree["concurrency"]["cancel-in-progress"].as_bool(), Some(true));
+        }
+
+        #[test]
+        fn nothing_is_added_for_a_deleted_branch() {
+            let tree = check();
+            let on = tree["on"].as_mapping().unwrap();
+            assert!(!on.contains_key("delete"), "{on:?}");
+            assert_eq!(on.len(), 2, "{on:?}");
+        }
+
+        fn jobs_behind(tree: &Value, job: &str, seen: &mut BTreeSet<String>) {
+            if !seen.insert(job.to_string()) {
+                return;
+            }
+            let needs = &tree["jobs"][job]["needs"];
+            let needs: Vec<&str> = match needs {
+                Value::String(one) => vec![one.as_str()],
+                Value::Sequence(many) => many.iter().filter_map(Value::as_str).collect(),
+                _ => Vec::new(),
+            };
+            for need in needs {
+                jobs_behind(tree, need, seen);
+            }
+        }
+
+        #[test]
+        fn no_job_a_required_check_names_or_needs_has_an_if() {
+            let tree = check();
+            let mut jobs = BTreeSet::new();
+            for check in parse(CONFIG).unwrap().required_checks {
+                let job = check.split(" (").next().unwrap().to_string();
+                assert!(
+                    tree["jobs"].get(job.as_str()).is_some(),
+                    "check.yml has no job {job}"
+                );
+                jobs_behind(&tree, &job, &mut jobs);
+            }
+            for job in jobs {
+                assert!(
+                    tree["jobs"][job.as_str()].get("if").is_none(),
+                    "job {job} has an if, so a push to foundry-queue/ may skip it"
+                );
+            }
+        }
+
+        #[test]
+        fn a_bare_push_and_a_list_or_map_naming_push_run_on_every_branch() {
+            for workflow in [
+                "on: push",
+                "on: [pull_request, push]",
+                "on:\n  push:\n  pull_request:",
+                "on: { push: { paths: ['src/**'] } }",
+                "'on': push",
+                "true: push",
+            ] {
+                assert!(pushes(workflow, "foundry-queue-build/1-1"), "{workflow}");
+            }
+        }
+
+        #[test]
+        fn a_workflow_with_no_push_runs_on_no_push() {
+            for workflow in [
+                "on: pull_request",
+                "on: [pull_request, workflow_dispatch]",
+                "on: { schedule: [{ cron: '0 0 * * *' }] }",
+                "name: x",
+                "on: 7",
+            ] {
+                assert!(!pushes(workflow, "main"), "{workflow}");
+            }
+        }
+
+        #[test]
+        fn branch_filters_are_globs_where_the_last_match_wins() {
+            let cases = [
+                ("['**']", "foundry-queue-build/1-1", true),
+                ("'**'", "foundry-queue-build/1-1", true),
+                ("[main, 'foundry-queue*/**']", "foundry-queue-build/1-1", true),
+                ("['*/*']", "foundry-queue-build/1-1", true),
+                ("['*']", "foundry-queue-build/1-1", false),
+                ("['*']", "main", true),
+                ("[main, 'foundry-queue/**']", "foundry-queue-build/1-1", false),
+                ("['foundry-queue.build/**']", "foundry-queue-build/1-1", false),
+                ("['foundry-queue-build/**/x']", "foundry-queue-build/1-1", false),
+                ("['foundry-queue-build/\\**']", "foundry-queue-build/1-1", false),
+                ("['foundry-queue-build/\\**']", "foundry-queue-build/*1", true),
+                ("['x?foundry-queue-[a-z]+/[0-9]+-1']", "foundry-queue-build/1-1", true),
+                ("['x?foundry-queue-[a-z]+/[0-9]+-1']", "xfoundry-queue-build/12-1", true),
+                ("['x?foundry-queue-[a-z]+/[0-9]+-1']", "foundry-queue-/1-1", false),
+                ("['x?foundry-queue-[a-z]+/[0-9]+-1']", "foundry-queue-build/1-1-tip", false),
+                ("['foundry-queue-build/1-1-ti?']", "foundry-queue-build/1-1-t", true),
+                ("['!foundry-queue-build/**', '**']", "foundry-queue-build/1-1", true),
+                ("['**', '!foundry-queue-build/**']", "foundry-queue-build/1-1", false),
+                ("['**', '!foundry-queue-build/**']", "main", true),
+                ("['[']", "[", true),
+            ];
+            for (filter, branch, runs) in cases {
+                let workflow = format!("on:\n  push:\n    branches: {filter}\n");
+                assert_eq!(pushes(&workflow, branch), runs, "{filter} on {branch}");
+            }
+        }
+
+        #[test]
+        fn branches_ignore_runs_on_every_branch_it_leaves_in() {
+            let cases = [
+                ("[main, 'foundry-queue/**']", "foundry-queue-build/1-1", true),
+                ("['*']", "foundry-queue-build/1-1", true),
+                ("['*']", "main", false),
+                ("['foundry-queue-build/**']", "foundry-queue-build/1-1", false),
+                ("['foundry-queue-build/**']", "main", true),
+            ];
+            for (filter, branch, runs) in cases {
+                let workflow = format!("on:\n  push:\n    branches-ignore: {filter}\n");
+                assert_eq!(pushes(&workflow, branch), runs, "{filter} on {branch}");
+            }
+        }
+
+        #[test]
+        fn a_push_filtered_only_by_tags_runs_on_no_branch() {
+            for workflow in [
+                "on:\n  push:\n    tags: ['v*']\n",
+                "on:\n  push:\n    tags-ignore: ['v*']\n",
+            ] {
+                assert!(!pushes(workflow, "main"), "{workflow}");
+            }
+            assert!(pushes(
+                "on:\n  push:\n    branches: ['**']\n    tags: ['v*']\n",
+                "foundry-queue-build/1-1"
+            ));
+        }
+
+        #[test]
+        fn the_queue_build_branches_are_the_names_the_queue_builds_on() {
+            assert_eq!(
+                QUEUE_BUILD_BRANCHES,
+                [
+                    "foundry-queue-build/1-1",
+                    "foundry-queue-build/1-1-tip",
+                    "foundry-queue-build/2048-17",
+                    "foundry-queue-build/2048-17-tip",
+                ]
+            );
+        }
+    }
 }
