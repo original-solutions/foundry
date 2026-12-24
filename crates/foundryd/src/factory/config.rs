@@ -2338,6 +2338,51 @@ factory:
             }
         }
 
+        mod a_merge_queue_candidate {
+            use super::*;
+
+            fn check_yml() -> Value {
+                serde_yaml_ng::from_str(CHECK).unwrap()
+            }
+
+            #[test]
+            fn is_a_push_the_check_workflow_runs_on_and_its_scratch_branch_is_not() {
+                let expected: Value =
+                    serde_yaml_ng::from_str("branches: [main, 'foundry-queue/**']").unwrap();
+                assert_eq!(check_yml()["on"]["push"], expected);
+            }
+
+            #[test]
+            fn has_a_concurrency_group_of_its_ref_and_commit() {
+                let expected: Value = serde_yaml_ng::from_str(
+                    "group: check-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}\n\
+                     cancel-in-progress: true",
+                )
+                .unwrap();
+                assert_eq!(check_yml()["concurrency"], expected);
+            }
+
+            #[test]
+            fn runs_every_required_check_and_a_deleted_branch_runs_no_job() {
+                let tree = check_yml();
+                let jobs = tree["jobs"].as_mapping().unwrap();
+                for check in parse(CONFIG).unwrap().required_checks {
+                    assert!(
+                        jobs.contains_key(job_of(&check)),
+                        "check.yml has no job for the required check {check}"
+                    );
+                }
+                for (id, job) in jobs {
+                    assert_eq!(
+                        job["if"].as_str(),
+                        Some("${{ !github.event.deleted }}"),
+                        "job {id:?} must run on every push and pull request except the push \
+                         event of a deleted branch"
+                    );
+                }
+            }
+        }
+
         const SETUP: &str = include_str!("../../../../.github/actions/setup/action.yml");
         const NEXTEST_INSTALL: &str = "cargo install cargo-nextest";
 
