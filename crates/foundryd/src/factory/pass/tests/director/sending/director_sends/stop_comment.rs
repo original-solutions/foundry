@@ -621,3 +621,98 @@ fn an_answer_is_sent_though_a_pull_request_of_the_issues_run_has_merged() {
 
     is_sent(&gh, &rig, &run, "a questions stop");
 }
+
+fn launched(branch: &str) -> Event {
+    Event::SessionLaunched {
+        thread_id: "s1".into(),
+        worktree: None,
+        branch: Some(branch.into()),
+        model_instance: None,
+        model: None,
+        model_options: None,
+        resumed_from: None,
+        base: None,
+        title: None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ended {
+    Merged,
+    Closed,
+    MergedFromAFork,
+}
+
+fn unrecorded(gh: &FakeGitHub, ended: Ended) {
+    let mut pull = FakePull::new(7, "fac/5-1", SHA);
+    pull.pull.cross_repository = ended == Ended::MergedFromAFork;
+    pull.pull.open = ended != Ended::Closed;
+    gh.put_pull(REPO, pull);
+    if ended != Ended::Closed {
+        gh.merged_by(REPO, 7, a_person(), SHA);
+    }
+}
+
+#[test]
+fn a_retry_dies_when_a_pull_request_no_run_recorded_has_merged_from_a_runs_branch() {
+    let gone = Event::SessionInterrupted {
+        resumes: 1,
+        relaunch: false,
+        run_ordinal: Some(1),
+        branch: Some("fac/5-1".into()),
+        t3_error: None,
+        ended_in_pass: 1,
+    };
+    for (earlier, own) in [
+        (vec![], vec![launched("fac/5-1")]),
+        (vec![launched("fac/5-1")], vec![launched("fac/5-2")]),
+        (vec![launched("fac/5-1")], vec![opened(8)]),
+        (vec![gone], vec![]),
+    ] {
+        for ended in [Ended::Merged, Ended::Closed, Ended::MergedFromAFork] {
+            let mut rig = Rig::new();
+            let gh = github(&mut rig, State::Stuck);
+            unrecorded(&gh, ended);
+            gh.put_pull(REPO, FakePull::new(8, "fac/5-2", SHA));
+            stuck_on_a_server_error_after(&rig, 5, 1, earlier.clone());
+            say(&gh, LOGIN, &stuck_text());
+            let run = drafted(&rig, Kind::Stuck, 2, own.clone());
+            let case = format!("{earlier:?} {own:?} {ended:?}");
+            if ended == Ended::Merged {
+                is_dead(&gh, &rig, &run, Kind::Stuck, MERGED, &case);
+                assert_eq!(gh.director_calls(), [], "{case}");
+            } else {
+                is_sent(&gh, &rig, &run, &case);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unrecorded_pull_request_that_merges_after_the_retry_was_posted_leaves_the_label_alone() {
+    for state in [DirectorState::Posted, DirectorState::Readied { attempt: 2 }] {
+        let mut rig = Rig::new();
+        let gh = github(&mut rig, State::Stuck);
+        unrecorded(&gh, Ended::Merged);
+        say(&gh, LOGIN, &stuck_text());
+        let run = stuck_on_a_server_error_after(&rig, 5, 1, vec![launched("fac/5-1")]);
+        in_state(&rig, Kind::Stuck, &run, state);
+
+        assert_eq!(
+            carried_on(&rig, &run),
+            Some(("dead", Some(MERGED.to_string())))
+        );
+        assert_eq!(gh.labels(REPO, 5), ["factory:stuck"]);
+    }
+}
+
+#[test]
+fn an_answer_is_sent_though_an_unrecorded_pull_request_of_the_run_has_merged() {
+    let mut rig = Rig::new();
+    let gh = github(&mut rig, State::NeedsInfo);
+    unrecorded(&gh, Ended::Merged);
+    say(&gh, LOGIN, &Kind::Questions.text());
+    let run = drafted(&rig, Kind::Questions, 1, vec![launched("fac/5-1")]);
+
+    is_sent(&gh, &rig, &run, "a questions stop");
+}
