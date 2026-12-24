@@ -10885,23 +10885,25 @@ mod view_tests {
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
             async fn the_holder_reads_the_queue_of_the_project_it_holds_and_of_no_other_on_the_repo()
              {
-                let fleet = two_projects_on_one_repo(off(), on()).await;
-                let holder = &fleet[0];
-                held(holder, 3);
-                ready_run(holder, 3, Some(HEAD));
-                pull_at(holder, HEAD);
+                for other in [off(), on()] {
+                    let fleet = two_projects_on_one_repo(other, on()).await;
+                    let holder = &fleet[0];
+                    held(holder, 3);
+                    ready_run(holder, 3, Some(HEAD));
+                    pull_at(holder, HEAD);
 
-                queued(holder, MergeQueue::Press);
-                let (status, answer) = holder.post(&merge_path(), None).await;
-                assert_eq!(status, 409, "{answer}");
-                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
-                assert_eq!(holder.hub.calls(), []);
+                    queued(holder, MergeQueue::Press);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 409, "{answer}");
+                    assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                    assert_eq!(holder.hub.calls(), []);
 
-                queued(holder, MergeQueue::Off);
-                queued_in(&holder.store, other_project(), MergeQueue::Press);
-                let (status, answer) = holder.post(&merge_path(), None).await;
-                assert_eq!(status, 200, "{answer}");
-                assert!(merged(holder));
+                    queued(holder, MergeQueue::Off);
+                    queued_in(&holder.store, other_project(), MergeQueue::Press);
+                    let (status, answer) = holder.post(&merge_path(), None).await;
+                    assert_eq!(status, 200, "{answer}");
+                    assert!(merged(holder));
+                }
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

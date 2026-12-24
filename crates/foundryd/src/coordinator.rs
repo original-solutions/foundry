@@ -10620,7 +10620,7 @@ mod tests {
 
     mod merge_queue_settings_older_builds {
         use foundry_proto::factory::{MergeQueue, ProjectFactory};
-        use foundry_proto::messages::MERGE_QUEUE_SETTINGS_SINCE;
+        use foundry_proto::messages::{MERGE_QUEUE_SETTINGS_SINCE, MIN_PROTOCOL};
 
         use super::director_login_older::{acting_peer, edit_of, factory, portal, sent_edits};
         use super::*;
@@ -10673,9 +10673,16 @@ mod tests {
             copy
         }
 
-        fn from_older(held: &SharedSettings, copy: SharedSettings) -> SharedSettings {
+        fn taken_from_older(
+            held: &SharedSettings,
+            copy: SharedSettings,
+        ) -> (SharedSettings, BTreeSet<SettingKey>) {
             let speaks = BTreeMap::from([(id(A), MERGE_QUEUE_SETTINGS_SINCE), (id(B), BEFORE)]);
-            with_copy_among(held, BEFORE, copy, &speaks).0
+            with_copy_among(held, BEFORE, copy, &speaks)
+        }
+
+        fn from_older(held: &SharedSettings, copy: SharedSettings) -> SharedSettings {
+            taken_from_older(held, copy).0
         }
 
         fn portal_of(settings: &SharedSettings) -> &ProjectFactory {
@@ -10795,24 +10802,21 @@ mod tests {
             }
         }
 
-        #[tokio::test]
-        async fn a_save_that_keeps_the_queue_while_a_machine_below_merge_queue_settings_since_acts_is_sent_on()
-         {
-            let (_dir, coordinator, _acting, mut there) = acting_peer(BEFORE).await;
-            let running = Arc::clone(&coordinator);
+        async fn sent_on(
+            coordinator: &Arc<Coordinator>,
+            there: &mut Conn,
+            from: Option<MachineId>,
+            edit: Edit,
+        ) -> Edit {
+            let running = Arc::clone(coordinator);
             let task = tokio::spawn(async move {
                 running
-                    .edit_from(
-                        None,
-                        Instant::now(),
-                        EditId::random(),
-                        edit_of(paused(unqueued())),
-                    )
+                    .edit_from(from, Instant::now(), EditId::random(), edit)
                     .await
             });
             let until = Instant::now() + Duration::from_secs(5);
             let edit = loop {
-                if let Some(edit) = sent_edits(&mut there).pop() {
+                if let Some(edit) = sent_edits(there).pop() {
                     break edit;
                 }
                 assert!(!task.is_finished(), "the save ended unsent");
@@ -10820,7 +10824,46 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             };
             task.abort();
-            assert_eq!(edit, edit_of(paused(unqueued())));
+            edit
+        }
+
+        #[tokio::test]
+        async fn a_save_that_keeps_the_queue_while_a_machine_below_merge_queue_settings_since_acts_is_sent_on()
+         {
+            let (_dir, coordinator, _acting, mut there) = acting_peer(BEFORE).await;
+            let edit = edit_of(paused(unqueued()));
+            let sent = sent_on(&coordinator, &mut there, None, edit.clone()).await;
+            assert_eq!(sent, edit);
+        }
+
+        #[tokio::test]
+        async fn an_edit_from_a_machine_below_merge_queue_settings_since_goes_on_with_the_queue_kept()
+         {
+            let (_dir, coordinator, _acting, mut there) =
+                acting_peer(MERGE_QUEUE_SETTINGS_SINCE).await;
+            let held = coordinator.held().await.unwrap();
+            lock(&coordinator.store)
+                .apply_settings(numbered(&held, &edit_of(auto()), id(A)))
+                .unwrap();
+            let older = MachineId::random();
+            lock(&coordinator.speaks).insert(older, BEFORE);
+            let edit = edit_of(paused(unqueued()));
+            let sent = sent_on(&coordinator, &mut there, Some(older), edit).await;
+            assert_eq!(sent, edit_of(paused(auto())));
+        }
+
+        #[test]
+        fn an_acting_machine_below_every_project_setting_is_refused_as_older_not_for_the_queue() {
+            let (_dir, coordinator) = alone();
+            let edit = edit_of(queued(MergeQueue::Off, false));
+            for (speaks, older) in [(MIN_PROTOCOL - 1, true), (MIN_PROTOCOL, false)] {
+                let said = coordinator.held_back(&edit, id(B), speaks, false, Held::default());
+                assert_eq!(
+                    matches!(said, CoordinatorError::Older { .. }),
+                    older,
+                    "{speaks}: {said:?}"
+                );
+            }
         }
 
         #[tokio::test]
@@ -10858,7 +10901,11 @@ mod tests {
             ] {
                 let stale = holding(held.clone());
                 let at_a = numbered(&stale, &edit_of(paused(auto())), id(A));
-                let at_c = from_older(&stale, as_older(&at_a));
+                let (at_c, refused) = taken_from_older(&stale, as_older(&at_a));
+                assert_eq!(
+                    refused,
+                    BTreeSet::from([SettingKey::ProjectFactory(portal().id)])
+                );
                 assert_eq!(*portal_of(&at_c), held);
                 assert_eq!(portal_stamp(&at_c), portal_stamp(&stale));
                 for out in [merge(&at_c, &at_a), merge(&at_a, &at_c)] {
@@ -10867,7 +10914,8 @@ mod tests {
             }
             let stale = holding(unqueued());
             let at_a = numbered(&stale, &edit_of(paused(unqueued())), id(A));
-            let at_c = from_older(&stale, as_older(&at_a));
+            let (at_c, refused) = taken_from_older(&stale, as_older(&at_a));
+            assert!(refused.is_empty(), "{refused:?}");
             assert_eq!(*portal_of(&at_c), paused(unqueued()));
             assert_eq!(portal_stamp(&at_c), portal_stamp(&at_a));
         }
