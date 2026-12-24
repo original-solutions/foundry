@@ -29,7 +29,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use bytes::Bytes;
 use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
-use foundry_proto::factory::IdentityKey;
+use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Origin, Record, Session, Terminal, Workspace};
 use foundry_proto::settings::OnLimit;
@@ -1841,7 +1841,9 @@ impl Inner {
 
     async fn take_prompt(&self, body: &mut Session, conversation: &str, transcript: Option<&str>) {
         body.conversation = Some(conversation.to_owned());
-        body.transcript = transcript.map(str::to_owned);
+        if transcript.is_some() || body.provider != Provider::Codex {
+            body.transcript = transcript.map(str::to_owned);
+        }
         if body.folder.is_none() {
             body.folder = self.workspace_folder(body.workspace).await;
         }

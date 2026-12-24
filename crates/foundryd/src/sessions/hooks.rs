@@ -10,11 +10,11 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use axum::response::{IntoResponse as _, Response};
-use foundry_proto::factory::AtLimit;
+use foundry_proto::factory::{AtLimit, Provider};
 use foundry_proto::ids::SessionId;
 use tokio::time::Instant;
 
-use super::brief::acts_on;
+use super::brief::{StepKind, acts_on};
 use super::claude::{self, TurnEnd};
 use super::state::{Event, Hook, at_rest_after};
 use super::whole_suite;
@@ -129,22 +129,8 @@ pub(super) async fn answered(
     let before = lock(&live.hook_applied).replace(applied_before);
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = decided(&inner, &live, hook, &payload, answer_by).await;
+    let said_before = lock(&live.brief).said.clone();
     note(&inner, &live, &payload);
-    let text = text_of(hook, &payload);
-    let ending = Ending::of(hook, &payload);
-    let api_error = ending
-        .as_ref()
-        .and_then(Ending::api_error)
-        .map(str::to_owned);
-    let ended = ending.as_ref().and_then(Ending::turn);
-    let at_rest = at_rest_after(hook, &payload);
-    let prompted = prompted_of(hook, &payload);
-    let said = Said {
-        text,
-        api_error,
-        prompted,
-        transcript: transcript_of(&payload).map(str::to_owned),
-    };
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
         let (inner, live) = (applied_inner, applied_live);
@@ -152,6 +138,26 @@ pub(super) async fn answered(
         if let Some(before) = before {
             let _ = before.await;
         }
+        let codex = live.body.lock().await.provider == Provider::Codex;
+        let hook = match codex {
+            true => Hook::from_codex_payload(&payload).unwrap_or(Hook::Other),
+            false => hook,
+        };
+        if codex && hook == Hook::Stop && payload["last_assistant_message"].is_null() {
+            keep_said(&live, said_before);
+        }
+        let ending = Ending::of(hook, &payload);
+        let ended = ending.as_ref().and_then(Ending::turn);
+        let at_rest = at_rest_after(hook, &payload);
+        let said = Said {
+            text: text_of(hook, &payload),
+            api_error: ending
+                .as_ref()
+                .and_then(Ending::api_error)
+                .map(str::to_owned),
+            prompted: prompted_of(hook, &payload),
+            transcript: transcript_of(&payload).map(str::to_owned),
+        };
         let status = apply(&inner, &live, hook, &said, at_rest, give_up_at).await;
         let status = match ended {
             Some(end) if status == StatusCode::NO_CONTENT => {
@@ -186,6 +192,17 @@ pub(super) async fn answered(
         }
     };
     (StatusCode::OK, axum::Json(answer)).into_response()
+}
+
+fn keep_said(live: &Live, said_before: Option<String>) {
+    let mut brief = lock(&live.brief);
+    let ended_last = brief
+        .trail
+        .back()
+        .is_some_and(|mark| mark.kind == StepKind::Done);
+    if ended_last && brief.said.is_none() {
+        brief.said = said_before;
+    }
 }
 
 async fn decided(
@@ -1197,7 +1214,9 @@ fn text_of(hook: Hook, payload: &serde_json::Value) -> String {
     let key = match hook {
         Hook::Stop | Hook::StopAwaitingBackground | Hook::StopFailure => "last_assistant_message",
         Hook::Notification => "message",
-        Hook::PermissionRequest | Hook::PreToolUse => return asked(payload),
+        Hook::PermissionRequest | Hook::CodexPermissionRequest | Hook::PreToolUse => {
+            return asked(payload);
+        }
         _ => return String::new(),
     };
     payload
@@ -1256,11 +1275,16 @@ enum Ending {
 impl Ending {
     fn of(hook: Hook, payload: &serde_json::Value) -> Option<Self> {
         let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
-        match Hook::from_name(text("hook_event_name")?) {
+        let agent_at_work = hook == Hook::StopAwaitingBackground;
+        let ended = match agent_at_work {
+            true => Hook::from_name(text("hook_event_name")?),
+            false => hook,
+        };
+        match ended {
             Hook::Stop => Some(Self::Completed),
             Hook::StopFailure => Some(Self::Failed {
                 error: text("error").unwrap_or("unknown").to_owned(),
-                agent_at_work: hook == Hook::StopAwaitingBackground,
+                agent_at_work,
             }),
             _ => None,
         }

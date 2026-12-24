@@ -38,6 +38,19 @@ const EVENT_NAMES: [(Hook, &str); 10] = [
     (Hook::PreSkillShellCommand, "PreSkillShellCommand"),
 ];
 
+const CODEX_EVENT_NAMES: [(Hook, &str); 10] = [
+    (Hook::SessionStart, "SessionStart"),
+    (Hook::UserPromptSubmit, "UserPromptSubmit"),
+    (Hook::PreModelRequest, "PreModelRequest"),
+    (Hook::PostModelRequest, "PostModelRequest"),
+    (Hook::PreToolUse, "PreToolUse"),
+    (Hook::PostToolUse, "PostToolUse"),
+    (Hook::CodexPermissionRequest, "PermissionRequest"),
+    (Hook::Stop, "Stop"),
+    (Hook::Interrupt, "Interrupt"),
+    (Hook::CodexSessionEnd, "SessionEnd"),
+];
+
 /// A Claude Code hook event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
@@ -66,6 +79,11 @@ pub enum Hook {
     /// is asked: the tool and its input.
     PermissionRequest,
     PreSkillShellCommand,
+    PreModelRequest,
+    PostModelRequest,
+    Interrupt,
+    CodexPermissionRequest,
+    CodexSessionEnd,
     /// Any event the session state does not depend on.
     Other,
 }
@@ -73,10 +91,7 @@ pub enum Hook {
 impl Hook {
     /// The hook a `hook_event_name` names. An unknown name is [`Hook::Other`].
     pub fn from_name(name: &str) -> Self {
-        EVENT_NAMES
-            .iter()
-            .find(|(_, named)| *named == name)
-            .map_or(Self::Other, |(hook, _)| *hook)
+        named_in(&EVENT_NAMES, name)
     }
 
     pub fn name(self) -> Option<&'static str> {
@@ -117,8 +132,16 @@ impl Hook {
     }
 
     pub fn from_codex_payload(payload: &serde_json::Value) -> Option<Self> {
-        Self::from_payload(payload)
+        let name = payload.get("hook_event_name")?.as_str()?;
+        Some(named_in(&CODEX_EVENT_NAMES, name))
     }
+}
+
+fn named_in(names: &[(Hook, &str)], name: &str) -> Hook {
+    names
+        .iter()
+        .find(|(_, named)| *named == name)
+        .map_or(Hook::Other, |(hook, _)| *hook)
 }
 
 pub fn at_rest_after(hook: Hook, payload: &serde_json::Value) -> Option<bool> {
@@ -200,17 +223,23 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             {
                 Working
             }
-            Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse => Working,
+            Hook::UserPromptSubmit
+            | Hook::PreModelRequest
+            | Hook::PreToolUse
+            | Hook::PostToolUse => Working,
+            Hook::CodexPermissionRequest => WaitingForYou,
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
             Hook::Notification if matches!(state, Starting | Working | Stuck) => WaitingForYou,
-            Hook::Stop | Hook::StopFailure => Idle,
+            Hook::Stop | Hook::StopFailure | Hook::Interrupt => Idle,
             Hook::StopAwaitingBackground => Working,
             Hook::SessionStart
             | Hook::Notification
             | Hook::IdleNotice
             | Hook::PermissionRequest
             | Hook::PreSkillShellCommand
+            | Hook::PostModelRequest
+            | Hook::CodexSessionEnd
             | Hook::Other => state,
         },
         Event::Output if state == Stuck => Working,
