@@ -4421,7 +4421,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             panic!("the stop did not ask for a ruling: {step:?}");
                         };
                         flow.rig.worker.on_create(Ok(arb_ws(1)));
-                        assert_eq!(rule(&mut flow, &asked), GateStep::Running);
+                        assert_eq!(rule(&flow, &asked), GateStep::Running);
                         fleet(&mut flow, 2, &[1], None);
                         flow
                     }
