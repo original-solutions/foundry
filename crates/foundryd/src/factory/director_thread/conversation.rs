@@ -21,6 +21,7 @@ use super::sessions::{
 };
 use super::{DirectorThread, DirectorThreadError, Happened, settled};
 use crate::clock::Clock;
+use crate::factory::github::IssueSnapshot;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::list::unfinished_events;
 use crate::factory::ledger::steps::Step;
@@ -54,6 +55,8 @@ const TYPED_OVER: &str = "a turn typed in the terminal took the place of the rep
 const SAID_NOTHING: &str = "the turn ended with no text";
 const STILL_BUSY: &str = "a turn typed in its terminal ran longer than 10 minutes";
 
+pub type Issues = Arc<dyn Fn(&str) -> Option<Arc<IssueSnapshot>> + Send + Sync>;
+
 type Records = Vec<Vec<String>>;
 
 pub struct Conversation {
@@ -61,6 +64,7 @@ pub struct Conversation {
     store: Arc<Mutex<Store>>,
     hide: Hide,
     wall: WallClock,
+    issues: Issues,
     thread: DirectorThread,
     live: Option<Live>,
     due: Option<String>,
@@ -118,13 +122,20 @@ enum Followed {
 }
 
 impl Conversation {
-    pub fn new(store: Arc<Mutex<Store>>, me: MachineId, hide: Hide, wall: WallClock) -> Self {
+    pub fn new(
+        store: Arc<Mutex<Store>>,
+        me: MachineId,
+        hide: Hide,
+        wall: WallClock,
+        issues: Issues,
+    ) -> Self {
         Self {
             thread: DirectorThread::new(store.clone(), me, hide.clone(), wall.clone()),
             me,
             store,
             hide,
             wall,
+            issues,
             live: None,
             due: None,
             owed: None,
@@ -553,6 +564,7 @@ impl Conversation {
                 drafts: &open.drafts,
                 rulings: &open.rulings,
                 waiting: &open.waiting,
+                unchecked: open.unchecked,
             })
             .collect();
         let changed = changed(thread);
@@ -624,6 +636,7 @@ struct Open {
     drafts: Vec<RunId>,
     rulings: Vec<RunId>,
     waiting: Vec<RunId>,
+    unchecked: bool,
 }
 
 fn followed(read: &Result<ThreadRead, WorkerError>, from: u64) -> Followed {
@@ -897,6 +910,7 @@ pub struct Driver {
     pub store: Arc<Mutex<Store>>,
     pub hide: Hide,
     pub wall: WallClock,
+    pub issues: Issues,
     pub clock: Arc<dyn Clock>,
     pub acts: Arc<dyn ActingCoordinator>,
     pub sessions: Arc<dyn ThreadSessions>,
@@ -908,6 +922,7 @@ pub async fn run(driver: Driver) {
         driver.me,
         driver.hide.clone(),
         driver.wall.clone(),
+        driver.issues.clone(),
     );
     let handing_off = HandingOff {
         hand_off: HandOff::new(driver.me, driver.hide.clone()),
@@ -966,6 +981,7 @@ async fn while_acting(driver: &Driver, part: impl Part, every: Duration) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -986,7 +1002,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        Conversation, Driver, NOTE_BYTES, RECORDS_BYTES, REPLY_LIMIT_MS, SIZE_GRACE_MS,
+        Conversation, Driver, Issues, NOTE_BYTES, RECORDS_BYTES, REPLY_LIMIT_MS, SIZE_GRACE_MS,
         START_RETRY_MS, cut, ruling_in_flight, run, running,
     };
     use crate::clock::Clock;
@@ -995,6 +1011,7 @@ mod tests {
         ThreadStart, ThreadState, ThreadTranscript,
     };
     use crate::factory::director_thread::{DirectorThread, settled};
+    use crate::factory::github::{IssueSnapshot, SnapshotIssue};
     use crate::factory::ledger::testing::{T0, hiding, open_store, shown};
     use crate::factory::ledger::{Hide, WallClock, format_ts};
     use crate::factory::messages::LINE_LIMIT;
@@ -1080,12 +1097,44 @@ mod tests {
         }
     }
 
+    type Reads = Arc<Mutex<BTreeMap<String, Option<IssueSnapshot>>>>;
+
+    fn read(issues: &[(u64, &[&str])]) -> IssueSnapshot {
+        let issues = issues
+            .iter()
+            .map(|(number, labels)| SnapshotIssue {
+                number: *number,
+                title: format!("Issue {number}"),
+                body: String::new(),
+                updated_at: format_ts(T0),
+                author: None,
+                assignees: vec![],
+                labels: labels.iter().map(|&label| label.to_owned()).collect(),
+            })
+            .collect();
+        IssueSnapshot {
+            read_at: Duration::ZERO,
+            label_writes: 0,
+            issues,
+            cut: false,
+        }
+    }
+
+    fn answering(reads: &Reads) -> Issues {
+        let reads = reads.clone();
+        Arc::new(move |repo| {
+            let given = reads.lock().unwrap().get(repo).cloned();
+            given.unwrap_or_else(|| Some(read(&[]))).map(Arc::new)
+        })
+    }
+
     struct Rig {
         _dir: TempDir,
         store: Arc<Mutex<Store>>,
         clock: Arc<AtomicU64>,
         wall: WallClock,
         hide: Hide,
+        reads: Reads,
         sessions: FakeThreads,
         thread: DirectorThread,
         conversation: Conversation,
@@ -1102,6 +1151,7 @@ mod tests {
             let clock = Arc::new(AtomicU64::new(T0));
             let told = clock.clone();
             let wall: WallClock = Arc::new(move || told.load(Ordering::SeqCst));
+            let reads = Reads::default();
             let rig = Self {
                 _dir: dir,
                 thread: DirectorThread::new(store.clone(), machine(ME), hide.clone(), wall.clone()),
@@ -1110,12 +1160,14 @@ mod tests {
                     machine(ME),
                     hide.clone(),
                     wall.clone(),
+                    answering(&reads),
                 ),
                 sessions: FakeThreads::default(),
                 store,
                 clock,
                 wall,
                 hide,
+                reads,
                 version: 0,
             };
             rig.settings(|settings| {
@@ -1141,12 +1193,21 @@ mod tests {
             store.apply_settings(settings).unwrap();
         }
 
+        fn issues_read(&self, repo: &str, issues: &[(u64, &[&str])]) {
+            self.told(repo, Some(read(issues)));
+        }
+
+        fn told(&self, repo: &str, given: Option<IssueSnapshot>) {
+            self.reads.lock().unwrap().insert(repo.into(), given);
+        }
+
         fn restart(&mut self) {
             self.conversation = Conversation::new(
                 self.store.clone(),
                 machine(ME),
                 self.hide.clone(),
                 self.wall.clone(),
+                answering(&self.reads),
             );
         }
 
@@ -2144,6 +2205,7 @@ mod tests {
                     store: rig.store.clone(),
                     hide: rig.hide.clone(),
                     wall: rig.wall.clone(),
+                    issues: answering(&rig.reads),
                     clock: Arc::new(Ticking(tokio::time::Instant::now())),
                     acts: acts.clone(),
                     sessions: sessions.clone(),
@@ -2527,6 +2589,20 @@ mod tests {
             ] {
                 rig.another_machine_writes(body);
             }
+            rig.issues_read(
+                FOUNDRY,
+                &[(1, &["factory:needs-info"]), (2, &["factory:stuck"])],
+            );
+            rig.issues_read(
+                ACME,
+                &[
+                    (3, &["factory:needs-info"]),
+                    (4, &["factory:needs-info"]),
+                    (5, &["factory:stuck"]),
+                    (6, &["factory:needs-info"]),
+                    (7, &["factory:needs-info"]),
+                ],
+            );
             let files = given(&mut rig);
 
             assert_eq!(
@@ -2680,6 +2756,224 @@ mod tests {
             assert_eq!(left_out(&given(room - 1)), Some(1));
             assert_eq!(left_out(&given(room)), Some(2));
             assert!(given(room - 1).len() <= RECORDS_BYTES);
+        }
+
+        mod what_is_open {
+            use super::*;
+
+            const NEEDS_INFO: &[&str] = &["factory:needs-info", "enhancement"];
+            const STUCK: &[&str] = &["factory:stuck"];
+            const DRAFTS: [DirectorState; 4] = [
+                DirectorState::Drafted,
+                DirectorState::Sending,
+                DirectorState::Held,
+                DirectorState::LeftForPerson,
+            ];
+
+            fn waiting() -> [DirectorState; 2] {
+                [
+                    DirectorState::Waiting,
+                    DirectorState::Drafting {
+                        machine: machine(OTHER),
+                        workspace: WorkspaceId(Uuid::from_u128(501)),
+                    },
+                ]
+            }
+
+            fn attempt(repo: &str, issue: u64, attempt: u32) -> FactoryBody {
+                FactoryBody::RunEvent(RunEvent {
+                    run: RunId::new(repo, issue, attempt).unwrap(),
+                    generation: 1,
+                    ts: format_ts(T0),
+                    ms: T0,
+                    event: "claimed".into(),
+                    data: serde_json::json!({}),
+                    cause: None,
+                })
+            }
+
+            fn acme_lines(files: &[ThreadFile]) -> Vec<String> {
+                text(files, "projects.md")
+                    .lines()
+                    .skip_while(|line| !line.starts_with("- acme"))
+                    .map(str::to_owned)
+                    .collect()
+            }
+
+            fn given_three(state: &DirectorState) -> Rig {
+                let mut rig = two_projects();
+                for issue in 1..=3 {
+                    rig.another_machine_writes(stopped(ACME, issue, state.clone(), "why"));
+                }
+                rig
+            }
+
+            #[test]
+            fn of_six_drafts_left_for_a_person_only_the_two_that_still_wait_are_listed() {
+                let mut rig = two_projects();
+                for issue in 1..=6 {
+                    let left = DirectorState::LeftForPerson;
+                    rig.another_machine_writes(stopped(ACME, issue, left, "left"));
+                }
+                rig.another_machine_writes(attempt(ACME, 2, 2));
+                rig.issues_read(
+                    ACME,
+                    &[
+                        (2, &["factory:building"]),
+                        (4, NEEDS_INFO),
+                        (5, STUCK),
+                        (6, &["factory:ready"]),
+                    ],
+                );
+                let files = given(&mut rig);
+
+                let open = [
+                    "- acme",
+                    "  - Draft open: tom/acme#4, attempt 1",
+                    "  - Draft open: tom/acme#5, attempt 1",
+                ];
+                assert_eq!(acme_lines(&files), open);
+                let body = text(&files, "conversation.md");
+                assert!(body.contains(&open.join("\n")), "{body}");
+                assert_eq!(body.matches("Draft open: ").count(), 2, "{body}");
+                let records = text(&files, "director-records.jsonl");
+                assert_eq!(issues(records, ACME), [1, 2, 3, 4, 5, 6]);
+            }
+
+            #[test]
+            fn a_draft_in_any_state_is_open_only_while_its_issue_waits_on_its_last_attempt() {
+                for state in DRAFTS {
+                    let mut rig = given_three(&state);
+                    rig.another_machine_writes(attempt(ACME, 2, 2));
+                    rig.issues_read(ACME, &[(2, NEEDS_INFO), (3, STUCK)]);
+                    assert_eq!(
+                        acme_lines(&given(&mut rig)),
+                        ["- acme", "  - Draft open: tom/acme#3, attempt 1"],
+                        "{state:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_run_waiting_on_the_director_follows_the_same_rule() {
+                for state in waiting() {
+                    let mut rig = given_three(&state);
+                    rig.another_machine_writes(attempt(ACME, 2, 2));
+                    rig.issues_read(ACME, &[(2, STUCK), (3, NEEDS_INFO)]);
+                    assert_eq!(
+                        acme_lines(&given(&mut rig)),
+                        [
+                            "- acme",
+                            "  - Run waiting on the Director: tom/acme#3, attempt 1"
+                        ],
+                        "{state:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn a_newer_attempt_that_also_stopped_is_the_one_listed() {
+                let mut rig = two_projects();
+                let first = stopped(ACME, 4, DirectorState::LeftForPerson, "first");
+                let FactoryBody::Director(record) = first.clone() else {
+                    panic!("not a Director record");
+                };
+                rig.another_machine_writes(first);
+                rig.another_machine_writes(FactoryBody::Director(DirectorRecord {
+                    run: RunId::new(ACME, 4, 2).unwrap(),
+                    ..record
+                }));
+                rig.another_machine_writes(attempt(ACME, 4, 1));
+                rig.another_machine_writes(attempt(ACME, 4, 2));
+                rig.another_machine_writes(attempt(ACME, 5, 3));
+                rig.issues_read(ACME, &[(4, NEEDS_INFO)]);
+                assert_eq!(
+                    acme_lines(&given(&mut rig)),
+                    ["- acme", "  - Draft open: tom/acme#4, attempt 2"]
+                );
+            }
+
+            #[test]
+            fn issues_that_could_not_be_read_keep_the_lines_and_are_said() {
+                let mut rig = given_three(&DirectorState::LeftForPerson);
+                rig.another_machine_writes(stopped(ACME, 4, DirectorState::Waiting, "four"));
+                rig.another_machine_writes(attempt(ACME, 2, 2));
+                rig.told(ACME, None);
+                rig.told(FOUNDRY, None);
+                let files = given(&mut rig);
+
+                let said = "its issues could not be checked";
+                assert_eq!(
+                    acme_lines(&files),
+                    [
+                        "- acme: its issues could not be checked, so some of these may be finished",
+                        "  - Draft open: tom/acme#1, attempt 1",
+                        "  - Draft open: tom/acme#3, attempt 1",
+                        "  - Run waiting on the Director: tom/acme#4, attempt 1",
+                    ]
+                );
+                for name in ["projects.md", "conversation.md"] {
+                    let file = text(&files, name);
+                    assert!(file.contains(&format!("- foundry: {said}\n")), "{file}");
+                    assert!(!file.contains("nothing open"), "{file}");
+                }
+            }
+
+            #[test]
+            fn an_issue_a_cut_read_does_not_hold_is_kept_as_not_checked() {
+                let mut rig = given_three(&DirectorState::LeftForPerson);
+                let cut = |issues| IssueSnapshot {
+                    cut: true,
+                    ..read(issues)
+                };
+                rig.told(
+                    ACME,
+                    Some(cut(&[(1, &["factory:building"]), (2, NEEDS_INFO)])),
+                );
+                rig.told(FOUNDRY, Some(cut(&[])));
+                let files = given(&mut rig);
+
+                assert_eq!(
+                    acme_lines(&files),
+                    [
+                        "- acme: its issues could not be checked, so some of these may be finished",
+                        "  - Draft open: tom/acme#2, attempt 1",
+                        "  - Draft open: tom/acme#3, attempt 1",
+                    ]
+                );
+                let projects = text(&files, "projects.md");
+                assert!(projects.contains("- foundry: nothing open\n"), "{projects}");
+            }
+
+            #[test]
+            fn a_cut_read_that_holds_every_draft_s_issue_is_a_check() {
+                let mut rig = given_three(&DirectorState::LeftForPerson);
+                rig.told(
+                    ACME,
+                    Some(IssueSnapshot {
+                        cut: true,
+                        ..read(&[(1, STUCK), (2, &["factory:pr-open"]), (3, NEEDS_INFO)])
+                    }),
+                );
+                assert_eq!(
+                    acme_lines(&given(&mut rig)),
+                    [
+                        "- acme",
+                        "  - Draft open: tom/acme#1, attempt 1",
+                        "  - Draft open: tom/acme#3, attempt 1",
+                    ]
+                );
+            }
+
+            #[test]
+            fn a_project_whose_repo_is_not_on_github_has_no_issues_to_check() {
+                let mut rig = Rig::new();
+                rig.settings(|settings| settings.projects[0].repo = "/srv/foundry".into());
+                rig.told("/srv/foundry", None);
+                let files = given(&mut rig);
+                let projects = text(&files, "projects.md");
+                assert!(projects.contains("- foundry: nothing open\n"), "{projects}");
+            }
         }
     }
 

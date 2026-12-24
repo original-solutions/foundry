@@ -396,9 +396,13 @@ impl Room for DraftRoom<'_> {
     }
 }
 
+pub type IssuesRead = Arc<Mutex<Option<Arc<IssueSnapshot>>>>;
+
 /// What one project's passes keep from one to the next.
 #[derive(Debug, Default)]
 pub struct Memo {
+    issues: IssuesRead,
+    refreshed: bool,
     /// The config read, and the commit of the default branch it was read at.
     config: Option<(String, Result<ProjectConfig, String>)>,
     /// Passes that failed in a row, and why the last one did.
@@ -464,6 +468,13 @@ impl BlockerRead {
 }
 
 impl Memo {
+    pub fn telling(issues: IssuesRead) -> Self {
+        Self {
+            issues,
+            ..Self::default()
+        }
+    }
+
     fn kept_blocked(&self, repo: &str, issue: u64, now: Duration) -> Option<String> {
         let snapped = self.snapshot.as_ref()?.issue(issue)?;
         let kept = self.blockers.get(&issue)?;

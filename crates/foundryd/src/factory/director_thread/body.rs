@@ -25,6 +25,7 @@ pub struct Project<'a> {
     pub drafts: &'a [RunId],
     pub rulings: &'a [RunId],
     pub waiting: &'a [RunId],
+    pub unchecked: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -483,6 +484,7 @@ mod tests {
                 drafts,
                 rulings,
                 waiting,
+                unchecked: false,
             }
         }
 
@@ -1114,6 +1116,74 @@ mod tests {
                 for issue in id * 10..id * 10 + 10 {
                     at(&files.projects, &format!(": acme/app#{issue}, attempt 2\n"));
                 }
+            }
+        }
+
+        mod issues_not_checked {
+            use super::*;
+            use crate::factory::director_thread::body::{FULL_LIST, Lines, project_lines};
+
+            fn unchecked<'a>(id: u128, name: &'a str, drafts: &'a [RunId]) -> Project<'a> {
+                Project {
+                    unchecked: true,
+                    ..project(id, name, drafts, &[], &[])
+                }
+            }
+
+            #[test]
+            fn a_project_with_no_line_says_so_in_place_of_nothing_open() {
+                let asked = message(9, ASKED);
+                let projects = [
+                    unchecked(1, "unread", &[]),
+                    project(2, "quiet", &[], &[], &[]),
+                ];
+                let files = files(&turn(&asked, &[], &projects, &[]));
+                for file in [&files.body, &files.projects] {
+                    at(
+                        file,
+                        "- unread: its issues could not be checked\n- quiet: nothing open\n",
+                    );
+                }
+            }
+
+            #[test]
+            fn it_is_still_said_when_the_quiet_projects_are_folded_and_the_lines_counted() {
+                let asked = message(9, ASKED);
+                let open: Vec<_> = (1..=3_000).map(|issue| run(issue)).collect();
+                let projects = [
+                    unchecked(1, "busy", &open),
+                    unchecked(2, "unread", &[]),
+                    unchecked(3, "unread too", &[]),
+                    project(4, "quiet", &[], &[], &[]),
+                ];
+                let files = files(&turn(&asked, &[], &projects, &[]));
+                is_under_half(&files);
+                in_order(
+                    &files.body,
+                    &[
+                        "- busy: its issues could not be checked, so some of these may be finished\n",
+                        "- and 1 other projects\n",
+                        "- and 2 other projects, whose issues could not be checked\n",
+                        "Some lines are not shown.",
+                    ],
+                );
+                assert!(!files.body.contains("nothing open"));
+                at(
+                    &files.projects,
+                    "- unread too: its issues could not be checked\n",
+                );
+            }
+
+            #[test]
+            fn only_unread_projects_folded_still_point_at_the_full_list() {
+                let projects = [unchecked(1, "unread", &[])];
+                let lines = project_lines(&projects, false, Lines::Every);
+                assert_eq!(
+                    lines,
+                    format!(
+                        "- and 1 other projects, whose issues could not be checked\n\nSome lines are not shown. {FULL_LIST}\n"
+                    )
+                );
             }
         }
 
