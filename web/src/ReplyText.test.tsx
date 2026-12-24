@@ -226,6 +226,12 @@ describe("ReplyText", () => {
         expect(root.querySelectorAll(":scope > div > ul")).toHaveLength(2);
       });
 
+      it("keeps an item's fence with an unindented code line whole when every line after its blank lines stays indented", () => {
+        const root = shown("- Run:\n  ```yaml\nsteps:\n- run: x\n\n  more: y\n\n  end: z\n  ```\n- Next");
+        expect(all(root, "pre")).toEqual(["```yaml\nsteps:\n- run: x\n\nmore: y\n\nend: z\n```"]);
+        expect(all(root, ":scope > div > ul > li")[1]).toBe("Next");
+      });
+
       it("ends an item's fence with an unindented code line before a later paragraph and keeps the next list's fence", () => {
         const root = shown("- a\n  ```\nz\n\nDone\n\n- b\n  ```sh\n  y\n  ```");
         expect(all(root, "pre")).toEqual(["```", "```sh\ny\n```"]);
@@ -478,7 +484,7 @@ describe("ReplyText", () => {
     expect(root.querySelector("strong strong")?.textContent).toBe("b");
   });
 
-  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts", "Match src/a**/**, web/b** only", "Branches hotfix-**, release-** only", "Ignore **/*.snap and hotfix-** too", "Ignore **/*.snap and tmp_** too", "Ignore **/x/ and web/** too", 'Branches "hotfix-**", "release-**" only'])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts", "Match src/a**/**, web/b** only", "Branches hotfix-**, release-** only", "Ignore **/*.snap and hotfix-** too", "Ignore **/*.snap and tmp_** too", "Ignore **/x/ and web/** too", 'Globs ("**", "web/**") only', "Paths (**, web/**) only", 'Branches "hotfix-**", "release-**" only'])("leaves stars in a path, a number or a call as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);

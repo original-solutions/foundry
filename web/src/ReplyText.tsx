@@ -92,13 +92,14 @@ function closers(lines: string[]): CloserAfter {
     const at = seek(`close ${run}`, (line) => runs[line] >= run)(from + 1);
     if (at >= lines.length) return -1;
     const barrier = seek(`barrier ${margin} ${ordered}`, (line) => fences[line] <= margin || sibling(line, margin, ordered))(from + 1);
+    const pause = seek("blank", (line) => blank(lines[line]))(from + 1);
     if (fences[at] > margin && barrier < at && seek(`under ${indent}`, (line) => !blank(lines[line]) && indents[line] < indent)(from + 1) < barrier) {
+      if (seek(`left ${indent}`, (line) => !blank(lines[line]) && indents[line] < indent)(pause + 1) < at) return -1;
       const outer = seek(`outer ${margin}`, (line) => fences[line] <= margin || (markers[line]?.indent ?? Infinity) < margin)(from + 1);
       return outer < at ? -1 : at;
     }
     if (barrier < at) return -1;
     if (fences[at] > margin) return at;
-    const pause = seek("blank", (line) => blank(lines[line]))(from + 1);
     if (pause > at) return at;
     const code = seek("code", (line) => !blank(lines[line]))(from + 1);
     const keep = Math.min(indent, indents[code]);
@@ -259,6 +260,8 @@ const punctuation = (char: string | undefined) => char !== undefined && PUNCTUAT
 const wordOrSlash = (char: string | undefined) => char !== undefined && (char === "/" || WORD.test(char));
 const STOP = /[,.:;!?)\]}>”’»|]/u;
 const stop = (char: string | undefined, next: string | undefined) => char !== undefined && (STOP.test(char) || ((char === '"' || char === "'") && (space(next) || punctuation(next))));
+const OPENING = /[([{<“‘«"']/u;
+const GLOB = /[/_-]/u;
 
 function opensBold(before: string | undefined, after: string | undefined): boolean {
   return !space(after) && (!punctuation(after) || space(before) || punctuation(before));
@@ -268,7 +271,7 @@ function closesBold(before: string | undefined, after: string | undefined): bool
   return !space(before) && (!punctuation(before) || space(after) || punctuation(after));
 }
 
-type Token = { kind: "text"; text: string } | { kind: "code"; text: string } | { kind: "bold"; opens: boolean; closes: boolean; wordBefore: boolean; wordAfter: boolean; slashBefore: boolean; slashAfter: boolean; punctBefore: boolean; stopAfter: boolean; pair: number };
+type Token = { kind: "text"; text: string } | { kind: "code"; text: string } | { kind: "bold"; opens: boolean; closes: boolean; wordBefore: boolean; wordAfter: boolean; slashBefore: boolean; slashAfter: boolean; globBefore: boolean; stopAfter: boolean; pair: number };
 
 function tokens(text: string): Token[] {
   const found: Token[] = [];
@@ -301,7 +304,7 @@ function tokens(text: string): Token[] {
       const closes = closesBold(before, after);
       if (end - at === 2 && !(before === "/" && after === "/") && (opens || closes)) {
         flush();
-        found.push({ kind: "bold", opens, closes, wordBefore: wordOrSlash(before), wordAfter: wordOrSlash(after), slashBefore: before === "/", slashAfter: after === "/", punctBefore: punctuation(before), stopAfter: stop(after, text[end + 1]), pair: -1 });
+        found.push({ kind: "bold", opens, closes, wordBefore: wordOrSlash(before), wordAfter: wordOrSlash(after), slashBefore: before === "/", slashAfter: after === "/", globBefore: before !== undefined && GLOB.test(before), stopAfter: stop(after, text[end + 1]) && !(before !== undefined && OPENING.test(before) && WORD.test(text[end + 1] ?? "")), pair: -1 });
       } else {
         plain += text.slice(at, end);
       }
@@ -327,7 +330,7 @@ function pairBold(found: Token[]) {
     if (token.kind !== "bold") return;
     const opener = open.at(-1);
     const match = opener === undefined ? undefined : found[opener];
-    if (token.closes && opener !== undefined && match?.kind === "bold" && !(match.closes && match.wordBefore && token.opens && token.wordAfter) && !(match.slashBefore && token.slashBefore) && !(match.slashAfter && token.punctBefore)) {
+    if (token.closes && opener !== undefined && match?.kind === "bold" && !(match.closes && match.wordBefore && token.opens && token.wordAfter) && !(match.slashBefore && token.slashBefore) && !(match.slashAfter && token.globBefore)) {
       open.pop();
       token.pair = opener;
       match.pair = index;
