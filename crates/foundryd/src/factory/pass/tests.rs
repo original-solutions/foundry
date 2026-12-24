@@ -9803,7 +9803,7 @@ mod director {
                 assert!(rig.memo.shadows_made().contains(&release_manager_name()));
             }
 
-            fn gate_slot_free_after(lose: impl FnOnce(&mut Rig)) -> bool {
+            fn gate_slot_after(lose: impl FnOnce(&mut Rig)) -> (bool, PassReport) {
                 let mut rig = Rig::new();
                 let workspace = there(&mut rig);
                 *rig.memo.asked.lock().unwrap() = Some(Asked {
@@ -9817,42 +9817,77 @@ mod director {
                 rig.pass();
                 let other = rig.book.ticket(other_project());
                 assert!(!rig.book.take_gate(other, 1, None));
+                rig.clock.advance(SNAPSHOT_EVERY);
                 lose(&mut rig);
-                rig.pass();
-                rig.book.take_gate(other, 1, None)
+                let report = rig.pass();
+                (rig.book.take_gate(other, 1, None), report)
             }
 
             #[test]
             fn a_pass_without_the_lease_token_frees_the_slot_of_the_one_asked() {
-                assert!(gate_slot_free_after(|rig| rig.lease = LeaseState::NoToken));
+                let (free, _) = gate_slot_after(|rig| rig.lease = LeaseState::NoToken);
+                assert!(free);
             }
 
             #[test]
             fn a_pass_whose_guard_fails_frees_the_slot_of_the_one_asked() {
-                assert!(gate_slot_free_after(|rig| rig.guard = Box::new(Lost)));
+                let (free, report) = gate_slot_after(|rig| rig.guard = Box::new(Lost));
+                assert_eq!(report.failed, None);
+                assert!(free);
             }
 
             #[test]
             fn a_pass_whose_guard_fails_and_whose_config_is_not_read_frees_the_slot() {
-                assert!(gate_slot_free_after(|rig| {
+                let (free, report) = gate_slot_after(|rig| {
                     rig.guard = Box::new(Lost);
                     rig.hub.fail("git/ref/heads/main", 1);
-                }));
+                });
+                assert!(report.failed.is_some(), "{report:?}");
+                assert!(free);
             }
 
             #[test]
             fn a_pass_that_loses_the_lease_part_way_frees_the_slot_of_the_one_asked() {
-                assert!(gate_slot_free_after(|rig| {
+                let (free, report) = gate_slot_after(|rig| {
                     rig.hub.ready(5);
                     rig.guard_for(1);
-                }));
+                });
+                assert!(report.lease_lost, "{report:?}");
+                assert_eq!(report.failed, None);
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_that_fails_once_the_lease_is_lost_frees_the_slot_of_the_one_asked() {
+                let (free, report) = gate_slot_after(|rig| {
+                    rig.guard_for(1);
+                    rig.hub.fail("factory:ready", 1);
+                });
+                assert!(report.failed.is_some(), "{report:?}");
+                assert!(free);
+            }
+
+            #[test]
+            fn a_pass_that_panics_once_the_lease_is_lost_frees_the_slot_of_the_one_asked() {
+                let (free, report) = gate_slot_after(|rig| {
+                    super::super::a_pass_that_panics::panicking(rig);
+                    rig.guard = Box::new(Lost);
+                });
+                assert!(
+                    report
+                        .failed
+                        .as_ref()
+                        .is_some_and(|failed| failed.to_string().contains("panicked")),
+                    "{report:?}"
+                );
+                assert!(free);
             }
 
             #[test]
             fn a_pass_that_fails_and_still_holds_the_lease_keeps_the_slot() {
-                assert!(!gate_slot_free_after(|rig| rig
-                    .hub
-                    .fail("factory:ready", 1)));
+                let (free, report) = gate_slot_after(|rig| rig.hub.fail("factory:ready", 1));
+                assert!(report.failed.is_some(), "{report:?}");
+                assert!(!free);
             }
         }
 
