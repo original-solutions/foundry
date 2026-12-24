@@ -507,6 +507,14 @@ impl Memo {
         *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    fn asked_too_long(&self, now: Duration) -> bool {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|asked| asked.late(now))
+    }
+
     pub fn telling(issues: IssuesRead) -> Self {
         Self {
             issues,
@@ -678,7 +686,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // A step that ran before the panic may have recorded a run that holds a slot: the
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
-            forget_asked_without_lease(world, memo);
+            forget_asked_if_over(world, memo);
             finish_from_ledger(world, memo, ticket);
             // The panic's own text is left out: it may quote what a call answered.
             failed(
@@ -747,8 +755,35 @@ fn refresh_book(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
     world.book.prune(ticket, pass);
 }
 
-fn forget_asked_without_lease(world: &World<'_>, memo: &Memo) {
-    if world.guard.check().is_err() {
+fn with_release_manager<T>(
+    world: &World<'_>,
+    asked: &Mutex<Option<release_managing::Asked>>,
+    settings: &RunSettings,
+    ticket: Ticket,
+    pass: u64,
+    act: impl FnOnce(&release_managing::Asker<'_>) -> T,
+) -> T {
+    act(&release_managing::Asker {
+        project: world.project,
+        guard: world.guard,
+        tracker: world.tracker,
+        worker: world.worker,
+        view: world.view,
+        shared: world.shared,
+        clock: world.clock,
+        effort: settings.fleet.effort.clone(),
+        room: &ReleaseRoom {
+            book: world.book,
+            ticket,
+            pass,
+            max_gates: settings.fleet.max_gates,
+        },
+        asked,
+    })
+}
+
+fn forget_asked_if_over(world: &World<'_>, memo: &Memo) {
+    if world.guard.check().is_err() || memo.asked_too_long(world.clock.now()) {
         memo.forget_asked();
     }
 }
@@ -781,8 +816,14 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(error) => {
             if world.guard.check().is_err() {
                 let_go(world, memo, ticket, pass);
-            } else if let Some(host) = world.worker.host() {
-                host.tidy();
+            } else {
+                if memo.asked_too_long(world.clock.now()) {
+                    memo.forget_asked();
+                    finish_from_ledger(world, memo, ticket);
+                }
+                if let Some(host) = world.worker.host() {
+                    host.tidy();
+                }
             }
             return failed(world, memo, report, pass, error);
         }
@@ -808,6 +849,24 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // A config that does not load is the project's, not a failed pass.
             memo.failures = 0;
             memo.failed = None;
+            let asked = release_managing::holding(&memo.asked) > 0;
+            let cleared = with_release_manager(
+                world,
+                &memo.asked,
+                &run_settings(world),
+                ticket,
+                pass,
+                |asker| asker.clear(),
+            );
+            if cleared.is_err() {
+                let_go(world, memo, ticket, pass);
+                report.lease_lost = true;
+                not_holding(world, &mut report, pass);
+                return report;
+            }
+            if asked {
+                finish_from_ledger(world, memo, ticket);
+            }
             let mut results = PassResults::new(project);
             results.pass = pass;
             results.generation = generation;
@@ -888,7 +947,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Failed(error)) => {
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
-            forget_asked_without_lease(world, one.memo);
+            forget_asked_if_over(world, one.memo);
             finish_book(
                 world,
                 ticket,
@@ -3202,24 +3261,14 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         drafter.unvisited(&visited).map_err(|_| Ended::Lost)?;
         drafter.cleanup().map_err(|_| Ended::Lost)?;
-        release_managing::Asker {
-            project: world.project,
-            guard: world.guard,
-            tracker: world.tracker,
-            worker: world.worker,
-            view: world.view,
-            shared: world.shared,
-            clock: world.clock,
-            effort: self.settings.fleet.effort.clone(),
-            room: &ReleaseRoom {
-                book: world.book,
-                ticket: self.ticket,
-                pass: self.results.pass,
-                max_gates: self.settings.fleet.max_gates,
-            },
-            asked: &self.memo.asked,
-        }
-        .sweep()
+        with_release_manager(
+            world,
+            &self.memo.asked,
+            self.settings,
+            self.ticket,
+            self.results.pass,
+            |asker| asker.sweep(),
+        )
         .map_err(|_| Ended::Lost)?;
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.

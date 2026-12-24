@@ -4598,7 +4598,7 @@ mod claiming_new_issues_more {
 mod claims_that_have_no_run_in_the_ledger_more {
     use super::*;
 
-    fn claimed_on_github(rig: &Rig, issue: u64, attempt: u32) -> RunId {
+    pub(super) fn claimed_on_github(rig: &Rig, issue: u64, attempt: u32) -> RunId {
         let run = RunId::new(REPO, issue, attempt).unwrap();
         rig.hub.issue(issue, &["factory:triage"]);
         rig.hub.edit(issue, |i| i.assignees = vec![LOGIN.into()]);
@@ -9753,8 +9753,9 @@ mod director {
 
         mod release_manager {
             use super::*;
+            use crate::factory::release_manager;
             use crate::factory::runs::progress::release_manager_name;
-            use crate::factory::runs::release_managing::Asked;
+            use crate::factory::runs::release_managing::{self, Asked};
 
             fn there(rig: &mut Rig) -> WorkspaceId {
                 let workspace = WorkspaceId::random();
@@ -9763,6 +9764,18 @@ mod director {
                 record.body.branch = String::new();
                 rig.view = fleet_for(Some(SANDBOX_SINCE), vec![record], None);
                 workspace
+            }
+
+            fn ask(rig: &Rig, workspace: WorkspaceId) {
+                *rig.memo.asked.lock().unwrap() = Some(Asked {
+                    machine: builder_machine(),
+                    workspace,
+                    commit: String::new(),
+                    waiting: vec![5],
+                    since: rig.clock.now(),
+                    unread: 0,
+                    unsent: None,
+                });
             }
 
             fn gates(rig: &Rig) -> u32 {
@@ -9788,14 +9801,7 @@ mod director {
             fn the_one_that_is_asked_is_kept_and_holds_a_gate_slot() {
                 let mut rig = Rig::new();
                 let workspace = there(&mut rig);
-                *rig.memo.asked.lock().unwrap() = Some(Asked {
-                    machine: builder_machine(),
-                    workspace,
-                    commit: String::new(),
-                    waiting: vec![5],
-                    since: Duration::ZERO,
-                    unread: 0,
-                });
+                ask(&rig, workspace);
                 let report = rig.pass();
                 assert_eq!(report.failed, None);
                 assert_eq!(archives_of(&rig, workspace), 0);
@@ -9806,14 +9812,7 @@ mod director {
             fn gate_slot_after(lose: impl FnOnce(&mut Rig)) -> (bool, PassReport) {
                 let mut rig = Rig::new();
                 let workspace = there(&mut rig);
-                *rig.memo.asked.lock().unwrap() = Some(Asked {
-                    machine: builder_machine(),
-                    workspace,
-                    commit: String::new(),
-                    waiting: vec![5],
-                    since: Duration::ZERO,
-                    unread: 0,
-                });
+                ask(&rig, workspace);
                 rig.pass();
                 let other = rig.book.ticket(other_project());
                 assert!(!rig.book.take_gate(other, 1, None));
@@ -9888,6 +9887,104 @@ mod director {
                 let (free, report) = gate_slot_after(|rig| rig.hub.fail("factory:ready", 1));
                 assert!(report.failed.is_some(), "{report:?}");
                 assert!(!free);
+            }
+
+            fn past_its_time(rig: &Rig) {
+                rig.clock.advance(
+                    release_manager::TIME_LIMIT + release_managing::GRACE + SNAPSHOT_EVERY,
+                );
+            }
+
+            #[test]
+            fn passes_that_keep_failing_free_the_slot_once_its_time_is_over() {
+                for call in ["factory:ready", "git/ref/heads/main"] {
+                    let (free, report) = gate_slot_after(|rig| {
+                        past_its_time(rig);
+                        rig.hub.fail(call, 1);
+                    });
+                    assert!(report.failed.is_some(), "{call}: {report:?}");
+                    assert!(free, "{call}");
+                }
+            }
+
+            #[test]
+            fn a_config_that_does_not_load_ends_the_one_asked_and_frees_its_slot() {
+                let mut rig = Rig::new();
+                let workspace = there(&mut rig);
+                ask(&rig, workspace);
+                rig.pass();
+                let other = rig.book.ticket(other_project());
+                assert!(!rig.book.take_gate(other, 1, None));
+                rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+                rig.hub.lock().head = SHA2.into();
+                rig.clock.advance(SNAPSHOT_EVERY);
+                rig.pass();
+                assert!(rig.status().idle.is_some());
+                let calls = rig.worker.inner.calls();
+                assert!(
+                    calls.contains(&Call::EndSessions { workspace }),
+                    "{calls:?}"
+                );
+                assert_eq!(archives_of(&rig, workspace), 1);
+                assert_eq!(release_managing::holding(&rig.memo.asked), 0);
+                assert!(rig.book.take_gate(other, 1, None));
+            }
+
+            #[test]
+            fn a_config_that_does_not_load_still_ends_one_left_over() {
+                let mut rig = Rig::new();
+                let workspace = there(&mut rig);
+                rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+                rig.pass();
+                assert!(rig.status().idle.is_some());
+                assert_eq!(archives_of(&rig, workspace), 1);
+            }
+
+            fn a_run_ready_for_its_gate(asked: bool, carried: bool) -> Vec<String> {
+                let mut rig = Rig::new();
+                rig.fleet_settings(|f| f.max_gates = 1);
+                let run =
+                    crate::factory::pass::tests::following_a_building_run::building_with_report(
+                        &mut rig,
+                    );
+                rig.hub.lock().pulls.insert(12, "fac/5-1".into());
+                rig.worker.inner.on_turn(Ok(TurnText {
+                    message: format!("Done.\nFACTORY-DONE: https://github.com/{REPO}/pull/12"),
+                    question: None,
+                    api_error: None,
+                }));
+                if asked {
+                    ask(&rig, WorkspaceId::random());
+                }
+                let other = carried.then(|| crate::factory::pass::tests::claims_that_have_no_run_in_the_ledger_more::claimed_on_github(&rig, 6, 1));
+                let report = rig.pass();
+                assert_eq!(report.failed, None, "{report:?}");
+                let said = |of: &RunId| -> Vec<String> {
+                    let runs = report.runs.iter().filter(|(run, _)| run == of);
+                    runs.map(|(_, said)| said.clone()).collect()
+                };
+                if let Some(other) = other {
+                    let said = said(&other);
+                    assert!(said.iter().any(|s| s.starts_with("carried on")), "{said:?}");
+                }
+                said(&run)
+            }
+
+            #[test]
+            fn a_run_ready_for_its_gate_waits_while_one_is_asked() {
+                for carried in [false, true] {
+                    let waits = a_run_ready_for_its_gate(true, carried);
+                    assert!(
+                        waits.iter().any(|s| s.contains("gate: Queued")),
+                        "carried {carried}: {waits:?}"
+                    );
+                    let goes = a_run_ready_for_its_gate(false, carried);
+                    assert!(
+                        goes.iter()
+                            .any(|s| s.contains("gate: ") && !s.contains("gate: Queued")),
+                        "carried {carried}: {goes:?}"
+                    );
+                }
             }
         }
 
