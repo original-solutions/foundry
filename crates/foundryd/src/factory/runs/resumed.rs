@@ -494,11 +494,35 @@ fn finish(ctx: &RunContext<'_>, ask: &ResumeAsk, state: ResumeState) -> Result<(
         })
 }
 
+fn unanswered(
+    ctx: &RunContext<'_>,
+    held: &StoredResumeAsk,
+    before: &Seen,
+    refused: &ResumeRefused,
+) -> Result<ResumedStep, RunError> {
+    let ask = &held.record;
+    let lost = asking_comment(ask).is_none() && lost_for_long(ctx, before);
+    if !lost && !unanswered_for_long(ctx, held) {
+        return Ok(ResumedStep::Waiting);
+    }
+    finish(
+        ctx,
+        ask,
+        ResumeState::Failed {
+            cause: ResumeFailure::Unreachable,
+            reason: Some(ctx.hide(refused.reason())),
+        },
+    )?;
+    Ok(ResumedStep::Failed(ResumeFailure::Unreachable))
+}
+
 fn held_for_a_merge(
     ctx: &RunContext<'_>,
-    ask: &ResumeAsk,
+    held: &StoredResumeAsk,
     next: &RunId,
+    before: &Seen,
 ) -> Result<Option<ResumedStep>, RunError> {
+    let ask = &held.record;
     let (repo, issue, tracker) = (ctx.repo(), ask.run.issue(), ctx.tracker()?);
     let judged = merged_hold::judge(ctx.ledger, tracker, repo, issue, &ctx.config.instructors)?;
     let pr = match judged {
@@ -509,7 +533,7 @@ fn held_for_a_merge(
     match ctx.worker()?.already_resumed(ask.session, next) {
         Ok(Some(_)) => return Ok(None),
         Ok(None) | Err(ResumeRefused::Refused(_)) => {}
-        Err(_) => return Ok(Some(ResumedStep::Waiting)),
+        Err(unsure) => return unanswered(ctx, held, before, &unsure).map(Some),
     }
     ctx.held()?;
     let identity = ctx.project.identity();
@@ -561,7 +585,7 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
             if paused {
                 return Ok(ResumedStep::Waiting);
             }
-            if let Some(step) = held_for_a_merge(ctx, ask, &next)? {
+            if let Some(step) = held_for_a_merge(ctx, held, &next, &before)? {
                 return Ok(step);
             }
             if let ResumeAsker::Comment { login, .. } = &ask.asked_by {
@@ -620,21 +644,7 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
                 return Ok(ResumedStep::Failed(cause));
             }
             Err(_) if paused => return Ok(ResumedStep::Waiting),
-            Err(refused) => {
-                let lost = asking_comment(ask).is_none() && lost_for_long(ctx, &before);
-                if lost || unanswered_for_long(ctx, held) {
-                    finish(
-                        ctx,
-                        ask,
-                        ResumeState::Failed {
-                            cause: ResumeFailure::Unreachable,
-                            reason: Some(ctx.hide(refused.reason())),
-                        },
-                    )?;
-                    return Ok(ResumedStep::Failed(ResumeFailure::Unreachable));
-                }
-                return Ok(ResumedStep::Waiting);
-            }
+            Err(refused) => return unanswered(ctx, held, &before, &refused),
         }
     };
     let missing = missing(ctx, ask, &before, &events, session.as_ref())?;

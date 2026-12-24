@@ -1289,6 +1289,43 @@ mod an_instructors_comment {
         }
 
         #[test]
+        fn one_whose_pull_request_merged_after_its_machine_started_it_is_taken_over() {
+            let mut rig = Rig::new();
+            let (run, id) = asked_but_unanswered(&mut rig);
+            rig.hub.merge_at(12, "fac/7-1", SECOND);
+            rig.worker
+                .inner
+                .on_already_resumed(resumed_for(Some(id)).map(Some));
+            rig.worker.inner.on_resume_session(resumed_for(Some(id)));
+            clean(&mut rig);
+            assert_eq!(rig.hub.labels(7), ["factory:building"]);
+            assert_eq!(launched_of(&rig, &next_run(&run)).len(), 1);
+            assert_eq!(resume_calls(&rig).len(), 2);
+            assert_eq!(failures(&rig), Vec::<String>::new());
+        }
+
+        #[test]
+        fn one_whose_pull_request_merged_is_given_up_when_its_machine_never_says_if_it_started() {
+            let mut rig = Rig::new();
+            let (run, _) = asked_but_unanswered(&mut rig);
+            rig.hub.merge_at(12, "fac/7-1", SECOND);
+            for wait in [0, 14 * 60] {
+                rig.clock.advance(Duration::from_secs(wait));
+                rig.worker.inner.on_already_resumed(Err(silent()));
+                clean(&mut rig);
+                assert_eq!(ask_state(&rig, &run), Some(ResumeState::Starting));
+                assert_eq!(failures(&rig), Vec::<String>::new());
+            }
+            rig.clock.advance(Duration::from_secs(60));
+            rig.worker.inner.on_already_resumed(Err(silent()));
+            clean(&mut rig);
+            assert!(gave_up_unreachable(&rig, &run));
+            assert_eq!(rig.hub.labels(7), ["factory:stuck"]);
+            assert_eq!(resume_calls(&rig).len(), 1);
+            assert_eq!(failures(&rig).len(), 1);
+        }
+
+        #[test]
         fn one_no_longer_allowed_whose_machine_says_it_started_nothing_is_refused_once() {
             type Answer = fn() -> Result<Option<Resumed>, ResumeRefused>;
             let never: [Answer; 2] = [
