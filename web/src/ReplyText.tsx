@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 interface Item {
+  number: number;
   lines: string[];
   lists: List[];
 }
@@ -62,7 +63,7 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
       if (item.indent < list.indent) return [list, at];
       if (item.indent <= list.indent + 1 || !last) {
         if (item.ordered !== list.ordered) return [list, at];
-        list.items.push({ lines: [item.text], lists: [] });
+        list.items.push({ number: item.start, lines: [item.text], lists: [] });
         at += 1;
         continue;
       }
@@ -256,7 +257,7 @@ function inline(text: string): ReactNode[] {
 
 function ListShown({ list }: { list: List }) {
   const items = list.items.map((item, index) => (
-    <li key={index} className="whitespace-pre-line">
+    <li key={index} className="whitespace-pre-line" value={list.ordered && index > 0 && item.number !== list.items[index - 1].number + 1 ? item.number : undefined}>
       {inline(item.lines.join("\n"))}
       {item.lists.map((nested, at) => (
         <ListShown key={at} list={nested} />
