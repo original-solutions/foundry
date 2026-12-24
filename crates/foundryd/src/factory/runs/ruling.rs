@@ -1753,7 +1753,7 @@ impl Arbiter<'_, '_> {
         ask: &Ask,
         rulings: &[arbiter::Ruling],
         questions: Vec<Question>,
-    ) -> Result<(), RunError> {
+    ) -> Result<bool, RunError> {
         let asked = decision::Asked {
             k: ask.k,
             head: ask.head.clone(),
@@ -1762,16 +1762,19 @@ impl Arbiter<'_, '_> {
             questions: decision::complete(questions, rulings),
             decided: decision::decided(rulings),
         };
+        if asked.questions.is_empty() {
+            return Ok(false);
+        }
         let kept = matches!(
             question::last(&self.ctx.ledger.read(self.run)?),
             Some(question::Told::Asked(kept)) if kept.k == ask.k
         );
-        if asked.questions.is_empty() || kept {
-            return Ok(());
+        if !kept {
+            let asked = serde_json::to_string(&asked)
+                .map_err(|error| RunError::Invalid(error.to_string()))?;
+            self.write(&Step::DirectorAsked { asked }, "director-asked")?;
         }
-        let asked =
-            serde_json::to_string(&asked).map_err(|error| RunError::Invalid(error.to_string()))?;
-        self.write(&Step::DirectorAsked { asked }, "director-asked")
+        Ok(true)
     }
 
     fn ruling(&self, rest: &str) -> Option<arbiter::Ruling> {
@@ -1877,14 +1880,20 @@ impl Arbiter<'_, '_> {
         let whole = log.whole(ask, comment, rulings);
         match arbiter::end(&whole.rulings) {
             arbiter::End::Stuck => {
-                self.ask_person(ask, &whole.rulings, Vec::new())?;
+                let asks = self.ask_person(ask, &whole.rulings, Vec::new())?;
                 let said = self.said()?.unwrap_or_default();
+                let (reason, session_text) = if asks {
+                    (arbiter::asks_text(&whole.rulings), prepared(&said))
+                } else {
+                    let rulings = arbiter::unsure_text(&whole.rulings);
+                    (
+                        UNSURE_REASON.into(),
+                        prepared(&format!("{said}\n\n{rulings}")),
+                    )
+                };
                 let stop = Stop {
-                    reason: UNSURE_REASON.into(),
-                    session_text: prepared(&format!(
-                        "{said}\n\n{}",
-                        arbiter::unsure_text(&whole.rulings)
-                    )),
+                    reason,
+                    session_text,
                     ..Stop::default()
                 };
                 self.stuck(arbiter::Stuck::Unsure.into(), stop)

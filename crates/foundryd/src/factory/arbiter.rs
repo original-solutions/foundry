@@ -423,6 +423,18 @@ pub fn unsure_text(rulings: &[Ruling]) -> String {
     )
 }
 
+pub fn asks_text(rulings: &[Ruling]) -> String {
+    let unsure: Vec<String> = rulings
+        .iter()
+        .filter(|ruling| ruling.verdict == Verdict::Unsure)
+        .map(|ruling| format!("{}: {}", for_github(&ruling.id), for_github(&ruling.reason)))
+        .collect();
+    format!(
+        "The Director could not decide every disputed finding and needs a person's answer. {}",
+        unsure.join("; ")
+    )
+}
+
 fn failure_words(failure: &Failure) -> String {
     match failure {
         Failure::NoMachine => "no machine could take the Director's session".to_string(),

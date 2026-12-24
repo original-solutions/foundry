@@ -654,6 +654,10 @@ pub(super) fn resumes(events: &[RunEvent], run: &RunId) -> bool {
     first_resumed_from(events).is_some_and(|from| from.run == run.to_string())
 }
 
+pub(super) fn resumed_by_person(events: &[RunEvent], run: &RunId) -> bool {
+    has(events, names::COMMENT_FLOOR) && resumes(events, run)
+}
+
 fn missing(
     ctx: &RunContext<'_>,
     ask: &ResumeAsk,

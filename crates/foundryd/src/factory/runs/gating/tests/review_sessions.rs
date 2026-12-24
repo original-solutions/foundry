@@ -4521,6 +4521,37 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn the_question_comment_says_each_ruling_once_and_keeps_the_sessions_words_apart()
+                     {
+                        let flow = both();
+                        let step = finished(
+                            &flow,
+                            "ruling F1 unsure: the spec says nothing\nruling F2 wrong: out of scope\n",
+                        );
+                        stuck_as(&flow, &step, "arbiter-unsure");
+                        let comment = decision_comment(&flow);
+                        for once in ["- F2 is waived: out of scope", "the spec says nothing"] {
+                            assert_eq!(comment.matches(once).count(), 1, "{once}: {comment}");
+                        }
+                        for gone in ["nothing was settled", "F1 unsure:", "F2 wrong:"] {
+                            assert!(!comment.contains(gone), "{gone}: {comment}");
+                        }
+                        let reason = comment
+                            .lines()
+                            .find(|line| line.starts_with("Reason: "))
+                            .unwrap();
+                        assert!(reason.contains("F1: the spec says nothing"), "{reason}");
+                        let (_, session) = comment
+                            .split_once(crate::factory::messages::SESSION_TEXT_INTRO)
+                            .unwrap();
+                        assert!(
+                            session.contains("F1 is wrong: the test already covers it."),
+                            "{session}"
+                        );
+                        assert!(!session.contains("out of scope"), "{session}");
+                    }
+
+                    #[test]
                     fn a_stop_the_director_is_sure_of_asks_nothing() {
                         let mut flow = arbitrated();
                         placed(&mut flow);

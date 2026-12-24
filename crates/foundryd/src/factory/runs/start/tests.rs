@@ -4340,6 +4340,68 @@ mod the_launch {
         }
 
         #[test]
+        fn a_kept_wrong_ruling_is_dropped_when_the_pull_requests_head_moved() {
+            for (head, posts) in [(HEAD, 1), (MOVED, 0)] {
+                let (rig, posted) = directed_rig();
+                rig.sim.set_pull(
+                    12,
+                    SimPull {
+                        state: "OPEN",
+                        draft: true,
+                        head: "fac/8-1".into(),
+                        base: "main".into(),
+                        cross: false,
+                    },
+                );
+                stop(
+                    &rig,
+                    &Asked {
+                        head: head.into(),
+                        ..asked(&["F1"], &[("F2", false), ("F3", true)])
+                    },
+                );
+                rig.sim.comment_as("tom", "fix F1: Drop it.");
+                let run = starts(&rig);
+                assert_eq!(posted.lock().unwrap().len(), posts, "{head}");
+                let recorded = match question::last(&rig.events(&run)) {
+                    Some(question::Told::Answered(answered)) => answered.asked.decided,
+                    other => panic!("{other:?}"),
+                };
+                let ids: Vec<&str> = recorded.iter().map(|ruling| ruling.id.as_str()).collect();
+                let kept: &[&str] = if posts == 1 { &["F2", "F3"] } else { &["F3"] };
+                assert_eq!(ids, kept, "{head}");
+                let text = first_message(rig, &run);
+                assert!(text.contains("F1: Drop it."), "{text}");
+                assert!(text.contains("F3: the reason for F3"), "{text}");
+                assert_eq!(text.contains("F2"), posts == 1, "{head}: {text}");
+            }
+        }
+
+        #[test]
+        fn a_moved_head_needs_no_director_to_post_the_dropped_ruling() {
+            let rig = rig_for_second_attempt();
+            rig.sim.set_pull(
+                12,
+                SimPull {
+                    state: "OPEN",
+                    draft: true,
+                    head: "fac/8-1".into(),
+                    base: "main".into(),
+                    cross: false,
+                },
+            );
+            stop(
+                &rig,
+                &Asked {
+                    head: MOVED.into(),
+                    ..asked(&["F1"], &[("F2", false)])
+                },
+            );
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            starts(&rig);
+        }
+
+        #[test]
         fn a_kept_wrong_ruling_is_posted_again_only_when_its_comment_is_not_the_directors() {
             for (by, comments) in [(DIRECTOR, 1), ("stranger", 2)] {
                 let (rig, posted) = rig_with_comments_by(by);
@@ -4527,13 +4589,17 @@ mod the_launch {
         }
 
         fn sticks(rig: &Rig, run: &RunId) {
+            sticks_under(rig, run, StuckCode::SessionStuck);
+        }
+
+        fn sticks_under(rig: &Rig, run: &RunId, code: StuckCode) {
             let seen = rig.ctx().seen(run).unwrap();
             let mut at = progress_from(run, CauseStep::Start, &seen, seen.state.unwrap());
             let end = go_stuck(
                 &rig.ctx(),
                 ISSUE,
                 &mut at,
-                StuckCode::SessionStuck,
+                code,
                 Stop::new("the session gave up"),
                 None,
             )
@@ -4636,6 +4702,15 @@ mod the_launch {
                 rig.ledger
                     .write(
                         third,
+                        &Event::CommentFloor {
+                            at: LABELED_AT.into(),
+                        },
+                        &Cause::new(CauseStep::Start, "resume"),
+                    )
+                    .unwrap();
+                rig.ledger
+                    .write(
+                        third,
                         &Event::SessionLaunched {
                             thread_id: session().to_string(),
                             worktree: None,
@@ -4657,6 +4732,28 @@ mod the_launch {
             };
             assert!(given(&second, &run_id(3)).unwrap().contains(INSTRUCTION));
             assert_eq!(given(&run_id(1), &run_id(4)), None);
+        }
+
+        #[test]
+        fn a_fresh_attempt_on_a_time_limited_runs_branch_is_not_given_its_answer_when_resumed() {
+            let (mut rig, second) = answered_second_attempt("fix F1: Drop the retry.");
+            assert!(launches(&mut rig, &second).contains(INSTRUCTION));
+            sticks_under(&rig, &second, StuckCode::TimeLimit);
+            rig.sim.add_branch("fac/8-2");
+            let third = claims(&rig, 3);
+            let text = launches(&mut rig, &third);
+            assert!(!text.contains(INSTRUCTION), "{text}");
+            let from = rig.events(&third).iter().find_map(|event| {
+                match Event::from_parts(&event.event, &event.data) {
+                    Some(Event::SessionLaunched { resumed_from, .. }) => resumed_from,
+                    _ => None,
+                }
+            });
+            assert_eq!(from.unwrap().run, second.to_string());
+            assert_eq!(
+                question::answered_paragraph(&rig.ctx(), &third).unwrap(),
+                None
+            );
         }
 
         #[test]

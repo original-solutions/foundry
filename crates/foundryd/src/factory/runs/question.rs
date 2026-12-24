@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::progress::{Seen, read_progress, step_text};
-use super::resumed::{StuckAt, copied, resumes, stuck_at};
+use super::resumed::{StuckAt, copied, resumed_by_person, stuck_at};
 use super::start::{ClaimOutcome, stopped_run};
 use super::stuck::StuckCode;
 use super::{RunContext, RunError, own_comments, recorded_code, ruling};
@@ -88,7 +88,7 @@ pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
     if !waits(&events, &seen) {
         return Ok(Hold::Free);
     }
-    let Some(asked) = open(&events) else {
+    let Some(mut asked) = open(&events) else {
         return Ok(Hold::Free);
     };
     let stuck = stuck_at(ctx, issue, &seen)?;
@@ -114,6 +114,9 @@ pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
                 ids.join(", ")
             ),
         }));
+    }
+    if asked.decided.iter().any(|ruling| !ruling.stands) && moved(ctx, &asked)? {
+        asked.decided.retain(|ruling| ruling.stands);
     }
     if let Err(why) = waive(ctx, &run, &asked)? {
         return Ok(Hold::Waits(ClaimOutcome::Skipped {
@@ -148,6 +151,13 @@ fn given(
         answer.text = ctx.hide(&answer.text);
     }
     Ok(answers)
+}
+
+fn moved(ctx: &RunContext<'_>, asked: &Asked) -> Result<bool, RunError> {
+    Ok(ctx
+        .tracker()?
+        .pull_request(ctx.repo(), asked.pr)?
+        .is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&asked.head)))
 }
 
 fn waive(ctx: &RunContext<'_>, run: &RunId, asked: &Asked) -> Result<Result<(), String>, RunError> {
@@ -212,7 +222,7 @@ pub(super) fn answered_paragraph(
         let held = RunId::new(ctx.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
         let events = ctx.ledger.read(&held)?;
         let seen = read_progress(&events);
-        own = own && (held == *run || resumes(&later, &held));
+        own = own && (held == *run || resumed_by_person(&later, &held));
         if own {
             continued = continued.or(seen.launch_resumed_pr);
         } else if completed(&events) {
