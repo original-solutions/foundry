@@ -39,6 +39,7 @@ use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{Edit, Project};
 use serde::{Deserialize, Serialize};
 
+use super::actions::conflict;
 use super::{
     ApiError, Body, answered, created, edit_status, not_carried, on_store, parse_id, unprocessable,
 };
@@ -201,10 +202,6 @@ async fn edit(projects: &Projects, edit: Edit) -> Result<(), ApiError> {
         Ok(_) => Ok(()),
         Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
     }
-}
-
-fn conflict(message: String) -> ApiError {
-    ApiError::Rejected(StatusCode::CONFLICT, message)
 }
 
 #[derive(Clone)]

@@ -43,6 +43,15 @@ fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId)
     };
     let tip = rig.hub.lock().head.clone();
     let steps = [
+        Step::GateSessionRequested {
+            attempt: 1,
+            k: 1,
+            head: SHA.into(),
+            base: tip.clone(),
+            target: builder_machine().to_string(),
+            criteria: vec!["1".into()],
+        },
+        Step::GateReceiptPassed { k: 1 },
         Step::CiWaiting {
             attempt: 1,
             head: SHA.into(),
@@ -52,14 +61,14 @@ fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId)
         },
         Step::CouncilRequested {
             attempt: 1,
-            k: 1,
+            k: 2,
             head: SHA.into(),
             target: builder_machine().to_string(),
             workspace: uuid::Uuid::from_u128(0xc0).to_string(),
             review: 1,
         },
-        Step::CouncilStarted { k: 1 },
-        Step::council_ended(1, end),
+        Step::CouncilStarted { k: 2 },
+        Step::council_ended(2, end),
         Step::CouncilSaved {
             pr: 12,
             kind: CouncilKind::Review,
@@ -71,7 +80,7 @@ fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId)
             closed: vec![],
             settled: vec![],
         },
-        Step::CouncilPosted { k: 1, comment: 1 },
+        Step::CouncilPosted { k: 2, comment: 1 },
         Step::GateReadyMarked { attempt: 1 },
     ];
     for step in steps.into_iter().chain(last.into()) {

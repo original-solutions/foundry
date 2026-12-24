@@ -237,10 +237,7 @@ pub(super) fn refused(me: MachineId, id: &str) -> Option<Response> {
         Err(not_found) => return Some(not_found.into_response()),
     };
     if id != me {
-        return Some(error(
-            StatusCode::MISDIRECTED_REQUEST,
-            format!("this call names machine {id}, not this one, and is not carried on"),
-        ));
+        return Some(carry::misdirected(id));
     }
     None
 }

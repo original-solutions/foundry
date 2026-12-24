@@ -867,10 +867,7 @@ impl Round<'_> {
     fn clean_fetch(&self, repo: &Path, shas: &[&str]) -> Result<Vec<u8>, u8> {
         let mut git = self.git();
         foundryd::git_auth::only_local_remotes(&mut git);
-        git.env("GIT_NO_LAZY_FETCH", "1")
-            .args(["fetch", "--no-tags"])
-            .arg(self.dir)
-            .args(shas);
+        git.args(["fetch", "--no-tags"]).arg(self.dir).args(shas);
         self.checked(git, repo, "git fetch")
     }
 

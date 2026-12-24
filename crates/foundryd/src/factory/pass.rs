@@ -261,6 +261,8 @@ pub const STUCK_READ_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The label that parks a ready issue: matched in any case, as the whole name.
 pub const POSTPONED: &str = "postponed";
 
+pub(crate) const POSTPONED_WAIT: &str = "labelled postponed, so it is not claimed";
+
 /// The label that has a ready issue claimed before its project's other ready issues: matched in
 /// any case, as the whole name.
 pub const PRIORITY_HIGH: &str = "priority:high";
@@ -2313,7 +2315,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 continue;
             }
             if postponed(&issue.labels) {
-                wait(self, "labelled postponed, so it is not claimed".into());
+                wait(self, POSTPONED_WAIT.into());
                 continue;
             }
             if let Some(why) = self.stuck_hold(n, known, &mut refreshed)? {
@@ -3369,7 +3371,7 @@ fn high_priority(issue: &IssueSummary) -> bool {
         .any(|l| l.eq_ignore_ascii_case(PRIORITY_HIGH))
 }
 
-fn postponed(labels: &[String]) -> bool {
+pub(crate) fn postponed(labels: &[String]) -> bool {
     labels.iter().any(|l| l.eq_ignore_ascii_case(POSTPONED))
 }
 

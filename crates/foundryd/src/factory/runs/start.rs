@@ -68,7 +68,7 @@ use crate::factory::lifecycle::{
     Action, Event as LifecycleEvent, InvalidTransition, State, transition,
 };
 use crate::factory::messages::{self, CUT_SHORT_COMMENT, Message, ResumeFrom};
-use crate::factory::pass::{FROM_TEXT, POSTPONED, blocked_by};
+use crate::factory::pass::{FROM_TEXT, POSTPONED_WAIT, blocked_by, postponed};
 use crate::factory::text;
 use crate::factory::worker::Target;
 use crate::sessions::factory::BODY_PATH;
@@ -1021,13 +1021,9 @@ fn claim_refusal(
     let repo = ctx.repo();
     let issue = detail.number;
     // Judged on the live fetch, not the pass's listing, which can be older.
-    if detail
-        .labels
-        .iter()
-        .any(|l| l.eq_ignore_ascii_case(POSTPONED))
-    {
+    if postponed(&detail.labels) {
         return Ok(Some(ClaimOutcome::Skipped {
-            reason: "labelled postponed, so it is not claimed".into(),
+            reason: POSTPONED_WAIT.into(),
         }));
     }
     if !detail.assignees.is_empty() {

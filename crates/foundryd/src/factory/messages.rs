@@ -452,17 +452,7 @@ pub fn director_paragraph(
     sent: &super::director::Sent<'_>,
     text: &str,
 ) -> String {
-    use super::director::Sent;
-    let who = match sent {
-        Sent::Person { machine } => {
-            format!("Sent by a person from {}.", one_line(machine, NAME_LIMIT))
-        }
-        Sent::EditedByPerson { machine } => format!(
-            "Edited and sent by a person from {}.",
-            one_line(machine, NAME_LIMIT)
-        ),
-        Sent::Nobody => "No person sent this.".to_owned(),
-    };
+    let who = sent.line(|machine| one_line(machine, NAME_LIMIT));
     format!(
         "The factory's Director answered the questions of the earlier attempt of this issue ({stopped}). {who} {DIRECTOR_INSTRUCTION}\n\n{}",
         code_block(&instruction_text(text, repo, issue))

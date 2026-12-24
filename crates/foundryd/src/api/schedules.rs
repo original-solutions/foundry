@@ -41,7 +41,7 @@ use foundry_proto::settings::{Day, Edit, Hour, Minute, Schedule, SharedSettings,
 use foundry_proto::units::EpochMs;
 use serde::{Deserialize, Serialize};
 
-use super::actions::{check_effort, check_limit, read_on_limit};
+use super::actions::{check_effort, check_limit, conflict, read_on_limit};
 use super::factory::one_word;
 use super::{
     ApiError, Body, blocking, check_prompt, edit_status, hidden, on_store, parse_id, unprocessable,
@@ -492,10 +492,6 @@ async fn edit(schedules: &Schedules, edit: Edit) -> Result<(), ApiError> {
         Ok(_) => Ok(()),
         Err(e) => Err(ApiError::Rejected(edit_status(&e), e.to_string())),
     }
-}
-
-fn conflict(message: String) -> ApiError {
-    ApiError::Rejected(StatusCode::CONFLICT, message)
 }
 
 #[cfg(test)]

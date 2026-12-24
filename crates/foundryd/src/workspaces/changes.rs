@@ -255,7 +255,8 @@ impl Inner {
         uncommitted: &BTreeSet<String>,
         left: &mut usize,
     ) -> Result<Vec<FileChange>, WorkspaceError> {
-        let diff = ["--no-color", "--no-ext-diff", "--no-textconv", "-M"];
+        let [no_ext_diff, no_textconv] = crate::git_auth::PLAIN_DIFF;
+        let diff = ["--no-color", no_ext_diff, no_textconv, "-M"];
         let run = |how: &'static [&'static str]| {
             self.git_on(
                 worktree,

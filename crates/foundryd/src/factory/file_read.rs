@@ -46,18 +46,8 @@ impl Git {
         args: &[&str],
         stdin: std::process::Stdio,
     ) -> Result<std::process::Output, ReadError> {
-        let mut command = std::process::Command::new(&self.program);
-        command.env_clear();
-        if let Some(path) = std::env::var_os("PATH") {
-            command.env("PATH", path);
-        }
-        crate::git_auth::harden(&mut command);
-        command.env("GIT_OPTIONAL_LOCKS", "0");
-        command
-            .arg("--literal-pathspecs")
-            .args(args)
-            .current_dir(worktree)
-            .stdin(stdin);
+        let mut command = crate::git_auth::isolated(&self.program, worktree);
+        command.arg("--literal-pathspecs").args(args).stdin(stdin);
         let mut command = tokio::process::Command::from(command);
         match crate::process::output_within(&mut command, self.limit).await {
             None => Err(ReadError::Failed("a git call did not finish in time")),
