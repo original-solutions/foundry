@@ -1,9 +1,40 @@
 use std::path::{Path, PathBuf};
 
+use foundry_proto::factory::Provider;
 use foundry_proto::ids::SessionId;
 use foundry_proto::record::{Session, SessionAccount};
+use toml::{Table, Value};
 
+use super::state::Hook;
 use super::{SessionError, claude};
+
+pub(super) const KEY_VAR: &str = "FOUNDRY_PROVIDER_KEY";
+const HOME_VAR: &str = "CODEX_HOME";
+const OPENAI_URL: &str = "https://api.openai.com/v1";
+const KEY_PROVIDER: &str = "foundry";
+const EFFORT: &str = "model_reasoning_effort";
+const SHORT_HOOK_SECONDS: i64 = 3;
+
+const REMOVED: [&str; 7] = [
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+    claude::KEY_VAR,
+    claude::TOKEN_VAR,
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_BASE_URL",
+];
+
+const SHARED_EVENTS: [Hook; 6] = [
+    Hook::SessionStart,
+    Hook::UserPromptSubmit,
+    Hook::PreToolUse,
+    Hook::PostToolUse,
+    Hook::PermissionRequest,
+    Hook::Stop,
+];
+
+const MODEL_EVENTS: [&str; 2] = ["PreModelRequest", "PostModelRequest"];
 
 #[derive(Clone)]
 pub struct Key {
@@ -27,11 +58,35 @@ pub(super) struct Launch {
 
 impl Launch {
     pub(super) fn argv(&self, command: &[String]) -> Vec<String> {
-        command.to_vec()
+        let mut argv = command.to_vec();
+        if self.conversation.is_some() {
+            argv.push("resume".into());
+        }
+        argv.extend([
+            "-p".into(),
+            profile_name(self.id),
+            "-m".into(),
+            self.model.clone(),
+            "--no-daemon".into(),
+            "--dangerously-bypass-hook-trust".into(),
+        ]);
+        argv.extend(self.conversation.clone());
+        if let Some(first) = &self.first {
+            argv.extend(["--".into(), first.clone()]);
+        }
+        claude::without(&REMOVED, argv)
     }
 
     pub(super) fn env(&self) -> Vec<(String, String)> {
-        Vec::new()
+        let mut env = vec![(HOME_VAR.into(), self.account.account.directory.clone())];
+        if let Some(key) = &self.account.key {
+            env.push((KEY_VAR.into(), key.value.clone()));
+        }
+        env
+    }
+
+    pub(super) fn profile(&self) -> PathBuf {
+        profile_path(Path::new(&self.account.account.directory), self.id)
     }
 }
 
@@ -45,34 +100,144 @@ pub(super) struct Profile<'a> {
 
 impl Profile<'_> {
     fn text(&self) -> Result<String, SessionError> {
-        Ok(String::new())
+        let mut profile = Table::new();
+        let mut set = |name: &str, value: Value| {
+            profile.insert(name.into(), value);
+        };
+        set("check_for_update_on_startup", false.into());
+        set("approval_policy", "on-request".into());
+        set("sandbox_mode", "workspace-write".into());
+        if let Some(effort) = self.effort {
+            set(EFFORT, effort.into());
+        }
+        if let Some(lessons) = self.lessons {
+            set("developer_instructions", lessons.into());
+        }
+        set(
+            "projects",
+            table([(self.worktree, table([("trust_level", "trusted".into())]))]),
+        );
+        set("hooks", self.hooks());
+        if let Some(key) = self.key {
+            set("model_provider", KEY_PROVIDER.into());
+            let base_url = key.base_url.as_deref().unwrap_or(OPENAI_URL);
+            let provider = table([
+                ("name", "Foundry".into()),
+                ("base_url", base_url.into()),
+                ("env_key", KEY_VAR.into()),
+            ]);
+            set("model_providers", table([(KEY_PROVIDER, provider)]));
+            let filters = table([(KEY_VAR, "exclude".into())]);
+            set("shell_environment_policy", table([("filters", filters)]));
+        }
+        toml::to_string(&profile).map_err(|source| SessionError::Io {
+            what: "write a Codex profile as TOML".into(),
+            source: std::io::Error::other(source),
+        })
     }
 
-    pub(super) fn write(&self, _path: &Path) -> Result<(), SessionError> {
-        Ok(())
+    fn hooks(&self) -> Value {
+        let post = claude::post_command(self.curl_config);
+        let short = |command: String| {
+            hook([
+                ("command", command.into()),
+                ("timeout", SHORT_HOOK_SECONDS.into()),
+            ])
+        };
+        let mut hooks: Table = SHARED_EVENTS
+            .into_iter()
+            .filter_map(Hook::name)
+            .chain(MODEL_EVENTS)
+            .map(|event| {
+                let entry = hook([("command", post.clone().into())]);
+                (event.to_owned(), entry)
+            })
+            .collect();
+        hooks.insert("Interrupt".into(), short(one_try(self.curl_config)));
+        hooks.extend(
+            Hook::SessionEnd
+                .name()
+                .map(|event| (event.to_owned(), short(post))),
+        );
+        hooks.into()
     }
+
+    pub(super) fn write(&self, path: &Path) -> Result<(), SessionError> {
+        claude::write_new_private(path, self.text()?.as_bytes())
+    }
+}
+
+fn table<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    Value::Table(
+        entries
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
+}
+
+fn hook<const N: usize>(settings: [(&str, Value); N]) -> Value {
+    let mut command = Table::new();
+    command.insert("type".into(), "command".into());
+    command.extend(
+        settings
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value)),
+    );
+    let entry = table([("hooks", Value::Array(vec![command.into()]))]);
+    Value::Array(vec![entry])
 }
 
 pub(super) fn first_message(
     prompt: &str,
-    _path: &Path,
+    path: &Path,
 ) -> Result<(String, Option<String>), SessionError> {
-    Ok((prompt.to_owned(), None))
+    if !prompt.contains(['\n', '\r']) && prompt.chars().count() <= claude::LINE_AT_MOST {
+        return Ok((prompt.to_owned(), None));
+    }
+    let path = path.to_string_lossy();
+    if path.contains(['\n', '\r']) {
+        return Err(SessionError::PromptLine);
+    }
+    let line = format!("Read the file {path} and follow it.");
+    Ok((line, Some(prompt.to_owned())))
 }
 
-fn one_try(_curl_config: &Path) -> String {
-    "true".into()
+fn one_try(curl_config: &Path) -> String {
+    format!(
+        "p=$(cat); printf '%s' \"$p\" | curl -q -sS -m 2 -K {} -X POST --data-binary @- \
+         >/dev/null 2>&1; true",
+        claude::shell_quote(&curl_config.to_string_lossy())
+    )
 }
 
-pub(super) fn profile_path(home: &Path, _id: SessionId) -> PathBuf {
-    home.join("foundry.config.toml")
+fn profile_name(id: SessionId) -> String {
+    format!("foundry-{id}")
 }
 
-pub(super) fn effort_of(_path: &Path) -> Option<String> {
-    None
+pub(super) fn profile_path(home: &Path, id: SessionId) -> PathBuf {
+    home.join(format!("{}.config.toml", profile_name(id)))
 }
 
-pub(super) fn remove_profile(_session: &Session) {}
+pub(super) fn effort_of(path: &Path) -> Option<String> {
+    let profile: Table = std::fs::read_to_string(path).ok()?.parse().ok()?;
+    Some(profile.get(EFFORT)?.as_str()?.to_owned())
+}
+
+pub(super) fn remove_profile(session: &Session) {
+    let (Provider::Codex, Some(account)) = (session.provider, &session.account) else {
+        return;
+    };
+    remove(&profile_path(Path::new(&account.directory), session.id));
+}
+
+pub(super) fn remove(profile: &Path) {
+    if let Err(error) = std::fs::remove_file(profile)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(profile = %profile.display(), %error, "the session's Codex profile was not removed");
+    }
+}
 
 #[cfg(test)]
 mod tests {

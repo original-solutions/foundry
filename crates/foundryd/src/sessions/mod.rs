@@ -31,7 +31,9 @@ use bytes::Bytes;
 use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
 use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Origin, Record, Session, Terminal, Workspace};
+use foundry_proto::record::{
+    AnyRecord, Origin, Record, Session, SessionAccount, Terminal, Workspace,
+};
 use foundry_proto::settings::OnLimit;
 use foundry_proto::settings::Schedule;
 use foundry_proto::state::{SessionState, TerminalState};
@@ -41,7 +43,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use foundry_proto::factory::KeysMode;
+use foundry_proto::factory::{KeysMode, Provider};
 
 use crate::gateway::{Gateway, gateway_key, stored_gateway, url_now};
 use crate::lock::lock;
@@ -506,43 +508,72 @@ impl Sessions {
         worktree: &Path,
         resume: &Resume,
     ) -> Result<TerminalId, SessionError> {
-        let inner = self.inner.clone();
-        let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
-        tokio::spawn(async move {
-            let model = resume.model.clone();
-            inner
-                .start_kind_with_terminal(
-                    resume.workspace,
-                    &worktree,
-                    &model,
-                    None,
-                    Kind::Resume(&resume),
-                )
-                .await
-                .map(|(_, terminal)| terminal)
-        })
-        .await?
+        self.resume_with(worktree, resume, None).await
     }
 
     pub async fn start_codex(
         &self,
-        _workspace: WorkspaceId,
-        _worktree: &Path,
-        _model: &str,
-        _prompt: Option<&str>,
-        _choice: &StartChoice,
-        _account: &codex::Account,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        choice: &StartChoice,
+        account: &codex::Account,
     ) -> Result<SessionId, SessionError> {
-        Err(SessionError::Refused("no Codex yet".into()))
+        let inner = self.inner.clone();
+        let (worktree, model) = (worktree.to_path_buf(), model.to_owned());
+        let (choice, account) = (choice.clone(), account.clone());
+        let prompt = prompt.and_then(first_prompt);
+        tokio::spawn(async move {
+            let kind = Kind::Codex(&choice, &account);
+            inner
+                .start_kind(workspace, &worktree, &model, prompt.as_deref(), kind)
+                .await
+        })
+        .await?
     }
 
     pub async fn resume_codex(
         &self,
-        _worktree: &Path,
-        _resume: &Resume,
-        _key: Option<codex::Key>,
+        worktree: &Path,
+        resume: &Resume,
+        key: Option<codex::Key>,
     ) -> Result<TerminalId, SessionError> {
-        Err(SessionError::Refused("no Codex yet".into()))
+        if resume.provider != Provider::Codex {
+            return Err(SessionError::Refused(
+                "this session does not run Codex, so Codex cannot resume it.".into(),
+            ));
+        }
+        self.resume_with(worktree, resume, key).await
+    }
+
+    async fn resume_with(
+        &self,
+        worktree: &Path,
+        resume: &Resume,
+        key: Option<codex::Key>,
+    ) -> Result<TerminalId, SessionError> {
+        let codex = match (resume.provider, &resume.account) {
+            (Provider::Codex, Some(account)) => Some(codex::Account {
+                account: account.clone(),
+                key,
+            }),
+            _ => None,
+        };
+        let inner = self.inner.clone();
+        let (worktree, resume) = (worktree.to_path_buf(), resume.clone());
+        tokio::spawn(async move {
+            let model = resume.model.clone();
+            let kind = match &codex {
+                Some(account) => Kind::CodexResume(&resume, account),
+                None => Kind::Resume(&resume),
+            };
+            inner
+                .start_kind_with_terminal(resume.workspace, &worktree, &model, None, kind)
+                .await
+                .map(|(_, terminal)| terminal)
+        })
+        .await?
     }
 
     /// Takes up this machine's sessions that a daemon before this one started and that have
@@ -695,15 +726,176 @@ impl Inner {
         prompt: Option<&str>,
         kind: Kind<'_>,
     ) -> Result<(SessionId, TerminalId), SessionError> {
-        let (factory, gate, resume, choice) = match kind {
-            Kind::Plain(choice) => (None, false, None, choice),
-            Kind::Factory(launch) => (Some(launch), false, None, &PLAIN),
-            Kind::Gate(launch) => (Some(launch), true, None, &PLAIN),
-            Kind::Resume(resume) => (None, false, Some(resume), &PLAIN),
-            Kind::FactoryResume(launch, resume) => (Some(launch), false, Some(resume), &PLAIN),
-        };
+        let parts = kind.parts();
+        let Parts {
+            factory,
+            gate,
+            resume,
+            choice,
+            codex,
+        } = parts;
         refuse_scheduled_factory(choice.origin, factory)?;
+        if codex.is_none() && resume.is_some_and(|resume| resume.provider != Provider::Claude) {
+            return Err(SessionError::Refused(
+                "this session's agent or its account cannot be resumed by this start.".into(),
+            ));
+        }
         let id = factory.map_or_else(SessionId::random, |f| f.id);
+        let Prepared {
+            token,
+            given: given_values,
+            bound,
+            prompt,
+            agent,
+        } = match codex {
+            Some(account) => {
+                self.prepare_codex(id, worktree, model, prompt, parts, account)
+                    .await?
+            }
+            None => {
+                self.prepare_claude(id, workspace, worktree, prompt, parts)
+                    .await?
+            }
+        };
+
+        let (activity, _) = watch::channel(Instant::now());
+        let live = Arc::new(Live {
+            id,
+            token,
+            given: given_values.clone(),
+            body: tokio::sync::Mutex::new(Session {
+                provider: agent.provider(),
+                id,
+                workspace,
+                terminal: TerminalId(uuid::Uuid::nil()),
+                model: model.to_string(),
+                state: SessionState::Starting,
+                name: resume.and_then(|resume| resume.name.clone()),
+                since: Some(crate::wall::system_ms()),
+                folder: match resume {
+                    Some(resume) => resume.folder.clone(),
+                    None => factory
+                        .is_none_or(|f| f.run.is_some())
+                        .then(|| worktree.to_string_lossy().into_owned()),
+                },
+                conversation: resume.map(|resume| resume.conversation.clone()),
+                transcript: resume.and_then(|resume| resume.transcript.clone()),
+                resumed_from: resume.map(|resume| resume.from),
+                account: bound,
+                run: factory.and_then(|f| f.run.clone()),
+                origin: choice.origin,
+                director_thread: factory.is_some_and(|f| f.mark.project().is_none()),
+            }),
+            activity,
+            started: watch::Sender::new(None),
+            first_pending: Arc::new(AtomicBool::new(prompt.is_some())),
+            first_typed: AtomicBool::new(false),
+            ended_on_purpose: AtomicBool::new(false),
+            ending_on_purpose: AtomicU32::new(0),
+            brief: Mutex::default(),
+            tasks: Mutex::default(),
+            harvesting: Arc::default(),
+            also_hide: Vec::new(),
+            hook_applied: Mutex::default(),
+            begun: Some(self.clock_now()),
+        });
+        // Locked before the session can be found, and kept until its record is written: a hook
+        // the child posts before `Terminals::start` returns waits here, and is applied on top
+        // of `Starting`.
+        let mut body = live.body.lock().await;
+        lock(&self.live).insert(id, live.clone());
+        // Found by `end_factory` from here on, which then waits on `body`: unless it ran since
+        // this start began, which then does not go on. Under one lock, so one of them is first.
+        if let Some(factory) = factory {
+            let ended = {
+                let mut state = lock(&self.factory);
+                let ended = state.ended.get(&workspace).copied().unwrap_or(0) != factory.generation;
+                if !ended {
+                    state.marks.insert(id, factory.mark);
+                    if gate {
+                        state.gate.insert(id);
+                    }
+                    if factory.args.reads_checked() {
+                        state
+                            .seats
+                            .insert(id, factory::Seat::new(worktree.to_path_buf()));
+                    }
+                    state.workspaces.insert(id, workspace);
+                    // A new session has no record yet, so its counts are zeros.
+                    state.counts.insert(id, turns::Tally::default());
+                }
+                ended
+            };
+            if ended {
+                lock(&self.live).remove(&id);
+                drop(body);
+                self.discard(id).await;
+                return Err(SessionError::Ended);
+            }
+            self.ensure_sweeper();
+        }
+
+        let started = self
+            .launch(workspace, worktree, model, &agent, factory)
+            .await;
+        let (terminal, floor) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                self.abandon(id, body, None).await;
+                return Err(error);
+            }
+        };
+        body.terminal = terminal;
+        if let Some(resume) = resume
+            && let Err(error) = self.write_resumed_marker(resume.from, body.clone()).await
+        {
+            self.abandon(id, body, Some(terminal)).await;
+            return Err(error);
+        }
+        #[cfg(test)]
+        if resume.is_some() && self.stop_before_record.load(Ordering::SeqCst) {
+            lock(&self.live).remove(&id);
+            drop(body);
+            return Err(SessionError::Ended);
+        }
+        let started = Self::schedule_event(
+            body.origin,
+            at_or_now(body.since),
+            TrailEvent::Started {
+                session: id,
+                limit_minutes: choice
+                    .limit_minutes
+                    .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
+                on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
+            },
+        );
+        if let Err(error) = self.write_with_trail(body.clone(), started).await {
+            self.abandon(id, body, Some(terminal)).await;
+            return Err(error);
+        }
+        drop(body);
+
+        let first = FirstPrompt::new(prompt.as_deref()).tied_to(live.first_pending.clone());
+        self.run(&live, terminal, floor, first);
+        tracing::info!(session = %id, workspace = %workspace, model, "session started");
+        Ok((id, terminal))
+    }
+
+    async fn prepare_claude(
+        self: &Arc<Self>,
+        id: SessionId,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        prompt: Option<&str>,
+        parts: Parts<'_>,
+    ) -> Result<Prepared, SessionError> {
+        let Parts {
+            factory,
+            gate,
+            resume,
+            choice,
+            ..
+        } = parts;
         let gateway = self.issue_now(id).await?;
         let chosen = async {
             Ok::<_, SessionError>(match (&gateway, resume) {
@@ -894,16 +1086,9 @@ impl Inner {
                 let mut lessons_prompt = None;
                 if let Some(seen) = &seen {
                     claude::hub_permissions(&mut json, seen, &worktree);
-                    crate::lessons::prepare_hub(&skills_folder, &seen.skills, &shared).map_err(
-                        |source| SessionError::Io {
-                            what: format!("{}: prepare the lessons files", skills_folder.display()),
-                            source,
-                        },
-                    )?;
-                    let resolved =
-                        std::fs::canonicalize(&skills_folder).unwrap_or(skills_folder.clone());
+                    let (resolved, prompt) = prepare_lessons(&skills_folder, seen, &shared)?;
                     claude::allow_lessons(&mut json, &resolved);
-                    lessons_prompt = Some(crate::lessons::lessons_prompt(&resolved));
+                    lessons_prompt = Some(prompt);
                 }
                 if let Some(bounds) = bounds.as_ref().filter(|_| checked.is_none()) {
                     let reach = claude::Reach {
@@ -978,143 +1163,129 @@ impl Inner {
             self.discard(id).await;
             return Err(error);
         }
-
-        let (activity, _) = watch::channel(Instant::now());
-        let live = Arc::new(Live {
-            id,
+        let stage =
+            hub_stage.filter(|_| claude::hub_flag(factory.map(|f| f.args), account.is_some()));
+        Ok(Prepared {
             token,
-            given: given_values.clone(),
-            body: tokio::sync::Mutex::new(Session {
-                provider: foundry_proto::factory::Provider::Claude,
-                id,
-                workspace,
-                terminal: TerminalId(uuid::Uuid::nil()),
-                model: model.to_string(),
-                state: SessionState::Starting,
-                name: resume.and_then(|resume| resume.name.clone()),
-                since: Some(crate::wall::system_ms()),
-                folder: match resume {
-                    Some(resume) => resume.folder.clone(),
-                    None => factory
-                        .is_none_or(|f| f.run.is_some())
-                        .then(|| worktree.to_string_lossy().into_owned()),
-                },
+            given: given_values,
+            bound,
+            prompt,
+            agent: Agent::Claude(ClaudeLaunch {
+                settings,
+                gateway,
+                account,
+                provider_key,
+                lessons: lessons_prompt,
+                stage,
                 conversation: resume.map(|resume| resume.conversation.clone()),
-                transcript: resume.and_then(|resume| resume.transcript.clone()),
-                resumed_from: resume.map(|resume| resume.from),
-                account: bound,
-                run: factory.and_then(|f| f.run.clone()),
-                origin: choice.origin,
-                director_thread: factory.is_some_and(|f| f.mark.project().is_none()),
+                effort: choice.effort.clone(),
             }),
-            activity,
-            started: watch::Sender::new(None),
-            first_pending: Arc::new(AtomicBool::new(prompt.is_some())),
-            first_typed: AtomicBool::new(false),
-            ended_on_purpose: AtomicBool::new(false),
-            ending_on_purpose: AtomicU32::new(0),
-            brief: Mutex::default(),
-            tasks: Mutex::default(),
-            harvesting: Arc::default(),
-            also_hide: Vec::new(),
-            hook_applied: Mutex::default(),
-            begun: Some(self.clock_now()),
-        });
-        // Locked before the session can be found, and kept until its record is written: a hook
-        // the child posts before `Terminals::start` returns waits here, and is applied on top
-        // of `Starting`.
-        let mut body = live.body.lock().await;
-        lock(&self.live).insert(id, live.clone());
-        // Found by `end_factory` from here on, which then waits on `body`: unless it ran since
-        // this start began, which then does not go on. Under one lock, so one of them is first.
-        if let Some(factory) = factory {
-            let ended = {
-                let mut state = lock(&self.factory);
-                let ended = state.ended.get(&workspace).copied().unwrap_or(0) != factory.generation;
-                if !ended {
-                    state.marks.insert(id, factory.mark);
-                    if gate {
-                        state.gate.insert(id);
-                    }
-                    if factory.args.reads_checked() {
-                        state
-                            .seats
-                            .insert(id, factory::Seat::new(worktree.to_path_buf()));
-                    }
-                    state.workspaces.insert(id, workspace);
-                    // A new session has no record yet, so its counts are zeros.
-                    state.counts.insert(id, turns::Tally::default());
-                }
-                ended
-            };
-            if ended {
-                lock(&self.live).remove(&id);
-                drop(body);
-                self.discard(id).await;
-                return Err(SessionError::Ended);
-            }
-            self.ensure_sweeper();
-        }
+        })
+    }
 
-        let started = self
-            .launch(
-                &settings,
-                workspace,
-                worktree,
-                model,
-                gateway.as_ref(),
-                factory,
-                lessons_prompt,
-                hub_stage
-                    .as_deref()
-                    .filter(|_| claude::hub_flag(factory.map(|f| f.args), account.is_some())),
-                resume.map(|resume| resume.conversation.as_str()),
-                account.as_deref(),
-                provider_key.as_deref(),
-                choice.effort.as_deref(),
-            )
-            .await;
-        let (terminal, floor) = match started {
-            Ok(started) => started,
+    async fn prepare_codex(
+        &self,
+        id: SessionId,
+        worktree: &Path,
+        model: &str,
+        prompt: Option<&str>,
+        parts: Parts<'_>,
+        account: &codex::Account,
+    ) -> Result<Prepared, SessionError> {
+        if account.account.identity.is_key() && account.key.is_none() {
+            return Err(SessionError::Refused(
+                "this session's account is an API key, and the start was given no key.".into(),
+            ));
+        }
+        let shared = self.on_store(|store| store.settings_shared()).await?;
+        let home = PathBuf::from(&account.account.directory);
+        let profile = codex::profile_path(&home, id);
+        let token = new_token();
+        let (_, curl, given) = self.files(id);
+        let key = account.key.clone();
+        let given_values: Vec<String> = key.iter().map(|key| key.value.clone()).collect();
+        let written = {
+            let (url, token, profile) = (self.hook_url(id), token.clone(), profile.clone());
+            let (dir, data) = (self.dir.clone(), self.data.clone());
+            let skills_folder = crate::skills::folder(&self.data, id);
+            let hub_home = self.hub_home();
+            let (worktree, prompt) = (worktree.to_path_buf(), prompt.map(str::to_owned));
+            let effort = parts.choice.effort.clone();
+            let before = parts
+                .resume
+                .map(|resume| codex::profile_path(&home, resume.from));
+            blocking(move || {
+                let first = match prompt {
+                    Some(prompt) => {
+                        let path = prompt_file(&claude::private_dir(&dir)?, id);
+                        let (line, body) = codex::first_message(&prompt, &path)?;
+                        if let Some(body) = body {
+                            claude::write_new_private(&path, body.as_bytes())?;
+                        }
+                        Some(line)
+                    }
+                    None => None,
+                };
+                claude::write_curl_config(&curl, &url, &token)?;
+                let inherited: Vec<(&str, String)> = key
+                    .iter()
+                    .map(|key| (codex::KEY_VAR, key.value.clone()))
+                    .collect();
+                let given_json = claude::given_json(None, None, &inherited);
+                claude::write_new_private(&given, given_json.to_string().as_bytes())?;
+                let seen = claude::hub_seen(&data, crate::skills::hub::find(hub_home))?;
+                let lessons = match &seen {
+                    Some(seen) => Some(prepare_lessons(&skills_folder, seen, &shared)?.1),
+                    None => None,
+                };
+                let resolved =
+                    std::fs::canonicalize(&worktree).map_err(|source| SessionError::Io {
+                        what: format!("{}: resolve the worktree", worktree.display()),
+                        source,
+                    })?;
+                let worktree = resolved.to_str().ok_or_else(|| {
+                    SessionError::Refused(
+                        "the worktree's path is not text, so a Codex profile cannot name it."
+                            .into(),
+                    )
+                })?;
+                let effort = effort.or_else(|| codex::effort_of(&before?));
+                codex::Profile {
+                    worktree,
+                    curl_config: &curl,
+                    effort: effort.as_deref(),
+                    lessons: lessons.as_deref(),
+                    key: key.as_ref(),
+                }
+                .write(&profile)?;
+                Ok(first)
+            })
+            .await
+        };
+        let first = match written.and_then(|r| r) {
+            Ok(first) => first,
             Err(error) => {
-                self.abandon(id, body, None).await;
+                self.discard(id).await;
+                let _ = blocking(move || codex::remove(&profile)).await;
                 return Err(error);
             }
         };
-        body.terminal = terminal;
-        if let Some(resume) = resume
-            && let Err(error) = self.write_resumed_marker(resume.from, body.clone()).await
-        {
-            self.abandon(id, body, Some(terminal)).await;
-            return Err(error);
+        if let Some(secrets) = self.secrets.get() {
+            secrets.hold(&id.to_string(), given_values.clone());
         }
-        #[cfg(test)]
-        if resume.is_some() && self.stop_before_record.load(Ordering::SeqCst) {
-            lock(&self.live).remove(&id);
-            drop(body);
-            return Err(SessionError::Ended);
-        }
-        let started = Self::schedule_event(
-            body.origin,
-            at_or_now(body.since),
-            TrailEvent::Started {
-                session: id,
-                limit_minutes: choice
-                    .limit_minutes
-                    .unwrap_or(Schedule::DEFAULT_LIMIT_MINUTES),
-                on_limit: choice.on_limit.unwrap_or(OnLimit::Stop),
-            },
-        );
-        if let Err(error) = self.write_with_trail(body.clone(), started).await {
-            self.abandon(id, body, Some(terminal)).await;
-            return Err(error);
-        }
-        drop(body);
-
-        let first = FirstPrompt::new(prompt.as_deref()).tied_to(live.first_pending.clone());
-        self.run(&live, terminal, floor, first);
-        tracing::info!(session = %id, workspace = %workspace, model, "session started");
-        Ok((id, terminal))
+        Ok(Prepared {
+            token,
+            given: given_values,
+            bound: Some(account.account.clone()),
+            prompt: None,
+            agent: Agent::Codex(codex::Launch {
+                id,
+                model: model.to_owned(),
+                conversation: parts.resume.map(|resume| resume.conversation.clone()),
+                first,
+                account: account.clone(),
+            }),
+        })
     }
 
     async fn typed_first(
@@ -1437,13 +1608,13 @@ impl Inner {
         })
         .await
         .unwrap_or_default();
-        let helped = helper.is_some();
+        let on_gateway = helper.is_none() && session.provider != Provider::Codex;
         self.track(id, helper);
-        if self.issued_mode() && !helped {
+        if self.issued_mode() && on_gateway {
             self.count_static(id, given.clone()).await;
         }
         // What the session was given, so it stays hidden though the store has since changed.
-        let secrets = self.secrets.get().cloned().filter(|_| !helped);
+        let secrets = self.secrets.get().cloned().filter(|_| on_gateway);
         let given = blocking(move || given_or_write(&id, &given, secrets.as_deref()))
             .await
             .unwrap_or_default();
@@ -1463,7 +1634,8 @@ impl Inner {
                 new_token()
             }
         };
-        let hold = matches!(session.state, SessionState::Starting | SessionState::Idle);
+        let hold = session.provider != Provider::Codex
+            && matches!(session.state, SessionState::Starting | SessionState::Idle);
         let live = self.adopted(session, token, given, hold, Vec::new());
         let first = if hold {
             FirstPrompt::awaiting_input().tied_to(live.first_pending.clone())
@@ -1629,21 +1801,13 @@ impl Inner {
 
     /// Starts the terminal, and gives it with the highest version this machine has written
     /// before it, from which the terminal's later records are read.
-    #[allow(clippy::too_many_arguments)]
     async fn launch(
         &self,
-        settings: &Path,
         workspace: WorkspaceId,
         worktree: &Path,
         model: &str,
-        gateway: Option<&Credential>,
+        agent: &Agent,
         factory: Option<&FactoryLaunch>,
-        lessons_prompt: Option<String>,
-        skill_stage: Option<&Path>,
-        resume: Option<&str>,
-        account: Option<&Path>,
-        provider_key: Option<&str>,
-        effort: Option<&str>,
     ) -> Result<(TerminalId, u64), SessionError> {
         #[cfg(test)]
         drop(self.launch_gate.lock().await);
@@ -1651,51 +1815,19 @@ impl Inner {
         let floor = self
             .on_store(move |store| Ok(store.versions()?.get(&me).copied().unwrap_or(0)))
             .await?;
-        let mut argv = self.config.claude.clone();
-        argv.extend([
-            "--settings".into(),
-            settings.to_string_lossy().into_owned(),
-            "--model".into(),
-            model.to_string(),
-        ]);
-        if let Some(prompt) = lessons_prompt {
-            argv.extend(["--append-system-prompt".into(), prompt]);
-        }
-        if let Some(conversation) = resume {
-            argv.extend(claude::resume_args(conversation));
-        }
-        if let Some(effort) = effort {
-            argv.extend(["--effort".into(), effort.to_owned()]);
-        }
-        let mut env: Vec<(String, String)> = gateway.map(Credential::env).unwrap_or_default();
-        if let Some(dir) = account {
-            env.push((
-                crate::claude_auth::CONFIG_DIR_VAR.into(),
-                dir.to_string_lossy().into_owned(),
-            ));
-        }
-        if let Some(factory) = factory {
-            argv.extend(match factory.args {
-                factory::FactoryArgs::Local => claude::local_factory_args(&factory.effort),
-                factory::FactoryArgs::Watching => claude::watching_factory_args(&factory.effort),
-                factory::FactoryArgs::Arbiter => claude::arbiter_factory_args(&factory.effort),
-                factory::FactoryArgs::Council => claude::council_factory_args(&factory.effort),
-                factory::FactoryArgs::Thread => claude::thread_factory_args(&factory.effort),
-            });
-            env.extend(factory.env.iter().cloned());
-        }
-        if let Some(stage) = skill_stage {
-            argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
-        }
-        let mut dropped: Vec<&str> = Vec::new();
-        if factory.is_some_and(|f| f.args == factory::FactoryArgs::Local) {
-            dropped.extend(claude::AGENTS);
-        }
-        if let Some(key) = provider_key {
-            env.push((claude::KEY_VAR.into(), key.to_owned()));
-            dropped.extend(claude::KEY_RIVALS);
-        }
-        let argv = claude::without(&dropped, argv);
+        let (argv, env) = match agent {
+            Agent::Claude(launch) => launch.command(&self.config.claude, model, factory),
+            Agent::Codex(launch) => {
+                let profile = launch.profile();
+                tokio::fs::metadata(&profile)
+                    .await
+                    .map_err(|source| SessionError::Io {
+                        what: format!("{}: find the session's Codex profile", profile.display()),
+                        source,
+                    })?;
+                (launch.argv(&self.config.codex), launch.env())
+            }
+        };
         let terminal = self
             .terminals
             .start(workspace, worktree, &argv, &env)
@@ -2039,15 +2171,16 @@ impl Inner {
     ) {
         lock(&self.live).remove(&id);
         lock(&self.factory).forget(id);
-        let from = body.resumed_from;
+        let left = body.clone();
         drop(body);
         if let Some(terminal) = terminal {
             let _ = self.terminals.close(terminal).await;
         }
-        if let Some(from) = from {
+        if let Some(from) = left.resumed_from {
             self.remove_resume_marker(from).await;
         }
         self.discard(id).await;
+        let _ = blocking(move || codex::remove_profile(&left)).await;
     }
 
     async fn fleet_names(&self, machines: &[foundry_proto::settings::Machine]) -> Vec<String> {
@@ -2407,6 +2540,152 @@ enum Kind<'a> {
     Gate(&'a FactoryLaunch),
     Resume(&'a Resume),
     FactoryResume(&'a FactoryLaunch, &'a Resume),
+    Codex(&'a StartChoice, &'a codex::Account),
+    CodexResume(&'a Resume, &'a codex::Account),
+}
+
+#[derive(Clone, Copy)]
+struct Parts<'a> {
+    factory: Option<&'a FactoryLaunch>,
+    gate: bool,
+    resume: Option<&'a Resume>,
+    choice: &'a StartChoice,
+    codex: Option<&'a codex::Account>,
+}
+
+impl<'a> Kind<'a> {
+    fn parts(self) -> Parts<'a> {
+        let plain = Parts {
+            factory: None,
+            gate: false,
+            resume: None,
+            choice: &PLAIN,
+            codex: None,
+        };
+        match self {
+            Kind::Plain(choice) => Parts { choice, ..plain },
+            Kind::Factory(launch) => Parts {
+                factory: Some(launch),
+                ..plain
+            },
+            Kind::Gate(launch) => Parts {
+                factory: Some(launch),
+                gate: true,
+                ..plain
+            },
+            Kind::Resume(resume) => Parts {
+                resume: Some(resume),
+                ..plain
+            },
+            Kind::FactoryResume(launch, resume) => Parts {
+                factory: Some(launch),
+                resume: Some(resume),
+                ..plain
+            },
+            Kind::Codex(choice, account) => Parts {
+                choice,
+                codex: Some(account),
+                ..plain
+            },
+            Kind::CodexResume(resume, account) => Parts {
+                resume: Some(resume),
+                codex: Some(account),
+                ..plain
+            },
+        }
+    }
+}
+
+struct Prepared {
+    token: String,
+    given: Vec<String>,
+    bound: Option<SessionAccount>,
+    prompt: Option<String>,
+    agent: Agent,
+}
+
+enum Agent {
+    Claude(ClaudeLaunch),
+    Codex(codex::Launch),
+}
+
+impl Agent {
+    fn provider(&self) -> Provider {
+        match self {
+            Agent::Claude(_) => Provider::Claude,
+            Agent::Codex(_) => Provider::Codex,
+        }
+    }
+}
+
+struct ClaudeLaunch {
+    settings: PathBuf,
+    gateway: Option<Credential>,
+    account: Option<PathBuf>,
+    provider_key: Option<String>,
+    lessons: Option<String>,
+    stage: Option<PathBuf>,
+    conversation: Option<String>,
+    effort: Option<String>,
+}
+
+impl ClaudeLaunch {
+    fn command(
+        &self,
+        command: &[String],
+        model: &str,
+        factory: Option<&FactoryLaunch>,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        let mut argv = command.to_vec();
+        argv.extend([
+            "--settings".into(),
+            self.settings.to_string_lossy().into_owned(),
+            "--model".into(),
+            model.to_string(),
+        ]);
+        if let Some(prompt) = &self.lessons {
+            argv.extend(["--append-system-prompt".into(), prompt.clone()]);
+        }
+        if let Some(conversation) = &self.conversation {
+            argv.extend(claude::resume_args(conversation));
+        }
+        if let Some(effort) = &self.effort {
+            argv.extend(["--effort".into(), effort.clone()]);
+        }
+        let mut env: Vec<(String, String)> = self
+            .gateway
+            .as_ref()
+            .map(Credential::env)
+            .unwrap_or_default();
+        if let Some(dir) = &self.account {
+            env.push((
+                crate::claude_auth::CONFIG_DIR_VAR.into(),
+                dir.to_string_lossy().into_owned(),
+            ));
+        }
+        if let Some(factory) = factory {
+            argv.extend(match factory.args {
+                factory::FactoryArgs::Local => claude::local_factory_args(&factory.effort),
+                factory::FactoryArgs::Watching => claude::watching_factory_args(&factory.effort),
+                factory::FactoryArgs::Arbiter => claude::arbiter_factory_args(&factory.effort),
+                factory::FactoryArgs::Council => claude::council_factory_args(&factory.effort),
+                factory::FactoryArgs::Thread => claude::thread_factory_args(&factory.effort),
+            });
+            env.extend(factory.env.iter().cloned());
+        }
+        if let Some(stage) = &self.stage {
+            argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
+        }
+        let mut dropped: Vec<&str> = Vec::new();
+        if factory.is_some_and(|f| f.args == factory::FactoryArgs::Local) {
+            dropped.extend(claude::AGENTS);
+        }
+        if let Some(key) = &self.provider_key {
+            env.push((claude::KEY_VAR.into(), key.clone()));
+            dropped.extend(claude::KEY_RIVALS);
+        }
+        (claude::without(&dropped, argv), env)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2799,6 +3078,22 @@ fn leftover_markers(dir: &Path, busy: &HashSet<SessionId>, tidy: bool) -> io::Re
 
 fn at_rest_file(dir: &Path, id: SessionId) -> PathBuf {
     dir.join(format!("{id}{AT_REST}"))
+}
+
+fn prepare_lessons(
+    folder: &Path,
+    seen: &crate::skills::hub::Seen,
+    shared: &foundry_proto::settings::SharedSettings,
+) -> Result<(PathBuf, String), SessionError> {
+    crate::lessons::prepare_hub(folder, &seen.skills, shared).map_err(|source| {
+        SessionError::Io {
+            what: format!("{}: prepare the lessons files", folder.display()),
+            source,
+        }
+    })?;
+    let resolved = std::fs::canonicalize(folder).unwrap_or(folder.to_path_buf());
+    let prompt = crate::lessons::lessons_prompt(&resolved);
+    Ok((resolved, prompt))
 }
 
 fn prompt_file(dir: &Path, id: SessionId) -> PathBuf {

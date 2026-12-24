@@ -10,8 +10,8 @@ use foundry_proto::record::{AnyRecord, Record, Session, SessionAccount};
 
 use super::expiry::{cleared, past_window, settled};
 use super::{
-    Inner, SessionError, Sessions, blocking, factory, lock, read_resume_marker, record_marker,
-    resumed_file, terminal_exit,
+    Inner, SessionError, Sessions, blocking, codex, factory, lock, read_resume_marker,
+    record_marker, resumed_file, terminal_exit,
 };
 use crate::store::{Store, StoreError};
 use crate::terminals::TerminalError;
@@ -147,7 +147,7 @@ impl Sessions {
             conversation,
             transcript: old.transcript.clone(),
             account: old.account.clone(),
-            provider: Provider::Claude,
+            provider: old.provider,
         })
         .await?;
         self.hand_over(old, found.terminal_there).await?;
@@ -202,7 +202,7 @@ impl Sessions {
             conversation,
             transcript: old.transcript.clone(),
             account: old.account.clone(),
-            provider: Provider::Claude,
+            provider: old.provider,
         })
         .await?;
         if let Err(error) = self.hand_over(old, found.terminal_there).await {
@@ -483,6 +483,10 @@ impl Sessions {
                 Ok(())
             })
             .await?;
+        if deleted {
+            let gone = cleared.clone();
+            let _ = blocking(move || codex::remove_profile(&gone)).await;
+        }
         if let Some(body) = held.as_deref_mut() {
             *body = cleared;
         }

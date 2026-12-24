@@ -539,7 +539,9 @@ pub(super) const AGENTS: [&str; 2] = ["SSH_AUTH_SOCK", "GPG_AGENT_INFO"];
 
 pub(super) const KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
-pub(super) const KEY_RIVALS: [&str; 2] = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"];
+pub(super) const TOKEN_VAR: &str = "ANTHROPIC_AUTH_TOKEN";
+
+pub(super) const KEY_RIVALS: [&str; 2] = [TOKEN_VAR, "ANTHROPIC_BASE_URL"];
 
 pub(super) fn without(names: &[&str], argv: Vec<String>) -> Vec<String> {
     if names.is_empty() {
