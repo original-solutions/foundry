@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { type QueueAct, queueRun } from "../api";
 import type { QueueHold, RunQueue } from "../generated/wire";
 import { button, Modal, primaryButton } from "../Modal";
-import { settled, useForgetRefused } from "./forgetRefused";
+import { forgetNow, settled, useForgetRefused } from "./forgetRefused";
 import { LucideGitMerge } from "./icons";
 import { BUTTON, look } from "./look";
 import { TONE } from "./needText";
@@ -57,12 +57,8 @@ export function QueueActions({ run, queue, url, pr, title, peek, check }: { run:
   const last = states.at(-1);
   const failed = last?.status === "error" ? last.error : null;
   const offers = (what: Do) => OFFERED[what].includes(queue.state);
-  const forgetFailed = () => {
-    const cache = client.getMutationCache();
-    for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
-  };
   const press = (act: QueueAct) => {
-    forgetFailed();
+    forgetNow(client, mutationKey);
     send.mutate({ act, seen });
   };
   const marked = queue.next === true || did("next");
@@ -77,7 +73,7 @@ export function QueueActions({ run, queue, url, pr, title, peek, check }: { run:
             type="button"
             disabled={did("add") || pending !== undefined}
             onClick={() => {
-              forgetFailed();
+              forgetNow(client, mutationKey);
               setAsking({ head: queue.head, holds: queue.holds ?? [] });
             }}
             className={`${BUTTON} gap-1.5 bg-(--flow-ok) text-(--flow-on-accent) disabled:opacity-60 max-md:flex-1`}

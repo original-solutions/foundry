@@ -13,7 +13,7 @@ import { button, Modal, primaryButton } from "../Modal";
 import { GithubMark, LucideFactory, LucideGitMerge, LucideGitPullRequestArrow, LucideLoader } from "./icons";
 import { BUTTON, look } from "./look";
 import { AlertHead, DirectorBlock, NeedActions } from "./NeedYou";
-import { settled, useForgetRefused } from "./forgetRefused";
+import { forgetNow, settled, useForgetRefused } from "./forgetRefused";
 import { toggleProject, useFlowFilter } from "./filter";
 import { pastUsual } from "./lanes";
 import { MergeCheck, UnlocksLine } from "./MergeBrief";
@@ -246,8 +246,7 @@ function ResolveConflicts({ run, url, note }: { run: string; url: string; note: 
           type="button"
           disabled={asked || resolving}
           onClick={() => {
-            const cache = client.getMutationCache();
-            for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
+            forgetNow(client, mutationKey);
             resolve.reset();
             resolve.mutate(run);
           }}
@@ -309,8 +308,7 @@ export function MergeActions({ card, projects, peek = false }: { card: Placed; p
             type="button"
             disabled={merged || pending}
             onClick={() => {
-              const cache = client.getMutationCache();
-              for (const m of cache.findAll({ mutationKey, predicate: (m) => m.state.status === "error" })) cache.remove(m);
+              forgetNow(client, mutationKey);
               merge.reset();
               setAsking(true);
             }}

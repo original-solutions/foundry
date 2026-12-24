@@ -11,6 +11,11 @@ export const refused: Forget = (m) => m.state.status === "error";
 
 export const settled: Forget = (m) => refused(m) || m.state.status === "success";
 
+export function forgetNow(client: QueryClient, mutationKey: string[]) {
+  const cache = client.getMutationCache();
+  for (const m of cache.findAll({ mutationKey, predicate: refused })) cache.remove(m);
+}
+
 export function useForgetRefused(mutationKey: string[], forget: Forget = refused) {
   const client = useQueryClient();
   const id = JSON.stringify(mutationKey);
