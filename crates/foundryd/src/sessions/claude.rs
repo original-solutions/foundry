@@ -27,7 +27,7 @@ use crate::accounts::{
     GITHUB_SIGN_INS, Keys, PROVIDERS, kept_of, key_name, live_any, live_here, live_of,
     removed_claude, removed_of,
 };
-use crate::claude_auth::{LoggedOut, logged_in};
+use crate::claude_auth::{CONFIG_DIR_VAR, LoggedOut, logged_in};
 use crate::codex_auth;
 use crate::file_stamp::FileStamp;
 use crate::git_auth::ASKPASS;
@@ -37,10 +37,11 @@ use crate::sync::on_store;
 use crate::terminals::HELD;
 
 use super::factory::{
-    ASKED_BY, COUNCIL, DONE, FactoryArgs, GATE, MARK, SEAT_REFUSALS, TRANSCRIPT, WORKSPACE,
+    ASKED_BY, COUNCIL, DONE, FactoryArgs, FactoryLaunch, GATE, MARK, SEAT_REFUSALS, TRANSCRIPT,
+    WORKSPACE,
 };
 use super::state::Hook;
-use super::{GIVEN, KEYCURL, SessionError};
+use super::{Credential, GIVEN, KEYCURL, SessionError};
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
 const EVENTS: [Hook; 8] = [
@@ -135,7 +136,7 @@ pub fn quote_path(path: &str) -> String {
 pub const READ_FIRST: &str =
     " -- before anything else, use the Read tool to read the full prompt in ";
 
-const LINE_AT_MOST: usize = 500;
+pub(super) const LINE_AT_MOST: usize = 500;
 
 const HEAD_AT_MOST: usize = 200;
 
@@ -448,7 +449,7 @@ pub fn settings_around(command: &str) -> Value {
 }
 
 /// The command that posts a hook's event to the daemon: see [`settings_json`].
-fn post_command(curl_config: &Path) -> String {
+pub(super) fn post_command(curl_config: &Path) -> String {
     format!(
         "p=$(cat); n=0; while printf '%s' \"$p\" | curl -q -sS -m 5 -K {} -X POST --data-binary @- \
          >/dev/null 2>&1; [ $? -eq 7 ] && [ $n -lt {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; true",
@@ -539,7 +540,9 @@ pub(super) const AGENTS: [&str; 2] = ["SSH_AUTH_SOCK", "GPG_AGENT_INFO"];
 
 pub(super) const KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
-pub(super) const KEY_RIVALS: [&str; 2] = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"];
+pub(super) const TOKEN_VAR: &str = "ANTHROPIC_AUTH_TOKEN";
+
+pub(super) const KEY_RIVALS: [&str; 2] = [TOKEN_VAR, "ANTHROPIC_BASE_URL"];
 
 pub(super) fn without(names: &[&str], argv: Vec<String>) -> Vec<String> {
     if names.is_empty() {
@@ -2467,6 +2470,73 @@ pub fn claude_json(config_dir: Option<OsString>, home: Option<OsString>) -> Opti
     set(config_dir)
         .or_else(|| set(home))
         .map(|dir| dir.join(".claude.json"))
+}
+
+pub(super) struct Launch {
+    pub(super) settings: PathBuf,
+    pub(super) gateway: Option<Credential>,
+    pub(super) account: Option<PathBuf>,
+    pub(super) provider_key: Option<String>,
+    pub(super) lessons: Option<String>,
+    pub(super) stage: Option<PathBuf>,
+    pub(super) conversation: Option<String>,
+    pub(super) effort: Option<String>,
+}
+
+impl Launch {
+    pub(super) fn command(
+        &self,
+        command: &[String],
+        model: &str,
+        factory: Option<&FactoryLaunch>,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        let mut argv = command.to_vec();
+        argv.extend([
+            "--settings".into(),
+            self.settings.to_string_lossy().into_owned(),
+            "--model".into(),
+            model.to_string(),
+        ]);
+        if let Some(prompt) = &self.lessons {
+            argv.extend(["--append-system-prompt".into(), prompt.clone()]);
+        }
+        if let Some(conversation) = &self.conversation {
+            argv.extend(resume_args(conversation));
+        }
+        if let Some(effort) = &self.effort {
+            argv.extend(["--effort".into(), effort.clone()]);
+        }
+        let mut env: Vec<(String, String)> = self
+            .gateway
+            .as_ref()
+            .map(Credential::env)
+            .unwrap_or_default();
+        if let Some(dir) = &self.account {
+            env.push((CONFIG_DIR_VAR.into(), dir.to_string_lossy().into_owned()));
+        }
+        if let Some(factory) = factory {
+            argv.extend(match factory.args {
+                FactoryArgs::Local => local_factory_args(&factory.effort),
+                FactoryArgs::Watching => watching_factory_args(&factory.effort),
+                FactoryArgs::Arbiter => arbiter_factory_args(&factory.effort),
+                FactoryArgs::Council => council_factory_args(&factory.effort),
+                FactoryArgs::Thread => thread_factory_args(&factory.effort),
+            });
+            env.extend(factory.env.iter().cloned());
+        }
+        if let Some(stage) = &self.stage {
+            argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
+        }
+        let mut dropped: Vec<&str> = Vec::new();
+        if factory.is_some_and(|f| f.args == FactoryArgs::Local) {
+            dropped.extend(AGENTS);
+        }
+        if let Some(key) = &self.provider_key {
+            env.push((KEY_VAR.into(), key.clone()));
+            dropped.extend(KEY_RIVALS);
+        }
+        (without(&dropped, argv), env)
+    }
 }
 
 pub fn resume_args(conversation: &str) -> Vec<String> {

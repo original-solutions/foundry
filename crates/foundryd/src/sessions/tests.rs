@@ -152,7 +152,12 @@ impl Fixture {
         let home = tempfile::tempdir().unwrap();
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
         let config = Config {
-            codex: vec!["codex".into()],
+            codex: vec![
+                fake_agent().to_string_lossy().into_owned(),
+                "codex".into(),
+                "--script".into(),
+                script_path.to_string_lossy().into_owned(),
+            ],
             claude: vec![
                 fake_agent().to_string_lossy().into_owned(),
                 "--script".into(),
@@ -2001,20 +2006,21 @@ mod codex_hooks {
     const SCHEDULE: ScheduleId = ScheduleId(uuid::Uuid::from_u128(0xc0de_c5e5));
     const SLOT: EpochMs = EpochMs(1_766_400_000_000);
     const SESSION_START: &str = include_str!("../fixtures/codex/hooks/recorded/session_start.json");
-    const PROMPT: &str = include_str!("../fixtures/codex/hooks/recorded/user_prompt_submit.json");
+    pub(super) const PROMPT: &str =
+        include_str!("../fixtures/codex/hooks/recorded/user_prompt_submit.json");
     const MODEL_REQUEST_ENDED: &str =
         include_str!("../fixtures/codex/hooks/recorded/post_model_request.json");
     const STOP: &str = include_str!("../fixtures/codex/hooks/recorded/stop.json");
     const TOOL_CALL: &str =
         include_str!("../fixtures/codex/hooks/from_documentation/pre_tool_use.json");
-    const PERMISSION: &str =
+    pub(super) const PERMISSION: &str =
         include_str!("../fixtures/codex/hooks/from_documentation/permission_request.json");
-    const INTERRUPT: &str =
+    pub(super) const INTERRUPT: &str =
         include_str!("../fixtures/codex/hooks/from_documentation/interrupt.json");
-    const SESSION_END: &str =
+    pub(super) const SESSION_END: &str =
         include_str!("../fixtures/codex/hooks/from_documentation/session_end.json");
 
-    fn payload(fixture: &str) -> Value {
+    pub(super) fn payload(fixture: &str) -> Value {
         serde_json::from_str(fixture).unwrap()
     }
 
@@ -2085,7 +2091,7 @@ mod codex_hooks {
         (status, body)
     }
 
-    async fn post(f: &Fixture, id: SessionId, payload: &Value) -> SessionState {
+    pub(super) async fn post(f: &Fixture, id: SessionId, payload: &Value) -> SessionState {
         let answered = answer(f, id, payload).await;
         assert_eq!(answered, (StatusCode::NO_CONTENT, Bytes::new()));
         f.state(id).unwrap()
@@ -4185,7 +4191,7 @@ mod unsettle {
         path.to_string_lossy().into_owned()
     }
 
-    fn ended(f: &Fixture) -> Session {
+    pub(super) fn ended(f: &Fixture) -> Session {
         Session {
             provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
@@ -4207,7 +4213,7 @@ mod unsettle {
         }
     }
 
-    fn put(f: &Fixture, owner: MachineId, deleted: bool, body: Session) -> SessionId {
+    pub(super) fn put(f: &Fixture, owner: MachineId, deleted: bool, body: Session) -> SessionId {
         let id = body.id;
         let mut store = f.store.lock().unwrap();
         let version = if owner == f.me {
@@ -7129,6 +7135,801 @@ mod resume_on_its_account {
     }
 }
 
+mod codex_sessions {
+    use foundry_proto::factory::{IdentityKey, Provider, RunId};
+    use foundry_proto::ids::TerminalId;
+    use foundry_proto::record::SessionAccount;
+
+    use super::start_on_an_account::seen;
+    use super::*;
+
+    const SCRIPT: &str = "
+- hook: {event: SessionStart}
+- print_env: CODEX_HOME
+- print_env: FOUNDRY_PROVIDER_KEY
+- print_env: ANTHROPIC_BASE_URL
+- print_env: ANTHROPIC_AUTH_TOKEN
+- print_env: CLAUDE_CONFIG_DIR
+- first_prompt
+- print_args
+- print_env: DONE_PRINTING
+- wait_input
+- exit: 0
+";
+    const SECRET: &str = "sk-marker-codex-52ab90";
+    const PROFILE: &str = "model_reasoning_effort = \"high\"\n";
+
+    struct Codex {
+        f: Fixture,
+        home: TempDir,
+        workspace: WorkspaceId,
+    }
+
+    impl Codex {
+        async fn new() -> Self {
+            Codex {
+                f: Fixture::new(SCRIPT).await,
+                home: tempfile::tempdir().unwrap(),
+                workspace: WorkspaceId::random(),
+            }
+        }
+
+        fn account(&self, key: Option<codex::Key>) -> codex::Account {
+            let identity = if key.is_some() {
+                IdentityKey::new("key", "0b6f1a52-7c1d-4b7e-9a3c-2f1f9f0f6a11")
+            } else {
+                IdentityKey::new("org", "a@example.com")
+            };
+            codex::Account {
+                account: SessionAccount {
+                    identity,
+                    directory: self.home.path().to_string_lossy().into_owned(),
+                },
+                key,
+            }
+        }
+
+        async fn start_as(
+            &self,
+            prompt: Option<&str>,
+            key: Option<codex::Key>,
+        ) -> Result<SessionId, SessionError> {
+            let choice = StartChoice {
+                effort: Some("high".into()),
+                ..StartChoice::default()
+            };
+            self.f
+                .sessions
+                .start_codex(
+                    self.workspace,
+                    self.f.worktree.path(),
+                    MODEL,
+                    prompt,
+                    &choice,
+                    &self.account(key),
+                )
+                .await
+        }
+
+        async fn start(&self) -> SessionId {
+            self.start_as(None, None).await.unwrap()
+        }
+
+        fn profile(&self, id: SessionId) -> PathBuf {
+            self.home.path().join(format!("foundry-{id}.config.toml"))
+        }
+
+        fn table(&self, id: SessionId) -> toml::Table {
+            std::fs::read_to_string(self.profile(id))
+                .unwrap()
+                .parse()
+                .unwrap()
+        }
+
+        fn profiles(&self) -> usize {
+            std::fs::read_dir(self.home.path())
+                .unwrap()
+                .filter(|entry| {
+                    let name = entry.as_ref().unwrap().file_name();
+                    name.to_string_lossy().starts_with("foundry-")
+                })
+                .count()
+        }
+
+        async fn settled(&self, key: Option<codex::Key>) -> SessionId {
+            let id = self.start_as(Some("fix it"), key).await.unwrap();
+            seen(&self.f, id).await;
+            until("the conversation to be recorded", || {
+                self.f.record(id).unwrap().body.conversation.is_some()
+            })
+            .await;
+            self.f.enter(id).await;
+            self.f.until_state(id, SessionState::Finished).await;
+            until("the session's files to go", || self.f.files_gone(id)).await;
+            id
+        }
+
+        fn rewrite(&self, id: SessionId, change: impl FnOnce(&mut Session)) {
+            let mut store = self.f.store.lock().unwrap();
+            let mut body = store.session(id).unwrap().unwrap().body;
+            change(&mut body);
+            let me = self.f.me;
+            store
+                .write_own(|version| {
+                    AnyRecord::Session(Record {
+                        owner: me,
+                        version,
+                        deleted: false,
+                        body,
+                    })
+                })
+                .unwrap();
+        }
+
+        async fn resumed(
+            &self,
+            old: SessionId,
+            key: Option<codex::Key>,
+        ) -> Result<Unsettled, SessionError> {
+            let worktree = self.f.worktree.path().to_path_buf();
+            self.f
+                .sessions
+                .unsettle(old, no_restore, |resume| async move {
+                    if key.is_some() {
+                        self.f.sessions.resume_codex(&worktree, &resume, key).await
+                    } else {
+                        self.f.sessions.start_resumed(&worktree, &resume).await
+                    }
+                })
+                .await
+        }
+
+        fn replacement(&self, old: SessionId) -> Session {
+            super::resume_on_its_account::replacement(&self.f, old)
+                .expect("a new session continues the old one")
+                .body
+        }
+
+        fn command(&self, id: SessionId) -> String {
+            super::key_accounts::command(&self.f, id)
+        }
+
+        fn held(&self, id: SessionId) -> Vec<String> {
+            self.f.sessions.inner.live(id).unwrap().given.clone()
+        }
+
+        fn ended(&self) -> Session {
+            Session {
+                provider: Provider::Codex,
+                account: Some(self.account(None).account),
+                ..super::unsettle::ended(&self.f)
+            }
+        }
+
+        fn running_terminal(&self) -> TerminalId {
+            let id = TerminalId::random();
+            let owner = self.f.me;
+            let write = |version| {
+                AnyRecord::Terminal(Record {
+                    owner,
+                    version,
+                    deleted: false,
+                    body: Terminal {
+                        id,
+                        workspace: self.workspace,
+                        state: TerminalState::Running,
+                        exit_code: None,
+                    },
+                })
+            };
+            self.f.store.lock().unwrap().write_own(write).unwrap();
+            id
+        }
+
+        fn ended_with_profile(&self, change: impl FnOnce(&mut Session)) -> (Session, Resume) {
+            let mut body = self.ended();
+            change(&mut body);
+            super::unsettle::put(&self.f, self.f.me, false, body.clone());
+            std::fs::write(self.profile(body.id), PROFILE).unwrap();
+            let resume = Resume {
+                workspace: body.workspace,
+                model: body.model.clone(),
+                from: body.id,
+                name: body.name.clone(),
+                folder: body.folder.clone(),
+                conversation: body.conversation.clone().unwrap(),
+                transcript: None,
+                account: body.account.clone(),
+                provider: body.provider,
+            };
+            (body, resume)
+        }
+
+        fn assert_left_alone(&self, old: &Session) {
+            assert_eq!(session_records(&self.f.store, self.f.me), 1);
+            assert_eq!(&self.f.record(old.id).unwrap().body, old);
+            let profile = std::fs::read_to_string(self.profile(old.id)).unwrap();
+            assert_eq!(profile, PROFILE);
+            assert_eq!(self.profiles(), 1);
+            assert!(lock(&self.f.sessions.inner.live).is_empty());
+        }
+    }
+
+    async fn no_restore(
+        _: WorkspaceId,
+        _: Option<String>,
+    ) -> Result<Result<(), String>, SessionError> {
+        panic!("nothing is restored");
+    }
+
+    fn key(base_url: Option<&str>) -> codex::Key {
+        codex::Key {
+            value: SECRET.into(),
+            base_url: base_url.map(str::to_owned),
+        }
+    }
+
+    fn args(seen: &str) -> Vec<&str> {
+        seen.lines()
+            .filter_map(|line| line.trim_end().strip_prefix("ARG="))
+            .skip_while(|arg| *arg != "-p" && *arg != "resume")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_start_runs_codex_on_its_account_and_records_what_it_is() {
+        let c = Codex::new().await;
+
+        let id = c.start_as(Some("  review\n"), None).await.unwrap();
+
+        let seen = seen(&c.f, id).await;
+        let profile = format!("foundry-{id}");
+        assert_eq!(
+            args(&seen),
+            [
+                "-p",
+                &profile,
+                "-m",
+                MODEL,
+                "--no-daemon",
+                "--dangerously-bypass-hook-trust",
+                "--",
+                "review",
+            ]
+        );
+        let home = c.home.path().display();
+        assert!(seen.contains(&format!("CODEX_HOME={home}")), "{seen}");
+        for name in [
+            "FOUNDRY_PROVIDER_KEY",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+        ] {
+            assert!(seen.contains(&format!("{name} unset")), "{name}: {seen}");
+        }
+        let body = c.f.record(id).unwrap().body;
+        assert_eq!(body.provider, Provider::Codex);
+        assert_eq!(body.workspace, c.workspace);
+        assert_eq!(body.account, Some(c.account(None).account));
+        assert!(
+            c.command(id)
+                .starts_with("/usr/bin/env -u OPENAI_API_KEY -u CODEX_API_KEY "),
+            "{}",
+            c.command(id)
+        );
+    }
+
+    #[tokio::test]
+    async fn its_hooks_reach_the_daemon_and_name_its_conversation() {
+        let c = Codex::new().await;
+
+        let id = c.start_as(Some("fix it"), None).await.unwrap();
+
+        c.f.until_state(id, SessionState::Working).await;
+        until("the conversation to be recorded", || {
+            c.f.record(id).unwrap().body.conversation.is_some()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_start_leaves_claudes_own_files_alone() {
+        let c = Codex::new().await;
+
+        let id = c.start().await;
+
+        assert!(!c.f.settings_file(id).exists());
+        assert!(!c.f.claude_json().exists());
+        let own = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+        let name = format!("foundry-{id}.config.toml");
+        assert!(!own.join(".codex").join(name).exists());
+    }
+
+    #[tokio::test]
+    async fn the_profile_trusts_the_resolved_worktree_and_no_other_folder() {
+        let c = Codex::new().await;
+        let link = c.f.data.path().join("link");
+        std::os::unix::fs::symlink(c.f.worktree.path(), &link).unwrap();
+        let choice = StartChoice::default();
+
+        let id =
+            c.f.sessions
+                .start_codex(c.workspace, &link, MODEL, None, &choice, &c.account(None))
+                .await
+                .unwrap();
+
+        let table = c.table(id);
+        let resolved = c.f.worktree.path().canonicalize().unwrap();
+        let mut trusted = toml::Table::new();
+        trusted.insert("trust_level".into(), "trusted".into());
+        let mut projects = toml::Table::new();
+        projects.insert(resolved.to_string_lossy().into_owned(), trusted.into());
+        assert_eq!(table["projects"], projects.into());
+        assert!(!table.contains_key("model_reasoning_effort"));
+    }
+
+    #[tokio::test]
+    async fn the_profile_is_private_and_holds_the_effort_and_the_sessions_hooks() {
+        let c = Codex::new().await;
+
+        let id = c.start().await;
+
+        let mode = std::fs::metadata(c.profile(id))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let table = c.table(id);
+        assert_eq!(table["model_reasoning_effort"].as_str(), Some("high"));
+        assert_eq!(table["approval_policy"].as_str(), Some("on-request"));
+        assert_eq!(table["sandbox_mode"].as_str(), Some("workspace-write"));
+        let stop = table["hooks"]["Stop"][0]["hooks"][0]["command"].as_str();
+        assert!(
+            stop.unwrap()
+                .contains(&*c.f.curl_file(id).to_string_lossy())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_instructions_are_the_lessons_of_the_machines_skills() {
+        let c = Codex::new().await;
+        let skill = c.f.home.path().join(".claude/skills/release-check");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: release-check\ndescription: d\n---\n",
+        )
+        .unwrap();
+        let home = c.f.home.path().to_path_buf();
+        let _ = c.f.sessions.inner.git_home.set(home);
+
+        let id = c.start().await;
+
+        let folder = crate::skills::folder(c.f.data.path(), id);
+        let wanted = crate::lessons::lessons_prompt(&folder.canonicalize().unwrap());
+        assert_eq!(
+            c.table(id)["developer_instructions"].as_str(),
+            Some(wanted.as_str())
+        );
+        let seen = seen(&c.f, id).await;
+        assert!(!args(&seen).contains(&"--add-dir"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_long_first_message_is_read_from_a_private_file() {
+        let c = Codex::new().await;
+
+        let id = c.start_as(Some("one\ntwo"), None).await.unwrap();
+
+        let seen = seen(&c.f, id).await;
+        let last = *args(&seen).last().unwrap();
+        let file = last
+            .strip_prefix("Read the file ")
+            .and_then(|rest| rest.strip_suffix(" and follow it."))
+            .unwrap_or_else(|| panic!("{seen}"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "one\ntwo");
+        let mode = std::fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(seen.matches("PROMPT=").count(), 1, "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_key_is_in_the_environment_and_the_given_file_only() {
+        for (url, base_url) in [
+            (None, "https://api.openai.com/v1"),
+            (Some("https://own.example/v1"), "https://own.example/v1"),
+        ] {
+            let c = Codex::new().await;
+
+            let id = c.start_as(Some("fix it"), Some(key(url))).await.unwrap();
+
+            let seen = seen(&c.f, id).await;
+            assert!(
+                seen.contains(&format!("FOUNDRY_PROVIDER_KEY={SECRET}")),
+                "{seen}"
+            );
+            let given = std::fs::read_to_string(c.f.given_file(id)).unwrap();
+            assert!(given.contains(SECRET), "{given}");
+            assert!(!given.contains(&c.f.key));
+            let profile = std::fs::read_to_string(c.profile(id)).unwrap();
+            assert!(!profile.contains(SECRET));
+            assert!(!c.command(id).contains(SECRET));
+            let table = c.table(id);
+            assert_eq!(table["model_provider"].as_str(), Some("foundry"));
+            assert_eq!(
+                table["model_providers"]["foundry"]["base_url"].as_str(),
+                Some(base_url)
+            );
+            let record = c.f.record(id).unwrap().body;
+            assert!(!serde_json::to_string(&record).unwrap().contains(SECRET));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_is_hidden_from_the_start_and_after_a_restart() {
+        let c = Codex::new().await;
+        let id = c.start_as(None, Some(key(None))).await.unwrap();
+        assert_eq!(c.held(id), [SECRET]);
+        assert!(c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
+        c.f.sessions.inner.live.lock().unwrap().remove(&id);
+        c.f.secrets.release(&id.to_string());
+        assert!(!c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
+
+        c.f.sessions.adopt().await;
+
+        assert_eq!(c.held(id), [SECRET]);
+        assert!(c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_profile_cannot_be_written_never_runs_codex() {
+        let c = Codex::new().await;
+        std::fs::set_permissions(c.home.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let refused = c.start_as(None, Some(key(None))).await;
+
+        std::fs::set_permissions(c.home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let said = refused.unwrap_err().to_string();
+        assert!(said.contains("config.toml"), "{said}");
+        assert!(!said.contains(SECRET));
+        assert_eq!(session_records(&c.f.store, c.f.me), 0);
+        let left = std::fs::read_dir(c.f.data.path().join("sessions"))
+            .unwrap()
+            .count();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_profile_is_gone_at_the_launch_never_runs_codex() {
+        let c = Arc::new(Codex::new().await);
+        let held = c.f.sessions.inner.launch_gate.lock().await;
+        let started = tokio::spawn({
+            let c = c.clone();
+            async move { c.start_as(None, None).await }
+        });
+        until("the profile to be written", || c.profiles() == 1).await;
+        for entry in std::fs::read_dir(c.home.path()).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+
+        drop(held);
+
+        let said = started.await.unwrap().unwrap_err().to_string();
+        assert!(said.contains("config.toml"), "{said}");
+        assert_eq!(session_records(&c.f.store, c.f.me), 0);
+        assert!(lock(&c.f.sessions.inner.live).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_at_the_launch_leaves_no_profile() {
+        let c = Arc::new(Codex::new().await);
+        let held = c.f.sessions.inner.launch_gate.lock().await;
+        let started = tokio::spawn({
+            let c = c.clone();
+            async move { c.start_as(None, None).await }
+        });
+        until("the profile to be written", || c.profiles() == 1).await;
+        std::fs::remove_dir_all(c.f.worktree.path()).unwrap();
+
+        drop(held);
+
+        started.await.unwrap().unwrap_err();
+        assert_eq!(c.profiles(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_profile_outlives_its_session_and_goes_when_the_session_is_forgotten() {
+        let c = Codex::new().await;
+
+        let id = c.settled(None).await;
+
+        assert!(c.profile(id).exists());
+        let forgot = c.f.sessions.forget_settled(id).await.unwrap();
+        assert_eq!(forgot, Forgot::Done);
+        assert!(!c.profile(id).exists());
+    }
+
+    #[tokio::test]
+    async fn the_profile_stays_while_its_settled_record_is_only_cleared() {
+        let c = Codex::new().await;
+        let id = c.settled(None).await;
+        let missing = c.f.data.path().join("gone.jsonl");
+        c.rewrite(id, |body| {
+            body.transcript = Some(missing.to_string_lossy().into_owned());
+        });
+
+        let outcome = c.resumed(id, None).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Gone)), "{outcome:?}");
+        let record = c.f.record(id).unwrap();
+        assert!(!record.deleted);
+        assert_eq!(record.body.conversation, None);
+        assert!(c.profile(id).exists());
+    }
+
+    #[tokio::test]
+    async fn the_profile_outlives_a_session_that_had_no_conversation() {
+        let c = Codex::new().await;
+        let id = c.start().await;
+        seen(&c.f, id).await;
+        assert!(c.profile(id).exists());
+
+        c.f.enter(id).await;
+
+        c.f.until_state(id, SessionState::Finished).await;
+        until("the session's files to go", || c.f.files_gone(id)).await;
+        let record = c.f.record(id).unwrap();
+        assert!(!record.deleted);
+        assert_eq!(record.body.conversation, None);
+        assert!(c.profile(id).exists());
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_removes_only_the_profiles_with_no_record() {
+        let c = Codex::new().await;
+        let account = c.f.data.path().join("accounts").join("one");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(c.f.data.path().join("accounts").join("a file"), "").unwrap();
+        let write = |name: String| {
+            let path = account.join(name);
+            std::fs::write(&path, PROFILE).unwrap();
+            path
+        };
+        let of = |id: SessionId| write(format!("foundry-{id}.config.toml"));
+        let kept = c.ended();
+        let forgotten = c.ended();
+        let unprompted = Session {
+            conversation: None,
+            ..c.ended()
+        };
+        let [starting, idle] = [SessionState::Starting, SessionState::Idle].map(|state| Session {
+            conversation: None,
+            state,
+            terminal: c.running_terminal(),
+            ..c.ended()
+        });
+        let removed = [of(SessionId::random()), of(forgotten.id)];
+        let left = [
+            of(kept.id),
+            of(unprompted.id),
+            of(starting.id),
+            of(idle.id),
+            write("config.toml".into()),
+            write("foundry-mine.config.toml".into()),
+            write(format!("{}.config.toml", SessionId::random())),
+        ];
+        super::unsettle::put(&c.f, c.f.me, true, forgotten);
+        for body in [kept, unprompted, starting, idle] {
+            super::unsettle::put(&c.f, c.f.me, false, body);
+        }
+
+        c.f.sessions.adopt().await;
+
+        for path in removed {
+            assert!(!path.exists(), "{} is left", path.display());
+        }
+        for path in left {
+            assert!(path.exists(), "{} is gone", path.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_keeps_the_profile_of_a_session_it_cannot_read() {
+        let c = Codex::new().await;
+        let account = c.f.data.path().join("accounts").join("one");
+        std::fs::create_dir_all(&account).unwrap();
+        let [unread, orphan] = [(); 2].map(|()| {
+            let id = SessionId::random();
+            let path = account.join(format!("foundry-{id}.config.toml"));
+            std::fs::write(&path, PROFILE).unwrap();
+            (id, path)
+        });
+        super::unsettle::put(
+            &c.f,
+            c.f.me,
+            false,
+            Session {
+                id: unread.0,
+                ..c.ended()
+            },
+        );
+        let db = rusqlite::Connection::open(c.f.data.path().join("foundry.db")).unwrap();
+        let spoilt = db
+            .execute(
+                "UPDATE records SET record = json_set(record, '$.body.state', 'a-newer-builds') \
+                 WHERE kind = 'session' AND id = ?1",
+                [unread.0.to_string()],
+            )
+            .unwrap();
+        assert_eq!(spoilt, 1);
+
+        c.f.sessions.adopt().await;
+
+        assert!(unread.1.exists());
+        assert!(!orphan.1.exists());
+    }
+
+    #[tokio::test]
+    async fn a_started_session_reads_its_hooks_as_codexs_before_any_restart() {
+        use super::codex_hooks::{INTERRUPT, PERMISSION, PROMPT, SESSION_END, payload, post};
+
+        let c = Codex::new().await;
+        let id = c.start().await;
+        seen(&c.f, id).await;
+
+        for (fixture, state) in [
+            (PROMPT, SessionState::Working),
+            (PERMISSION, SessionState::WaitingForYou),
+            (INTERRUPT, SessionState::Idle),
+            (SESSION_END, SessionState::Idle),
+        ] {
+            assert_eq!(post(&c.f, id, &payload(fixture)).await, state, "{fixture}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_profile_goes_when_its_settled_record_expires() {
+        let c = Codex::new().await;
+        let id = c.settled(None).await;
+        let terminal = c.f.record(id).unwrap().body.terminal;
+        c.f.terminals.close(terminal).await.unwrap();
+        c.f.sessions.expire_settled().await;
+        assert!(c.profile(id).exists());
+        c.rewrite(id, |body| body.since = Some(1));
+
+        c.f.sessions.expire_settled().await;
+
+        assert!(c.f.record(id).unwrap().deleted);
+        assert!(!c.profile(id).exists());
+    }
+
+    #[tokio::test]
+    async fn a_resume_stays_on_codex_on_its_account_with_its_profile_written_again() {
+        let c = Codex::new().await;
+        let old = c.settled(None).await;
+        c.rewrite(old, |body| body.transcript = None);
+        let conversation = c.f.record(old).unwrap().body.conversation.unwrap();
+
+        let outcome = c.resumed(old, None).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = c.replacement(old);
+        assert_eq!(new.provider, Provider::Codex);
+        assert_eq!(new.account, Some(c.account(None).account));
+        let seen = seen(&c.f, new.id).await;
+        let profile = format!("foundry-{}", new.id);
+        assert_eq!(
+            args(&seen),
+            [
+                "resume",
+                "-p",
+                &profile,
+                "-m",
+                MODEL,
+                "--no-daemon",
+                "--dangerously-bypass-hook-trust",
+                &conversation,
+            ]
+        );
+        assert_eq!(
+            c.table(new.id)["model_reasoning_effort"].as_str(),
+            Some("high")
+        );
+        assert!(!c.profile(old).exists());
+    }
+
+    #[tokio::test]
+    async fn a_key_sessions_resume_needs_its_key() {
+        let c = Codex::new().await;
+        let old = c.settled(Some(key(None))).await;
+        c.rewrite(old, |body| body.transcript = None);
+
+        let refused = c.resumed(old, None).await;
+        assert!(
+            matches!(refused, Err(SessionError::Refused(_))),
+            "{refused:?}"
+        );
+        assert_eq!(c.profiles(), 1);
+        let outcome = c.resumed(old, Some(key(None))).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let seen = seen(&c.f, c.replacement(old).id).await;
+        assert!(seen.contains(&format!("FOUNDRY_PROVIDER_KEY={SECRET}")));
+    }
+
+    #[tokio::test]
+    async fn a_codex_session_with_no_account_is_not_resumed() {
+        let c = Codex::new().await;
+        let (old, resume) = c.ended_with_profile(|body| body.account = None);
+
+        let refused =
+            c.f.sessions
+                .start_resumed(c.f.worktree.path(), &resume)
+                .await;
+
+        assert!(
+            matches!(refused, Err(SessionError::Refused(_))),
+            "{refused:?}"
+        );
+        c.assert_left_alone(&old);
+    }
+
+    #[tokio::test]
+    async fn a_claude_session_is_not_resumed_on_codex() {
+        let c = Codex::new().await;
+        let (old, resume) = c.ended_with_profile(|body| body.provider = Provider::Claude);
+
+        let refused =
+            c.f.sessions
+                .resume_codex(c.f.worktree.path(), &resume, None)
+                .await;
+
+        assert!(
+            matches!(refused, Err(SessionError::Refused(_))),
+            "{refused:?}"
+        );
+        c.assert_left_alone(&old);
+    }
+
+    #[tokio::test]
+    async fn a_factory_resume_reads_the_provider_from_the_old_session() {
+        let c = Codex::new().await;
+        let old = c.settled(None).await;
+        c.rewrite(old, |body| {
+            body.transcript = None;
+            body.run = Some(RunId::new("acme/web", 7, 1).unwrap());
+        });
+        let again = RunId::new("acme/web", 7, 2).unwrap();
+        let given = Arc::new(Mutex::new(None));
+        let kept = given.clone();
+
+        let outcome =
+            c.f.sessions
+                .resume_factory(old, again, no_restore, |resume| async move {
+                    *kept.lock().unwrap() = Some(resume.provider);
+                    Err::<(SessionId, TerminalId), _>(SessionError::Ended)
+                })
+                .await;
+
+        assert!(outcome.is_err());
+        assert_eq!(*given.lock().unwrap(), Some(Provider::Codex));
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_gives_a_codex_session_no_gateway_key() {
+        let c = Codex::new().await;
+        let id = c.start().await;
+        std::fs::remove_file(c.f.given_file(id)).unwrap();
+        c.f.sessions.inner.live.lock().unwrap().remove(&id);
+
+        c.f.sessions.adopt().await;
+
+        let given = std::fs::read_to_string(c.f.given_file(id)).unwrap_or_default();
+        assert!(!given.contains(&c.f.key), "{given}");
+        assert!(c.f.sessions.inner.live(id).is_some());
+    }
+}
+
 mod ran_model {
     use super::resume_on_its_account::{replacement, resumed, settled};
     use super::*;
@@ -7372,7 +8173,7 @@ mod key_accounts {
         replacement(f, old).unwrap().body.id
     }
 
-    fn command(f: &Fixture, id: SessionId) -> String {
+    pub(super) fn command(f: &Fixture, id: SessionId) -> String {
         let terminal = f.record(id).unwrap().body.terminal.to_string();
         let out = std::process::Command::new("ps")
             .args(["-ax", "-ww", "-o", "args="])

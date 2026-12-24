@@ -1,9 +1,12 @@
 use std::collections::BTreeSet;
 
-use foundry_proto::factory::{RunActivity, RunEvent, RunRuling, RunRulingFinding};
+use foundry_proto::factory::{
+    RunActivity, RunAnswer, RunChoice, RunDecision, RunEvent, RunQuestion, RunRuling,
+    RunRulingFinding,
+};
 
 use super::progress::{read_progress, step_text};
-use super::ruling;
+use super::{question, ruling};
 use crate::factory::council;
 use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::{MergeHeld, Ruled, Step};
@@ -177,6 +180,54 @@ pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
     })
 }
 
+pub fn decision_now(events: &[RunEvent]) -> Option<RunDecision> {
+    let (asked, answers) = match question::last(events)? {
+        question::Told::Asked(asked) => (asked, Vec::new()),
+        question::Told::Answered(answered) => (answered.asked, answered.answers),
+    };
+    Some(RunDecision {
+        pr_url: asked.url,
+        questions: asked
+            .questions
+            .into_iter()
+            .map(|question| RunQuestion {
+                answer: answers
+                    .iter()
+                    .find(|answer| answer.id == question.id)
+                    .map(|answer| RunAnswer {
+                        kind: answer.kind.word().into(),
+                        text: answer.text.clone(),
+                        by: answer.by.clone(),
+                    }),
+                id: question.id,
+                question: question.text,
+                choices: question
+                    .choices
+                    .into_iter()
+                    .map(|choice| RunChoice {
+                        kind: choice.kind.word().into(),
+                        text: choice.text,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        decided: asked
+            .decided
+            .into_iter()
+            .map(|ruling| RunRulingFinding {
+                id: ruling.id,
+                ruling: ruled_text(if ruling.stands {
+                    Ruled::Stands
+                } else {
+                    Ruled::Wrong
+                })
+                .to_owned(),
+                reason: ruling.reason,
+            })
+            .collect(),
+    })
+}
+
 fn ruled_text(ruled: Ruled) -> &'static str {
     match ruled {
         Ruled::Stands => "stands",
@@ -203,6 +254,8 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         Step::Approved { .. }
         | Step::ApprovalRechecked
         | Step::DirectorAccepted { .. }
+        | Step::DirectorAsked { .. }
+        | Step::DirectorAnswered { .. }
         | Step::WorkspaceRequested { .. }
         | Step::WorkspaceCreated { .. }
         | Step::LaunchBase { .. }
@@ -853,6 +906,77 @@ mod arbiter_ruling {
             findings: Vec::new(),
             comment: None,
             could_not_rule: false,
+        }
+    }
+
+    mod an_unsure_question {
+        use foundry_proto::factory::{RunAnswer, RunChoice, RunDecision, RunQuestion};
+
+        use super::super::decision_now;
+        use super::*;
+
+        const ASKED: &str = r#"{"k":1,"head":"cb6b77800000000000000000000000000000000a","pr":12,"url":"https://github.com/o/foundry/pull/12","questions":[{"id":"f2","text":"Keep it?","choices":[{"kind":"settle","text":"Keep it."},{"kind":"fix","text":"Drop it."}]}],"decided":[{"id":"f1","stands":true,"reason":"no test"},{"id":"f3","stands":false,"reason":"the code does it"}]}"#;
+
+        fn decision(answer: Option<RunAnswer>) -> RunDecision {
+            let choice = |kind: &str, text: &str| RunChoice {
+                kind: kind.into(),
+                text: text.into(),
+            };
+            let finding = |id: &str, ruling: &str, reason: &str| RunRulingFinding {
+                id: id.into(),
+                ruling: ruling.into(),
+                reason: reason.into(),
+            };
+            RunDecision {
+                pr_url: "https://github.com/o/foundry/pull/12".into(),
+                questions: vec![RunQuestion {
+                    id: "f2".into(),
+                    question: "Keep it?".into(),
+                    choices: vec![choice("settle", "Keep it."), choice("fix", "Drop it.")],
+                    answer,
+                }],
+                decided: vec![
+                    finding("f1", "stands", "no test"),
+                    finding("f3", "wrong", "the code does it"),
+                ],
+            }
+        }
+
+        #[test]
+        fn is_shown_on_the_run_that_stopped_with_its_choices_and_the_rulings_already_decided() {
+            let events = [
+                step(10, &requested(1, &["f1", "f2", "f3"])),
+                step(20, &saved(1, None)),
+                step(
+                    30,
+                    &Step::DirectorAsked {
+                        asked: ASKED.into(),
+                    },
+                ),
+            ];
+            assert_eq!(decision_now(&events), Some(decision(None)));
+        }
+
+        #[test]
+        fn is_shown_with_its_answer_on_the_run_the_answer_started() {
+            let answered = format!(
+                r#"{{"run":"o__foundry__7__1","asked":{ASKED},"answers":[{{"id":"f2","kind":"fix","text":"Drop it all.","by":"tom"}}]}}"#
+            );
+            assert_eq!(
+                decision_now(&[step(10, &Step::DirectorAnswered { answered })]),
+                Some(decision(Some(RunAnswer {
+                    kind: "fix".into(),
+                    text: "Drop it all.".into(),
+                    by: "tom".into(),
+                })))
+            );
+        }
+
+        #[test]
+        fn is_absent_from_a_run_that_was_never_asked_one_and_from_one_it_cannot_read() {
+            assert_eq!(decision_now(&[step(10, &saved(1, None))]), None);
+            let torn = Step::DirectorAsked { asked: "{".into() };
+            assert_eq!(decision_now(&[step(10, &torn)]), None);
         }
     }
 

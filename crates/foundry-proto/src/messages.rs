@@ -102,7 +102,8 @@ pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 pub const COUNCIL_MERGE_SINCE: u16 = 54;
 pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 pub const RULING_UNSEEN_SINCE: u16 = 56;
-pub const RELEASE_MANAGER_SINCE: u16 = 57;
+pub const DIRECTOR_QUESTION_SINCE: u16 = 57;
+pub const RELEASE_MANAGER_SINCE: u16 = 58;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -2008,13 +2009,24 @@ mod ruling_unseen_tests {
 }
 
 #[cfg(test)]
+mod director_question_tests {
+    use super::*;
+
+    #[test]
+    fn a_directors_question_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(DIRECTOR_QUESTION_SINCE, RULING_UNSEEN_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_QUESTION_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod release_manager_tests {
     use super::*;
 
     #[test]
-    fn a_release_manager_session_needs_the_protocol_after_an_unseen_ruling_and_this_build_speaks_it()
+    fn a_release_manager_session_needs_the_protocol_after_a_directors_question_and_this_build_speaks_it()
      {
-        assert_eq!(RELEASE_MANAGER_SINCE, RULING_UNSEEN_SINCE + 1);
+        assert_eq!(RELEASE_MANAGER_SINCE, DIRECTOR_QUESTION_SINCE + 1);
         const { assert!(PROTOCOL >= RELEASE_MANAGER_SINCE) };
     }
 }
