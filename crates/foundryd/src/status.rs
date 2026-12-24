@@ -343,6 +343,7 @@ mod tests {
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "opus".into(),
+                ran_model: None,
                 state,
                 name: None,
                 since: None,

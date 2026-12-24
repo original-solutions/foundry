@@ -198,6 +198,7 @@ mod tests {
                             workspace,
                             terminal,
                             model: "claude-opus-5-5".into(),
+                            ran_model: None,
                             state: SessionState::Finished,
                             name: None,
                             since,

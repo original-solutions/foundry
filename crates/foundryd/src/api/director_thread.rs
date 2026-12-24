@@ -1867,6 +1867,7 @@ mod tests {
                         terminal: TerminalId(Uuid::from_u128(0x53)),
                         provider: Provider::Claude,
                         model: "fable".into(),
+                        ran_model: None,
                         state,
                         name: None,
                         since: None,

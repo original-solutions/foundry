@@ -1248,6 +1248,7 @@ mod director_thread {
                 workspace,
                 terminal: TerminalId::random(),
                 model: "fable".to_owned(),
+                ran_model: None,
                 provider: foundry_proto::factory::Provider::Claude,
                 state: SessionState::Working,
                 name: None,

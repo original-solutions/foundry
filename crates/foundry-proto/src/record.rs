@@ -56,6 +56,9 @@ pub struct Session {
     pub workspace: WorkspaceId,
     pub terminal: TerminalId,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub ran_model: Option<String>,
     pub state: SessionState,
     #[serde(default)]
     pub name: Option<String>,
@@ -339,6 +342,7 @@ pub(crate) mod tests {
                 workspace: WorkspaceId::random(),
                 terminal: TerminalId::random(),
                 model: "claude-opus-5-5".into(),
+                ran_model: None,
                 state: SessionState::WaitingForYou,
                 name: Some("tidy the cart".into()),
                 since: Some(1_764_547_200_000),
@@ -592,6 +596,41 @@ pub(crate) mod tests {
         fn a_session_with_no_run_writes_no_run_key() {
             let json = serde_json::to_value(session().body).unwrap();
             assert!(json.get("run").is_none());
+        }
+    }
+
+    mod ran_model {
+        use super::*;
+
+        #[test]
+        fn a_session_with_its_ran_model_round_trips_with_the_version() {
+            let mut record = session();
+            record.body.ran_model = Some("claude-opus-5-6".into());
+            assert_round_trip(&record);
+            let json = serde_json::to_value(&record.body).unwrap();
+            assert_eq!(json["ran_model"], "claude-opus-5-6");
+        }
+
+        #[test]
+        fn a_session_written_before_the_ran_model_reads_with_none() {
+            let json = serde_json::json!({
+                "id": SessionId::random(),
+                "workspace": WorkspaceId::random(),
+                "terminal": TerminalId::random(),
+                "model": "opus",
+                "state": "working",
+                "name": null,
+                "since": null,
+            });
+            let older: Session = serde_json::from_value(json).unwrap();
+            assert_eq!(older.ran_model, None);
+            assert_eq!(older.model, "opus");
+        }
+
+        #[test]
+        fn a_session_with_no_ran_model_writes_no_ran_model_key() {
+            let json = serde_json::to_value(session().body).unwrap();
+            assert!(json.get("ran_model").is_none());
         }
     }
 
@@ -879,6 +918,7 @@ pub(crate) mod tests {
                         workspace: WorkspaceId(id(b)),
                         terminal: TerminalId(id(c)),
                         model: "m".into(),
+                        ran_model: None,
                         state: SessionState::WaitingForYou,
                         name: None,
                         since: None,
@@ -1102,6 +1142,7 @@ pub(crate) mod tests {
                     workspace,
                     terminal: TerminalId::random(),
                     model: "sonnet".into(),
+                    ran_model: None,
                     state,
                     name: None,
                     since: None,
