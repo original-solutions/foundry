@@ -10893,11 +10893,12 @@ mod tests {
         }
 
         #[test]
-        fn an_older_peers_copy_that_carries_an_unseen_change_is_refused_only_where_a_queue_setting_is_held()
+        fn an_older_peers_copy_that_carries_an_unseen_change_is_refused_whatever_queue_setting_is_held()
          {
             for held in [
                 queued(MergeQueue::Press, true),
                 queued(MergeQueue::Off, false),
+                unqueued(),
             ] {
                 let stale = holding(held.clone());
                 let at_a = numbered(&stale, &edit_of(paused(auto())), id(A));
@@ -10912,12 +10913,24 @@ mod tests {
                     assert_eq!(*portal_of(&out), paused(auto()));
                 }
             }
+        }
+
+        #[test]
+        fn an_edit_made_after_an_older_peers_copy_does_not_lose_the_queue_setting_it_could_not_say()
+        {
             let stale = holding(unqueued());
-            let at_a = numbered(&stale, &edit_of(paused(unqueued())), id(A));
-            let (at_c, refused) = taken_from_older(&stale, as_older(&at_a));
-            assert!(refused.is_empty(), "{refused:?}");
-            assert_eq!(*portal_of(&at_c), paused(unqueued()));
-            assert_eq!(portal_stamp(&at_c), portal_stamp(&at_a));
+            for set in [auto(), queued(MergeQueue::Off, false)] {
+                let at_a = numbered(&stale, &edit_of(set.clone()), id(A));
+                let at_c = from_older(&stale, as_older(&at_a));
+                let edited = paused(portal_of(&at_c).clone());
+                let at_c = numbered(&at_c, &edit_of(edited.clone()), id(C));
+                for out in [merge(&at_c, &at_a), merge(&at_a, &at_c)] {
+                    assert_eq!(*portal_of(&out), edited);
+                    let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
+                    assert_eq!(item.lost, Some(SettingValue::ProjectFactory(set.clone())));
+                    assert_eq!(item.lost_stamp, portal_stamp(&at_a));
+                }
+            }
         }
 
         #[test]
@@ -10930,7 +10943,7 @@ mod tests {
                 let stale = holding(unqueued());
                 let at_a = numbered(&stale, &edit_of(set.clone()), id(A));
                 let at_c = from_older(&stale, as_older(&at_a));
-                assert_eq!(*portal_of(&at_c), paused(unqueued()));
+                assert_eq!(*portal_of(&at_c), unqueued());
                 for out in [merge(&at_c, &at_a), merge(&at_a, &at_c)] {
                     assert_eq!(*portal_of(&out), set);
                     assert_eq!(portal_stamp(&out), portal_stamp(&at_a));

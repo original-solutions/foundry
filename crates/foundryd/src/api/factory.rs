@@ -2616,7 +2616,7 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
             let newest = lock(&store).settings();
             match newest.map(|settings| merging::queued(&settings, project)) {
                 Ok(false) => {
-                    tracker.merge_pull_request(repo, pr, &pass.sha)?;
+                    tracker.merge_pull_request(repo, pr, &pass.sha, &mut || true)?;
                     Ok(Ok(true))
                 }
                 Ok(true) => Ok(Ok(false)),
@@ -7583,12 +7583,31 @@ mod view_tests {
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        async fn the_queue_is_answered_as_not_open_whatever_is_stored() {
+        async fn the_queue_is_not_open_and_one_already_stored_can_only_be_turned_off() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
             let alone = &fleet[0];
             let path = format!("/api/projects/{}/merge-queue", project_id());
             assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
-            stored(alone, opened());
+            for merge_queue in [MergeQueue::Press, MergeQueue::Auto] {
+                stored(
+                    alone,
+                    ProjectFactory {
+                        merge_queue,
+                        ..ProjectFactory::default()
+                    },
+                );
+                assert_eq!(
+                    alone.get(&path).await,
+                    (200, json!({ "open": true, "refused": NOT_YET }))
+                );
+            }
+            stored(
+                alone,
+                ProjectFactory {
+                    release_manager: false,
+                    ..ProjectFactory::default()
+                },
+            );
             assert_eq!(alone.get(&path).await, (200, json!({ "open": false })));
         }
 
@@ -10547,7 +10566,13 @@ mod view_tests {
                 Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
             }
 
-            fn merge_pull_request(&self, _: &str, _: u64, _: &str) -> Result<(), TrackerError> {
+            fn merge_pull_request(
+                &self,
+                _: &str,
+                _: u64,
+                _: &str,
+                _: &mut dyn FnMut() -> bool,
+            ) -> Result<bool, TrackerError> {
                 Err((self.error)())
             }
         }
@@ -10727,7 +10752,10 @@ mod view_tests {
             held(holder, 3);
             ready_run(holder, 3, Some(HEAD));
             pull_at(holder, HEAD);
-            holder.hub.merge_pull_request(REPO, PR, HEAD).unwrap();
+            holder
+                .hub
+                .merge_pull_request(REPO, PR, HEAD, &mut || true)
+                .unwrap();
             let (status, answer) = holder.post(&merge_path(), None).await;
             assert_eq!(status, 200, "{answer}");
             assert_eq!(answer["merged"], json!(true), "{answer}");
@@ -10926,6 +10954,96 @@ mod view_tests {
                     );
                     assert_eq!(alone.hub.calls(), []);
                 }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn with_no_lease_here_a_project_run_by_its_host_switch_says_whether_there_is_a_queue()
+             {
+                for (asked, refused) in [(other_project(), false), (project_id(), true)] {
+                    let fleet = two_projects_on_one_repo(off(), off()).await;
+                    let alone = &fleet[0];
+                    {
+                        let mut store = alone.store.lock().unwrap();
+                        let mut settings = store.settings().unwrap();
+                        settings.seq += 1;
+                        settings.project_host.insert(
+                            project_id(),
+                            foundry_proto::factory::ProjectHost {
+                                on: true,
+                                paused: false,
+                                login: "softfac-bot".into(),
+                                options: foundry_proto::factory::HostOptions::Vims(
+                                    foundry_proto::factory::VimsOptions {
+                                        template: "portal".into(),
+                                        gate_template: "gate".into(),
+                                    },
+                                ),
+                            },
+                        );
+                        assert!(store.apply_settings(settings).unwrap());
+                    }
+                    queued_in(&alone.store, asked, MergeQueue::Auto);
+                    let (_, answer) = alone.post(&merge_path(), None).await;
+                    assert_eq!(
+                        error_of(&answer) == THROUGH_THE_QUEUE,
+                        refused,
+                        "{asked}: {answer}"
+                    );
+                    assert_eq!(alone.hub.calls(), []);
+                }
+            }
+
+            struct QueuedMeanwhile {
+                hub: Arc<FakeGitHub>,
+                store: Arc<Mutex<Store>>,
+            }
+
+            impl QueuedMeanwhile {
+                fn hub(&self) -> &FakeGitHub {
+                    &self.hub
+                }
+            }
+
+            impl Tracker for QueuedMeanwhile {
+                crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request);
+
+                fn retry_stuck(
+                    &self,
+                    repo: &str,
+                    issue: u64,
+                    approved_at: &str,
+                ) -> Result<Retried, TrackerError> {
+                    Tracker::retry_stuck(self.hub(), repo, issue, approved_at)
+                }
+
+                fn merge_pull_request(
+                    &self,
+                    repo: &str,
+                    pull: u64,
+                    sha: &str,
+                    may_send: &mut dyn FnMut() -> bool,
+                ) -> Result<bool, TrackerError> {
+                    queued_in(&self.store, project_id(), MergeQueue::Press);
+                    Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
+                }
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_queue_turned_on_while_github_is_read_for_the_merge_stops_the_send() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                *holder.tracker.lock().unwrap() = Some(Arc::new(QueuedMeanwhile {
+                    hub: holder.hub.clone(),
+                    store: holder.store.clone(),
+                }));
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 409, "{answer}");
+                assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
             }
 
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -12040,8 +12158,9 @@ mod view_tests {
                 repo: &str,
                 pull: u64,
                 sha: &str,
-            ) -> Result<(), TrackerError> {
-                Tracker::merge_pull_request(self.hub(), repo, pull, sha)
+                may_send: &mut dyn FnMut() -> bool,
+            ) -> Result<bool, TrackerError> {
+                Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
             }
 
             fn set_issue_label(
