@@ -7,7 +7,7 @@
 //! call nothing answers fails as a `gh` that could not start. Every call is recorded, in order,
 //! and a label write it answers well is counted for its repo, as the `gh` seam counts it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,20 +16,25 @@ use foundry_proto::factory::{RunId, TurnMode};
 use super::gh::{Answer, command_text, finish, label_write_of};
 use super::read::{
     Activity, Actor, ApprovalIssue, Blocker, BranchRules, ChangedFile, ChangedFiles, CheckState,
-    CheckStatus, EditEntry, EditHistory, FactoryIdentity, Feedback, InstructorWords, IssueDetail,
-    IssueLabels, IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing, MergeState,
-    Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest, PullSummary, PullToMerge,
+    CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry, EditHistory, FactoryIdentity,
+    Feedback, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LabelChange,
+    LabelName, Listing, MAX_COMPARED_FILES, MergeState, Mergeable, OpenPullRequest, PullFile,
+    PullHead, PullRequest, PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun,
     ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since,
-    factory_state, is_instructor, judge_approval, judge_claimed_approval, text_changes_since,
-    timeline_reaches,
+    factory_state, full_id, is_instructor, judge_approval, judge_claimed_approval, plain_label,
+    text_changes_since, timeline_reaches,
 };
-use super::write::{IssueComment, OwnComment, Retried, SquashMerge};
+use super::write::{
+    IssueComment, OwnComment, QueueMerge, QueueRef, QueueRefGone, Retried, SquashMerge, TreeCommit,
+    queue_branch,
+};
 use super::{
     CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider, NoPoster,
     OtherKind, Poster, TextCheck, Tracker, TrackerError, forward_tracker,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::Approval;
+use crate::factory::text::sha256;
 use crate::factory::worker::Target;
 use crate::workspaces::{Checks, PrState, Review};
 
@@ -185,7 +190,7 @@ impl TextChecked {
 }
 
 impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+    forward_tracker!(fake_ref => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -287,6 +292,15 @@ pub enum Op {
     DirectorMoveLabel,
     CouncilPost,
     CouncilMarked,
+    CreateQueueRef,
+    DeleteQueueRef,
+    MergeIntoQueueRef,
+    CommitTree,
+    SetPullLabel,
+    CommitShape,
+    CompareCommits,
+    HasPullLabel,
+    RefChecks,
 }
 
 impl Op {
@@ -314,7 +328,12 @@ impl Op {
             | Op::PostClaim
             | Op::DirectorPost
             | Op::DirectorMoveLabel
-            | Op::CouncilPost => true,
+            | Op::CouncilPost
+            | Op::CreateQueueRef
+            | Op::DeleteQueueRef
+            | Op::MergeIntoQueueRef
+            | Op::CommitTree
+            | Op::SetPullLabel => true,
             Op::Snapshot
             | Op::ListIssues
             | Op::Issue
@@ -351,7 +370,11 @@ impl Op {
             | Op::CouncilMarked
             | Op::LabelNames
             | Op::NewestOwn
-            | Op::DirectorComments => false,
+            | Op::DirectorComments
+            | Op::CommitShape
+            | Op::CompareCommits
+            | Op::HasPullLabel
+            | Op::RefChecks => false,
         }
     }
 }
@@ -503,6 +526,15 @@ struct Repo {
     refusals: BTreeMap<u64, String>,
     labels: Vec<String>,
     label_writes: u64,
+    commits: BTreeMap<String, CommitShape>,
+    trees: BTreeMap<String, Contents>,
+    scripted_merges: BTreeMap<(String, String), FakeMerge>,
+    comparisons: BTreeMap<(String, String), Comparison>,
+    test_merges: BTreeMap<u64, TestMerge>,
+    move_before_send: Option<(String, String)>,
+    ref_runs: Vec<(RefRun, Vec<RefJob>)>,
+    pull_labels: BTreeMap<u64, Vec<String>>,
+    made: u64,
 }
 
 pub const SQUASHED_AS: &str = "5151515151515151515151515151515151515151";
@@ -600,6 +632,313 @@ impl Repo {
 enum Fault {
     Fail,
     Lose,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FakeMerge {
+    Tree(String),
+    Conflict,
+    NoAnswer,
+}
+
+#[derive(Clone, Debug)]
+struct Contents {
+    root: String,
+    heads: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+struct TestMerge {
+    head: String,
+    sha: String,
+}
+
+fn hashed(parts: &[&str]) -> String {
+    sha256(&parts.join("\n"))[..40].to_owned()
+}
+
+fn no_answer() -> TrackerError {
+    TrackerError::Other {
+        kind: OtherKind::NoAnswer,
+        message: "GitHub gave no answer".into(),
+    }
+}
+
+impl Repo {
+    fn learn(&mut self, sha: &str) -> CommitShape {
+        if let Some(known) = self.commits.get(sha) {
+            return known.clone();
+        }
+        let contents = Contents {
+            root: sha.to_owned(),
+            heads: BTreeSet::new(),
+        };
+        let shape = CommitShape {
+            tree: self.keep_tree(contents),
+            parents: Vec::new(),
+        };
+        self.commits.insert(sha.to_owned(), shape.clone());
+        shape
+    }
+
+    fn known(&mut self, sha: &str) -> Option<CommitShape> {
+        let here = self.commits.contains_key(sha)
+            || self.tips.values().any(|tip| tip == sha)
+            || self.pulls.values().any(|fake| fake.pull.head_sha == sha);
+        here.then(|| self.learn(sha))
+    }
+
+    fn keep_tree(&mut self, contents: Contents) -> String {
+        let id = hashed(
+            &["tree", &contents.root]
+                .into_iter()
+                .chain(contents.heads.iter().map(String::as_str))
+                .collect::<Vec<_>>(),
+        );
+        self.trees.insert(id.clone(), contents);
+        id
+    }
+
+    fn contents(&self, tree: &str) -> Result<Contents, TrackerError> {
+        self.trees.get(tree).cloned().ok_or_else(not_found)
+    }
+
+    fn holds(&self, from: &str, sha: &str) -> bool {
+        let mut waiting = vec![from];
+        let mut seen = BTreeSet::new();
+        while let Some(at) = waiting.pop() {
+            if at == sha {
+                return true;
+            }
+            if seen.insert(at)
+                && let Some(shape) = self.commits.get(at)
+            {
+                waiting.extend(shape.parents.iter().map(String::as_str));
+            }
+        }
+        false
+    }
+
+    fn scripted_merge(&self, branch: &str, onto: &str, head: &str) -> Option<FakeMerge> {
+        [branch, onto].into_iter().find_map(|at| {
+            self.scripted_merges
+                .get(&(at.to_owned(), head.to_owned()))
+                .cloned()
+        })
+    }
+
+    fn joined_tree(&mut self, onto: &str, head: &str, tree: Option<String>) -> String {
+        let base = self.learn(onto).tree;
+        let mut contents = self.trees[&base].clone();
+        let fresh = contents.heads.insert(head.to_owned());
+        match tree {
+            Some(id) => {
+                self.trees.entry(id.clone()).or_insert(contents);
+                id
+            }
+            None if fresh => self.keep_tree(contents),
+            None => base,
+        }
+    }
+
+    fn join(&mut self, branch: &str, onto: &str, head: &str) -> FakeMerge {
+        let tree = match self.scripted_merge(branch, onto, head) {
+            Some(FakeMerge::Tree(id)) => Some(id),
+            Some(other) => return other,
+            None => None,
+        };
+        FakeMerge::Tree(self.joined_tree(onto, head, tree))
+    }
+
+    fn move_tip(&mut self, branch: &str, sha: &str) {
+        let waiting: Vec<u64> = self
+            .pulls
+            .values()
+            .filter(|fake| fake.pull.base_ref == branch)
+            .map(|fake| fake.pull.number)
+            .collect();
+        for pr in waiting {
+            self.test_merge(pr);
+        }
+        if let Some(old) = self.tips.insert(branch.to_owned(), sha.to_owned()) {
+            self.learn(&old);
+        }
+    }
+
+    fn mergeable(&self, pull: &PullRequest) -> Mergeable {
+        let conflicts = pull.open
+            && self.tips.get(&pull.base_ref).is_some_and(|tip| {
+                self.scripted_merge(&pull.base_ref, tip, &pull.head_sha)
+                    == Some(FakeMerge::Conflict)
+            });
+        if conflicts {
+            Mergeable::Conflicting
+        } else {
+            pull.mergeable
+        }
+    }
+
+    fn test_merge(&mut self, pr: u64) -> Option<String> {
+        let pull = self.pulls.get(&pr)?.pull.clone();
+        if !pull.open || self.mergeable(&pull) != Mergeable::Mergeable {
+            self.test_merges.remove(&pr);
+            return None;
+        }
+        if let Some(kept) = self
+            .test_merges
+            .get(&pr)
+            .filter(|kept| kept.head == pull.head_sha)
+        {
+            return Some(kept.sha.clone());
+        }
+        let tip = self.tips.get(&pull.base_ref)?.clone();
+        let tree = match self.scripted_merge(&pull.base_ref, &tip, &pull.head_sha) {
+            Some(FakeMerge::Tree(id)) => Some(id),
+            _ => None,
+        };
+        let tree = self.joined_tree(&tip, &pull.head_sha, tree);
+        let sha = hashed(&["test merge", &pr.to_string(), &tip, &pull.head_sha]);
+        let parents = vec![tip, pull.head_sha.clone()];
+        self.commits
+            .insert(sha.clone(), CommitShape { tree, parents });
+        self.test_merges.insert(
+            pr,
+            TestMerge {
+                head: pull.head_sha,
+                sha: sha.clone(),
+            },
+        );
+        Some(sha)
+    }
+
+    fn fresh_id(&mut self, kind: &str) -> String {
+        self.made += 1;
+        hashed(&[kind, &self.made.to_string()])
+    }
+
+    fn squash(&mut self, pr: u64, by: Actor) -> Result<SquashMerge, TrackerError> {
+        let pull = self.pull_mut(pr)?.pull.clone();
+        let tip = self.tips.get(&pull.base_ref).cloned();
+        let made = match &tip {
+            Some(tip) => self.join(&pull.base_ref, tip, &pull.head_sha),
+            None => FakeMerge::Tree(self.learn(&pull.head_sha).tree),
+        };
+        let tree = match made {
+            FakeMerge::Tree(tree) => tree,
+            FakeMerge::Conflict => {
+                return Ok(SquashMerge::Refused {
+                    message: "Pull Request has merge conflicts".into(),
+                });
+            }
+            FakeMerge::NoAnswer => return Err(no_answer()),
+        };
+        let sha = if self.commits.contains_key(SQUASHED_AS) {
+            self.fresh_id("squash")
+        } else {
+            SQUASHED_AS.to_owned()
+        };
+        if let Some(tip) = &tip {
+            let kept: Vec<_> = self
+                .files
+                .iter()
+                .filter(|((_, at), _)| at == tip)
+                .map(|((path, _), text)| ((path.clone(), sha.clone()), text.clone()))
+                .collect();
+            self.files.extend(kept);
+        }
+        let parents = tip.into_iter().collect();
+        self.commits
+            .insert(sha.clone(), CommitShape { tree, parents });
+        let landed = &mut self.pull_mut(pr)?.pull;
+        landed.merged = true;
+        landed.open = false;
+        self.merges.insert(pr, (by, sha.clone()));
+        self.move_tip(&pull.base_ref, &sha);
+        Ok(SquashMerge::Merged { sha })
+    }
+
+    fn merge_into_ref(
+        &mut self,
+        branch: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<QueueMerge, TrackerError> {
+        let base_tree = self.known(base).ok_or_else(not_found)?.tree;
+        let tip = self.tips.get(branch).cloned().ok_or_else(not_found)?;
+        self.known(head).ok_or_else(not_found)?;
+        self.learn(&tip);
+        if self.holds(&tip, head) {
+            return Ok(QueueMerge::Nothing);
+        }
+        let tree = match self.join(branch, &tip, head) {
+            FakeMerge::Tree(tree) => tree,
+            FakeMerge::Conflict => return Ok(QueueMerge::Conflict),
+            FakeMerge::NoAnswer => return Err(no_answer()),
+        };
+        let sha = self.fresh_id("merge");
+        let shape = CommitShape {
+            tree: tree.clone(),
+            parents: vec![tip.clone(), head.to_owned()],
+        };
+        self.commits.insert(sha.clone(), shape);
+        self.move_tip(branch, &sha);
+        if tip != base {
+            return Err(TrackerError::Other {
+                kind: OtherKind::Parse,
+                message: "the merge is not of the two commits asked for".into(),
+            });
+        }
+        if tree == base_tree {
+            return Ok(QueueMerge::Nothing);
+        }
+        Ok(QueueMerge::Made { sha, tree })
+    }
+
+    fn compare(&mut self, base: &str, head: &str) -> Result<Comparison, TrackerError> {
+        let scripted = (base.to_owned(), head.to_owned());
+        if let Some(known) = self.comparisons.get(&scripted) {
+            return Ok(known.clone());
+        }
+        let from = self.known(base).ok_or_else(not_found)?.tree;
+        let to = self.known(head).ok_or_else(not_found)?.tree;
+        let (from, to) = (self.contents(&from)?, self.contents(&to)?);
+        let mut complete =
+            self.holds(head, base) && from.root == to.root && from.heads.is_subset(&to.heads);
+        let mut files: BTreeMap<String, ComparedFile> = BTreeMap::new();
+        for added in to.heads.difference(&from.heads) {
+            let Some(fake) = self
+                .pulls
+                .values()
+                .find(|fake| fake.pull.head_sha == *added)
+            else {
+                complete = false;
+                continue;
+            };
+            for file in &fake.files {
+                let status = match file.previous_filename {
+                    Some(_) => "renamed",
+                    None => "modified",
+                };
+                files.insert(
+                    file.filename.clone(),
+                    ComparedFile {
+                        filename: file.filename.clone(),
+                        previous_filename: file.previous_filename.clone(),
+                        status: status.into(),
+                    },
+                );
+            }
+        }
+        Ok(Comparison {
+            complete: complete && files.len() < MAX_COMPARED_FILES,
+            files: files.into_values().take(MAX_COMPARED_FILES).collect(),
+        })
+    }
+
+    fn labels_of_pull(&mut self, pr: u64) -> Result<&mut Vec<String>, TrackerError> {
+        self.pull_mut(pr)?;
+        Ok(self.pull_labels.entry(pr).or_default())
+    }
 }
 
 fn key(repo: &str) -> String {
@@ -927,9 +1266,31 @@ impl FakeGitHub {
     }
 
     pub fn set_tip(&self, repo: &str, branch: &str, sha: &str) {
+        self.edit(repo, |at| at.move_tip(branch, sha));
+    }
+
+    pub fn move_tip_before_send(&self, repo: &str, branch: &str, sha: &str) {
         self.edit(repo, |at| {
-            at.tips.insert(branch.to_owned(), sha.to_owned());
+            at.move_before_send = Some((branch.to_owned(), sha.to_owned()));
         });
+    }
+
+    pub fn put_merge(&self, repo: &str, onto: &str, head: &str, merge: FakeMerge) {
+        self.edit(repo, |at| {
+            at.scripted_merges
+                .insert((onto.to_owned(), head.to_owned()), merge);
+        });
+    }
+
+    pub fn put_comparison(&self, repo: &str, base: &str, head: &str, comparison: Comparison) {
+        self.edit(repo, |at| {
+            at.comparisons
+                .insert((base.to_owned(), head.to_owned()), comparison);
+        });
+    }
+
+    pub fn put_ref_run(&self, repo: &str, run: RefRun, jobs: Vec<RefJob>) {
+        self.edit(repo, |at| at.ref_runs.push((run, jobs)));
     }
 
     pub fn put_file(&self, repo: &str, path: &str, sha: &str, text: &str) {
@@ -1575,7 +1936,10 @@ impl Tracker for FakeGitHub {
 
     fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullRequest>, TrackerError> {
         self.read(Op::PullRequest, number.to_string(), repo, |at| {
-            Ok(at.pulls.get(&number).map(|fake| fake.pull.clone()))
+            Ok(at.pulls.get(&number).map(|fake| PullRequest {
+                mergeable: at.mergeable(&fake.pull),
+                ..fake.pull.clone()
+            }))
         })
     }
 
@@ -1606,7 +1970,7 @@ impl Tracker for FakeGitHub {
                     head: fake.pull.head_sha.clone(),
                 },
                 checks_running: fake.checks_running || fake.checks == Checks::Pending,
-                mergeable: fake.pull.mergeable,
+                mergeable: at.mergeable(&fake.pull),
                 base: fake.pull.base_ref.clone(),
                 added: 0,
                 removed: 0,
@@ -1694,7 +2058,8 @@ impl Tracker for FakeGitHub {
 
     fn pull_to_merge(&self, repo: &str, pr: u64) -> Result<PullToMerge, TrackerError> {
         let login = self.login.clone();
-        self.read(Op::PullToMerge, pr.to_string(), repo, |at| {
+        self.write(Op::PullToMerge, pr.to_string(), repo, |at| {
+            let test_merge = at.test_merge(pr);
             let pull = &at.pulls.get(&pr).ok_or_else(not_found)?.pull;
             let merge = at.merges.get(&pr);
             let author = at.authors.get(&pr).cloned();
@@ -1704,7 +2069,7 @@ impl Tracker for FakeGitHub {
                 draft: pull.is_draft,
                 merged: pull.merged,
                 merged_by: merge.map(|(by, _)| by.clone()),
-                merge_commit_sha: merge.map(|(_, sha)| sha.clone()),
+                merge_commit_sha: merge.map(|(_, sha)| sha.clone()).or(test_merge),
                 head_sha: pull.head_sha.clone(),
                 head_repo: Some(if pull.cross_repository {
                     "stranger/fork".to_owned()
@@ -1712,7 +2077,7 @@ impl Tracker for FakeGitHub {
                     repo.to_owned()
                 }),
                 base_ref: pull.base_ref.clone(),
-                mergeable: pull.mergeable,
+                mergeable: at.mergeable(pull),
             })
         })
     }
@@ -1781,8 +2146,11 @@ impl Tracker for FakeGitHub {
         let login = self.login.clone();
         let line = format!("{pr} {sha} {message}");
         self.write(Op::SquashMerge, line, repo, |at| {
+            if let Some((branch, tip)) = at.move_before_send.take() {
+                at.move_tip(&branch, &tip);
+            }
             let refusal = at.refusals.get(&pr).cloned();
-            let pull = &mut at.pull_mut(pr)?.pull;
+            let pull = &at.pull_mut(pr)?.pull;
             let refusal = refusal.or_else(|| {
                 if !pull.open || pull.is_draft {
                     Some("Pull Request is not mergeable".to_owned())
@@ -1795,13 +2163,7 @@ impl Tracker for FakeGitHub {
             if let Some(message) = refusal {
                 return Ok(SquashMerge::Refused { message });
             }
-            pull.merged = true;
-            pull.open = false;
-            at.merges
-                .insert(pr, (person(&login), SQUASHED_AS.to_owned()));
-            Ok(SquashMerge::Merged {
-                sha: SQUASHED_AS.to_owned(),
-            })
+            at.squash(pr, person(&login))
         })
     }
 
@@ -2078,6 +2440,157 @@ impl Tracker for FakeGitHub {
             },
         )
     }
+
+    fn create_queue_ref(
+        &self,
+        repo: &str,
+        branch: &str,
+        sha: &str,
+    ) -> Result<QueueRef, TrackerError> {
+        queue_branch(branch)?;
+        full_id(sha)?;
+        self.write(Op::CreateQueueRef, format!("{branch} {sha}"), repo, |at| {
+            if at.tips.contains_key(branch) {
+                return Ok(QueueRef::Exists);
+            }
+            if at.known(sha).is_none() {
+                return Ok(QueueRef::Refused {
+                    message: "Object does not exist".into(),
+                });
+            }
+            at.tips.insert(branch.to_owned(), sha.to_owned());
+            Ok(QueueRef::Made)
+        })
+    }
+
+    fn delete_queue_ref(&self, repo: &str, branch: &str) -> Result<QueueRefGone, TrackerError> {
+        queue_branch(branch)?;
+        self.write(Op::DeleteQueueRef, branch.to_owned(), repo, |at| {
+            let Some(old) = at.tips.remove(branch) else {
+                return Ok(QueueRefGone::Missing);
+            };
+            at.learn(&old);
+            Ok(QueueRefGone::Deleted)
+        })
+    }
+
+    fn merge_into_queue_ref(
+        &self,
+        repo: &str,
+        branch: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<QueueMerge, TrackerError> {
+        queue_branch(branch)?;
+        full_id(base)?;
+        full_id(head)?;
+        let line = format!("{branch} {base} {head}");
+        self.write(Op::MergeIntoQueueRef, line, repo, |at| {
+            at.merge_into_ref(branch, base, head)
+        })
+    }
+
+    fn commit_tree(
+        &self,
+        repo: &str,
+        tree: &str,
+        parent: &str,
+        message: &str,
+    ) -> Result<TreeCommit, TrackerError> {
+        full_id(tree)?;
+        full_id(parent)?;
+        let line = format!("{tree} {parent} {message}");
+        self.write(Op::CommitTree, line, repo, |at| {
+            if !at.trees.contains_key(tree) {
+                return Ok(TreeCommit::Refused {
+                    message: "Tree SHA does not exist".into(),
+                });
+            }
+            if at.known(parent).is_none() {
+                return Ok(TreeCommit::Refused {
+                    message: "Parent SHA does not exist or is not a commit object".into(),
+                });
+            }
+            let sha = at.fresh_id("commit");
+            let shape = CommitShape {
+                tree: tree.to_owned(),
+                parents: vec![parent.to_owned()],
+            };
+            at.commits.insert(sha.clone(), shape);
+            Ok(TreeCommit::Made { sha })
+        })
+    }
+
+    fn commit_shape(&self, repo: &str, sha: &str) -> Result<CommitShape, TrackerError> {
+        full_id(sha)?;
+        self.write(Op::CommitShape, sha.to_owned(), repo, |at| {
+            at.known(sha).ok_or_else(not_found)
+        })
+    }
+
+    fn compare_commits(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Comparison, TrackerError> {
+        full_id(base)?;
+        full_id(head)?;
+        self.write(Op::CompareCommits, format!("{base} {head}"), repo, |at| {
+            at.compare(base, head)
+        })
+    }
+
+    fn has_pull_label(&self, repo: &str, pr: u64, label: &str) -> Result<bool, TrackerError> {
+        plain_label(label)?;
+        self.write(Op::HasPullLabel, format!("{pr} {label}"), repo, |at| {
+            let held = at.labels_of_pull(pr)?;
+            Ok(held.iter().any(|name| name.eq_ignore_ascii_case(label)))
+        })
+    }
+
+    fn set_pull_label(
+        &self,
+        repo: &str,
+        pr: u64,
+        label: &str,
+        on: bool,
+    ) -> Result<(), TrackerError> {
+        plain_label(label)?;
+        self.write(Op::SetPullLabel, format!("{pr} {label} {on}"), repo, |at| {
+            let held = at.labels_of_pull(pr)?;
+            let known = held.iter().any(|name| name.eq_ignore_ascii_case(label));
+            if !on {
+                held.retain(|name| !name.eq_ignore_ascii_case(label));
+            } else if !known {
+                held.push(label.to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    fn ref_checks(
+        &self,
+        repo: &str,
+        sha: &str,
+        event: &str,
+        branch: &str,
+        names: &[String],
+    ) -> Result<Vec<RefCheck>, TrackerError> {
+        let asked = RefAsked::new(sha, event, branch)?;
+        let line = format!("{sha} {event} {branch} {}", joined(names));
+        self.read(Op::RefChecks, line, repo, |at| {
+            let runs = at.ref_runs.iter().map(|(run, _)| run.clone()).collect();
+            asked.judge(runs, names, |run| {
+                Ok(at
+                    .ref_runs
+                    .iter()
+                    .find(|(known, _)| known.id == run.id)
+                    .map(|(_, jobs)| jobs.clone())
+                    .unwrap_or_default())
+            })
+        })
+    }
 }
 
 const NO_FAKE_DIRECTOR: &str = "this fake names no director to post as";
@@ -2331,7 +2844,7 @@ mod fake_tracker_as_gh {
     }
 
     impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(fake => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
             Ok(State::ALL
@@ -3162,7 +3675,8 @@ mod fake_github_typed_calls {
                 SetState, SetIssueLabel, RetryStuck, Assign, Unassign, CreateIssueComment, CreatePrComment,
                 EditIssueComment, CreateLabel, EnsureLabels, MarkPrReady, MarkPrDraft, MergePullRequest, SquashMerge, PutFile,
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
-                DirectorPost, DirectorMoveLabel, CouncilPost;
+                DirectorPost, DirectorMoveLabel, CouncilPost,
+                CreateQueueRef, DeleteQueueRef, MergeIntoQueueRef, CommitTree, SetPullLabel;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, OpenBlockers, TextBlockers, ActivitySince, PrFeedback, PullRequest,
@@ -3171,6 +3685,7 @@ mod fake_github_typed_calls {
                 ReviewState, InstructorWrote,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
                 LabelNames, NewestOwn, DirectorComments, TypedComments, CouncilMarked,
+                CommitShape, CompareCommits, HasPullLabel, RefChecks,
         )
         .filter(|(op, writes)| op.writes() != *writes)
         .map(|(op, _)| op)
@@ -4269,7 +4784,7 @@ mod merge_queue {
     }
 
     fn shape_answer(sha: &str, tree: &str, parents: &[&str]) -> Answer {
-        Answer::ok(&serde_json::json!({ "sha": sha, "tree": tree, "parents": parents }).to_string())
+        Answer::ok(serde_json::json!({ "sha": sha, "tree": tree, "parents": parents }).to_string())
     }
 
     fn create_call(branch: &str, sha: &str) -> Vec<String> {
@@ -4577,7 +5092,7 @@ mod merge_queue {
             let files: Vec<_> = (0..count)
                 .map(|n| serde_json::json!({ "filename": format!("f{n}"), "previous_filename": null, "status": "modified" }))
                 .collect();
-            Answer::ok(&serde_json::json!({ "merge_base": base, "files": files }).to_string())
+            Answer::ok(serde_json::json!({ "merge_base": base, "files": files }).to_string())
         };
         let files = |count: usize| -> Box<dyn Fn(&FakeGitHub)> {
             Box::new(move |hub| {
@@ -4728,11 +5243,11 @@ mod merge_queue {
                 gh: vec![
                     (
                         runs_call(),
-                        Answer::ok(&serde_json::Value::from(rows).to_string()),
+                        Answer::ok(serde_json::Value::from(rows).to_string()),
                     ),
                     (
                         jobs_call(8),
-                        Answer::ok(&serde_json::Value::from(listed).to_string()),
+                        Answer::ok(serde_json::Value::from(listed).to_string()),
                     ),
                 ],
                 fake: Box::new(move |hub| {

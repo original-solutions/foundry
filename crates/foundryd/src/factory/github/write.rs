@@ -14,7 +14,8 @@ use serde::Deserialize;
 
 use super::gh::{invalid_argument, parse_error};
 use super::read::{
-    FactoryIdentity, gh_json, gh_pages, is_branch_path, is_plain_file_path, is_plain_ref_name,
+    COMMIT_ROW, FactoryIdentity, commit_row, commit_shape, encode_segment, full_id, gh_json,
+    gh_pages, held_pull_label, is_branch_path, is_plain_file_path, is_plain_ref_name,
     is_safe_branch_name, pull_request,
 };
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
@@ -1127,6 +1128,270 @@ pub fn open_pull_request<G: Gh + ?Sized>(
     ];
     let opened: Opened = gh_json(gh, &args, "the pull request's number and url")?;
     Ok((opened.number, opened.html_url))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueRef {
+    Made,
+    Exists,
+    Refused { message: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueRefGone {
+    Deleted,
+    Missing,
+    Refused { message: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueMerge {
+    Made { sha: String, tree: String },
+    Conflict,
+    Nothing,
+    Refused { message: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeCommit {
+    Made { sha: String },
+    Refused { message: String },
+}
+
+const QUEUE_BRANCHES: [&str; 2] = ["foundry-queue/", "foundry-queue-build/"];
+
+pub(super) fn queue_branch(branch: &str) -> Result<(), TrackerError> {
+    let plain = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    if QUEUE_BRANCHES
+        .iter()
+        .any(|prefix| branch.strip_prefix(prefix).is_some_and(plain))
+    {
+        return Ok(());
+    }
+    Err(invalid_argument(
+        branch,
+        "one name under foundry-queue/ or foundry-queue-build/",
+    ))
+}
+
+fn refused_with(error: &TrackerError) -> Option<(u16, String)> {
+    let TrackerError::Other {
+        kind: OtherKind::Failed,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    let (_, ended) = message.split_once("` exited with status ")?;
+    let (_, said) = ended.split_once("gh: ")?;
+    let (words, status) = said.rsplit_once("HTTP ")?;
+    let status: u16 = status
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    if !matches!(status, 403 | 409 | 422) {
+        return None;
+    }
+    let words = words.trim_end_matches('(').trim();
+    let words = if words.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    Some((status, words))
+}
+
+pub fn create_queue_ref<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    branch: &str,
+    sha: &str,
+) -> Result<QueueRef, TrackerError> {
+    queue_branch(branch)?;
+    full_id(sha)?;
+    let made = gh.gh(&[
+        "api".into(),
+        "-X".into(),
+        "POST".into(),
+        format!("repos/{repo}/git/refs"),
+        "-f".into(),
+        format!("ref=refs/heads/{branch}"),
+        "-f".into(),
+        format!("sha={sha}"),
+    ]);
+    match made {
+        Ok(_) => Ok(QueueRef::Made),
+        Err(error) => match refused_with(&error) {
+            Some((422, words)) if words == "Reference already exists" => Ok(QueueRef::Exists),
+            Some((_, message)) => Ok(QueueRef::Refused { message }),
+            None => Err(error),
+        },
+    }
+}
+
+pub fn delete_queue_ref<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    branch: &str,
+) -> Result<QueueRefGone, TrackerError> {
+    queue_branch(branch)?;
+    let gone = gh.gh(&[
+        "api".into(),
+        "-X".into(),
+        "DELETE".into(),
+        format!("repos/{repo}/git/refs/heads/{branch}"),
+    ]);
+    match gone {
+        Ok(_) => Ok(QueueRefGone::Deleted),
+        Err(error) => match refused_with(&error) {
+            Some((422, words)) if words == "Reference does not exist" => Ok(QueueRefGone::Missing),
+            Some((_, message)) => Ok(QueueRefGone::Refused { message }),
+            None => Err(error),
+        },
+    }
+}
+
+pub fn merge_into_queue_ref<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    branch: &str,
+    base: &str,
+    head: &str,
+) -> Result<QueueMerge, TrackerError> {
+    queue_branch(branch)?;
+    full_id(base)?;
+    full_id(head)?;
+    let base_tree = commit_shape(gh, repo, base)?.tree;
+    let args = vec![
+        "api".to_string(),
+        "-X".into(),
+        "POST".into(),
+        format!("repos/{repo}/merges"),
+        "-f".into(),
+        format!("base={branch}"),
+        "-f".into(),
+        format!("head={head}"),
+        "--jq".into(),
+        "{sha, tree: .commit.tree.sha, parents: [.parents[].sha]}".into(),
+    ];
+    let text = match gh.gh(&args) {
+        Ok(text) => text,
+        Err(error) => {
+            return match refused_with(&error) {
+                Some((409, words)) if words.to_ascii_lowercase().contains("merge conflict") => {
+                    Ok(QueueMerge::Conflict)
+                }
+                Some((_, message)) => Ok(QueueMerge::Refused { message }),
+                None => Err(error),
+            };
+        }
+    };
+    if text.trim().is_empty() {
+        return Ok(QueueMerge::Nothing);
+    }
+    let row = commit_row(&args, &text)?;
+    let joins = |id: &str| {
+        row.parents
+            .iter()
+            .any(|parent| parent.eq_ignore_ascii_case(id))
+    };
+    if row.parents.len() != 2 || !joins(base) || !joins(head) {
+        return Err(parse_error(&args, "a merge of the two commits asked for"));
+    }
+    if row.tree.eq_ignore_ascii_case(&base_tree) {
+        return Ok(QueueMerge::Nothing);
+    }
+    Ok(QueueMerge::Made {
+        sha: row.sha,
+        tree: row.tree,
+    })
+}
+
+pub fn commit_tree<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    tree: &str,
+    parent: &str,
+    message: &str,
+) -> Result<TreeCommit, TrackerError> {
+    full_id(tree)?;
+    full_id(parent)?;
+    let args = vec![
+        "api".to_string(),
+        "-X".into(),
+        "POST".into(),
+        format!("repos/{repo}/git/commits"),
+        "-f".into(),
+        format!("message={message}"),
+        "-f".into(),
+        format!("tree={tree}"),
+        "-f".into(),
+        format!("parents[]={parent}"),
+        "--jq".into(),
+        COMMIT_ROW.into(),
+    ];
+    let text = match gh.gh(&args) {
+        Ok(text) => text,
+        Err(error) => {
+            return match refused_with(&error) {
+                Some((_, message)) => Ok(TreeCommit::Refused { message }),
+                None => Err(error),
+            };
+        }
+    };
+    let row = commit_row(&args, &text)?;
+    let asked = row.tree.eq_ignore_ascii_case(tree)
+        && matches!(row.parents.as_slice(), [only] if only.eq_ignore_ascii_case(parent));
+    if !asked {
+        return Err(parse_error(
+            &args,
+            "a commit of the tree and parent asked for",
+        ));
+    }
+    Ok(TreeCommit::Made { sha: row.sha })
+}
+
+pub fn set_pull_label<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+    label: &str,
+    on: bool,
+) -> Result<(), TrackerError> {
+    let held = held_pull_label(gh, repo, pr, label)?;
+    let labels = format!("repos/{repo}/issues/{pr}/labels");
+    match held {
+        None if on => gh
+            .gh(&[
+                "api".into(),
+                "-X".into(),
+                "POST".into(),
+                labels,
+                "-f".into(),
+                format!("labels[]={label}"),
+            ])
+            .map(drop),
+        Some(name) if !on => match gh.gh(&[
+            "api".into(),
+            "-X".into(),
+            "DELETE".into(),
+            format!("{labels}/{}", encode_segment(&name)),
+        ]) {
+            Err(TrackerError::NotFound { stderr, .. })
+                if stderr.contains("Label does not exist") =>
+            {
+                Ok(())
+            }
+            answer => answer.map(drop),
+        },
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

@@ -515,15 +515,20 @@ fn encode_branch(branch: &str) -> Option<String> {
     if !is_branch_path(branch) {
         return None;
     }
+    let parts: Vec<String> = branch.split('/').map(encode_segment).collect();
+    Some(parts.join("/"))
+}
+
+pub(super) fn encode_segment(text: &str) -> String {
     let mut out = String::new();
-    for byte in branch.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(byte as char);
         } else {
             out.push_str(&format!("%{byte:02X}"));
         }
     }
-    Some(out)
+    out
 }
 
 pub(super) fn is_plain_file_path(path: &str) -> bool {
@@ -3894,6 +3899,323 @@ pub(crate) mod case_sensitive {
             finish(args, answer)
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitShape {
+    pub tree: String,
+    pub parents: Vec<String>,
+}
+
+pub(super) const COMMIT_ROW: &str = "{sha, tree: .tree.sha, parents: [.parents[].sha]}";
+const COMMIT_EXPECTED: &str = "JSON of a commit's id, tree and parents";
+
+#[derive(serde::Deserialize)]
+pub(super) struct CommitRow {
+    pub(super) sha: String,
+    pub(super) tree: String,
+    pub(super) parents: Vec<String>,
+}
+
+pub(super) fn commit_row(args: &[String], text: &str) -> Result<CommitRow, TrackerError> {
+    let row: CommitRow = decode(args, COMMIT_EXPECTED, text)?;
+    let whole = [&row.sha, &row.tree]
+        .into_iter()
+        .chain(&row.parents)
+        .all(|id| is_commit_id(id));
+    if whole {
+        Ok(row)
+    } else {
+        Err(parse_error(args, COMMIT_EXPECTED))
+    }
+}
+
+pub(super) fn full_id(id: &str) -> Result<(), TrackerError> {
+    if is_commit_id(id) {
+        Ok(())
+    } else {
+        Err(invalid_argument(id, "a full commit id"))
+    }
+}
+
+pub fn commit_shape<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<CommitShape, TrackerError> {
+    full_id(sha)?;
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/git/commits/{sha}"),
+        "--jq".into(),
+        COMMIT_ROW.into(),
+    ];
+    let row = commit_row(&args, &gh.gh(&args)?)?;
+    if !row.sha.eq_ignore_ascii_case(sha) {
+        return Err(parse_error(&args, "the commit asked for"));
+    }
+    Ok(CommitShape {
+        tree: row.tree,
+        parents: row.parents,
+    })
+}
+
+pub const MAX_COMPARED_FILES: usize = 300;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct ComparedFile {
+    pub filename: String,
+    #[serde(default)]
+    pub previous_filename: Option<String>,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    pub files: Vec<ComparedFile>,
+    pub complete: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawComparison {
+    merge_base: String,
+    files: Vec<ComparedFile>,
+}
+
+pub fn compare_commits<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    base: &str,
+    head: &str,
+) -> Result<Comparison, TrackerError> {
+    full_id(base)?;
+    full_id(head)?;
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/compare/{base}...{head}"),
+        "--jq".into(),
+        "{merge_base: .merge_base_commit.sha, files: [.files | .[] | {filename, previous_filename, status}]}".into(),
+    ];
+    let raw: RawComparison = gh_json(gh, &args, "JSON of a comparison's base and files")?;
+    let unreadable = |file: &ComparedFile| {
+        file.filename.is_empty()
+            || file.status.is_empty()
+            || file.previous_filename.as_deref() == Some("")
+            || (file.status == "renamed" && file.previous_filename.is_none())
+    };
+    if raw.files.iter().any(unreadable) {
+        return Err(parse_error(&args, "a path and a status for each file"));
+    }
+    Ok(Comparison {
+        complete: raw.files.len() < MAX_COMPARED_FILES && raw.merge_base.eq_ignore_ascii_case(base),
+        files: raw.files,
+    })
+}
+
+pub(super) fn plain_label(label: &str) -> Result<(), TrackerError> {
+    if label.trim().is_empty() || matches!(label, "." | "..") {
+        return Err(invalid_argument(label, "a label's name"));
+    }
+    Ok(())
+}
+
+pub(super) fn held_pull_label<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+    label: &str,
+) -> Result<Option<String>, TrackerError> {
+    plain_label(label)?;
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{repo}/issues/{pr}/labels?per_page=100"),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.[].name]".into(),
+    ];
+    let names: Vec<String> = gh_pages(gh, &args, "JSON arrays of label names")?;
+    Ok(names
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(label)))
+}
+
+pub fn has_pull_label<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    pr: u64,
+    label: &str,
+) -> Result<bool, TrackerError> {
+    Ok(held_pull_label(gh, repo, pr, label)?.is_some())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefCheckState {
+    NoRun,
+    Missing,
+    Passed,
+    Pending,
+    Interrupted,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefCheck {
+    pub name: String,
+    pub state: RefCheckState,
+    pub conclusion: String,
+    pub run: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct RefRun {
+    pub id: u64,
+    pub workflow_id: u64,
+    pub event: String,
+    pub head_sha: String,
+    pub head_branch: Option<String>,
+    pub same_repo: bool,
+    pub status: String,
+    pub html_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct RefJob {
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+}
+
+pub(super) struct RefAsked<'a> {
+    sha: &'a str,
+    event: &'a str,
+    branch: &'a str,
+    encoded: String,
+}
+
+impl<'a> RefAsked<'a> {
+    pub(super) fn new(sha: &'a str, event: &'a str, branch: &'a str) -> Result<Self, TrackerError> {
+        full_id(sha)?;
+        if event.is_empty() || !event.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            return Err(invalid_argument(event, "a workflow event"));
+        }
+        let encoded = Some(branch)
+            .filter(|branch| is_plain_ref_name(branch))
+            .and_then(encode_branch)
+            .ok_or_else(|| invalid_argument(branch, "a branch name"))?;
+        Ok(Self {
+            sha,
+            event,
+            branch,
+            encoded,
+        })
+    }
+
+    fn made(&self, run: &RefRun) -> bool {
+        run.same_repo
+            && run.event == self.event
+            && run.head_branch.as_deref() == Some(self.branch)
+            && run.head_sha.eq_ignore_ascii_case(self.sha)
+    }
+
+    pub(super) fn judge(
+        &self,
+        runs: Vec<RefRun>,
+        names: &[String],
+        mut jobs_of: impl FnMut(&RefRun) -> Result<Vec<RefJob>, TrackerError>,
+    ) -> Result<Vec<RefCheck>, TrackerError> {
+        let mut newest: BTreeMap<u64, RefRun> = BTreeMap::new();
+        for run in runs.into_iter().filter(|run| self.made(run)) {
+            let known = newest.entry(run.workflow_id).or_insert_with(|| run.clone());
+            if run.id > known.id {
+                *known = run;
+            }
+        }
+        let mut read = Vec::new();
+        for run in newest.into_values() {
+            let jobs = jobs_of(&run)?;
+            read.push((run, jobs));
+        }
+        Ok(names.iter().map(|name| ref_check(name, &read)).collect())
+    }
+}
+
+fn ref_check(name: &str, runs: &[(RefRun, Vec<RefJob>)]) -> RefCheck {
+    let link =
+        |run: &RefRun| Some(run.html_url.clone()).filter(|url| crate::git_auth::github_page(url));
+    let check = |state, conclusion, run: Option<&RefRun>| RefCheck {
+        name: name.to_owned(),
+        state,
+        conclusion,
+        run: run.and_then(link),
+    };
+    let mut worst: Option<RefCheck> = None;
+    for (run, jobs) in runs {
+        for job in jobs.iter().filter(|job| job.name == name) {
+            let (state, conclusion) = ref_outcome(&job.status, job.conclusion.as_deref());
+            if worst.as_ref().is_none_or(|known| state > known.state) {
+                worst = Some(check(state, conclusion, Some(run)));
+            }
+        }
+    }
+    if let Some(decided) = worst.take_if(|known| known.state > RefCheckState::Missing) {
+        return decided;
+    }
+    if let Some((run, _)) = runs.iter().find(|(run, _)| run.status != "completed") {
+        return check(RefCheckState::Pending, run.status.clone(), Some(run));
+    }
+    worst.unwrap_or_else(|| match runs.first() {
+        Some((run, _)) => check(RefCheckState::Missing, String::new(), Some(run)),
+        None => check(RefCheckState::NoRun, String::new(), None),
+    })
+}
+
+fn ref_outcome(status: &str, conclusion: Option<&str>) -> (RefCheckState, String) {
+    let (state, word) = actions_outcome(status, conclusion);
+    let state = match state {
+        CheckState::Failed if matches!(conclusion, Some("cancelled" | "timed_out")) => {
+            RefCheckState::Interrupted
+        }
+        CheckState::Failed => RefCheckState::Failed,
+        CheckState::Pending => RefCheckState::Pending,
+        CheckState::Passed => RefCheckState::Passed,
+        CheckState::Missing => RefCheckState::Missing,
+    };
+    (state, word)
+}
+
+pub fn ref_checks<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+    event: &str,
+    branch: &str,
+    names: &[String],
+) -> Result<Vec<RefCheck>, TrackerError> {
+    let asked = RefAsked::new(sha, event, branch)?;
+    let args = vec![
+        "api".to_string(),
+        format!(
+            "repos/{repo}/actions/runs?head_sha={sha}&event={event}&branch={}&per_page=100",
+            asked.encoded
+        ),
+        "--paginate".into(),
+        "--jq".into(),
+        "[.workflow_runs[] | {id, workflow_id, event, head_sha, head_branch, status, html_url, same_repo: (.head_repository.full_name == .repository.full_name)}]".into(),
+    ];
+    let runs: Vec<RefRun> = gh_pages(gh, &args, "JSON arrays of workflow runs")?;
+    asked.judge(runs, names, |run| {
+        let args = vec![
+            "api".to_string(),
+            format!(
+                "repos/{repo}/actions/runs/{}/jobs?filter=latest&per_page=100",
+                run.id
+            ),
+            "--paginate".into(),
+            "--jq".into(),
+            "[.jobs[] | {name, status, conclusion}]".into(),
+        ];
+        gh_pages(gh, &args, "JSON arrays of a run's jobs")
+    })
 }
 
 #[cfg(test)]
