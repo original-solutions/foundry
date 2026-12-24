@@ -197,7 +197,7 @@ The worker checks it. `ORDER` names each waiting pull request it was given once 
 
 ## Protocol and mixed builds
 
-Three constants, because two parts ship before the queue can run. `RELEASE_MANAGER_SINCE` gates the calls that start, read and stop the Release Manager's session. `QUEUE_RECORD_SINCE` gates the queue record. `MERGE_QUEUE_SINCE` comes last and says that a machine can run a queue.
+Four constants, because three parts ship before the queue can run. `MERGE_QUEUE_SETTINGS_SINCE` gates passing `merge_queue` and `release_manager` between machines: an edit or a settings copy from an older build cannot say either, so it is taken with the values this machine holds, and a save that changes either is refused while a machine on an older build is the acting coordinator. `RELEASE_MANAGER_SINCE` gates the calls that start, read and stop the Release Manager's session. `QUEUE_RECORD_SINCE` gates the queue record. `MERGE_QUEUE_SINCE` comes last and says that a machine can run a queue.
 
 `MERGE_QUEUE_SINCE` gates turning the queue on. `merge_queue` can be set to `press` or `auto` only when every machine of the fleet that could take the lease, an offline one included, last reported a build that speaks it. An older build would merge outside the queue. Until then the setting shows `Waits for {machines} to update.` A machine on an older build that joins later stops the queue the same way. It cannot be stopped from taking the lease, and while it holds it the project behaves as it does today: with `autonomy: pr` (Q5) it merges only on a person's press. The guide says not to downgrade a machine while a queue is on. New record fields and steps follow the invariants in `AGENTS.md`.
 
@@ -303,5 +303,5 @@ The check against the code at `c6d3a0d45` settled these, and the issues say them
 - **Words that cannot be read** are never waived by a press.
 - **A pull request put aside by the queue** (sent back twice, refused by GitHub, a lost answer) has a key too, so a press lets it join again.
 - **A fourth line on the card**, `Not in the queue: {why}`, is for one that cannot join yet and needs nobody.
-- **Three protocol constants, not one.** The session's calls and the queue record each ship before the queue can run, so each has its own. `MERGE_QUEUE_SINCE` comes last and still means that a machine can run a queue.
+- **Four protocol constants, not one.** The two settings, the session's calls and the queue record each ship before the queue can run, so each has its own. `MERGE_QUEUE_SINCE` comes last and still means that a machine can run a queue.
 - **The default branch's own checks** are read by workflow run and branch, so a run on another ref at the same commit never counts for them.
