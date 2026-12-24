@@ -577,7 +577,9 @@ fn read_machine_waits(events: &[RunEvent]) -> MachineWaits {
             waits.open.get_or_insert(event.ms);
             continue;
         }
-        if step.as_ref().is_some_and(super::activity::aside) {
+        if step != Some(steps::Step::MachineWaitOver)
+            && step.as_ref().is_some_and(super::activity::aside)
+        {
             continue;
         }
         if let Some(from) = waits.open.take() {
@@ -585,6 +587,10 @@ fn read_machine_waits(events: &[RunEvent]) -> MachineWaits {
         }
     }
     waits
+}
+
+pub(crate) fn waits_for_a_machine(events: &[RunEvent]) -> bool {
+    read_machine_waits(events).open.is_some()
 }
 
 fn machine_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
@@ -599,9 +605,10 @@ pub(crate) fn note_machine_wait(
     cause: CauseStep,
     refused: &placing::Refused,
 ) -> Result<(), RunError> {
-    if refused.allowed == placing::Allowed::Any
-        || read_machine_waits(&ctx.ledger.read(run)?).open.is_some()
-    {
+    if refused.allowed == placing::Allowed::Any {
+        return end_machine_wait(ctx, run, cause);
+    }
+    if waits_for_a_machine(&ctx.ledger.read(run)?) {
         return Ok(());
     }
     ctx.held()?;
@@ -609,6 +616,22 @@ pub(crate) fn note_machine_wait(
         run,
         &steps::Step::MachineWaiting,
         &Cause::new(cause, "machine-waiting"),
+    )
+}
+
+pub(crate) fn end_machine_wait(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: CauseStep,
+) -> Result<(), RunError> {
+    if !waits_for_a_machine(&ctx.ledger.read(run)?) {
+        return Ok(());
+    }
+    ctx.held()?;
+    ctx.write_step(
+        run,
+        &steps::Step::MachineWaitOver,
+        &Cause::new(cause, "machine-wait-over"),
     )
 }
 
@@ -5099,6 +5122,25 @@ mod tests {
                     9
                 ),
                 vec![(2, 5), (7, 9)]
+            );
+        }
+
+        #[test]
+        fn a_wait_that_is_over_excuses_no_more_time_until_the_next_one() {
+            assert_eq!(
+                waits(
+                    &[
+                        (2, "machine-waiting"),
+                        (4, "machine-wait-over"),
+                        (6, "machine-waiting"),
+                    ],
+                    9
+                ),
+                vec![(2, 4), (6, 9)]
+            );
+            assert_eq!(
+                waits(&[(2, "machine-waiting"), (4, "machine-wait-over")], 9),
+                vec![(2, 4)]
             );
         }
 

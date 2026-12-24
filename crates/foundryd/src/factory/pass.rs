@@ -36,7 +36,7 @@
 //!    claim; the issue's order decides).
 //! 6. Ready issues are claimed, those labelled [`PRIORITY_HIGH`] (in any case) first and each
 //!    group oldest first (by number, as the runner orders them), while a run slot is free, claims
-//!    are not paused and `placing::place_run` has a machine. The label orders the project's own
+//!    are not paused and `placing::place_claim` has a machine. The label orders the project's own
 //!    issues only; which project a free machine goes to is the [`Book`]'s. An issue labelled
 //!    `postponed`, one whose older run is gating, and one blocked by an open issue (a dependency
 //!    link, else its `## Depends on` text, read from the snapshot's body) is not claimed. Each
@@ -351,9 +351,11 @@ fn refused_on_host(place: Option<&HostPlace>) -> bool {
 
 /// Whether a run holds a run slot: its events say so, and its host has not refused its create.
 /// The book, the retry of a refused create and the Factory view all count by this.
-fn holds_run_slot(info: &RunInfo, place: Option<&HostPlace>) -> bool {
-    holds_slot(info) && !refused_on_host(place)
+fn holds_run_slot(info: &RunInfo, events: &[RunEvent], place: Option<&HostPlace>) -> bool {
+    holds_slot(info) && !refused_on_host(place) && !building::waits_for_a_machine(events)
 }
+
+const NO_SLOT_TO_RESUME: &str = "the resume waits for a run slot: no run slot is free";
 
 struct DraftRoom<'a> {
     book: &'a Book,
@@ -1408,7 +1410,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             runs: count(
                 known
                     .iter()
-                    .filter(|k| holds_run_slot(&k.info, place(k).as_ref()))
+                    .filter(|k| holds_run_slot(&k.info, &k.events, place(k).as_ref()))
                     .count()
                     + usize::try_from(starting).unwrap_or(usize::MAX),
             ),
@@ -1957,8 +1959,16 @@ impl<'a, 'w> Pass<'a, 'w> {
                 None | Some(State::Triage | State::Building | State::Stuck)
             )
         {
+            let waited = holds_slot(&k.info) && building::waits_for_a_machine(&k.events);
             match resume::advance(&ctx, run)? {
-                ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {}
+                ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => {
+                    if waited && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
+                        if !self.take_run() {
+                            return Ok(NO_SLOT_TO_RESUME.into());
+                        }
+                        building::end_machine_wait(&ctx, run, CauseStep::Advance)?;
+                    }
+                }
                 ResumeStep::NeedsMachine(placing) => {
                     if let (Some(kind), resume::Placing::Resume { .. }) = (k.host(), &placing) {
                         if !world.view.online(Target::Host(kind)) {
@@ -1982,21 +1992,29 @@ impl<'a, 'w> Pass<'a, 'w> {
                         let ended = resume::nowhere_to_move(&ctx, run)?;
                         return Ok(format!("resume: {ended:?}"));
                     }
+                    if waited && !self.take_run() {
+                        return Ok(NO_SLOT_TO_RESUME.into());
+                    }
                     let placed =
                         placing::place_claim(world.view, world.shared, who, reserved, &[], avoid);
-                    return match placed {
+                    let said = match placed {
                         // Its machine is reserved now, whatever the ledger shows of it later.
-                        Ok(target) => {
-                            Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?))
-                        }
+                        Ok(target) => resume::placed(&ctx, run, target)
+                            .map(|placed| format!("resume: {placed:?}")),
                         Err(refused) => {
-                            building::note_machine_wait(&ctx, run, CauseStep::Advance, &refused)?;
-                            Ok(format!(
-                                "the resume waits for a machine: {}",
-                                refused.reasons.join("; ")
-                            ))
+                            building::note_machine_wait(&ctx, run, CauseStep::Advance, &refused)
+                                .map(|()| {
+                                    format!(
+                                        "the resume waits for a machine: {}",
+                                        refused.reasons.join("; ")
+                                    )
+                                })
                         }
                     };
+                    if waited && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
+                        world.book.give_run(self.ticket());
+                    }
+                    return said;
                 }
                 other => return Ok(format!("resume: {other:?}")),
             }
@@ -2041,6 +2059,12 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             Some(other) => Ok(format!("left in {}", other.label())),
         }
+    }
+
+    fn take_run(&self) -> bool {
+        self.world
+            .book
+            .take_run(self.ticket(), self.settings.fleet.max_runs)
     }
 
     fn stop_by_hand(
@@ -2142,15 +2166,15 @@ impl<'a, 'w> Pass<'a, 'w> {
         // nothing starts no round and is done. One that found feedback and had no slot to start
         // its round says `no run slot is free` (and records what it found, so the next read
         // goes to that round): only then is a slot taken, if one is free, and the step run once
-        // more. Only a run in `pr-open` can start a round; one under way holds its slot already.
+        // more. A round under way holds its slot already, unless it waits for an allowed machine.
         let mut none = Slots {
             runs_free: 0,
             gates_free: 0,
         };
         let mut step = feedback::advance(&ctx, run, self.world.shared, &mut none, reserved)?;
-        if k.info.state == Some(State::PrOpen)
+        if (k.info.state == Some(State::PrOpen) || building::waits_for_a_machine(&k.events))
             && matches!(&step, FeedbackStep::Waiting { reason } if reason == feedback::NO_SLOT)
-            && book.take_run(ticket, self.settings.fleet.max_runs)
+            && self.take_run()
         {
             let mut slots = Slots {
                 runs_free: 1,
@@ -2346,7 +2370,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             let freed = of_issue
                 .iter()
                 .filter(|k| {
-                    holds_run_slot(&k.info, self.place(k).as_ref())
+                    holds_run_slot(&k.info, &k.events, self.place(k).as_ref())
                         && matches!(k.info.state, None | Some(State::Triage))
                         && !k.info.session
                 })
@@ -2771,7 +2795,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         workspaces,
                         sessions,
                         // A run whose create the host refused holds no slot, as `holding` counts.
-                        holds_slot: holds_run_slot(&k.info, place.as_ref()),
+                        holds_slot: holds_run_slot(&k.info, &k.events, place.as_ref()),
                         holds_gate: gating::gate_holds_slot(&k.events)
                             || ruling::holds_slot(&k.events),
                         relaunching: relaunching(&k.seen, &k.events),

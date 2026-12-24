@@ -301,7 +301,11 @@ fn a_waiting_gate_keeps_no_machine_its_project_does_not_allow() {
 }
 
 mod a_wait_for_an_allowed_machine {
+    use super::super::a_claim_placed_away_from_its_archived_workspace::steps_of;
     use super::super::a_host_project_s_resume::interrupted_with_its_resume_owed;
+    use super::super::stuck_runs_failed_starts_review_rounds_and_the_fleets_slots::{
+        pass_reviewed, reviewed_pr_open,
+    };
     use super::*;
     use crate::wall::system_ms;
 
@@ -371,6 +375,236 @@ mod a_wait_for_an_allowed_machine {
         the_hundred_hours_pass(&mut rig);
         let report = rig.pass();
         assert!(said_of(&report, &run).starts_with("stuck: "), "{report:?}");
+    }
+
+    const NO_SLOT: &str = "the resume waits for a run slot: no run slot is free";
+
+    fn waiting_on_mini(rig: &mut Rig) -> RunId {
+        add(rig, mini(), "mini");
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let run = a_resume_owed_since_a_hundred_hours(rig);
+        rig.project_settings(|f| f.machines = [mini()].into());
+        rig.view = both_free();
+        rig.shared.paused.insert(mini());
+        assert_eq!(
+            said_after_a_pass(rig, &run),
+            "the resume waits for a machine: mini: paused"
+        );
+        run
+    }
+
+    fn said_after_a_pass(rig: &mut Rig, run: &RunId) -> String {
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        said_of(&report, run)
+    }
+
+    fn holds_a_slot(rig: &Rig) -> bool {
+        let runs = rig.status().runs;
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(rig.book.runs_free(1) == 0, runs[0].holds_slot);
+        runs[0].holds_slot
+    }
+
+    fn times_over(rig: &Rig, run: &RunId) -> usize {
+        steps_of(rig, run)
+            .iter()
+            .filter(|step| *step == "machine-wait-over")
+            .count()
+    }
+
+    #[test]
+    fn a_list_cleared_while_a_resume_waits_brings_the_time_limit_back() {
+        let mut rig = Rig::new();
+        let run = waiting_on_mini(&mut rig);
+        rig.project_settings(|f| f.machines.clear());
+        rig.shared.paused.insert(builder_machine());
+        for _ in 0..2 {
+            let said = said_after_a_pass(&mut rig, &run);
+            assert!(
+                said.starts_with("the resume waits for a machine: "),
+                "{said}"
+            );
+            assert_eq!(times_over(&rig, &run), 1);
+        }
+        assert!(holds_a_slot(&rig));
+        the_hundred_hours_pass(&mut rig);
+        let said = said_after_a_pass(&mut rig, &run);
+        assert!(said.starts_with("stuck: "), "{said}");
+    }
+
+    #[test]
+    fn a_resume_waiting_for_its_allowed_machine_leaves_its_run_slot_to_another_project() {
+        let mut x = Rig::new();
+        let run = waiting_on_mini(&mut x);
+        assert!(!holds_a_slot(&x));
+        x.shared.project_factory.insert(
+            other_project(),
+            ProjectFactory {
+                on: true,
+                logins: vec![LOGIN.into()],
+                ..Default::default()
+            },
+        );
+        let mut y = Rig::new();
+        y.project.id = other_project();
+        y.shared = x.shared.clone();
+        y.view = both_free();
+        y.book = x.book.clone();
+        x.book.seed(other_project(), Held::default());
+        y.hub.ready(5);
+        let report = y.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(report.claimed.len(), 1, "{report:?}");
+
+        x.shared.paused.clear();
+        for _ in 0..2 {
+            assert_eq!(said_after_a_pass(&mut x, &run), NO_SLOT);
+            assert!(targets(&x).is_empty());
+        }
+        x.book.seed(other_project(), Held::default());
+        let said = said_after_a_pass(&mut x, &run);
+        assert_eq!(targets(&x), vec![Target::Machine(mini())], "{said}");
+        assert!(holds_a_slot(&x));
+    }
+
+    #[test]
+    fn a_resume_refused_again_gives_back_the_slot_it_took() {
+        let mut rig = Rig::new();
+        let run = waiting_on_mini(&mut rig);
+        for _ in 0..2 {
+            assert_eq!(
+                said_after_a_pass(&mut rig, &run),
+                "the resume waits for a machine: mini: paused"
+            );
+            assert!(!holds_a_slot(&rig));
+        }
+        assert_eq!(times_over(&rig, &run), 0);
+    }
+
+    #[test]
+    fn a_resume_refused_again_leaves_the_last_slot_to_a_round_due_in_the_same_pass() {
+        let mut rig = Rig::new();
+        let run = waiting_on_mini(&mut rig);
+        let reviewed = reviewed_pr_open(&mut rig, 8);
+        let report = pass_reviewed(&mut rig);
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            said_of(&report, &run),
+            "the resume waits for a machine: mini: paused"
+        );
+        assert_eq!(
+            said_of(&report, &reviewed),
+            "feedback: Waiting { reason: \"mini: paused\" }"
+        );
+        let order: Vec<&RunId> = report.runs.iter().map(|(run, _)| run).collect();
+        assert_eq!(order, vec![&run, &reviewed]);
+    }
+
+    #[test]
+    fn a_round_waiting_for_its_allowed_machine_takes_a_run_slot_when_the_machine_is_back() {
+        let mut rig = Rig::new();
+        add(&mut rig, mini(), "mini");
+        rig.fleet_settings(|f| f.max_runs = 1);
+        rig.project_settings(|f| f.machines = [mini()].into());
+        rig.view = both_free();
+        let run = reviewed_pr_open(&mut rig, 8);
+        let said = |rig: &mut Rig| {
+            let report = pass_reviewed(rig);
+            assert_eq!(report.failed, None, "{report:?}");
+            said_of(&report, &run)
+        };
+        let decided = said(&mut rig);
+        assert!(decided.starts_with("feedback: Decided"), "{decided}");
+        let prepares = said(&mut rig);
+        assert!(prepares.starts_with("feedback: Preparing"), "{prepares}");
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .sample(sample(builder_machine(), 0))
+            .held(builder_machine(), holding())
+            .unreachable(mini(), crate::factory::runs::progress::UNREACHABLE_FOR)
+            .build();
+        let waits = said(&mut rig);
+        assert!(waits.starts_with("feedback: Waiting"), "{waits}");
+        assert!(steps_of(&rig, &run).contains(&"machine-waiting".to_owned()));
+        assert!(!holds_a_slot(&rig));
+
+        let placed = format!("feedback-machine 1 {}", mini());
+        let times_placed = |rig: &Rig| {
+            steps_of(rig, &run)
+                .iter()
+                .filter(|step| step.starts_with(&placed))
+                .count()
+        };
+        assert_eq!(times_placed(&rig), 1);
+        let other = |runs| Held {
+            runs,
+            ..Held::default()
+        };
+        rig.view = both_free();
+        rig.book.seed(other_project(), other(1));
+        let refused = said(&mut rig);
+        assert!(refused.contains("no run slot is free"), "{refused}");
+        assert_eq!(times_placed(&rig), 1);
+        rig.book.seed(other_project(), other(0));
+        let goes_on = said(&mut rig);
+        assert_eq!(times_placed(&rig), 2, "{goes_on}");
+        assert!(holds_a_slot(&rig));
+    }
+
+    fn a_claim_on_the_builder_cut_off(rig: &mut Rig) -> RunId {
+        add(rig, mini(), "mini");
+        rig.fleet_settings(|f| f.max_runs = 1);
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.claimed.len(), 1, "{report:?}");
+        assert_eq!(targets(rig), vec![Target::Machine(builder_machine())]);
+        let run = report.claimed[0].clone();
+        rig.project_settings(|f| f.machines = [mini()].into());
+        rig.shared.paused.insert(mini());
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(mini())
+            .sample(sample(mini(), 0))
+            .held(mini(), holding())
+            .unreachable(
+                builder_machine(),
+                crate::factory::runs::progress::UNREACHABLE_FOR,
+            )
+            .build();
+        assert_eq!(
+            said_after_a_pass(rig, &run),
+            "the resume waits for a machine: mini: paused"
+        );
+        assert!(!holds_a_slot(rig));
+        rig.view = both_free();
+        run
+    }
+
+    #[test]
+    fn a_claim_whose_own_machine_comes_back_takes_a_slot_again_and_stops_waiting() {
+        let mut rig = Rig::new();
+        let run = a_claim_on_the_builder_cut_off(&mut rig);
+        let said = said_after_a_pass(&mut rig, &run);
+        assert!(!said.starts_with("the resume waits"), "{said}");
+        assert_eq!(times_over(&rig, &run), 1, "{said}");
+        assert!(holds_a_slot(&rig));
+    }
+
+    #[test]
+    fn a_claim_whose_own_machine_comes_back_waits_while_the_slots_are_taken() {
+        let mut rig = Rig::new();
+        let run = a_claim_on_the_builder_cut_off(&mut rig);
+        rig.book.seed(
+            other_project(),
+            Held {
+                runs: 1,
+                ..Held::default()
+            },
+        );
+        assert_eq!(said_after_a_pass(&mut rig, &run), NO_SLOT);
+        assert_eq!(times_over(&rig, &run), 0);
     }
 }
 

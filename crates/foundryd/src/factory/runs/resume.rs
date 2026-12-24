@@ -23,7 +23,7 @@
 //!    not deleted) or its machine has been unreachable for 15 minutes. It returns
 //!    [`ResumeStep::NeedsMachine`] until a machine is recorded: placement needs the shared
 //!    settings, which a [`RunContext`] does not carry, so the pass places the run with
-//!    `placing::place_run` and calls [`placed`], which records the machine as a step before it
+//!    `placing::place_claim` and calls [`placed`], which records the machine as a step before it
 //!    acts. The workspace is `fac/<N>-<attempt>-r<k>`, on the pull request's branch (the
 //!    checkout `Branch`, which on the machine that built the run moves the local branch to
 //!    `origin`'s) or on a new branch of its own name from the base. Its create is recorded
@@ -50,7 +50,7 @@
 //!   gone and for the session's text.
 //! - Leave a run whose newest launch is a resume to this step's resend: `start::advance`'s
 //!   resend of the launch would send the build's launch words.
-//! - Place with `placing::place_run` when [`NeedsMachine`](ResumeStep::NeedsMachine) is
+//! - Place with `placing::place_claim` when [`NeedsMachine`](ResumeStep::NeedsMachine) is
 //!   returned, and call [`placed`] with the machine, or call nothing when none qualifies.
 //! - Not call this for a run the gate holds: a run with a recorded pass, or a pull request
 //!   reported since it last entered `building`, is the gate's (`gating`, task 27, also owns a

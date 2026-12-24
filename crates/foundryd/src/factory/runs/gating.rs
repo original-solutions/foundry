@@ -1719,6 +1719,7 @@ impl Log {
             | Step::LaunchEndingSessions
             | Step::SandboxWaiting
             | Step::MachineWaiting
+            | Step::MachineWaitOver
             | Step::LaunchTaken { .. }
             | Step::LaunchResent { .. }
             | Step::WorkspaceRequested { .. }
@@ -2528,6 +2529,9 @@ impl Gate<'_, '_> {
         need: placing::Need,
         room: bool,
     ) -> Result<placing::InLine, RunError> {
+        if !room {
+            super::building::end_machine_wait(self.ctx, self.run, CauseStep::Gate)?;
+        }
         let kind = match need {
             placing::Need::Gate => QueuedKind::Gate,
             placing::Need::Council => QueuedKind::Council,

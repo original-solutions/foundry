@@ -189,6 +189,7 @@ pub(super) fn aside(step: &Step) -> bool {
     matches!(
         step,
         Step::MachineWaiting
+            | Step::MachineWaitOver
             | Step::ForwardWait { .. }
             | Step::ForwardWaitCancelled { .. }
             | Step::CommentRefused { .. }
@@ -325,6 +326,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::StuckDetail { .. }
         | Step::QuestionsCommenting { .. }
         | Step::MachineWaiting
+        | Step::MachineWaitOver
         | Step::ForwardWait { .. }
         | Step::ForwardWaitCancelled { .. }
         | Step::CommentRefused { .. }
@@ -589,6 +591,7 @@ mod truthful_activities {
         let at = "2026-12-02T09:10:00Z".to_owned();
         vec![
             Step::MachineWaiting,
+            Step::MachineWaitOver,
             Step::ForwardWait { k: 2 },
             Step::ForwardWaitCancelled { k: 2 },
             Step::CommentRefused {

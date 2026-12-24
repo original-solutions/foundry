@@ -36,7 +36,7 @@
 //!    conflicts (a `resolve-conflicts-asked` step after the newest `feedback_relaunching` that
 //!    names it, which counts as feedback found with no read, and whose merge-the-base item is first
 //!    in the round), needs a free run slot (`slots.runs_free > 0`, which the round takes: two runs
-//!    in one pass do not both take the last) and a machine from `placing::place_run` (reserved in
+//!    in one pass do not both take the last) and a machine from `placing::place_claim` (reserved in
 //!    `reserved`). Otherwise the pass is [`FeedbackStep::Waiting`] with the reason ([`NO_SLOT`], the
 //!    placement's own, or [`NO_MACHINE`]), nothing is written on GitHub, and the one ledger line is
 //!    the read's step: ` found` (no clean read, so the floor does not move), or for a request alone
@@ -1824,12 +1824,24 @@ fn launch_round(
         title = Some(detail.title);
     }
     // The machine: recorded with the decision, or placed again when the pass was cut before it.
+    let waited = !moving && round.target.is_none() && super::building::waits_for_a_machine(events);
     let target = match round.target {
         Some(target) => target,
+        None if waited && slots.runs_free == 0 => {
+            return Ok(FeedbackStep::Waiting {
+                reason: NO_SLOT.into(),
+            });
+        }
         None => {
             let target = match place_round(ctx, seen, shared, reserved) {
                 Ok(target) => target,
-                Err(refused) => return wait_for_a_machine(ctx, run, &refused),
+                Err(refused) => {
+                    let waiting = wait_for_a_machine(ctx, run, &refused)?;
+                    if waited && refused.allowed == placing::Allowed::Any {
+                        slots.runs_free -= 1;
+                    }
+                    return Ok(waiting);
+                }
             };
             note_step(
                 ctx,
@@ -1845,7 +1857,7 @@ fn launch_round(
             target
         }
     };
-    if moving {
+    if moving || waited {
         slots.runs_free -= 1;
     }
     let placed = Round {
@@ -9221,6 +9233,99 @@ mod tests {
                 .filter(|event| event.data["step"] == "machine-waiting")
                 .count();
             assert_eq!(written, 1);
+        }
+
+        fn only_m1(world: &World) -> SharedSettings {
+            let mut settings = shared();
+            settings.project_factory.insert(
+                world.ctx().project.id,
+                ProjectFactory {
+                    machines: [m1()].into(),
+                    ..ProjectFactory::default()
+                },
+            );
+            settings
+        }
+
+        fn pass(world: &World, settings: &SharedSettings, free: &mut Slots) -> FeedbackStep {
+            advance(
+                &world.ctx(),
+                &world.run,
+                settings,
+                free,
+                &mut Reserved::default(),
+            )
+            .unwrap()
+        }
+
+        fn written(world: &World, step: &str) -> usize {
+            world
+                .events()
+                .iter()
+                .filter(|event| event.data["step"] == step)
+                .count()
+        }
+
+        fn given_up_with_only_its_machine_allowed() -> (World, SharedSettings) {
+            let mut world = World::reviewed();
+            let settings = only_m1(&world);
+            world.rig.worker.on_create(Ok(fresh()));
+            let first = pass(&world, &settings, &mut slots(1));
+            assert!(matches!(first, FeedbackStep::Decided { .. }), "{first:?}");
+            assert_eq!(
+                pass(&world, &settings, &mut slots(1)),
+                FeedbackStep::Preparing(Wait::Workspace)
+            );
+            world.rig.view = StoreView::builder()
+                .unreachable(m1(), UNREACHABLE_FOR)
+                .build();
+            let gives_up = pass(&world, &settings, &mut slots(0));
+            assert!(
+                matches!(gives_up, FeedbackStep::Waiting { .. }),
+                "{gives_up:?}"
+            );
+            assert_eq!(world.steps_of("feedback-machine-given-up").len(), 1);
+            assert_eq!(written(&world, "machine-waiting"), 1);
+            (world, settings)
+        }
+
+        #[test]
+        fn a_round_that_gives_up_its_only_allowed_machine_writes_once_when_the_wait_began() {
+            let (world, settings) = given_up_with_only_its_machine_allowed();
+            let mut free = slots(1);
+            let waits = pass(&world, &settings, &mut free);
+            assert!(matches!(waits, FeedbackStep::Waiting { .. }), "{waits:?}");
+            assert_eq!(free.runs_free, 1);
+            assert_eq!(written(&world, "machine-waiting"), 1);
+            assert_eq!(written(&world, "machine-wait-over"), 0);
+        }
+
+        #[test]
+        fn a_round_that_waited_for_its_allowed_machine_takes_a_run_slot_to_go_on() {
+            let (mut world, settings) = given_up_with_only_its_machine_allowed();
+            world.rig.view = fleet().build();
+            let before = world.count();
+            assert_eq!(
+                pass(&world, &settings, &mut slots(0)),
+                FeedbackStep::Waiting {
+                    reason: NO_SLOT.into()
+                }
+            );
+            assert_eq!(world.count(), before);
+            let mut free = slots(1);
+            pass(&world, &settings, &mut free);
+            assert_eq!(free.runs_free, 0);
+            assert_eq!(world.steps_of("feedback-machine 1 ").len(), 2);
+        }
+
+        #[test]
+        fn a_round_whose_list_is_cleared_while_it_waits_keeps_the_slot_it_took() {
+            let (world, _) = given_up_with_only_its_machine_allowed();
+            let mut free = slots(1);
+            let waits = pass(&world, &shared(), &mut free);
+            assert!(matches!(waits, FeedbackStep::Waiting { .. }), "{waits:?}");
+            assert_eq!(free.runs_free, 0);
+            assert_eq!(written(&world, "machine-wait-over"), 1);
         }
 
         #[test]

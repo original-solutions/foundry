@@ -858,5 +858,66 @@ mod a_busy_fleet_makes_the_gate_wait {
                 assert_eq!(created_at(&rig), vec![Target::Machine(mini())]);
             }
         }
+
+        fn over(rig: &Rig, run: &RunId) -> Vec<u64> {
+            rig.events(run)
+                .iter()
+                .filter(|event| event.data["step"] == "machine-wait-over")
+                .map(|event| event.ms)
+                .collect()
+        }
+
+        fn the_wait_stops_excusing_time(change: impl Fn(&mut SharedSettings), gates_free: u32) {
+            use crate::factory::runs::building::excused_waits;
+            for (mut rig, run, _hub) in [on(), built()] {
+                rig.view = both_free();
+                let mut settings = only_on(&[mini()]);
+                settings.paused.insert(mini());
+                waits(
+                    step_with(&rig, &run, &settings),
+                    "waiting for an allowed machine: mini: paused",
+                );
+                assert!(over(&rig, &run).is_empty());
+                change(&mut settings);
+                for _ in 0..2 {
+                    let step = advance(
+                        &rig.ctx(),
+                        &run,
+                        &settings,
+                        &mut Slots {
+                            runs_free: 1,
+                            gates_free,
+                        },
+                        &crate::factory::placing::Alone,
+                    )
+                    .unwrap();
+                    assert!(
+                        matches!(step, GateStep::Waiting { .. } | GateStep::Queued),
+                        "{step:?}"
+                    );
+                    let ended = over(&rig, &run);
+                    assert_eq!(ended.len(), 1, "{step:?}");
+                    let excused = excused_waits(&rig.events(&run), ended[0] + 1_000_000);
+                    assert!(excused.iter().all(|(_, to)| *to <= ended[0]), "{excused:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_list_cleared_while_a_gate_waits_brings_the_time_limit_back() {
+            the_wait_stops_excusing_time(
+                |settings| {
+                    settings.project_factory.clear();
+                    let every = settings.machines.iter().map(|m| m.id).collect::<Vec<_>>();
+                    settings.paused.extend(every);
+                },
+                1,
+            );
+        }
+
+        #[test]
+        fn a_gate_that_waits_for_a_gate_slot_no_longer_waits_for_its_allowed_machine() {
+            the_wait_stops_excusing_time(|_| {}, 0);
+        }
     }
 }

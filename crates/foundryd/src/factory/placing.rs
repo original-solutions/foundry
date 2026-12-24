@@ -13,8 +13,8 @@
 //! Machines tied on that keep the order of `place`. [`place_claim`] is a run that is also told
 //! which machines are [`Kept`] for a stronger project or a gate (ADR 0109), and passes those over.
 //!
-//! [`place_run`] and [`place_claim`] keep to every limit, the session limit included, and count
-//! each machine they picked earlier with the same [`Reserved`] one session fuller, as the spec's
+//! [`place_claim`] keeps to every limit, the session limit included, and counts
+//! each machine it picked earlier with the same [`Reserved`] one session fuller, as the spec's
 //! shared settings say of a pass that claims more than one issue. A [`Reserved`] made with
 //! [`Reserved::sharing`] counts what a [`Shares`] holds instead, the runs every project's pass
 //! placed, and picks under its lock, so two passes never both take a machine's last session.
@@ -42,7 +42,7 @@ use crate::sandbox::SANDBOX_REASON;
 use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING};
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
-/// later pick: those [`place_run`] and [`place_claim`] picked with this one.
+/// later pick: those [`place_claim`] picked with this one.
 ///
 /// A machine's samples count a run's session only once it has started, after its workspace's
 /// setup, which can take minutes and so outlast the pass that placed it. A `Reserved` made with
@@ -227,7 +227,7 @@ impl<'a> Reserved<'a> {
         }
     }
 
-    /// Counts `machine` one session fuller for every later [`place_run`] with this one: a run
+    /// Counts `machine` one session fuller for every later [`place_claim`] with this one: a run
     /// is placed there whose session its samples do not count yet. Only a `Reserved` that does
     /// not share is counted this way: a sharing one counts its [`Shares`] alone.
     fn hold(&mut self, machine: MachineId) {
@@ -315,6 +315,7 @@ pub struct Slots {
     pub gates_free: u32,
 }
 
+#[cfg(test)]
 pub fn place_run<'a>(
     view: &dyn FleetView,
     settings: &SharedSettings,
