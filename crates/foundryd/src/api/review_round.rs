@@ -381,7 +381,9 @@ impl Progress {
             why: self.why.clone(),
             diff_facts,
             diff_facts_failed: failed.unwrap_or_default(),
-            posted: self.posted,
+            posted: self
+                .posted
+                .filter(|posted| !posted || self.phase != Phase::Done),
         }
     }
 }
