@@ -10985,6 +10985,21 @@ mod tests {
         }
 
         #[test]
+        fn an_overwritten_save_that_left_the_queue_alone_shows_the_queue_that_holds() {
+            let stale = holding(unqueued());
+            let at_a = numbered(&stale, &edit_of(auto()), id(A));
+            let at_b = numbered(&stale, &edit_of(paused(unqueued())), id(B));
+            let out = assert_same_either_way(&at_a, &at_b);
+            assert_eq!(*portal_of(&out), auto());
+            let item = portal_item(&out);
+            assert_eq!(item.kept, Some(SettingValue::ProjectFactory(auto())));
+            assert_eq!(
+                item.lost,
+                Some(SettingValue::ProjectFactory(paused(auto())))
+            );
+        }
+
+        #[test]
         fn a_hidden_queue_change_that_is_the_later_one_holds_and_shows_the_other_as_overwritten() {
             let stale = holding(unqueued());
             let at_c = numbered(&stale, &edit_of(queued(MergeQueue::Press, true)), id(C));
@@ -11146,6 +11161,44 @@ mod tests {
                 Some(SettingValue::ProjectFactory(paused(auto())))
             );
             assert_eq!(item.lost, Some(SettingValue::ProjectFactory(auto())));
+        }
+
+        #[test]
+        fn an_item_an_older_peer_recorded_for_another_save_takes_no_queue_from_the_held_item() {
+            let mut held = holding(auto());
+            let key = SettingKey::ProjectFactory(portal().id);
+            let press = queued(MergeQueue::Press, true);
+            let item = |lost: ProjectFactory, lost_stamp| Overwritten {
+                kept: Some(SettingValue::ProjectFactory(press.clone())),
+                lost: Some(SettingValue::ProjectFactory(lost)),
+                lost_stamp,
+            };
+            let by = |seq, by| Stamp { seq, by };
+            let first = by(held.seq, id(A));
+            held.stamps
+                .insert(StampKey::Overwritten(key.clone()), first);
+            held.overwritten
+                .insert(key.clone(), item(press.clone(), first));
+            let mut older = as_older(&held);
+            older.seq = held.seq + 1;
+            let second = by(older.seq, id(B));
+            older
+                .stamps
+                .insert(StampKey::Overwritten(key.clone()), second);
+            older
+                .overwritten
+                .insert(key.clone(), item(paused(unqueued()), second));
+            older.seen.insert(id(B), older.seq);
+            older.factory_seen.insert(id(B), older.seq);
+            let out = from_older(&held, older);
+            assert_eq!(
+                out.overwritten[&key],
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(auto())),
+                    lost: Some(SettingValue::ProjectFactory(paused(auto()))),
+                    lost_stamp: second,
+                }
+            );
         }
 
         #[test]
