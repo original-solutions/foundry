@@ -1,8 +1,6 @@
 use std::cmp::Reverse;
 
 #[cfg(test)]
-mod histories;
-#[cfg(test)]
 mod tests;
 
 pub const WINDOW: usize = 3;
@@ -283,13 +281,14 @@ pub fn decide(snapshot: &Snapshot) -> Decision {
     if snapshot.required.is_empty() {
         return Decision::default();
     }
-    if let Some(stop) = snapshot.merged.as_ref().and_then(|it| it.other_content()) {
-        if !snapshot.stops.iter().any(|stopped| stopped.why == stop) {
-            return Decision {
-                actions: vec![Action::Stop(stop)],
-                notices: Vec::new(),
-            };
-        }
+    let other_content = snapshot.merged.as_ref().and_then(Merged::other_content);
+    if let Some(stop) = other_content
+        && !snapshot.stops.iter().any(|stopped| stopped.why == stop)
+    {
+        return Decision {
+            actions: vec![Action::Stop(stop)],
+            notices: Vec::new(),
+        };
     }
     Pass::new(snapshot).run()
 }

@@ -173,9 +173,9 @@ impl World {
         NAMES
             .iter()
             .map(|check| {
-                let state = if failing.contains(check) {
-                    CheckState::Failed
-                } else if flaky == Some(*check) && self.flaked.insert((pull, name(&plain))) {
+                let state = if failing.contains(check)
+                    || flaky == Some(*check) && self.flaked.insert((pull, name(&plain)))
+                {
                     CheckState::Failed
                 } else {
                     CheckState::Passed
@@ -389,11 +389,11 @@ impl World {
             return;
         };
         let head = self.pull(number).head.clone();
-        if let Joined::Tree(tree) = self.join(self.tip_tree(), &head, false) {
-            if self.failing(&tree) == self.failing(self.tip_tree()) {
-                let commit = self.commit(tree);
-                self.move_tip(commit);
-            }
+        if let Joined::Tree(tree) = self.join(self.tip_tree(), &head, false)
+            && self.failing(&tree) == self.failing(self.tip_tree())
+        {
+            let commit = self.commit(tree);
+            self.move_tip(commit);
         }
     }
 
@@ -447,10 +447,10 @@ impl World {
             &mut self.snapshot.tip.checks,
         )];
         for pull in &mut self.snapshot.pulls {
-            if let Some(candidate) = &mut pull.candidate {
-                if let Built::Made(content) = &candidate.result {
-                    runs.push((&content.commit, &mut candidate.checks));
-                }
+            if let Some(candidate) = &mut pull.candidate
+                && let Built::Made(content) = &candidate.result
+            {
+                runs.push((&content.commit, &mut candidate.checks));
             }
         }
         for (commit, checks) in runs {
@@ -652,10 +652,9 @@ impl World {
             head: before,
             ..
         }) = pull.candidate.take()
+            && before == head
         {
-            if before == head {
-                pull.earlier.push(content);
-            }
+            pull.earlier.push(content);
         }
         pull.place = Place::Window { entered };
         pull.built = build;
