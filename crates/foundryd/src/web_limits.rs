@@ -251,7 +251,7 @@ mod known_efforts {
         let text = build();
         for line in [
             "export const EFFORTS = [\"low\",\"medium\",\"high\",\"xhigh\",\"max\"];",
-            "export const KNOWN_MODELS = [\"opus\",\"sonnet\",\"haiku\",\"fable\"];",
+            "export const KNOWN_MODELS = [\"opus\",\"sonnet\",\"haiku\",\"fable\",\"claude-opus-5-6\",\"claude-opus-5-5\",\"claude-sonnet-5-6\",\"claude-sonnet-5-5\",\"claude-haiku-5-5\",\"claude-haiku-4-5-20251001\",\"claude-fable-5-2\",\"claude-fable-5-1\"];",
         ] {
             assert!(text.lines().any(|l| l == line), "{line} in {text}");
         }

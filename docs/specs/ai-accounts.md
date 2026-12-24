@@ -67,6 +67,8 @@ One exception, approved by the owner on 2026-12-17 ([#1550](https://github.com/o
 
 The same exception, approved by the owner on 2026-12-17 ([#1702](https://github.com/original-solutions/foundry/issues/1702)): the New session and Start refused frames were re-exported in the same pull request as the `NewSession.tsx` change that matches them, for the same reason.
 
+The same exception, approved by the owner on 2026-12-24 ([#2241](https://github.com/original-solutions/foundry/issues/2241)): the New session HTML references draw the twelve-row picker in the same pull request as the `KNOWN_MODELS` change, for the same reason. The PNG exports still show four rows.
+
 ## Terms this rests on
 
 Re-fetched on 2026-12-13. The full report, with sources, is kept with the brainstorm.
