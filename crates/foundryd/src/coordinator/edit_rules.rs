@@ -6,9 +6,9 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    AGENT_PROVIDERS_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, HOST_GATES_SINCE, LESSONS_SINCE,
-    OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
-    SCHEDULES_SINCE,
+    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE,
+    HOST_GATES_SINCE, LESSONS_SINCE, OVERFLOW_SINCE, POOL_SINCE, RELAY_TURNS_SINCE,
+    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, Edit, LESSON_MAX_BYTES, LESSONS_PER_SKILL, Lesson, Project, ProviderAccounts,
@@ -33,6 +33,7 @@ pub(super) fn breaks(
     let kept = match facts.sender_speaks {
         Some(speaks) => {
             let mut kept = edit.clone();
+            keep_machines(held, &mut kept, speaks);
             if let Err(refusal) = keep_director(held, &mut kept, speaks) {
                 return Ok(Verdict::Breaks(refusal));
             }
@@ -300,6 +301,16 @@ pub(super) fn held_director<'a>(held: &'a SharedSettings, project: &ProjectId) -
         .map_or("", |factory| factory.director.as_str())
 }
 
+pub(super) fn held_machines<'a>(
+    held: &'a SharedSettings,
+    project: &ProjectId,
+) -> Option<&'a BTreeSet<MachineId>> {
+    held.project_factory
+        .get(project)
+        .map(|factory| &factory.machines)
+        .filter(|machines| !machines.is_empty())
+}
+
 pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
     held.factory
         .as_ref()
@@ -310,6 +321,7 @@ pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
 pub(super) struct Held<'a> {
     pub pool: PoolMode,
     pub director: &'a str,
+    pub machines: Option<&'a BTreeSet<MachineId>>,
     pub schedule_effort: Option<&'a str>,
     pub codex: Option<&'a SharedSettings>,
 }
@@ -319,6 +331,10 @@ impl<'a> Held<'a> {
         let director = match edit {
             Edit::SetProjectFactory { project, .. } => held_director(settings, project),
             _ => "",
+        };
+        let machines = match edit {
+            Edit::SetProjectFactory { project, .. } => held_machines(settings, project),
+            _ => None,
         };
         let schedule_effort = match edit {
             Edit::ChangeSchedule { id, .. } => settings
@@ -330,6 +346,7 @@ impl<'a> Held<'a> {
         Self {
             pool: held_pool(settings),
             director,
+            machines,
             schedule_effort,
             codex: (adds_codex(settings, edit) || CODEX_KEYS.contains(edit.key().setting()))
                 .then_some(settings),
@@ -364,7 +381,22 @@ pub(super) fn changes_director(edit: &Edit, held: Held) -> bool {
 }
 
 pub(super) fn held_back_for_director(edit: &Edit, speaks: u16, held: Held) -> bool {
-    changes_director(edit, held) && speaks >= edit.key().setting().since()
+    changes_director(edit, held)
+        && speaks < DIRECTOR_SETTINGS_SINCE
+        && speaks >= edit.key().setting().since()
+}
+
+pub(super) fn changes_machines(edit: &Edit, held: Held) -> bool {
+    let Edit::SetProjectFactory { factory, .. } = edit else {
+        return false;
+    };
+    Some(&factory.machines).filter(|machines| !machines.is_empty()) != held.machines
+}
+
+pub(super) fn held_back_for_machines(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_machines(edit, held)
+        && speaks < ALLOWED_MACHINES_SINCE
+        && speaks >= edit.key().setting().since()
 }
 
 pub(super) fn changes_schedule(edit: &Edit) -> bool {
@@ -414,6 +446,15 @@ pub(super) fn keep_schedule_effort(edit: &mut Edit, speaks: u16) {
     }
     if let Edit::ChangeSchedule { effort, .. } = edit {
         *effort = None;
+    }
+}
+
+pub(super) fn keep_machines(held: &SharedSettings, edit: &mut Edit, speaks: u16) {
+    if speaks >= ALLOWED_MACHINES_SINCE {
+        return;
+    }
+    if let Edit::SetProjectFactory { project, factory } = edit {
+        factory.machines = held_machines(held, project).cloned().unwrap_or_default();
     }
 }
 
@@ -474,6 +515,13 @@ pub(super) fn passed_on_refusal_of(
         return format!(
             "cannot pass a project's Director login on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the Director login needs protocol {DIRECTOR_SETTINGS_SINCE}"
+        );
+    }
+    if held_back_for_machines(edit, speaks, held) {
+        return format!(
+            "cannot pass a project's allowed machines on to {acting}, the acting coordinator, \
+             which speaks protocol {speaks}: the allowed machines need protocol \
+             {ALLOWED_MACHINES_SINCE}"
         );
     }
     if held_back_for_schedule_change(edit, speaks) {

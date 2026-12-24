@@ -66,8 +66,8 @@ use std::time::Duration;
 use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
-    AGENT_PROVIDERS_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, RE_ADDS_SINCE,
-    RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
+    RE_ADDS_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 #[cfg(test)]
 use foundry_proto::messages::{
@@ -104,11 +104,12 @@ mod edit_rules;
 mod merge;
 
 use edit_rules::{
-    Held, LESSON_ROLLOUT, breaks, changes_director, changes_pool, changes_schedule,
-    changes_schedule_effort, changes_schedule_limit, codex_listing_refusal, held_back_for_codex,
-    held_back_for_director, held_back_for_pool, held_back_for_relay, held_back_for_schedule_change,
-    held_back_for_schedule_effort, held_back_for_schedule_limit, held_pool, keep_director,
-    keep_schedule_effort, passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
+    Held, LESSON_ROLLOUT, breaks, changes_director, changes_machines, changes_pool,
+    changes_schedule, changes_schedule_effort, changes_schedule_limit, codex_listing_refusal,
+    held_back_for_codex, held_back_for_director, held_back_for_machines, held_back_for_pool,
+    held_back_for_relay, held_back_for_schedule_change, held_back_for_schedule_effort,
+    held_back_for_schedule_limit, held_pool, keep_director, keep_machines, keep_schedule_effort,
+    passed_on_refusal_of, relay_refusal, template_of, turns_relay_on,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -695,6 +696,7 @@ impl Coordinator {
         if forwarded
             || held_back_for_pool(edit, speaks, held)
             || held_back_for_director(edit, speaks, held)
+            || held_back_for_machines(edit, speaks, held)
             || held_back_for_schedule_change(edit, speaks)
             || held_back_for_schedule_effort(edit, speaks, held)
             || held_back_for_schedule_limit(edit, speaks)
@@ -860,7 +862,7 @@ impl Coordinator {
                                 to == acting && self.peers.is_open(acting, link)
                             });
                             if !on_its_way {
-                                match self.director_kept(from, &look.held, edit) {
+                                match self.project_factory_kept(from, &look.held, edit) {
                                     Err(refusal) => {
                                         if let Some(error) =
                                             self.broke(id, from, sent, refusal, &mut broke_logged)
@@ -1270,6 +1272,11 @@ impl Coordinator {
         } else {
             needs
         };
+        let needs = if changes_machines(edit, held) {
+            needs.max(ALLOWED_MACHINES_SINCE)
+        } else {
+            needs
+        };
         let needs = if changes_schedule(edit) {
             needs.max(SCHEDULE_CHANGES_SINCE)
         } else {
@@ -1315,13 +1322,14 @@ impl Coordinator {
         edit
     }
 
-    fn director_kept(
+    fn project_factory_kept(
         &self,
         from: Option<MachineId>,
         held: &SharedSettings,
         mut edit: Edit,
     ) -> Result<Edit, Refusal> {
         if let Some(speaks) = from.and_then(|from| lock(&self.speaks).get(&from).copied()) {
+            keep_machines(held, &mut edit, speaks);
             keep_director(held, &mut edit, speaks)?;
         }
         Ok(edit)
@@ -10854,10 +10862,36 @@ mod tests {
                 &base(),
                 BEFORE_ALLOWED,
                 without_list(&at_a),
-                &BTreeMap::new(),
+                &BTreeMap::from([(id(A), ALLOWED_MACHINES_SINCE)]),
             );
             assert!(!out.project_factory.contains_key(&portal().id));
             assert!(refused.contains(&SettingKey::ProjectFactory(portal().id)));
+        }
+
+        #[test]
+        fn a_list_lost_on_the_way_through_an_older_machine_comes_back_with_the_same_change() {
+            let at_a = held();
+            let (lost, refused) = with_copy_among(
+                &base(),
+                BEFORE_ALLOWED,
+                without_list(&at_a),
+                &BTreeMap::new(),
+            );
+            assert!(refused.is_empty(), "{refused:?}");
+            assert_eq!(machines_of(&lost), BTreeSet::new());
+            for out in [
+                with_copy(&lost, ALLOWED_MACHINES_SINCE, at_a.clone()),
+                with_copy(&at_a, ALLOWED_MACHINES_SINCE, lost.clone()),
+            ] {
+                assert_eq!(machines_of(&out), [id(A)].into());
+            }
+            let cleared = numbered(&at_a, &edit_of(limited(&[])), id(A));
+            for out in [
+                with_copy(&cleared, ALLOWED_MACHINES_SINCE, at_a.clone()),
+                with_copy(&at_a, ALLOWED_MACHINES_SINCE, cleared.clone()),
+            ] {
+                assert_eq!(machines_of(&out), BTreeSet::new());
+            }
         }
 
         #[test]
