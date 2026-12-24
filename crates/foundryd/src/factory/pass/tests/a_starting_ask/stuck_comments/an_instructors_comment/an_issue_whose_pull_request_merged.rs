@@ -105,7 +105,7 @@ fn is_told_and_not_moved(rig: &mut Rig, run: &RunId) {
 
 type Move = (&'static str, fn(&Rig));
 
-fn moves_that_are_not_the_holds() -> [Move; 4] {
+fn moves_that_are_not_the_holds() -> [Move; 5] {
     [
         ("is closed", |rig| {
             rig.hub.edit(7, |issue| issue.closed = true)
@@ -119,6 +119,10 @@ fn moves_that_are_not_the_holds() -> [Move; 4] {
         }),
         ("no longer carries factory:stuck", |rig| {
             rig.hub.edit_body(7, "tom", AFTER);
+            relabel(rig, "factory:proposed");
+        }),
+        ("no longer carries factory:stuck", |rig| {
+            rig.hub.merge_at(31, "fac/7-1", MERGED);
             relabel(rig, "factory:proposed");
         }),
     ]
