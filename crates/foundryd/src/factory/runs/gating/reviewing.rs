@@ -1246,6 +1246,12 @@ impl Gate<'_, '_> {
                 done.why.as_deref(),
             ));
         };
+        if done.posted == Some(false) {
+            return could_not(&saying(
+                "the review was not posted: post wrote no result",
+                done.why.as_deref(),
+            ));
+        }
         let Some(file) = review::parse(text.as_bytes()) else {
             return could_not("the review session's result file could not be read");
         };
