@@ -9,6 +9,7 @@ pub const SENDS_BACK: u32 = 2;
 const MINUTE_MS: u64 = 60_000;
 const STARVED_MS: u64 = 4 * 60 * MINUTE_MS;
 const LANDING_MS: u64 = 10 * MINUTE_MS;
+const BETWEEN_ASKS_MS: u64 = 2 * MINUTE_MS;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -96,10 +97,16 @@ pub struct Candidate {
     pub result: Built,
     pub built_ms: u64,
     pub checks: Vec<Check>,
-    pub failed: Vec<String>,
+    pub failed: Option<Failure>,
     pub misses: u32,
     pub landing: Option<Landing>,
     pub sent: Option<Sent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub tree: String,
+    pub checks: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +122,7 @@ pub enum Built {
 pub struct Landing {
     pub tip: String,
     pub asked_ms: u64,
+    pub waited_ms: u64,
     pub answer: Option<Landed>,
 }
 
@@ -181,7 +189,7 @@ pub enum Action {
         head: String,
         build: u32,
         on: String,
-        failed: Vec<String>,
+        failed: Option<Failure>,
         misses: u32,
     },
     AskLanding {
@@ -189,6 +197,7 @@ pub enum Action {
         head: String,
         build: u32,
         tip: String,
+        waited_ms: u64,
     },
     Merge {
         pull: u64,
@@ -236,7 +245,6 @@ pub enum Hold {
     MergeRefused(String),
     AnswerLost,
     NoLanding,
-    LandsAnother { candidate: String, landing: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -307,6 +315,15 @@ impl Merged {
     }
 }
 
+impl Candidate {
+    fn failed_before(&self, content: &Content) -> &[String] {
+        self.failed
+            .as_ref()
+            .filter(|failure| failure.tree == content.tree)
+            .map_or(&[], |failure| &failure.checks)
+    }
+}
+
 impl Pull {
     fn current(&self) -> Option<&Candidate> {
         self.candidate
@@ -338,7 +355,7 @@ enum Settled {
 
 #[derive(Default)]
 struct Tries {
-    failed: Vec<String>,
+    failed: Option<Failure>,
     misses: u32,
 }
 
@@ -591,8 +608,11 @@ impl<'a> Pass<'a> {
         let failed = self.with_state(&candidate.checks, |state| state == CheckState::Failed);
         let own = self.not_red(&failed);
         if !own.is_empty() {
-            if self.not_red(&tries.failed).is_empty() {
-                let failed = own;
+            if self.not_red(candidate.failed_before(content)).is_empty() {
+                let failed = Some(Failure {
+                    tree: content.tree.clone(),
+                    checks: own,
+                });
                 return self.build_again(pull, entered, base, Tries { failed, ..tries });
             }
             return self.judge(pull, candidate, content, base, own);
@@ -666,14 +686,19 @@ impl<'a> Pass<'a> {
         base: Base,
         own: Vec<String>,
     ) {
-        let guilty = self.passed_on_the_tip(&own);
-        let guilty_before = self.passed_on_the_tip(&candidate.failed);
-        if base != Base::Tip || guilty.is_empty() || guilty_before.is_empty() {
-            return self.step_out(pull, StepOut::Failed { checks: own });
+        let guilty = self
+            .guilty(&own, candidate.failed_before(content))
+            .filter(|_| base == Base::Tip);
+        match guilty {
+            Some(guilty) => self.send_back(pull, candidate, Fault::Checks(guilty)),
+            None => self.step_out(pull, StepOut::Failed { checks: own }),
         }
-        if let Settled::Same = self.settle(pull, candidate, content, &base) {
-            self.send_back(pull, candidate, Fault::Checks(guilty));
-        }
+    }
+
+    fn guilty(&self, failed: &[String], before: &[String]) -> Option<Vec<String>> {
+        let guilty = self.passed_on_the_tip(failed);
+        let twice = !guilty.is_empty() && !self.passed_on_the_tip(before).is_empty();
+        twice.then_some(guilty)
     }
 
     fn settle(
@@ -683,6 +708,9 @@ impl<'a> Pass<'a> {
         content: &Content,
         base: &Base,
     ) -> Settled {
+        if *base == Base::Tip {
+            return Settled::Same;
+        }
         let tip = &self.snapshot.tip.commit;
         let asked = candidate
             .landing
@@ -690,19 +718,7 @@ impl<'a> Pass<'a> {
             .filter(|landing| landing.tip == *tip);
         match asked.and_then(|landing| landing.answer.as_ref()) {
             Some(Landed::Tree(tree)) if *tree == content.tree => return Settled::Same,
-            Some(Landed::Tree(tree)) => {
-                if *base != Base::Tip {
-                    return Settled::Differs;
-                }
-                self.hold(
-                    pull,
-                    Hold::LandsAnother {
-                        candidate: content.tree.clone(),
-                        landing: tree.clone(),
-                    },
-                );
-                return Settled::Left;
-            }
+            Some(Landed::Tree(_)) => return Settled::Differs,
             Some(Landed::Conflict) => {
                 self.send_back(pull, candidate, Fault::Conflict);
                 return Settled::Left;
@@ -711,14 +727,16 @@ impl<'a> Pass<'a> {
                 self.hold(pull, Hold::NothingToMerge);
                 return Settled::Left;
             }
-            None if *base == Base::Tip => return Settled::Same,
             None => {}
         }
+        let mut waited_ms = 0;
         if let Some(landing) = asked {
-            if self.snapshot.now_ms.saturating_sub(landing.asked_ms) > LANDING_MS {
+            if landing.waited_ms >= LANDING_MS {
                 self.hold(pull, Hold::NoLanding);
                 return Settled::Left;
             }
+            let since_ms = self.snapshot.now_ms.saturating_sub(landing.asked_ms);
+            waited_ms = landing.waited_ms + since_ms.min(BETWEEN_ASKS_MS);
             self.decision
                 .notices
                 .push(Notice::WaitingForLanding { pull: pull.number });
@@ -728,6 +746,7 @@ impl<'a> Pass<'a> {
             head: pull.head.clone(),
             build: candidate.build,
             tip: tip.clone(),
+            waited_ms,
         });
         Settled::Asked
     }
@@ -742,6 +761,7 @@ impl<'a> Pass<'a> {
             return Some(false);
         };
         let base = self.base(&candidate.on);
+        let failed = self.with_state(&candidate.checks, |state| state == CheckState::Failed);
         match out {
             StepOut::Beside { pull: beside } => {
                 let there = self.places.iter().any(|(pull, _)| pull == beside);
@@ -749,12 +769,14 @@ impl<'a> Pass<'a> {
             }
             StepOut::TipRed { .. } => {
                 let tried = matches!(base, Base::Tip | Base::Landed);
-                (!tried || self.red.is_empty()).then_some(false)
+                let still_red = !failed.is_empty() && self.not_red(&failed).is_empty();
+                (!tried || !still_red).then_some(false)
             }
             StepOut::Failed { .. } => match (&candidate.result, &base) {
+                _ if failed.is_empty() => Some(false),
                 (Built::Made(_), Base::Ahead { .. }) => None,
                 (Built::Made(content), Base::Tip | Base::Landed) => {
-                    self.judge_again(pull, candidate, content, &base)
+                    self.judge_again(pull, candidate, content, &base, failed)
                 }
                 _ => Some(false),
             },
@@ -767,14 +789,13 @@ impl<'a> Pass<'a> {
         candidate: &Candidate,
         content: &Content,
         base: &Base,
+        failed: Vec<String>,
     ) -> Option<bool> {
-        let failed = self.with_state(&candidate.checks, |state| state == CheckState::Failed);
-        if !self.not_red(&failed).is_empty() && self.not_red(&candidate.failed).is_empty() {
+        let before = candidate.failed_before(content);
+        if !self.not_red(&failed).is_empty() && self.not_red(before).is_empty() {
             return Some(false);
         }
-        let guilty = self.passed_on_the_tip(&failed);
-        let guilty_before = self.passed_on_the_tip(&candidate.failed);
-        if !guilty.is_empty() && !guilty_before.is_empty() {
+        if let Some(guilty) = self.guilty(&failed, before) {
             return match self.settle(pull, candidate, content, base) {
                 Settled::Same => {
                     self.send_back(pull, candidate, Fault::Checks(guilty));
@@ -787,10 +808,10 @@ impl<'a> Pass<'a> {
         if self.tried_again(&content.commit) {
             return Some(false);
         }
-        let wanted = if guilty.is_empty() {
-            failed
+        let wanted = if self.passed_on_the_tip(&failed).is_empty() {
+            &failed[..]
         } else {
-            candidate.failed.clone()
+            before
         };
         if self.red.is_empty() && wanted.iter().all(|check| unanswered(self.tip_state(check))) {
             self.tip_unanswered.push(Unanswered {
@@ -827,10 +848,6 @@ impl<'a> Pass<'a> {
     }
 
     fn build_afresh(&mut self, pull: &Pull, entered: u64) {
-        if self.building && self.red.is_empty() {
-            self.places.push((pull.number, entered));
-            return;
-        }
         self.build(pull, entered, self.next_base(), Tries::default());
     }
 
@@ -843,8 +860,11 @@ impl<'a> Pass<'a> {
     }
 
     fn build(&mut self, pull: &Pull, entered: u64, on: String, tries: Tries) {
-        self.building = true;
         self.places.push((pull.number, entered));
+        if self.building && self.red.is_empty() {
+            return;
+        }
+        self.building = true;
         self.decision.actions.push(Action::Build {
             pull: pull.number,
             entered,
