@@ -1507,7 +1507,8 @@ impl Inner {
         let (open, known) = self.on_store(move |store| {
             let cursor = store.versions()?.get(&me).copied().unwrap_or(0);
             let mut open = Vec::new();
-            let sessions = store.sessions_of(me)?;
+            let (mut sessions, unreadable) = store.sessions_and_unreadable_of(me)?;
+            sessions.retain(|record| !record.deleted);
             let listed = leftover_markers(&dir, &HashSet::new(), false);
             #[cfg(test)]
             let listed = if refuse_listing {
@@ -1541,7 +1542,9 @@ impl Inner {
             };
             if let Some(known) = &known {
                 remove_orphan_given(&dir, known.iter().copied());
-                codex::sweep(&data.join("accounts"), &(known - &spent));
+                let mut resumable = known - &spent;
+                resumable.extend(unreadable);
+                codex::sweep(&data.join("accounts"), &resumable);
             }
             for record in sessions {
                 let done = match record.body.state {

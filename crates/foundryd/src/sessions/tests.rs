@@ -7729,6 +7729,42 @@ mod codex_sessions {
     }
 
     #[tokio::test]
+    async fn a_restarted_daemon_keeps_the_profile_of_a_session_it_cannot_read() {
+        let c = Codex::new().await;
+        let account = c.f.data.path().join("accounts").join("one");
+        std::fs::create_dir_all(&account).unwrap();
+        let [unread, orphan] = [(); 2].map(|()| {
+            let id = SessionId::random();
+            let path = account.join(format!("foundry-{id}.config.toml"));
+            std::fs::write(&path, PROFILE).unwrap();
+            (id, path)
+        });
+        super::unsettle::put(
+            &c.f,
+            c.f.me,
+            false,
+            Session {
+                id: unread.0,
+                ..c.ended()
+            },
+        );
+        let db = rusqlite::Connection::open(c.f.data.path().join("foundry.db")).unwrap();
+        let spoilt = db
+            .execute(
+                "UPDATE records SET record = json_set(record, '$.body.state', 'a-newer-builds') \
+                 WHERE kind = 'session' AND id = ?1",
+                [unread.0.to_string()],
+            )
+            .unwrap();
+        assert_eq!(spoilt, 1);
+
+        c.f.sessions.adopt().await;
+
+        assert!(unread.1.exists());
+        assert!(!orphan.1.exists());
+    }
+
+    #[tokio::test]
     async fn a_started_session_reads_its_hooks_as_codexs_before_any_restart() {
         use super::codex_hooks::{INTERRUPT, PERMISSION, PROMPT, SESSION_END, payload, post};
 

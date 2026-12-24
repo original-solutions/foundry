@@ -1331,6 +1331,36 @@ mod sessions_and_deleted {
         assert_eq!(store.sessions_of(me).unwrap(), vec![kept.clone()]);
         assert_eq!(store.sessions_and_deleted_of(me).unwrap(), [gone, kept]);
     }
+
+    #[test]
+    fn a_session_row_of_the_owner_this_build_cannot_read_is_named() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let kept = session_at(me, 1, 40, 60, 70);
+        let spoiled = session_at(me, 2, 41, 61, 71);
+        let theirs = session_at(peer, 1, 42, 62, 72);
+        for (record, owner) in [(&kept, me), (&spoiled, me), (&theirs, peer)] {
+            store
+                .apply(&AnyRecord::Session(record.clone()), owner)
+                .unwrap();
+        }
+        let changed = store
+            .db
+            .conn()
+            .execute(
+                "UPDATE records SET record = json_set(record, '$.body.state', 'a-newer-builds') \
+                 WHERE id != ?1",
+                [kept.body.id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 2);
+        insert_unreadable(&store, me, 3, "session", "{}");
+
+        let (sessions, unreadable) = store.sessions_and_unreadable_of(me).unwrap();
+
+        assert_eq!(sessions, [kept]);
+        assert_eq!(unreadable, [spoiled.body.id]);
+    }
 }
 
 /// A session record of `owner` with its id, workspace and terminal numbered.
