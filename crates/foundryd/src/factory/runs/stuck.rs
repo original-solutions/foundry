@@ -91,6 +91,7 @@ mod tests {
             (StuckCode::ThreadGone, "thread-gone"),
             (StuckCode::SessionEndedBadly, "session-ended-badly"),
             (StuckCode::MachineUnreachable, "machine-unreachable"),
+            (StuckCode::ClaimBranchKept, "claim-branch-kept"),
             (
                 StuckCode::ResumeApprovalUnconfirmed,
                 "resume-approval-unconfirmed",

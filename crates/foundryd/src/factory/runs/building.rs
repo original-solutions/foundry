@@ -131,6 +131,7 @@ use crate::factory::messages::{
     self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text,
     time_limit_reason,
 };
+use crate::factory::placing;
 use crate::sessions::factory::SendRefused;
 use crate::sessions::result_line::{self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult};
 use crate::sessions::turns::TurnText;
@@ -558,6 +559,64 @@ pub(crate) fn sandbox_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)>
         .into_iter()
         .map(|(from, to)| (from, to.min(from.saturating_add(longest))))
         .collect()
+}
+
+struct MachineWaits {
+    ended: Vec<(u64, u64)>,
+    open: Option<u64>,
+}
+
+fn read_machine_waits(events: &[RunEvent]) -> MachineWaits {
+    let mut waits = MachineWaits {
+        ended: Vec::new(),
+        open: None,
+    };
+    for event in events {
+        let step = progress::step_text(event).map(|text| steps::Step::parse(&text));
+        if step == Some(steps::Step::MachineWaiting) {
+            waits.open.get_or_insert(event.ms);
+            continue;
+        }
+        if step.as_ref().is_some_and(super::activity::aside) {
+            continue;
+        }
+        if let Some(from) = waits.open.take() {
+            waits.ended.push((from, event.ms));
+        }
+    }
+    waits
+}
+
+fn machine_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
+    let MachineWaits { mut ended, open } = read_machine_waits(events);
+    ended.extend(open.map(|from| (from, now_ms)));
+    ended
+}
+
+pub(crate) fn note_machine_wait(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    cause: CauseStep,
+    refused: &placing::Refused,
+) -> Result<(), RunError> {
+    if refused.allowed == placing::Allowed::Any
+        || read_machine_waits(&ctx.ledger.read(run)?).open.is_some()
+    {
+        return Ok(());
+    }
+    ctx.held()?;
+    ctx.write_step(
+        run,
+        &steps::Step::MachineWaiting,
+        &Cause::new(cause, "machine-waiting"),
+    )
+}
+
+pub(crate) fn excused_waits(events: &[RunEvent], now_ms: u64) -> Vec<(u64, u64)> {
+    let mut waits = server_error_waits(events, now_ms);
+    waits.extend(sandbox_waits(events, now_ms));
+    waits.extend(machine_waits(events, now_ms));
+    waits
 }
 
 pub(super) fn sandbox_waiting_since(events: &[RunEvent]) -> Option<u64> {
@@ -1347,8 +1406,7 @@ fn time_limit_at(
         return skipped("has a review round running, which the gate step finishes");
     }
     let mut excused = excused.to_vec();
-    excused.extend(server_error_waits(&events, now_ms));
-    excused.extend(sandbox_waits(&events, now_ms));
+    excused.extend(excused_waits(&events, now_ms));
     let worked = progress::worked_ms_at(&seen, now_ms, &excused);
     if worked <= ctx.config.limits.minutes.saturating_mul(60_000) {
         return Ok(LimitStep::Within);
@@ -5007,6 +5065,56 @@ mod tests {
     fn stopped(reason: &str) -> LimitStep {
         LimitStep::Stopped {
             reason: reason.into(),
+        }
+    }
+
+    mod machine_wait {
+        use super::*;
+
+        fn waits(steps: &[(u64, &str)], now: u64) -> Vec<(u64, u64)> {
+            let (rig, cell) = timed();
+            let run = run_id(1);
+            building(&rig, &run);
+            for (at, step) in steps {
+                stamp(&cell, at * MINUTE);
+                rig.step(&run, step);
+            }
+            machine_waits(&rig.events(&run), T0 + now * MINUTE)
+                .into_iter()
+                .map(|(from, to)| ((from - T0) / MINUTE, (to - T0) / MINUTE))
+                .collect()
+        }
+
+        #[test]
+        fn a_wait_runs_until_the_run_does_something_else() {
+            assert_eq!(waits(&[], 9), vec![]);
+            assert_eq!(waits(&[(2, "machine-waiting")], 9), vec![(2, 9)]);
+            assert_eq!(
+                waits(
+                    &[
+                        (2, "machine-waiting"),
+                        (5, "resume-requested 1 fac/8-1-r1"),
+                        (7, "machine-waiting"),
+                    ],
+                    9
+                ),
+                vec![(2, 5), (7, 9)]
+            );
+        }
+
+        #[test]
+        fn the_minutes_after_a_wait_still_count() {
+            let (rig, run, cell) = timed_built();
+            let minutes = rig.config.limits.minutes;
+            stamp(&cell, MINUTE);
+            rig.step(&run, "machine-waiting");
+            clock_to(&cell, 50 * 60 * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            rig.step(&run, "resume-requested 1 fac/8-1-r1");
+            clock_to(&cell, (50 * 60 + minutes - 2) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
+            clock_to(&cell, (50 * 60 + minutes) * MINUTE);
+            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
         }
     }
 

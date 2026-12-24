@@ -26161,7 +26161,7 @@ mod a_claim_placed_away_from_its_archived_workspace {
         MachineId(uuid::Uuid::from_u128(0x3))
     }
 
-    fn archived() -> WorkspaceId {
+    pub(super) fn archived() -> WorkspaceId {
         WorkspaceId(uuid::Uuid::from_u128(0x55))
     }
 
@@ -26186,7 +26186,7 @@ mod a_claim_placed_away_from_its_archived_workspace {
             .collect()
     }
 
-    fn steps_of(rig: &Rig, run: &RunId) -> Vec<String> {
+    pub(super) fn steps_of(rig: &Rig, run: &RunId) -> Vec<String> {
         rig.ledger
             .read(run)
             .unwrap()
@@ -26205,7 +26205,7 @@ mod a_claim_placed_away_from_its_archived_workspace {
         }
     }
 
-    fn claimed_with_its_workspace_archived_on_the_builder(rig: &mut Rig) -> RunId {
+    pub(super) fn claimed_with_its_workspace_archived_on_the_builder(rig: &mut Rig) -> RunId {
         let run = RunId::new(REPO, 5, 1).unwrap();
         let cause = Cause::new(CauseStep::Start, "test");
         let step = |step: &str| Event::StepChanged { step: step.into() };

@@ -1408,7 +1408,7 @@ fn room_to_start(
         return Err(NO_SLOT.into());
     }
     place_round(ctx, seen, shared, &mut reserved.counting())
-        .map_err(|reasons| waiting_reason(&reasons))
+        .map_err(|refused| waiting_reason(&refused.reasons))
 }
 
 fn place_round(
@@ -1416,18 +1416,33 @@ fn place_round(
     seen: &Seen,
     shared: &SharedSettings,
     reserved: &mut Reserved<'_>,
-) -> Result<Target, Vec<String>> {
+) -> Result<Target, placing::Refused> {
     let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
         let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id);
-        return placing::place_run(ctx.view, shared, who, reserved);
+        return placing::place_claim(ctx.view, shared, who, reserved, &[], &[]);
+    };
+    let refused = |why: String| placing::Refused {
+        reasons: vec![why],
+        ..placing::Refused::default()
     };
     if !ctx.view.online(Target::Host(kind)) {
-        return Err(vec![format!("host {kind} does not answer")]);
+        return Err(refused(format!("host {kind} does not answer")));
     }
-    let host = ctx.host().map_err(|error| vec![error.to_string()])?;
+    let host = ctx.host().map_err(|error| refused(error.to_string()))?;
     host.map_or(Ok(()), |host| host.room(false))
-        .map_err(|why| vec![why])?;
+        .map_err(refused)?;
     Ok(Target::Host(kind))
+}
+
+fn wait_for_a_machine(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    refused: &placing::Refused,
+) -> Result<FeedbackStep, RunError> {
+    super::building::note_machine_wait(ctx, run, CauseStep::Forward, refused)?;
+    Ok(FeedbackStep::Waiting {
+        reason: waiting_reason(&refused.reasons),
+    })
 }
 
 fn waiting_reason(reasons: &[String]) -> String {
@@ -1814,11 +1829,7 @@ fn launch_round(
         None => {
             let target = match place_round(ctx, seen, shared, reserved) {
                 Ok(target) => target,
-                Err(reasons) => {
-                    return Ok(FeedbackStep::Waiting {
-                        reason: waiting_reason(&reasons),
-                    });
-                }
+                Err(refused) => return wait_for_a_machine(ctx, run, &refused),
             };
             note_step(
                 ctx,
@@ -1907,9 +1918,7 @@ fn launch_round(
                     )?;
                     Ok(FeedbackStep::Preparing(Wait::Workspace))
                 }
-                Err(reasons) => Ok(FeedbackStep::Waiting {
-                    reason: waiting_reason(&reasons),
-                }),
+                Err(refused) => wait_for_a_machine(ctx, run, &refused),
             }
         }
         RoundStep::AwaitingWorkspace => Ok(FeedbackStep::Preparing(Wait::Workspace)),
@@ -9168,6 +9177,50 @@ mod tests {
                 &mut Reserved::default(),
             )
             .unwrap()
+        }
+
+        #[test]
+        fn a_round_that_waits_for_its_allowed_machine_writes_when_the_wait_began() {
+            let mut world = World::reviewed();
+            world.rig.guard = Box::new(HeldFor::new(8));
+            assert!(world.try_go().is_err());
+            world.rig.guard = Box::new(crate::factory::worker::AlwaysHeld(1));
+            assert_eq!(world.decisions().len(), 1);
+            assert!(world.steps_of("feedback-machine").is_empty());
+            let mini = MachineId::random();
+            let mut settings = shared();
+            settings.machines.push(Machine {
+                id: mini,
+                name: "mini".into(),
+                ..settings.machines[0].clone()
+            });
+            settings.project_factory.insert(
+                world.ctx().project.id,
+                ProjectFactory {
+                    machines: [mini].into(),
+                    ..ProjectFactory::default()
+                },
+            );
+            for _ in 0..2 {
+                let waits = advance(
+                    &world.ctx(),
+                    &world.run,
+                    &settings,
+                    &mut slots(1),
+                    &mut Reserved::default(),
+                )
+                .unwrap();
+                let FeedbackStep::Waiting { reason } = waits else {
+                    panic!("{waits:?}");
+                };
+                assert_eq!(reason, "mini: offline");
+            }
+            let written = world
+                .events()
+                .iter()
+                .filter(|event| event.data["step"] == "machine-waiting")
+                .count();
+            assert_eq!(written, 1);
         }
 
         #[test]

@@ -330,6 +330,10 @@ use crate::workspaces::{Checkout, FactoryTag, Setup};
 /// The public reason of a run whose session's machine stayed unreachable.
 pub const MACHINE_UNREACHABLE: &str = "the session's machine has been unreachable for 15 minutes";
 
+pub const CLAIM_BRANCH_KEPT: &str = "every allowed machine still keeps this claim's branch in an \
+     archived workspace, so the claim cannot be made there again: set factory:ready to claim the \
+     issue afresh";
+
 /// The public reason of a run whose session ended and whose next turn could not be read for
 /// [`TURN_FAILING_FOR`]. The call's error stays in the ledger.
 pub const TURN_UNREADABLE: &str =
@@ -1080,6 +1084,22 @@ fn owed_decided(
     decide(ctx, run, events, seen, &mut at, ended)
 }
 
+pub fn nowhere_to_move(ctx: &RunContext<'_>, run: &RunId) -> Result<ResumeStep, RunError> {
+    let events = ctx.ledger.read(run)?;
+    let seen = read_progress(&events);
+    let (closing, _) = closed_issue(ctx, run, &seen)?;
+    if let Some(step) = closing_step(ctx, run, &events, &seen, closing)? {
+        return Ok(step);
+    }
+    stuck(
+        ctx,
+        run,
+        &mut interrupted_at(run, &seen),
+        StuckCode::ClaimBranchKept,
+        Stop::new(CLAIM_BRANCH_KEPT),
+    )
+}
+
 fn interrupted_at(run: &RunId, seen: &Seen) -> Progress {
     let interrupted = Seen {
         current: seen.launched(),
@@ -1319,7 +1339,8 @@ fn session_owner(ctx: &RunContext<'_>, seen: &Seen) -> Option<MachineId> {
 /// read it.
 const ASK_NOTHING_MORE: [StuckCode; 2] =
     [StuckCode::TurnUnreadable, StuckCode::SessionFailedAtLaunch];
-const OWN_STUCK_CODES: [StuckCode; 11] = [
+const OWN_STUCK_CODES: [StuckCode; 12] = [
+    StuckCode::ClaimBranchKept,
     StuckCode::ThreadGone,
     StuckCode::GateFailureUnsent,
     StuckCode::SessionEndedBadly,

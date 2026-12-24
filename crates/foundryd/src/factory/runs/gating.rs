@@ -1718,6 +1718,7 @@ impl Log {
             | Step::LaunchResending { .. }
             | Step::LaunchEndingSessions
             | Step::SandboxWaiting
+            | Step::MachineWaiting
             | Step::LaunchTaken { .. }
             | Step::LaunchResent { .. }
             | Step::WorkspaceRequested { .. }
@@ -2564,6 +2565,7 @@ impl Gate<'_, '_> {
         refused: &placing::Refused,
     ) -> Result<GateStep, RunError> {
         let line = self.queue(log, attempt, need, true)?;
+        super::building::note_machine_wait(self.ctx, self.run, CauseStep::Gate, refused)?;
         let why = refused.of_allowed_machines().unwrap_or_else(|| {
             let head = if refused.paused {
                 placing::MACHINES_PAUSED

@@ -216,7 +216,7 @@ use super::github::{
 };
 use super::lease::LeaseState;
 use super::ledger::Ledger;
-use super::ledger::events::{Event, names};
+use super::ledger::events::{CauseStep, Event, names};
 use super::ledger::list::{RunInfo, holds_slot};
 use super::lifecycle::State;
 use super::messages;
@@ -1974,29 +1974,28 @@ impl<'a, 'w> Pass<'a, 'w> {
                         world.shared,
                         world.project.id,
                     );
-                    let placed = match &placing {
-                        resume::Placing::MovedClaim { avoid } => placing::place_claim(
-                            world.view,
-                            world.shared,
-                            who,
-                            reserved,
-                            &[],
-                            avoid,
-                        )
-                        .map_err(|refused| refused.reasons),
-                        resume::Placing::Resume { .. } => {
-                            placing::place_run(world.view, world.shared, who, reserved)
-                        }
+                    let avoid: &[MachineId] = match &placing {
+                        resume::Placing::MovedClaim { avoid } => avoid,
+                        resume::Placing::Resume { .. } => &[],
                     };
+                    if who.only_allows(avoid) {
+                        let ended = resume::nowhere_to_move(&ctx, run)?;
+                        return Ok(format!("resume: {ended:?}"));
+                    }
+                    let placed =
+                        placing::place_claim(world.view, world.shared, who, reserved, &[], avoid);
                     return match placed {
                         // Its machine is reserved now, whatever the ledger shows of it later.
                         Ok(target) => {
                             Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?))
                         }
-                        Err(reasons) => Ok(format!(
-                            "the resume waits for a machine: {}",
-                            reasons.join("; ")
-                        )),
+                        Err(refused) => {
+                            building::note_machine_wait(&ctx, run, CauseStep::Advance, &refused)?;
+                            Ok(format!(
+                                "the resume waits for a machine: {}",
+                                refused.reasons.join("; ")
+                            ))
+                        }
                     };
                 }
                 other => return Ok(format!("resume: {other:?}")),
@@ -2722,8 +2721,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         .as_ref()
                         .map(|place| place.excused.clone())
                         .unwrap_or_default();
-                    excused.extend(building::server_error_waits(&k.events, now_ms));
-                    excused.extend(building::sandbox_waits(&k.events, now_ms));
+                    excused.extend(building::excused_waits(&k.events, now_ms));
                     let host = kind.map(|kind| {
                         let place = place.clone();
                         RunOnHost {

@@ -1780,6 +1780,7 @@ stuck_codes! {
     ThreadGone => "thread-gone",
     SessionEndedBadly => "session-ended-badly",
     MachineUnreachable => "machine-unreachable",
+    ClaimBranchKept => "claim-branch-kept",
     ResumeApprovalUnconfirmed => "resume-approval-unconfirmed",
     TurnUnreadable => "turn-unreadable",
     SessionFailedAtLaunch => "session-failed-at-launch",
@@ -2427,6 +2428,10 @@ impl PartialEq for ProjectFactory {
 impl ProjectFactory {
     pub fn first_login(&self) -> &str {
         self.logins.first().map_or("", String::as_str)
+    }
+
+    pub fn allowed_machines(&self) -> Option<&BTreeSet<MachineId>> {
+        Some(&self.machines).filter(|machines| !machines.is_empty())
     }
 }
 

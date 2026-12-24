@@ -720,6 +720,7 @@ mod a_busy_fleet_makes_the_gate_wait {
         use super::*;
         use foundry_proto::factory::ProjectFactory;
         use foundry_proto::settings::SharedSettings;
+        use std::sync::Arc;
 
         const NONE_LEFT: &str =
             "no allowed machine is left in the fleet: choose one in Settings → Projects";
@@ -820,6 +821,41 @@ mod a_busy_fleet_makes_the_gate_wait {
                 settings.machines.retain(|m| m.id != mini());
                 waits(step_with(&rig, &run, &settings), NONE_LEFT);
                 nothing_was_counted_or_placed(&rig, &run);
+            }
+        }
+
+        #[test]
+        fn the_hours_a_gate_waits_for_its_allowed_machine_are_left_out_of_the_time_limit() {
+            use crate::factory::runs::building::{LimitStep, time_limit};
+            for (mut rig, run, _hub) in [on(), built()] {
+                let began = rig.events(&run).last().unwrap().ms;
+                assert!(crate::wall::system_ms() - began > 100 * 60 * 60 * 1000);
+                rig.ledger = rig.ledger.at(1).with_wall(Arc::new(move || began));
+                rig.view = both_free();
+                let mut settings = only_on(&[mini()]);
+                settings.paused.insert(mini());
+                for _ in 0..2 {
+                    waits(
+                        step_with(&rig, &run, &settings),
+                        "waiting for an allowed machine: mini: paused",
+                    );
+                    assert_eq!(
+                        time_limit(&rig.ctx(), &run, &[]).unwrap(),
+                        LimitStep::Within
+                    );
+                }
+                nothing_was_counted_or_placed(&rig, &run);
+                let markers = rig
+                    .events(&run)
+                    .iter()
+                    .filter(|event| event.data["step"] == "machine-waiting")
+                    .count();
+                assert_eq!(markers, 1);
+                settings.paused.clear();
+                rig.worker.on_create(Ok(gate_ws(1)));
+                rig.worker.on_start_session(Ok(gsession(1)));
+                step_with(&rig, &run, &settings);
+                assert_eq!(created_at(&rig), vec![Target::Machine(mini())]);
             }
         }
     }

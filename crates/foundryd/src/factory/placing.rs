@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
+use foundry_proto::factory::{FactorySettings, MachineHeld, ProjectFactory, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
@@ -138,6 +138,12 @@ impl<'a> For<'a> {
             .as_ref()
             .filter(|_| need.keeps_to_allowed_machines())
     }
+
+    pub fn only_allows(&self, machines: &[MachineId]) -> bool {
+        self.allowed.as_ref().is_some_and(|allowed| {
+            !allowed.is_empty() && allowed.iter().all(|machine| machines.contains(machine))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -154,8 +160,7 @@ pub fn allowed_machines(
     settings
         .project_factory
         .get(&project)
-        .map(|factory| &factory.machines)
-        .filter(|machines| !machines.is_empty())
+        .and_then(ProjectFactory::allowed_machines)
 }
 
 pub trait GateRoom: Sync {

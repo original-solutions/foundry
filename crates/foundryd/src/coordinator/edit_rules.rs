@@ -307,8 +307,7 @@ pub(super) fn held_machines<'a>(
 ) -> Option<&'a BTreeSet<MachineId>> {
     held.project_factory
         .get(project)
-        .map(|factory| &factory.machines)
-        .filter(|machines| !machines.is_empty())
+        .and_then(ProjectFactory::allowed_machines)
 }
 
 pub(super) fn held_pool(held: &SharedSettings) -> PoolMode {
@@ -390,7 +389,7 @@ pub(super) fn changes_machines(edit: &Edit, held: Held) -> bool {
     let Edit::SetProjectFactory { factory, .. } = edit else {
         return false;
     };
-    Some(&factory.machines).filter(|machines| !machines.is_empty()) != held.machines
+    factory.allowed_machines() != held.machines
 }
 
 pub(super) fn held_back_for_machines(edit: &Edit, speaks: u16, held: Held) -> bool {

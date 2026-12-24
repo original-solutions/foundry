@@ -299,3 +299,164 @@ fn a_waiting_gate_keeps_no_machine_its_project_does_not_allow() {
         Ok(builder_machine())
     );
 }
+
+mod a_wait_for_an_allowed_machine {
+    use super::super::a_host_project_s_resume::interrupted_with_its_resume_owed;
+    use super::*;
+    use crate::wall::system_ms;
+
+    const HUNDRED_HOURS_MS: u64 = 100 * 60 * 60 * 1000;
+
+    fn a_limit_of(rig: &Rig, minutes: u64, head: &str) {
+        let mut hub = rig.hub.lock();
+        hub.config = CONFIG.replace("minutes: 90", &format!("minutes: {minutes}"));
+        hub.head = head.into();
+    }
+
+    fn a_resume_owed_since_a_hundred_hours(rig: &mut Rig) -> RunId {
+        a_limit_of(rig, 1_000_000, SHA);
+        rig.ledger = rig
+            .ledger
+            .at(1)
+            .with_wall(Arc::new(|| system_ms() - HUNDRED_HOURS_MS));
+        interrupted_with_its_resume_owed(rig)
+    }
+
+    fn the_hundred_hours_pass(rig: &mut Rig) {
+        rig.ledger = rig.ledger.at(1).with_wall(Arc::new(system_ms));
+        a_limit_of(rig, 90, SHA2);
+    }
+
+    #[test]
+    fn a_resume_waiting_longer_than_the_time_limit_is_still_placed() {
+        let mut rig = Rig::new();
+        add(&mut rig, mini(), "mini");
+        let run = a_resume_owed_since_a_hundred_hours(&mut rig);
+        rig.project_settings(|f| f.machines = [mini()].into());
+        rig.view = both_free();
+        rig.shared.paused.insert(mini());
+        let waiting = "the resume waits for a machine: mini: paused";
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), waiting);
+        the_hundred_hours_pass(&mut rig);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(said_of(&report, &run), waiting);
+        let runs = rig.status().runs;
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].limits_minutes, Some(90));
+        assert!(runs[0].minutes_used < 60, "{}", runs[0].minutes_used);
+        rig.shared.paused.clear();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            targets(&rig),
+            vec![Target::Machine(mini())],
+            "{}",
+            said_of(&report, &run)
+        );
+    }
+
+    #[test]
+    fn a_resume_waiting_with_no_list_still_uses_up_the_time_limit() {
+        let mut rig = Rig::new();
+        let run = a_resume_owed_since_a_hundred_hours(&mut rig);
+        rig.shared.paused.insert(builder_machine());
+        let first = rig.pass();
+        assert!(
+            said_of(&first, &run).starts_with("the resume waits for a machine: "),
+            "{first:?}"
+        );
+        the_hundred_hours_pass(&mut rig);
+        let report = rig.pass();
+        assert!(said_of(&report, &run).starts_with("stuck: "), "{report:?}");
+    }
+}
+
+mod a_claim_whose_workspace_was_archived {
+    use super::super::a_claim_placed_away_from_its_archived_workspace::{
+        archived, claimed_with_its_workspace_archived_on_the_builder, steps_of,
+    };
+    use super::*;
+
+    fn claimed(machines: &[MachineId]) -> (Rig, RunId) {
+        let mut rig = Rig::new();
+        add(&mut rig, mini(), "mini");
+        add(&mut rig, studio(), "studio");
+        let run = claimed_with_its_workspace_archived_on_the_builder(&mut rig);
+        rig.view = StoreView::builder()
+            .online(me())
+            .online(builder_machine())
+            .online(mini())
+            .online(studio())
+            .sample(sample(builder_machine(), 0))
+            .sample(sample(mini(), 1))
+            .sample(sample(studio(), 2))
+            .held(builder_machine(), holding())
+            .held(mini(), holding())
+            .held(studio(), holding())
+            .workspace(workspace_record(builder_machine(), archived(), "fac/5-1").gone())
+            .build();
+        rig.project_settings(|f| f.machines = machines.iter().copied().collect());
+        (rig, run)
+    }
+
+    #[test]
+    fn it_ends_at_once_when_every_allowed_machine_keeps_its_branch() {
+        let (mut rig, run) = claimed(&[builder_machine()]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(targets(&rig).is_empty(), "{said}");
+        assert!(
+            said.contains("every allowed machine still keeps this claim's branch"),
+            "{said}"
+        );
+        assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_owned()]);
+        rig.hub.issue(5, &[]);
+        rig.hub.ready(5);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            report.claimed,
+            vec![RunId::new(REPO, 5, 2).unwrap()],
+            "{report:?}"
+        );
+        assert_eq!(targets(&rig), vec![Target::Machine(builder_machine())]);
+    }
+
+    #[test]
+    fn it_waits_for_the_allowed_machine_without_its_branch_and_moves_there() {
+        let (mut rig, run) = claimed(&[builder_machine(), mini()]);
+        rig.shared.paused.insert(mini());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert!(targets(&rig).is_empty(), "{said}");
+        assert!(
+            said.starts_with("the resume waits for a machine: "),
+            "{said}"
+        );
+        assert!(said.contains("mini: paused"), "{said}");
+        assert!(!said.contains("studio"), "{said}");
+        rig.shared.paused.clear();
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let said = said_of(&report, &run);
+        assert_eq!(targets(&rig), vec![Target::Machine(mini())], "{said}");
+        let moved = format!("claim-moved {}", mini());
+        assert!(steps_of(&rig, &run).contains(&moved), "{said}");
+    }
+
+    #[test]
+    fn it_waits_when_no_allowed_machine_is_left_in_the_fleet() {
+        let (mut rig, run) = claimed(&[MachineId(uuid::Uuid::from_u128(0x9))]);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(
+            said_of(&report, &run),
+            format!("the resume waits for a machine: {NONE_LEFT}")
+        );
+    }
+}
