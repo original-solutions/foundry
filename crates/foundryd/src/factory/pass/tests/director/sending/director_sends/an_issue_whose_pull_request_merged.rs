@@ -1,11 +1,18 @@
 use super::*;
 
+fn opened(pr: u64) -> Vec<Event> {
+    vec![Event::PrOpened {
+        pr,
+        url: format!("https://github.com/{REPO}/pull/{pr}"),
+    }]
+}
+
 #[test]
-fn is_retried_by_the_director_and_held_at_the_claim() {
+fn that_merges_after_the_directors_retry_is_held_at_the_claim() {
     let mut rig = Rig::new();
-    sends_after(&mut rig, Some(12));
-    rig.hub.merge_at(12, "fac/5-1", "2031-05-06T08:00:00Z");
+    sends_after(&mut rig, opened(12));
     directed(&mut rig, DIRECTOR);
+    rig.hub.merge_at(12, "fac/5-1", "2031-05-06T08:00:00Z");
     assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
 
     rig.fleet_settings(|factory| factory.max_gates = 1);
@@ -27,9 +34,9 @@ fn is_retried_by_the_director_and_held_at_the_claim() {
 fn starts_after_an_edit_by_an_instructor_whose_login_the_factory_also_uses() {
     let mut rig = Rig::new();
     rig.project.logins.push("tom".into());
-    let sends = sends_after(&mut rig, Some(12));
-    rig.hub.merge_at(12, "fac/5-1", "2031-05-06T08:00:00Z");
+    let sends = sends_after(&mut rig, opened(12));
     directed(&mut rig, DIRECTOR);
+    rig.hub.merge_at(12, "fac/5-1", "2031-05-06T08:00:00Z");
     rig.fleet_settings(|factory| factory.max_gates = 1);
     rig.clock.advance(SNAPSHOT_EVERY);
     directed(&mut rig, DIRECTOR);

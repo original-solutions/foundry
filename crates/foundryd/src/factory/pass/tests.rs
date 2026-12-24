@@ -4117,7 +4117,7 @@ mod a_comment_made_while_the_gate_waits {
     }
 
     impl crate::factory::github::Tracker for Honouring {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -6999,7 +6999,7 @@ mod stuck_runs_failed_starts_review_rounds_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Reviewed {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(
             &self,
@@ -13365,6 +13365,20 @@ mod director {
             sendable_as(rig, gh, me())
         }
 
+        fn questions_stop(text: &str) -> String {
+            format!(
+                "{}\n\n<!-- softfac -->",
+                crate::factory::messages::questions(text)
+            )
+        }
+
+        fn stuck_stop(reason: &str) -> String {
+            format!(
+                "{}\n\n<!-- softfac -->",
+                crate::factory::messages::stuck(reason, None, None, None)
+            )
+        }
+
         fn sendable_as(
             rig: &mut Rig,
             gh: Arc<dyn crate::factory::github::Tracker>,
@@ -13374,16 +13388,9 @@ mod director {
             rig.fleet_settings(|f| f.max_gates = 0);
             let hand = hand(rig, gh);
             rig.hub.issue(5, &["factory:needs-info"]);
-            rig.hub.comment_as(
-                5,
-                LOGIN,
-                "**Factory status:** an older stop\n\n<!-- foundry:questions 5 -->",
-            );
-            rig.hub.comment_as(
-                5,
-                LOGIN,
-                "**Factory status:** questions\n\n<!-- foundry:questions 5 -->",
-            );
+            rig.hub
+                .comment_as(5, LOGIN, &questions_stop("1. An older one?"));
+            rig.hub.comment_as(5, LOGIN, &questions_stop("1. Which?"));
             let run = stopped(
                 rig,
                 5,
@@ -14244,16 +14251,9 @@ mod director {
             });
             let hand = hand(rig, gh);
             rig.hub.issue(5, &["factory:stuck"]);
-            rig.hub.comment_as(
-                5,
-                LOGIN,
-                "**Factory status:** an older stop\n\n<!-- foundry:held 5 -->",
-            );
-            rig.hub.comment_as(
-                5,
-                LOGIN,
-                "**Factory status:** stuck: the gate failed\n\n<!-- foundry:held 5 -->",
-            );
+            rig.hub.comment_as(5, LOGIN, &stuck_stop("An older stop."));
+            rig.hub
+                .comment_as(5, LOGIN, &stuck_stop("The gate failed."));
             let run = stopped(
                 rig,
                 5,
@@ -14471,10 +14471,10 @@ mod director {
             }
 
             fn sends(rig: &mut Rig) -> Sends {
-                sends_after(rig, None)
+                sends_after(rig, Vec::new())
             }
 
-            fn sends_after(rig: &mut Rig, opened: Option<u64>) -> Sends {
+            fn sends_after(rig: &mut Rig, before: Vec<Event>) -> Sends {
                 rig.shared.director.stuck_retry = StuckRetryMode::Send;
                 rig.fleet_settings(|f| f.max_gates = 0);
                 let check = Arc::new(Mutex::new(Check::Passed));
@@ -14488,12 +14488,9 @@ mod director {
                     }),
                 );
                 rig.hub.issue(5, &["factory:stuck"]);
-                rig.hub.comment_as(
-                    5,
-                    LOGIN,
-                    "**Factory status:** stuck: the model's server failed\n\n<!-- foundry:held 5 -->",
-                );
-                let run = stuck_on_a_server_error_after(rig, 5, 1, opened);
+                rig.hub
+                    .comment_as(5, LOGIN, &stuck_stop("The model's server failed."));
+                let run = stuck_on_a_server_error_after(rig, 5, 1, before);
                 Sends {
                     run,
                     hand,
@@ -15076,11 +15073,8 @@ mod director {
 
                 rig.hub
                     .edit(5, |issue| issue.labels = vec!["factory:stuck".into()]);
-                rig.hub.comment_as(
-                    5,
-                    LOGIN,
-                    "**Factory status:** stuck again\n\n<!-- foundry:held 5 -->",
-                );
+                rig.hub
+                    .comment_as(5, LOGIN, &stuck_stop("The model's server failed again."));
                 let second = stuck_on_a_server_error_at(&rig, 5, 2);
                 rig.clock.advance(SNAPSHOT_EVERY);
                 directed(&mut rig, DIRECTOR);
@@ -15135,6 +15129,7 @@ mod director {
             }
 
             mod director_thread;
+            mod stop_comment;
         }
 
         mod project_connection {
@@ -16168,14 +16163,14 @@ mod director {
         }
 
         pub(super) fn stuck_on_a_server_error_at(rig: &Rig, issue: u64, attempt: u32) -> RunId {
-            stuck_on_a_server_error_after(rig, issue, attempt, None)
+            stuck_on_a_server_error_after(rig, issue, attempt, Vec::new())
         }
 
         pub(super) fn stuck_on_a_server_error_after(
             rig: &Rig,
             issue: u64,
             attempt: u32,
-            opened: Option<u64>,
+            before: Vec<Event>,
         ) -> RunId {
             let run = RunId::new(REPO, issue, attempt).unwrap();
             let cause = Cause::new(CauseStep::Start, "test");
@@ -16208,10 +16203,7 @@ mod director {
                     },
                 ]
                 .into_iter()
-                .chain(opened.map(|pr| Event::PrOpened {
-                    pr,
-                    url: format!("https://github.com/{REPO}/pull/{pr}"),
-                }))
+                .chain(before)
                 .chain([
                     Event::StepChanged {
                         step: format!("stuck-stop {}", serde_json::to_string(&decision).unwrap()),
@@ -17635,7 +17627,7 @@ mod feedback_and_the_fleets_slots {
     }
 
     impl crate::factory::github::Tracker for Watching {
-        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
+        crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, retry_stuck, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, merge_pull_request, put_file, open_pull_request);
 
         fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), TrackerError> {
             Ok(())
@@ -24264,6 +24256,44 @@ mod a_ruling_waiting_30_minutes_for_the_directors_token {
             1,
             "{report:?}"
         );
+    }
+
+    #[test]
+    fn a_post_under_a_later_comment_of_the_factory_is_not_posted_again() {
+        let mut posted = waiting();
+        pass_at(&mut posted, 30);
+        let body = said(&posted.rig)[0].1.clone();
+        let mut w = waiting();
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        w.rig.hub.comment_as(5, LOGIN, &body);
+        w.rig
+            .hub
+            .comment_as(5, LOGIN, "A comment was dropped.\n\n<!-- softfac -->");
+        let report = pass_at(&mut w, 31);
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(
+            count(&w.rig, &w.run, "ruling-secret-posted 1"),
+            1,
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn a_waiting_comment_from_before_the_lost_post_is_not_taken_as_it() {
+        let mut posted = waiting();
+        pass_at(&mut posted, 30);
+        let body = said(&posted.rig)[0].1.clone();
+        let mut w = waiting();
+        w.rig.hub.comment_as(5, LOGIN, &body);
+        w.rig.hub.fail("issue comment 5 ", 1);
+        w.wall.store(w.t0 + 30 * MINUTE_MS, Ordering::SeqCst);
+        w.rig.pass();
+        assert_eq!(said(&w.rig).len(), 1, "{:?}", w.rig.hub.lock().comments);
+        pass_at(&mut w, 31);
+        assert_eq!(said(&w.rig).len(), 2, "{:?}", w.rig.hub.lock().comments);
+        assert_eq!(count(&w.rig, &w.run, "ruling-secret-posted 1"), 1);
     }
 
     fn issue_reads(rig: &Rig) -> usize {
