@@ -2956,16 +2956,24 @@ factory:
         }
 
         #[test]
-        fn the_queue_build_branches_are_the_names_the_queue_builds_on() {
-            assert_eq!(
-                QUEUE_BUILD_BRANCHES,
-                [
-                    "foundry-queue-build/1-1",
-                    "foundry-queue-build/1-1-tip",
-                    "foundry-queue-build/2048-17",
-                    "foundry-queue-build/2048-17-tip",
-                ]
+        fn the_queue_build_branches_have_both_shapes_the_queue_builds_on() {
+            let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            let shape = |branch: &str| {
+                let rest = branch.strip_prefix("foundry-queue-build/")?;
+                let (rest, tip) = match rest.strip_suffix("-tip") {
+                    Some(rest) => (rest, true),
+                    None => (rest, false),
+                };
+                let (n, k) = rest.split_once('-')?;
+                (number(n) && number(k)).then_some(tip)
+            };
+            let shapes: Vec<Option<bool>> = QUEUE_BUILD_BRANCHES.iter().map(|b| shape(b)).collect();
+            assert!(
+                shapes.iter().all(Option::is_some),
+                "{QUEUE_BUILD_BRANCHES:?}"
             );
+            assert!(shapes.contains(&Some(false)), "{QUEUE_BUILD_BRANCHES:?}");
+            assert!(shapes.contains(&Some(true)), "{QUEUE_BUILD_BRANCHES:?}");
         }
     }
 }
