@@ -44,25 +44,33 @@ pub fn advance(
     if ctx.config.autonomy != Autonomy::Merge {
         return Ok(Next::Later(None));
     }
-    let Some(pass) = gating::council_pass(events) else {
+    let Some(merging) = Merging::of(ctx, run, events, settings, me) else {
         return Ok(Next::Later(None));
-    };
-    let Some(pr) = read_progress(events).last_pr.map(|pull| pull.pr) else {
-        return Ok(Next::Later(None));
-    };
-    let merging = Merging {
-        ctx,
-        run,
-        events,
-        settings,
-        me,
-        pass,
-        pr,
     };
     if merging.queued()? {
         return Ok(Next::Later(None));
     }
-    match merging.step() {
+    unless_finished(merging.step())
+}
+
+pub fn next_step(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    settings: Settings<'_>,
+    me: MachineId,
+) -> Result<Next, RunError> {
+    if !queued(&*settings()?, ctx.project.id) {
+        return advance(ctx, run, events, settings, me);
+    }
+    match Merging::of(ctx, run, events, settings, me) {
+        Some(merging) => unless_finished(merging.finish_sent()),
+        None => Ok(Next::Later(None)),
+    }
+}
+
+fn unless_finished(next: Result<Next, RunError>) -> Result<Next, RunError> {
+    match next {
         Err(RunError::Ledger(LedgerError::AlreadyFinished { .. })) => Ok(Next::Later(None)),
         other => other,
     }
@@ -107,21 +115,33 @@ struct Merging<'a> {
     pr: u64,
 }
 
-impl Merging<'_> {
+impl<'a> Merging<'a> {
+    fn of(
+        ctx: &'a RunContext<'a>,
+        run: &'a RunId,
+        events: &'a [RunEvent],
+        settings: Settings<'a>,
+        me: MachineId,
+    ) -> Option<Self> {
+        Some(Self {
+            ctx,
+            run,
+            events,
+            settings,
+            me,
+            pass: gating::council_pass(events)?,
+            pr: read_progress(events).last_pr?.pr,
+        })
+    }
+
     fn queued(&self) -> Result<bool, RunError> {
         Ok(queued(&*(self.settings)()?, self.ctx.project.id))
     }
 
     fn step(&self) -> Result<Next, RunError> {
         let past = Past::read(self.events, &self.pass.head);
-        if past.held || past.commented {
-            return Ok(Next::Later(None));
-        }
-        if let Some(sha) = &past.recorded {
-            return self.comment(sha);
-        }
-        if past.sent {
-            return self.recover();
+        if past.held || past.commented || past.recorded.is_some() || past.sent {
+            return self.finish(&past);
         }
         if feedback::waiting(self.events) {
             self.look(true, None);
@@ -131,6 +151,23 @@ impl Merging<'_> {
             return Ok(Next::Later(None));
         }
         self.decide(&past)
+    }
+
+    fn finish_sent(&self) -> Result<Next, RunError> {
+        self.finish(&Past::read(self.events, &self.pass.head))
+    }
+
+    fn finish(&self, past: &Past) -> Result<Next, RunError> {
+        if past.held || past.commented {
+            return Ok(Next::Later(None));
+        }
+        if let Some(sha) = &past.recorded {
+            return self.comment(sha);
+        }
+        if past.sent {
+            return self.recover();
+        }
+        Ok(Next::Later(None))
     }
 
     fn look(&self, left: bool, at: Option<Duration>) {
