@@ -1516,12 +1516,6 @@ impl Inner {
             } else {
                 listed
             };
-            let spent: HashSet<SessionId> = sessions
-                .iter()
-                .map(|record| &record.body)
-                .filter(|body| body.state.is_ended() && body.conversation.is_none())
-                .map(|body| body.id)
-                .collect();
             let known: Option<HashSet<SessionId>> = match listed {
                 Ok((found, 0)) => Some(
                     sessions
@@ -1542,9 +1536,9 @@ impl Inner {
             };
             if let Some(known) = &known {
                 remove_orphan_given(&dir, known.iter().copied());
-                let mut resumable = known - &spent;
-                resumable.extend(unreadable);
-                codex::sweep(&data.join("accounts"), &resumable);
+                let mut recorded = known.clone();
+                recorded.extend(unreadable);
+                codex::sweep(&data.join("accounts"), &recorded);
             }
             for record in sessions {
                 let done = match record.body.state {
@@ -2183,7 +2177,6 @@ impl Inner {
                 let job = self.harvest(live.id, body.workspace, hider);
                 let (harvesting, wait, id) =
                     (live.harvesting.clone(), self.harvest_wait(), live.id);
-                let spent = body.conversation.is_none().then(|| body.clone());
                 let (data, dir, secrets, keys) = (
                     self.data.clone(),
                     self.dir.clone(),
@@ -2201,9 +2194,6 @@ impl Inner {
                         tracing::warn!(session = %id, "lessons: the session-end harvest outlasted {wait:?}, so it is abandoned");
                     }
                     end_skills(&data, id).await;
-                    if let Some(spent) = spent {
-                        let _ = blocking(move || codex::remove_profile(&spent)).await;
-                    }
                     remove_files(&dir, secrets.as_deref(), id).await;
                 });
             }
