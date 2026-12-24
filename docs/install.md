@@ -405,6 +405,8 @@ foundryd factory check
 
 It checks `.dw/config.yml`, or the file named after `check`. Each problem prints as `<file>: <field>: <message>`, such as `.dw/config.yml: factory.limits.stuck_rounds: must be an integer of at least 0`, or as `<file>: <message>` for a problem with the whole file, such as `.dw/config.yml: not valid YAML: …`. `<file>` is the file checked, and the check exits 1. A file it cannot read prints `<path>: cannot be read` and exits 1. A key the factory reads and ignores, `factory.owner` or `factory.arbiter`, prints a note and leaves the exit code alone. The check exits 0 when the file loads.
 
+The check also reads the workflows in `.github/workflows/` of the repo the file is in. Each one whose push trigger matches a `foundry-queue-build/` branch prints a note such as `note: .github/workflows/ci.yml: runs on a push to a foundry-queue-build/ branch; leave those branches out before you turn the merge queue on`. The merge queue builds each candidate on a short-lived `foundry-queue-build/` branch, then puts it on a `foundry-queue/` branch for its checks and deletes the build branch. A workflow that runs on every push runs on the build branch too, on a commit nothing checks, and spends runners while the candidate waits. A bare `on: push`, `branches: ['**']`, and a `branches-ignore` that leaves the branch in each give the note. Narrow such a workflow's push trigger, for example to `branches: [main, 'foundry-queue/**']`, before you turn the queue on. The note leaves the exit code alone, and a file with no repo around it gives none.
+
 It cannot check rules that compare the file with the fleet's settings, such as a project's logins against its `instructors`. It reads no network and no secret.
 
 ## Updates
