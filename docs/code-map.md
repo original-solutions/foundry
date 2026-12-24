@@ -16,7 +16,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | Module | Job |
 |--------|-----|
 | `crates/foundryd/src/accounts.rs` | Which Claude sign-ins are removed or live on this machine, and a Claude sign-in on this machine: its private folder under `$FOUNDRY_HOME/accounts/`, the held `claude auth login` terminal, the record it ends in, and the sweep of unnamed folders at daemon start. `crates/foundryd/src/api/accounts.rs` serves its two routes. |
-| `crates/foundryd/src/api/mod.rs` | The HTTP and WebSocket API the web UI calls, with its same-site and carry layers. |
+| `crates/foundryd/src/api/mod.rs` | The HTTP and WebSocket API the web UI calls, with its same-site and carry layers. `crates/foundryd/src/api/hidden.rs` hides the known secrets in an answer, or refuses it when the secret store cannot be read. |
 | `crates/foundryd/src/attention.rs` | Raises and clears attention items: what needs a person and what to do. |
 | `crates/foundryd/src/base64.rs` | Base64 as GitHub writes it, and base64url for JSON Web Tokens. |
 | `crates/foundryd/src/claude_auth.rs` | Claude Code's login check: `claude auth status --json` in a configuration directory, with its 10-second limit and the five ways it reads, and `CLAUDE_CONFIG_DIR`, the variable that names that directory. Sessions, sign-ins and the service read it here. |

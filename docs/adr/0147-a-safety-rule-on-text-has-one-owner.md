@@ -1,0 +1,34 @@
+# 147. A fence, a hidden answer and a read-only session's write check each have one owner
+
+Status: accepted, 2026-12-24
+
+## Context
+
+Three rules keep unsafe text from doing harm, and each was written out in several files:
+
+- Text from an issue, a pull request or a session is put inside a fence longer than any run of the fence's character in it, so it cannot close the fence and read as an instruction. The arbiter, the council, the Director, the gate comment and the issue comments each measured that run themselves.
+- An API answer has the known secrets hidden, and is refused with `503` when the secret store cannot be read. The factory routes, the digest, the events socket and the Director's work each opened the store and wrote the refusal themselves.
+- A gate, review, arbiter or Director session may not write. Three modules compared the worktree's head and `git status` with the commit the session started at.
+
+A change to one copy would leave the others as they were, and no test would say so.
+
+## Decision
+
+- `factory/text.rs` builds every fence and code span. `data_block` takes text as it is given. `unverified_block` cleans it first, then measures it, because cleaning can split a run.
+- `api/hidden.rs` hides an answer or refuses it. The one refusal outside it is `View::hidden_text` in `api/factory.rs`, which stops a write before anything is done and says so. All the strings of an answer are hidden in one read of the store. They are joined by a private-use character between two line breaks: a line break keeps a URL's password inside its own string, and a character that is in no secret keeps a secret from matching across two strings. A string that already holds that character is hidden on its own, since a joined text would split back at the wrong place. An answer is never half hidden.
+- `factory/receipt.rs` decides whether a read-only session wrote. A gate or review read always carries the head. An arbiter's or Director's read from an older worker may not, and then only the paths count. `git status` leaves out gitignored paths, so the check is not told about them.
+- The API's one-word rule for an option of Claude Code has one definition, in `api/factory.rs`.
+- `crates/foundryd/tests/module_graph.rs` fails when a copy of any of these comes back.
+
+## Consequences
+
+- When the secret store cannot be read, every answer hidden through `api/hidden.rs` logs the same line, `not shown: the secret store could not be read`. The answers are unchanged.
+- The council's body file still does not clean the text it fences.
+
+## Code
+
+- `crates/foundryd/src/factory/text.rs`: `data_block`, `unverified_block`, `code_block`, `code_span`
+- `crates/foundryd/src/api/hidden.rs`: `answer`, `shown`, `hide_known`, `hide_strings`, `not_shown`
+- `crates/foundryd/src/factory/receipt.rs`: `read_only_session_wrote`
+- `crates/foundryd/src/api/factory.rs`: `one_word`
+- `crates/foundryd/tests/module_graph.rs`: `fence_owner`, `session_wrote_owner`, `hidden_answer_owner`, `one_word_owner`
