@@ -76,7 +76,7 @@ export type EpochMs = number;
 
 export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, codex?: AgentModel, };
 
-export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, };
+export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, queue?: QueueLine, };
 
 export type FinishedRun = { run: RunId, title: string, outcome: RunOutcome, pr_end: PrEnd | null, pr_url: string | null, };
 
@@ -138,7 +138,7 @@ export type LessonId = string;
 
 export type Limits = { max_sessions: number, max_load_per_core: number, min_free_disk: Bytes, };
 
-export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, conflict?: boolean, merge_note?: string, merge_blocked?: string, gate_attempt?: number, };
+export type LiveRun = { run: RunId, title: string, step: string, machine: MachineId, gate_retries_used: number, minutes_used: number, workspaces: Array<WorkspaceId>, sessions: Array<SessionId>, holds_slot: boolean, holds_gate: boolean, relaunching: boolean, host?: RunOnHost, gating?: boolean, pr_url?: string, claimed_at?: number, built_at?: number, gate_at?: number, activity?: RunActivity, activity_since?: number, ruling?: RunRuling, note?: string, limits_minutes?: number, stop_requested?: boolean, gate_machine?: MachineId, conflict?: boolean, merge_note?: string, merge_blocked?: string, gate_attempt?: number, queue?: RunQueue, };
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
@@ -196,6 +196,10 @@ export type Provider = "claude" | "codex" | "unknown";
 
 export type ProviderAccounts = { order?: Array<IdentityKey>, disabled?: Array<IdentityKey>, removed?: Array<IdentityKey>, returned?: { [key in IdentityKey]: Returned }, };
 
+export type QueueHold = { key: string, text: string, };
+
+export type QueueLine = { line?: string, try_again?: boolean, };
+
 export type ReAddId = string;
 
 export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body: T, };
@@ -213,6 +217,10 @@ export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolea
 export type RunOutcome = "pr-open" | "stuck" | "needs-info";
 
 export type RunParts = { owner: string, repo: string, issue: number, attempt: number, };
+
+export type RunQueue = { state: RunQueueState, head: string, place?: number, why?: string, next?: boolean, holds?: Array<QueueHold>, };
+
+export type RunQueueState = "testing" | "waiting" | "person" | "out";
 
 export type RunRuling = { k: number, ids: Array<string>, machine: string, workspace: string, login?: string, findings?: Array<RunRulingFinding>, comment?: string, could_not_rule?: boolean, };
 

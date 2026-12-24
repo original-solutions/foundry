@@ -1726,6 +1726,7 @@ fn status_body(project: ProjectId, pass: u64, generation: u64) -> FactoryStatus 
         unreadable: vec![],
         gate_infra_detail: vec![],
         director_token_missing: vec![],
+        queue: None,
     }
 }
 
