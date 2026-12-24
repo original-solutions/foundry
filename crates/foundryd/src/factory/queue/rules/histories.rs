@@ -5,6 +5,7 @@ use super::*;
 const SEEDS: std::ops::Range<u64> = 0..600;
 const EVENTS: usize = 120;
 const CALM_ROUNDS: usize = 400;
+const PRESSES: usize = 3;
 const NAMES: [&str; 2] = ["lint", "test"];
 
 type Tree = BTreeSet<String>;
@@ -136,10 +137,10 @@ impl World {
         };
         let mut failing = Vec::new();
         for id in tree {
-            let Some(change) = self.changes.get(id) else {
+            let Some(change) = self.changes.get(id).filter(|_| !fixed(id)) else {
                 continue;
             };
-            failing.extend(change.breaks.filter(|_| !fixed(id)));
+            failing.extend(change.breaks);
             failing.extend(
                 change
                     .breaks_with
@@ -316,7 +317,8 @@ impl World {
                     self.remove(number);
                 }
             }
-            25..=28 => self.person_merges(),
+            25..=27 => self.person_merges(),
+            28 => self.person_lands_one_by_hand(),
             29..=33 => {
                 if let Some(number) = self.any_pull() {
                     self.commits += 1;
@@ -382,6 +384,19 @@ impl World {
         self.move_tip(commit);
     }
 
+    fn person_lands_one_by_hand(&mut self) {
+        let Some(number) = self.any_pull() else {
+            return;
+        };
+        let head = self.pull(number).head.clone();
+        if let Joined::Tree(tree) = self.join(self.tip_tree(), &head, false) {
+            if self.failing(&tree) == self.failing(self.tip_tree()) {
+                let commit = self.commit(tree);
+                self.move_tip(commit);
+            }
+        }
+    }
+
     fn mend_the_tip(&mut self) {
         let broken: Vec<String> = self
             .tip_tree()
@@ -389,7 +404,7 @@ impl World {
             .filter(|id| {
                 self.changes
                     .get(*id)
-                    .is_some_and(|change| change.breaks.is_some())
+                    .is_some_and(|change| change.breaks.is_some() || change.breaks_with.is_some())
             })
             .cloned()
             .collect();
@@ -601,7 +616,7 @@ impl World {
             head,
             build,
             on,
-            failures,
+            failed,
             misses,
         } = action
         else {
@@ -651,7 +666,7 @@ impl World {
             result,
             built_ms: now,
             checks: each(CheckState::Pending),
-            failures,
+            failed,
             misses,
             landing: None,
             sent: None,
@@ -680,12 +695,9 @@ impl World {
             (Fault::Conflict, Joined::Conflict) => {}
             (Fault::Checks(checks), Joined::Tree(tree)) => {
                 let on_the_tip = self.failing(tip);
-                let its_own = |check: &String| {
-                    self.failing(&tree).contains(&check.as_str())
-                        && !on_the_tip.contains(&check.as_str())
-                };
+                let its_own = |check: &&str| !on_the_tip.contains(check);
                 assert!(
-                    checks.iter().any(its_own),
+                    self.failing(&tree).iter().any(its_own),
                     "{head} was blamed for {checks:?} on {}",
                     name(tip)
                 );
@@ -766,11 +778,13 @@ impl World {
         }
         self.run_the_tip_again();
         self.mend_the_tip();
-        for _ in 0..CALM_ROUNDS {
+        for round in 0..CALM_ROUNDS {
             self.pass();
             self.checks_go_on(100);
             self.snapshot.now_ms += 20 * MINUTE_MS;
-            self.try_again();
+            if round < PRESSES {
+                self.try_again();
+            }
         }
         let left: Vec<&Pull> = self
             .snapshot
