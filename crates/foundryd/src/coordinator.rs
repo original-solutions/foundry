@@ -10928,6 +10928,16 @@ mod tests {
             assert_eq!(queue_of(at(&out)), (MergeQueue::Auto, false));
         }
 
+        fn item_queues(settings: &SharedSettings) -> [(MergeQueue, bool); 2] {
+            let item = &settings.overwritten[&SettingKey::ProjectFactory(portal().id)];
+            [&item.kept, &item.lost].map(|side| {
+                let Some(SettingValue::ProjectFactory(side)) = side else {
+                    panic!("{item:?}");
+                };
+                queue_of(side)
+            })
+        }
+
         fn once_updated(held: &SharedSettings, copy: SharedSettings) -> SharedSettings {
             let speaks = BTreeMap::from([(id(A), QUEUE_RECORD_SINCE), (id(B), QUEUE_RECORD_SINCE)]);
             let (out, refused) = with_copy_among(held, QUEUE_RECORD_SINCE, copy, &speaks);
@@ -10971,6 +10981,123 @@ mod tests {
             ] {
                 assert_eq!(at(&out), &paused(queued(MergeQueue::Press)));
                 assert_eq!(stamp_of(&out), stamp_of(&stored));
+                assert_eq!(out.overwritten, BTreeMap::new());
+            }
+        }
+
+        #[test]
+        fn a_save_numbered_before_an_update_that_first_meets_the_queue_after_it_keeps_the_queue() {
+            let held = in_queue();
+            let stored = numbered(&as_older(&held), &edit_of(paused(unqueued())), id(B));
+            for out in [
+                once_updated(&held, stored.clone()),
+                once_updated(&stored, held.clone()),
+            ] {
+                assert!(at(&out).paused);
+                assert_eq!(queue_of(at(&out)), (MergeQueue::Press, false));
+                assert_eq!(stamp_of(&out), stamp_of(&stored));
+                assert_eq!(out.overwritten, BTreeMap::new());
+            }
+        }
+
+        #[test]
+        fn a_queue_changed_while_an_older_machine_saves_stays_changed_on_all_three_machines() {
+            let set = |merge_queue, release_manager| ProjectFactory {
+                merge_queue,
+                release_manager,
+                ..unqueued()
+            };
+            for (before, after) in [
+                (set(MergeQueue::Auto, true), set(MergeQueue::Off, true)),
+                (set(MergeQueue::Press, true), set(MergeQueue::Auto, true)),
+                (set(MergeQueue::Off, false), set(MergeQueue::Off, true)),
+                (set(MergeQueue::Off, true), set(MergeQueue::Press, false)),
+            ] {
+                let start = numbered(&base(), &edit_of(before), id(A));
+                let changed = numbered(&start, &edit_of(after.clone()), id(A));
+                let mut at_b = as_older(&start);
+                for save in [unqueued(), paused(unqueued())] {
+                    at_b = numbered(&at_b, &edit_of(save), id(B));
+                }
+                assert!(stamp_of(&at_b) > stamp_of(&changed));
+                let (at_a, _) = from_older(&changed, at_b.clone());
+                let (at_c, _) = from_older(&start, at_b.clone());
+                assert_eq!(stamp_of(&at_a), stamp_of(&at_c));
+                for [first, second, third] in [
+                    [&at_a, &at_c, &at_b],
+                    [&at_a, &at_b, &at_c],
+                    [&at_b, &at_a, &at_c],
+                    [&at_b, &at_c, &at_a],
+                    [&at_c, &at_a, &at_b],
+                    [&at_c, &at_b, &at_a],
+                ] {
+                    let out = once_updated(&once_updated(first, second.clone()), third.clone());
+                    assert!(at(&out).paused);
+                    assert_eq!(queue_of(at(&out)), queue_of(&after));
+                    assert_eq!(stamp_of(&out), stamp_of(&at_b));
+                }
+            }
+        }
+
+        #[test]
+        fn a_queue_set_on_each_side_of_a_split_keeps_the_later_and_shows_the_earlier() {
+            let start = in_queue();
+            let early = numbered(&start, &edit_of(queued(MergeQueue::Auto)), id(A));
+            let late = numbered(
+                &numbered(&start, &edit_of(paused(queued(MergeQueue::Press))), id(B)),
+                &edit_of(queued(MergeQueue::Off)),
+                id(B),
+            );
+            let mut resaved = early.clone();
+            for _ in 0..2 {
+                resaved = numbered(&resaved, &edit_of(queued(MergeQueue::Auto)), id(A));
+            }
+            assert!(stamp_of(&resaved) > stamp_of(&late));
+            for early in [early, resaved] {
+                for out in [
+                    once_updated(&early, late.clone()),
+                    once_updated(&late, early.clone()),
+                ] {
+                    assert_eq!(queue_of(at(&out)), (MergeQueue::Off, false));
+                    assert_eq!(
+                        item_queues(&out),
+                        [(MergeQueue::Off, false), (MergeQueue::Auto, false)]
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_queue_set_on_one_side_of_a_split_shows_on_both_sides_of_the_overwritten_item() {
+            let start = in_queue();
+            let set = (MergeQueue::Auto, false);
+            for (chooser, pauser) in [(A, B), (B, A)] {
+                let chosen = numbered(&start, &edit_of(queued(MergeQueue::Auto)), id(chooser));
+                let toggled = numbered(
+                    &start,
+                    &edit_of(paused(queued(MergeQueue::Press))),
+                    id(pauser),
+                );
+                for out in [
+                    once_updated(&chosen, toggled.clone()),
+                    once_updated(&toggled, chosen.clone()),
+                ] {
+                    assert_eq!(queue_of(at(&out)), set);
+                    assert_eq!(item_queues(&out), [set, set]);
+                }
+            }
+        }
+
+        #[test]
+        fn the_same_queue_set_on_each_side_of_a_split_overwrites_nothing() {
+            let start = in_queue();
+            let [one, other] =
+                [A, B].map(|by| numbered(&start, &edit_of(queued(MergeQueue::Auto)), id(by)));
+            for out in [
+                once_updated(&one, other.clone()),
+                once_updated(&other, one.clone()),
+            ] {
+                assert_eq!(queue_of(at(&out)), (MergeQueue::Auto, false));
                 assert_eq!(out.overwritten, BTreeMap::new());
             }
         }
