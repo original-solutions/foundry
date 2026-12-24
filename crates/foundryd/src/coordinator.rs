@@ -11164,6 +11164,37 @@ mod tests {
         }
 
         #[test]
+        fn an_overwritten_side_filled_in_from_the_held_queue_gives_way_to_the_one_replaced() {
+            let held = in_queue();
+            let by = id(A);
+            let key = SettingKey::ProjectFactory(portal().id);
+            let mut whole = held.clone();
+            whole
+                .stamps
+                .insert(StampKey::Overwritten(key.clone()), stamp_of(&held));
+            whole.overwritten.insert(
+                key,
+                Overwritten {
+                    kept: Some(SettingValue::ProjectFactory(at(&held).clone())),
+                    lost: Some(SettingValue::ProjectFactory(ProjectFactory {
+                        queue_stamp: Stamp { seq: 1, by },
+                        ..queued(MergeQueue::Auto)
+                    })),
+                    lost_stamp: Stamp { seq: 1, by },
+                },
+            );
+            let (relayed, _) = from_older(&held, as_older(&whole));
+            let press = (MergeQueue::Press, false);
+            assert_eq!(item_queues(&relayed), [press, press]);
+            for out in [
+                once_updated(&relayed, whole.clone()),
+                once_updated(&whole, relayed.clone()),
+            ] {
+                assert_eq!(item_queues(&out), [press, (MergeQueue::Auto, false)]);
+            }
+        }
+
+        #[test]
         fn an_overwritten_factory_an_updated_machine_stored_keeps_each_sides_queue_both_ways() {
             let by = id(A);
             let key = SettingKey::ProjectFactory(portal().id);
