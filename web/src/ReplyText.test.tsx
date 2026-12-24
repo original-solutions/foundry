@@ -132,7 +132,7 @@ describe("ReplyText", () => {
     const started = performance.now();
     const root = shown(text);
     expect(performance.now() - started).toBeLessThan(1000);
-    expect(root.textContent).toBe(text.trim());
+    expect(root.textContent).toBe(text);
   });
 
   it("shows nothing for an empty reply", () => {
