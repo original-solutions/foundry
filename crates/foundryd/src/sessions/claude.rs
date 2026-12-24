@@ -1016,6 +1016,26 @@ const HOME_CREDENTIALS: [&str; 23] = [
     ".claude.json",
 ];
 
+pub(super) const NOT_SEARCHED: [&str; 17] = [
+    ".netrc",
+    ".docker/config.json",
+    ".git-credentials",
+    ".npmrc",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".pypirc",
+    ".gem/credentials",
+    ".bash_history",
+    ".zsh_history",
+    ".zsh_sessions",
+    ".sh_history",
+    ".local/share/fish/fish_history",
+    ".claude/.credentials.json",
+    ".claude/projects",
+    ".claude.json",
+    ".config/gcloud/virtenv",
+];
+
 const MAC_CREDENTIALS: [&str; 10] = [
     "Library/Keychains",
     "Library/Cookies",
@@ -1030,6 +1050,12 @@ const MAC_CREDENTIALS: [&str; 10] = [
 ];
 
 const ACCOUNT_CREDENTIALS: [&str; 3] = [".credentials.json", ".claude.json", "projects"];
+
+pub(super) fn searched_credentials() -> impl Iterator<Item = &'static str> {
+    HOME_CREDENTIALS
+        .into_iter()
+        .filter(|path| !NOT_SEARCHED.contains(path))
+}
 
 pub(super) fn credential_paths(home: &Path, accounts: &[PathBuf]) -> Vec<PathBuf> {
     let mac = if cfg!(target_os = "macos") {

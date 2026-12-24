@@ -1151,6 +1151,28 @@ fn netrc_findings(path: &Path) -> Vec<Finding> {
     found
 }
 
+async fn may_start(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    sandboxed: bool,
+) -> Result<(), SessionError> {
+    let (home, worktree) = (inner.git_home(), worktree.to_path_buf());
+    let sandbox = inner.config.sandbox.clone().filter(|_| sandboxed);
+    blocking(move || {
+        owner_setup_refusal(home.as_deref(), &worktree)?;
+        sandbox_refusal(sandbox.as_ref())
+    })
+    .await??;
+    if sandboxed {
+        inner
+            .link_check()
+            .run()
+            .await
+            .map_err(SessionError::Sandbox)?;
+    }
+    Ok(())
+}
+
 async fn local_launch(
     inner: &Arc<Inner>,
     worktree: &Path,
@@ -1160,16 +1182,12 @@ async fn local_launch(
 ) -> Result<FactoryLaunch, SessionError> {
     let secrets = inner.secrets.get().cloned();
     let (login, data) = (start.login.clone(), inner.data.clone());
-    let (home, checked) = (inner.git_home(), worktree.to_path_buf());
     let hub_home = inner.hub_home();
-    let sandbox = inner.config.sandbox.clone();
     let id = SessionId::random();
     let own = folder(&inner.dir, id);
     let starting = inner.clone();
+    may_start(inner, worktree, true).await?;
     let (env, hub) = blocking(move || {
-        // First, before the token is read or anything is written.
-        owner_setup_refusal(home.as_deref(), &checked)?;
-        sandbox_refusal(sandbox.as_ref())?;
         let hub = crate::skills::hub::find(hub_home)
             .filter(|hub| hub.listing.has(crate::skills::hub::FACTORY_BUILD));
         let Some(hub) = hub else {
@@ -1643,15 +1661,7 @@ impl Sessions {
         let prompt = super::first_prompt(&first.line);
         let first_body = first.body;
         tokio::spawn(async move {
-            let (home, checked) = (inner.git_home(), worktree.clone());
-            let sandbox = matches!(args, FactoryArgs::Local)
-                .then(|| inner.config.sandbox.clone())
-                .flatten();
-            blocking(move || {
-                owner_setup_refusal(home.as_deref(), &checked)?;
-                sandbox_refusal(sandbox.as_ref())
-            })
-            .await??;
+            may_start(&inner, &worktree, args == FactoryArgs::Local).await?;
             let id = SessionId::random();
             let mut env = git_auth::helpers_off_env();
             if args == FactoryArgs::Local {

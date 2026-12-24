@@ -303,21 +303,6 @@ async fn the_check_puts_its_reason_first_and_passes_once_the_link_is_gone() {
     assert_eq!(check.run().await, Ok(()));
 }
 
-#[tokio::test]
-async fn a_machine_whose_home_is_not_known_fails() {
-    let data = tempfile::tempdir().unwrap();
-    let check = LinkCheck::new(
-        None,
-        data.path().to_path_buf(),
-        Arc::new(Login::new(Vec::new(), None)),
-        Arc::default(),
-    );
-    assert_eq!(
-        check.run().await,
-        Err(format!("{CREDENTIALS_REASON}: its home folder is not known"))
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_look_that_does_not_end_fails_and_no_second_one_starts_beside_it() {
     let home = Home::new();

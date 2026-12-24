@@ -751,7 +751,11 @@ fn not_held(
 fn sandbox_reason(held: &MachineHeld) -> Option<String> {
     match held.sandbox {
         Some(true) => None,
-        Some(false) => Some(SANDBOX_REASON.to_owned()),
+        Some(false) => Some(
+            held.sandbox_reason
+                .clone()
+                .unwrap_or_else(|| SANDBOX_REASON.to_owned()),
+        ),
         None => Some(SANDBOX_NOT_SAID.to_owned()),
     }
 }

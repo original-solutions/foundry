@@ -105,7 +105,7 @@ crates/foundryd/src/secrets.rs 424
 crates/foundryd/src/service.rs 38
 crates/foundryd/src/sessions/brief.rs 53
 crates/foundryd/src/sessions/claude.rs 137
-crates/foundryd/src/sessions/factory.rs 358
+crates/foundryd/src/sessions/factory.rs 357
 crates/foundryd/src/sessions/hooks.rs 29
 crates/foundryd/src/sessions/mod.rs 232
 crates/foundryd/src/sessions/state.rs 62

@@ -2157,6 +2157,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub sandbox: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub sandbox_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3169,6 +3172,7 @@ pub(crate) mod tests {
             agents: Vec::new(),
             writes_lessons: false,
             sandbox: None,
+            sandbox_reason: None,
             vims: None,
             logins: vec!["tomkaczocha".into(), "rawphp".into()],
             skill: true,
@@ -3975,6 +3979,7 @@ pub(crate) mod tests {
                 agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
+                sandbox_reason: None,
                 vims: None,
                 logins: vec!["a".into()],
                 skill: false,

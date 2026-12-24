@@ -30,10 +30,11 @@ use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::file_stamp::FileStamp;
 use crate::process::ran;
-use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
+use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::claude::ClaudeVersion;
+use crate::sessions::links::LinkCheck;
 use crate::store::{Applied, Store, StoreError};
 
 /// Why a check wrote nothing.
@@ -104,6 +105,8 @@ pub const SANDBOX_NOT_SAID: &str =
 
 pub const SANDBOX_REFUSED: &str = "sandbox_refused";
 
+const SANDBOX_CHECK: &str = "the sandbox check";
+const NOT_CHECKED: &str = "it has not been checked yet";
 const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
 const CLAUDE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
 const CLAUDE_READ: &str = "claude --version";
@@ -114,35 +117,69 @@ pub(crate) struct ReviewCheck {
     pub(crate) python: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Unable {
+    Sandbox(String),
+    Credentials(String),
+}
+
+impl Unable {
+    fn said(&self) -> Option<String> {
+        match self {
+            Self::Sandbox(_) => None,
+            Self::Credentials(why) => Some(why.clone()),
+        }
+    }
+
+    fn warn(&self) {
+        match self {
+            Self::Sandbox(why) => tracing::warn!(%why, "{SANDBOX_REASON}"),
+            Self::Credentials(why) => tracing::warn!("{why}"),
+        }
+    }
+}
+
 struct SandboxWatch {
     check: Option<SandboxCheck>,
-    running: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    links: Option<LinkCheck>,
+    running: Option<tokio::task::JoinHandle<Result<(), Unable>>>,
     began: Option<Duration>,
-    able: bool,
-    unable: Option<String>,
+    able: Result<(), Unable>,
 }
 
 impl SandboxWatch {
-    fn new(check: Option<SandboxCheck>) -> Self {
+    fn new(check: Option<SandboxCheck>, links: Option<LinkCheck>) -> Self {
+        let able = if check.is_some() {
+            Err(Unable::Sandbox(NOT_CHECKED.to_owned()))
+        } else if links.is_some() {
+            Err(Unable::Credentials(format!(
+                "{CREDENTIALS_REASON}: {NOT_CHECKED}"
+            )))
+        } else {
+            Ok(())
+        };
         Self {
-            able: check.is_none(),
             check,
+            links,
             running: None,
             began: None,
-            unable: None,
+            able,
         }
     }
 
     fn begin_when_due(&mut self, clock: &Arc<dyn Clock>) {
         let now = clock.now();
-        if let Some(check) = &self.check
+        if (self.check.is_some() || self.links.is_some())
             && self.running.is_none()
             && self
                 .began
                 .is_none_or(|at| now.saturating_sub(at) >= SANDBOX_CHECK_EVERY)
         {
-            let (check, clock) = (check.clone(), clock.clone());
-            self.running = Some(tokio::task::spawn_blocking(move || check.run(&*clock)));
+            self.running = Some(tokio::spawn(able_to_build(
+                self.check.clone(),
+                self.links.clone(),
+                clock.clone(),
+            )));
             self.began = Some(now);
         }
     }
@@ -174,29 +211,31 @@ impl SandboxWatch {
         }
     }
 
-    fn read(&mut self, done: Result<Result<(), String>, tokio::task::JoinError>) {
-        let result = done.unwrap_or_else(|error| {
-            Err(if error.is_panic() {
-                "the sandbox check panicked"
-            } else {
-                "the sandbox check was cancelled"
+    fn read(&mut self, done: Result<Result<(), Unable>, tokio::task::JoinError>) {
+        let able =
+            done.unwrap_or_else(|error| joined(SANDBOX_CHECK, Err(error)).map_err(Unable::Sandbox));
+        if able != self.able {
+            match &able {
+                Ok(()) => tracing::info!("this machine can take a factory build"),
+                Err(unable) => unable.warn(),
             }
-            .to_owned())
-        });
-        self.able = result.is_ok();
-        match result {
-            Ok(()) => {
-                if self.unable.take().is_some() {
-                    tracing::info!("this machine can start the sandbox again");
-                }
-            }
-            Err(why) => {
-                if self.unable.as_ref() != Some(&why) {
-                    tracing::warn!(%why, "{SANDBOX_REASON}");
-                    self.unable = Some(why);
-                }
-            }
+            self.able = able;
         }
+    }
+}
+
+async fn able_to_build(
+    check: Option<SandboxCheck>,
+    links: Option<LinkCheck>,
+    clock: Arc<dyn Clock>,
+) -> Result<(), Unable> {
+    if let Some(check) = check {
+        let ran = tokio::task::spawn_blocking(move || check.run(&*clock)).await;
+        joined(SANDBOX_CHECK, ran).map_err(Unable::Sandbox)?;
+    }
+    match links {
+        Some(links) => links.run().await.map_err(Unable::Credentials),
+        None => Ok(()),
     }
 }
 
@@ -286,7 +325,7 @@ impl CodexWatch {
 
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
 #[allow(clippy::too_many_arguments)]
-pub async fn run(
+pub(crate) async fn run(
     store: Arc<Mutex<Store>>,
     me: MachineId,
     secrets: Arc<dyn Secrets>,
@@ -294,6 +333,7 @@ pub async fn run(
     keys: Arc<crate::session_keys::SessionKeys>,
     reader: Arc<crate::gateway::Reader>,
     sandbox: Option<SandboxCheck>,
+    links: LinkCheck,
     claude: Vec<String>,
     codex: Vec<String>,
     data: PathBuf,
@@ -314,6 +354,7 @@ pub async fn run(
         skill,
         review,
         sandbox,
+        Some(links),
         claude,
         codex,
         Some(data),
@@ -338,6 +379,7 @@ pub(crate) async fn run_with(
     hub: Option<PathBuf>,
     review: Option<ReviewCheck>,
     sandbox: Option<SandboxCheck>,
+    links: Option<LinkCheck>,
     claude: Vec<String>,
     codex: Vec<String>,
     data: Option<PathBuf>,
@@ -369,7 +411,7 @@ pub(crate) async fn run_with(
             .flatten()
     });
     let mut reading = Some(read_in_background(&claude, &clock));
-    let mut sandbox = SandboxWatch::new(sandbox);
+    let mut sandbox = SandboxWatch::new(sandbox, links);
     sandbox.begin_when_due(&clock);
     while let Some(first) = reading.as_mut()
         && clock.now().saturating_sub(started) < CHECK_EVERY
@@ -411,7 +453,7 @@ pub(crate) async fn run_with(
         codex.read_finished(checked).await;
         sandbox.read_finished().await;
         sandbox.begin_when_due(&clock);
-        let able = sandbox.able;
+        let able = sandbox.able.as_ref().map(|()| ()).map_err(Unable::said);
         // No `last` makes the check write whatever it finds.
         let (store, secrets, install, keys, watch, link, probed) = (
             store.clone(),
@@ -555,7 +597,7 @@ fn check(
     secrets: &dyn Secrets,
     watch: &Mutex<HubWatch>,
     review: bool,
-    sandbox: bool,
+    sandbox: Result<(), Option<String>>,
     install: Option<&str>,
     keys: KeysMode,
     refused: impl Fn(&str) -> Option<String>,
@@ -637,7 +679,8 @@ fn check(
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
         review,
-        sandbox: Some(sandbox),
+        sandbox: Some(sandbox.is_ok()),
+        sandbox_reason: sandbox.err().flatten(),
         notify_webhook: names
             .as_ref()
             .map(|names| names.iter().any(|name| name == secrets::NOTIFY_WEBHOOK)),
@@ -1103,6 +1146,7 @@ mod tests {
                 }),
                 review: false,
                 sandbox: Some(true),
+                sandbox_reason: None,
                 session_keys: None,
                 claude: Some(ClaudeCode {
                     version: Some("2.1.322".into()),
