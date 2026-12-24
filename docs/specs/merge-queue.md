@@ -136,8 +136,8 @@ The project's workflows run on a push to `foundry-queue/**`, for every required 
 
 The front candidate is green. On one pass the coordinator reads the conditions of the table again. Then it reads two things last:
 
-1. **The landing tree**, which is what GitHub makes of the gated head on the default branch's tip. A candidate built on the tip itself is that merge, so its own tree is the landing tree. For one built on another candidate, the coordinator asks GitHub: it creates a `foundry-queue-build/` ref at the tip, sends `POST /merges` into it with the gated head, reads the tree and deletes the ref. The tree must be the candidate's. 409 is a conflict against the default branch (Q12), and a pull request that adds nothing to it is seen as in step 2 above. A tree that differs makes the candidate stale, and it is built again on the tip.
-2. **The tip**, which must still be that parent.
+1. **The landing tree**, which is what GitHub makes of the gated head on the default branch's tip. A candidate built on the tip itself is that merge, so its own tree is the landing tree. For one built on another candidate, the coordinator asks GitHub: it creates the ref `foundry-queue-build/<n>-<k>-tip` at the tip, `<n>-<k>` being the candidate's, sends `POST /merges` into it with the gated head, reads the tree and deletes the ref. A ref of that name left by an earlier try is deleted first. The tree must be the candidate's. 409 is a conflict against the default branch (Q12), and a pull request that adds nothing to it is seen as in step 2 above. A tree that differs makes the candidate stale, and it is built again on the tip. When GitHub gives no answer, or a server error, it is asked again on the next pass, and the column says `Waiting for GitHub to merge #{n} onto {branch}`. After 10 minutes the pull request leaves for a person.
+2. **The tip**, which must still be the commit the landing tree was made on.
 
 This is the proof: the content GitHub is about to make is the content that was tested. It does not rest on how the candidate was built. That matters because a pull request that joins the window after the first has merged may have been cut from the new `main`, whose history the candidates ahead of it do not hold, and git can then merge it differently. #2247 made that happen: a pull request that took back part of the one just merged was tested with the change still there, and the squash took it out. The landing tree was the squash's tree.
 
@@ -159,7 +159,7 @@ A merged run posts CN9's comment with the revert command.
 
 What each pull request did is in its run's ledger, with its head: joined, and by a press or by itself; candidate building, written before the first call; candidate built, with its commit, its tree and what it was built on; its result; left, and why; sent back; and CN9's merge steps. The order, the **Merge next** marks and the presses are one queue record per project. A record has one writer (ADR 0006), so it is keyed by the project and the lease's generation, and a new coordinator copies the last one into its own before it lets anything join.
 
-A new coordinator reads both and carries on. A press made in the seconds before a coordinator dies can be lost with it, as any record can. That is the safe side: the card asks for it again. A take-out is a label on GitHub (Q4) and is not lost. A candidate that was being built and has no built step is built again under the next `k`. It merges on no candidate whose built step it does not hold. A branch is deleted when its pull request leaves the window, and a pass deletes a `foundry-queue/` or `foundry-queue-build/` branch only when a step in this project's ledgers names it and nothing in the window uses it. Waits are measured as `checks_minutes` is today, never by comparing machines' clocks.
+A new coordinator reads both and carries on. A press made in the seconds before a coordinator dies can be lost with it, as any record can. That is the safe side: the card asks for it again. A take-out is a label on GitHub (Q4) and is not lost. A candidate that was being built and has no built step is built again under the next `k`. It merges on no candidate whose built step it does not hold. A branch is deleted when its pull request leaves the window, and a pass deletes a `foundry-queue/` or `foundry-queue-build/` branch only when a step in this project's ledgers names it and nothing in the window uses it. A `<n>-<k>-tip` branch counts as named by the steps of candidate `<n>-<k>`, so one left by a coordinator that died is deleted too. Waits are measured as `checks_minutes` is today, never by comparing machines' clocks.
 
 ## The Release Manager
 
@@ -192,7 +192,7 @@ The worker checks it. `ORDER` names each waiting pull request it was given once 
   - `Waits for you: {what Q3 found, or why it was put aside}`.
   - `Not in the queue: {why}`, for one that cannot join yet and needs nobody.
 - **Buttons.** A card waiting for a person shows `Add to queue` in place of `Merge`, with the confirm dialog `Merge` has today. A waiting card shows `Merge next`. A card in the queue has `Take out of the queue` in its peek. `Open PR` stays.
-- **Column head.** The queue's state when it is not simply running: `main is red: {checks}`, `Paused`, Q13's stop with `Try again`, or the untested landing.
+- **Column head.** The queue's state when it is not simply running: `main is red: {checks}`, `Paused`, the wait for a landing tree, Q13's stop with `Try again`, or the untested landing.
 - **Settings → Projects → Merge queue.** `Off`, `When I press`, `Automatic`, and the switch `Release Manager orders the queue`. Turning on `Automatic` says what still waits for a person.
 
 ## Protocol and mixed builds
@@ -253,7 +253,7 @@ Three constants, because two parts ship before the queue can run. `RELEASE_MANAG
 14. When a pull request in the window leaves for any reason, those built on it are tested again and none is stuck.
 15. A pull request whose failure is only in combination with one ahead is sent back after that one has merged, not before.
 16. A pause and its end lose no place and no press.
-17. A front pull request that GitHub says conflicts, or never works out, leaves the front, and the next one goes on.
+17. A front pull request that GitHub says conflicts, or whose landing tree GitHub does not give within 10 minutes, leaves the front, and the next one goes on.
 18. Under `auto`, a pull request with a finding settled by a Director ruling, or with a person's marked decision, waits for a press.
 
 ## Turning it on
