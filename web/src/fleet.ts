@@ -674,17 +674,29 @@ function locatedMap(machines: MachineView[]): Map<string, Located> {
   return map;
 }
 
-export function locate(machines: MachineView[], id: string, sessions?: HostSession[], manual?: ManualWorkspace[]): Located | undefined {
+export function locate(machines: MachineView[], id: string, sessions?: HostSession[], manual?: ManualWorkspace[], records?: AnyRecord[]): Located | undefined {
   const direct = locatedMap(machines).get(id);
   if (direct) return direct;
   const relay = newestHostSession(sessions, id);
   const owner = relay && machines.find((m) => m.id === relay.owner);
-  if (!relay || !owner) return undefined;
+  if (!relay || !owner) return locateDirector(machines, id, records);
   const known = owner.workspaces.find((w) => w.id === relay.workspace);
   const made = manual?.find((w) => w.workspace === relay.workspace);
   const workspace: WorkspaceView = known ?? { id: relay.workspace, name: made?.name ?? relay.workspace, branch: made?.branch ?? null, base: "", project: made?.project ?? relay.project, projectId: relay.project, sessions: [], shells: [] };
   const label = sessionLabel[relay.state];
   return { machine: owner, workspace, session: relay.session, relay: true, name: workspace.name, label, fullLabel: label, glyph: sessionGlyph[relay.state] };
+}
+
+function locateDirector(machines: MachineView[], id: string, records: AnyRecord[] | undefined): Located | undefined {
+  for (const record of records ?? []) {
+    if (record.kind !== "session" || record.deleted || record.body.terminal !== id || !record.body.director_thread) continue;
+    const machine = machines.find((m) => m.id === record.owner);
+    if (!machine) continue;
+    const workspace: WorkspaceView = { id: record.body.workspace, name: "Director", branch: null, base: "", project: "Fleet", projectId: "", sessions: [], shells: [] };
+    const label = sessionLabel[record.body.state];
+    return { machine, workspace, session: record.body.id, relay: true, name: workspace.name, label, fullLabel: label, glyph: sessionGlyph[record.body.state] };
+  }
+  return undefined;
 }
 
 export function numbered(names: string[]): string[] {
