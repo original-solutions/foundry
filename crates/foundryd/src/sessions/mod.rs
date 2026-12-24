@@ -57,6 +57,7 @@ use state::{Event, Hook, next_state};
 
 pub mod brief;
 pub mod claude;
+pub mod codex;
 pub(crate) mod expiry;
 pub mod factory;
 mod hooks;
@@ -521,6 +522,27 @@ impl Sessions {
                 .map(|(_, terminal)| terminal)
         })
         .await?
+    }
+
+    pub async fn start_codex(
+        &self,
+        _workspace: WorkspaceId,
+        _worktree: &Path,
+        _model: &str,
+        _prompt: Option<&str>,
+        _choice: &StartChoice,
+        _account: &codex::Account,
+    ) -> Result<SessionId, SessionError> {
+        Err(SessionError::Refused("no Codex yet".into()))
+    }
+
+    pub async fn resume_codex(
+        &self,
+        _worktree: &Path,
+        _resume: &Resume,
+        _key: Option<codex::Key>,
+    ) -> Result<TerminalId, SessionError> {
+        Err(SessionError::Refused("no Codex yet".into()))
     }
 
     /// Takes up this machine's sessions that a daemon before this one started and that have

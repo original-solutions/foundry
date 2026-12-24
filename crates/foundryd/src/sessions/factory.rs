@@ -7763,6 +7763,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             };
             let error = sessions
                 .start_factory_resumed(
@@ -10563,6 +10564,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             }
         }
 
@@ -12046,6 +12048,7 @@ exec "$agent" "$@""#;
                 conversation: "conv-a".into(),
                 transcript: None,
                 account: None,
+                provider: foundry_proto::factory::Provider::Claude,
             };
 
             let (id, _) = sessions

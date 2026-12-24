@@ -4,7 +4,7 @@ use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, SessionAccount};
 
@@ -28,6 +28,7 @@ pub struct Resume {
     pub conversation: String,
     pub transcript: Option<String>,
     pub account: Option<SessionAccount>,
+    pub provider: Provider,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,6 +147,7 @@ impl Sessions {
             conversation,
             transcript: old.transcript.clone(),
             account: old.account.clone(),
+            provider: Provider::Claude,
         })
         .await?;
         self.hand_over(old, found.terminal_there).await?;
@@ -200,6 +202,7 @@ impl Sessions {
             conversation,
             transcript: old.transcript.clone(),
             account: old.account.clone(),
+            provider: Provider::Claude,
         })
         .await?;
         if let Err(error) = self.hand_over(old, found.terminal_there).await {

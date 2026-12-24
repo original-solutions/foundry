@@ -135,7 +135,7 @@ pub fn quote_path(path: &str) -> String {
 pub const READ_FIRST: &str =
     " -- before anything else, use the Read tool to read the full prompt in ";
 
-const LINE_AT_MOST: usize = 500;
+pub(super) const LINE_AT_MOST: usize = 500;
 
 const HEAD_AT_MOST: usize = 200;
 
@@ -448,7 +448,7 @@ pub fn settings_around(command: &str) -> Value {
 }
 
 /// The command that posts a hook's event to the daemon: see [`settings_json`].
-fn post_command(curl_config: &Path) -> String {
+pub(super) fn post_command(curl_config: &Path) -> String {
     format!(
         "p=$(cat); n=0; while printf '%s' \"$p\" | curl -q -sS -m 5 -K {} -X POST --data-binary @- \
          >/dev/null 2>&1; [ $? -eq 7 ] && [ $n -lt {HOOK_RETRIES} ]; do n=$((n+1)); sleep 1; done; true",

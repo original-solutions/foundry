@@ -2362,6 +2362,7 @@ mod factory_resume {
             conversation: conversation.clone(),
             transcript: Some(transcript.to_string_lossy().into_owned()),
             account: None,
+            provider: foundry_proto::factory::Provider::Claude,
         };
         let start = FactoryStart {
             project: ProjectId::random(),
