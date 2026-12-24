@@ -2071,8 +2071,15 @@ mod tests {
             #[test]
             fn a_round_that_has_posted_is_read_as_posted_and_silence_is_not() {
                 let read = |body: &str| review_state_read(&answer(200, body)).unwrap();
-                assert!(read(r#"{"state":"running","posted":true}"#).posted);
-                assert!(!read(r#"{"state":"running"}"#).posted);
+                assert_eq!(
+                    read(r#"{"state":"running","posted":true}"#).posted,
+                    Some(true)
+                );
+                assert_eq!(
+                    read(r#"{"state":"done","posted":false}"#).posted,
+                    Some(false)
+                );
+                assert_eq!(read(r#"{"state":"running"}"#).posted, None);
             }
 
             #[test]

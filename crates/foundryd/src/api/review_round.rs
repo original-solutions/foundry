@@ -346,7 +346,6 @@ enum Phase {
     Preparing,
     Reviewing,
     Posting,
-    Posted,
     Done,
     Lost,
     TimedOut,
@@ -355,9 +354,7 @@ enum Phase {
 impl Phase {
     fn state(self) -> ReviewState {
         match self {
-            Phase::Preparing | Phase::Reviewing | Phase::Posting | Phase::Posted => {
-                ReviewState::Running
-            }
+            Phase::Preparing | Phase::Reviewing | Phase::Posting => ReviewState::Running,
             Phase::Done => ReviewState::Done,
             Phase::Lost => ReviewState::Lost,
             Phase::TimedOut => ReviewState::TimedOut,
@@ -369,6 +366,7 @@ struct Progress {
     phase: Phase,
     why: Option<String>,
     facts: Option<Result<String, String>>,
+    posted: Option<bool>,
 }
 
 impl Progress {
@@ -383,7 +381,7 @@ impl Progress {
             why: self.why.clone(),
             diff_facts,
             diff_facts_failed: failed.unwrap_or_default(),
-            posted: self.phase == Phase::Posted,
+            posted: self.posted,
         }
     }
 }
@@ -452,6 +450,7 @@ impl Rounds {
             phase: Phase::Preparing,
             why: None,
             facts: None,
+            posted: None,
         }));
         let held = progress.clone();
         self.jobs.begin(workspace, key, held, |stopped| {
@@ -495,11 +494,16 @@ impl Job {
         lock(&self.progress).phase = phase;
     }
 
+    fn posted(&self, posted: bool) {
+        lock(&self.progress).posted = Some(posted);
+    }
+
     fn ends(&self, phase: Phase, why: &str) {
         *lock(&self.progress) = Progress {
             phase,
             why: Some(why.to_owned()),
             facts: None,
+            posted: None,
         };
     }
 
@@ -586,7 +590,7 @@ async fn run(job: Job) {
         return job.ends(Phase::Done, &exited("prepare", prepared));
     }
     if result.is_some() {
-        job.set(Phase::Posted);
+        job.posted(true);
         return job.reviewed(&folder, &worktree).await;
     }
     let pinned = Pinned::read(&worktree).await;
@@ -665,9 +669,7 @@ async fn run(job: Job) {
     }
     job.set(Phase::Posting);
     let post = child(&program, "post", &worktree, tree, &env).await;
-    if wrote_its_result(post) {
-        job.set(Phase::Posted);
-    }
+    job.posted(wrote_its_result(post));
     job.reviewed(&folder, &worktree).await;
 }
 
@@ -2048,7 +2050,11 @@ pub(super) mod tests {
             );
             rig.until_reviewing().await;
             rig.release();
-            until_read(&rig, read(ReviewState::Done, None)).await;
+            let posted = ReviewRead {
+                posted: Some(true),
+                ..read(ReviewState::Done, None)
+            };
+            until_read(&rig, posted).await;
         }
 
         #[tokio::test]
@@ -2157,10 +2163,17 @@ pub(super) mod tests {
             reviewed(&rig, base, head, Some(&verdict("done", head))).await
         }
 
+        fn posted_and_done() -> ReviewRead {
+            ReviewRead {
+                posted: Some(true),
+                ..ReviewRead::from(ReviewState::Done)
+            }
+        }
+
         fn failed(why: &str) -> ReviewRead {
             ReviewRead {
                 diff_facts_failed: why.to_owned(),
-                ..ReviewRead::from(ReviewState::Done)
+                ..posted_and_done()
             }
         }
 
@@ -2203,12 +2216,47 @@ pub(super) mod tests {
             loop {
                 let read = rig.rounds.read(rig.workspace, head);
                 match read.state {
-                    ReviewState::Running => posted |= read.posted,
+                    ReviewState::Running => posted |= read.posted == Some(true),
                     ReviewState::Done => return posted,
                     other => panic!("the round ended {other:?}"),
                 }
                 tokio::task::yield_now().await;
             }
+        }
+
+        #[tokio::test]
+        async fn a_done_round_still_says_whether_post_wrote_the_result() {
+            for (code, posted) in [(0, true), (10, true), (15, true), (2, false), (9, false)] {
+                let rig = Rig::new(0);
+                post_exits(&rig, code);
+                let (base, head) = committed(&rig);
+                begin(&rig, &base, &head);
+                rig.until_reviewing().await;
+                rig.write(REVIEW_RESULT, &verdict("open", &head));
+                rig.release();
+                let read = ended(&rig, &head).await;
+                assert_eq!(read.state, ReviewState::Done, "post exited {code}");
+                assert_eq!(read.posted, Some(posted), "post exited {code}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_round_that_prepare_found_posted_says_so_once_done() {
+            let rig = Rig::new(0);
+            let (base, head) = committed(&rig);
+            rig.write(REVIEW_RESULT, &verdict("done", &head));
+            begin(&rig, &base, &head);
+            assert_eq!(ended(&rig, &head).await.posted, Some(true));
+        }
+
+        #[tokio::test]
+        async fn a_round_that_never_reached_post_says_nothing_about_it() {
+            let rig = Rig::new(3);
+            let (base, head) = committed(&rig);
+            begin(&rig, &base, &head);
+            let read = ended(&rig, &head).await;
+            assert_eq!(read.state, ReviewState::Done);
+            assert_eq!(read.posted, None);
         }
 
         fn post_exits(rig: &Rig, code: i32) {
@@ -2267,7 +2315,7 @@ pub(super) mod tests {
                 let (base, head) = committed(&rig);
                 assert_eq!(
                     reviewed(&rig, &base, &head, result.as_deref()).await,
-                    ReviewRead::from(ReviewState::Done)
+                    posted_and_done()
                 );
             }
         }
@@ -2289,7 +2337,7 @@ pub(super) mod tests {
             let (_, head) = committed(&rig);
             assert_eq!(
                 reviewed(&rig, "", &head, Some(&verdict("done", &head))).await,
-                ReviewRead::from(ReviewState::Done)
+                posted_and_done()
             );
         }
 

@@ -794,10 +794,14 @@ mod review_facts {
     }
 
     fn dropped_while_running(posted: bool, text: Option<String>) -> Vec<String> {
+        dropped_at(ReviewState::Running, Some(posted), text)
+    }
+
+    fn dropped_at(state: ReviewState, posted: Option<bool>, text: Option<String>) -> Vec<String> {
         let flow = started_while_ci_pending();
         flow.rig.worker.on_review_read(Ok(ReviewRead {
             posted,
-            ..ReviewRead::from(ReviewState::Running)
+            ..ReviewRead::from(state)
         }));
         flow.rig.worker.on_factory_file(Ok(FileRead {
             head: HEAD.into(),
@@ -837,6 +841,31 @@ mod review_facts {
             assert!(!has("review-saved 2 "), "{steps:#?}");
             assert!(!has("review-facts 2 "), "{steps:#?}");
         }
+    }
+
+    #[test]
+    fn a_review_dropped_once_done_is_saved_unless_its_worker_says_post_wrote_nothing() {
+        for (posted, saved) in [(None, true), (Some(true), true), (Some(false), false)] {
+            for text in [result(10, "open", 1, (1, 0)), result(0, "done", 1, (0, 0))] {
+                let steps = dropped_at(ReviewState::Done, posted, Some(text));
+                let has = |prefix: &str| steps.iter().any(|step| step.starts_with(prefix));
+                assert!(has("review-dropped 2"), "{steps:#?}");
+                assert_eq!(has("review-saved 2 "), saved, "{posted:?} {steps:#?}");
+                assert_eq!(has("review-facts 2 "), saved, "{posted:?} {steps:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_review_dropped_while_running_is_not_saved_when_its_worker_does_not_say_it_posted() {
+        let steps = dropped_at(
+            ReviewState::Running,
+            None,
+            Some(result(10, "open", 1, (1, 0))),
+        );
+        let has = |prefix: &str| steps.iter().any(|step| step.starts_with(prefix));
+        assert!(has("review-dropped 2"), "{steps:#?}");
+        assert!(!has("review-saved 2 "), "{steps:#?}");
     }
 }
 
