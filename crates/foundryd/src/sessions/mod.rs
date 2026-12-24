@@ -1177,7 +1177,7 @@ impl Inner {
             given: given_values,
             bound,
             prompt,
-            agent: Agent::Claude(ClaudeLaunch {
+            agent: Agent::Claude(claude::Launch {
                 settings,
                 gateway,
                 account,
@@ -1498,6 +1498,12 @@ impl Inner {
             } else {
                 listed
             };
+            let spent: HashSet<SessionId> = sessions
+                .iter()
+                .map(|record| &record.body)
+                .filter(|body| body.state.is_ended() && body.conversation.is_none())
+                .map(|body| body.id)
+                .collect();
             let known: Option<HashSet<SessionId>> = match listed {
                 Ok((found, 0)) => Some(
                     sessions
@@ -1518,6 +1524,7 @@ impl Inner {
             };
             if let Some(known) = &known {
                 remove_orphan_given(&dir, known.iter().copied());
+                codex::sweep(&data.join("accounts"), &(known - &spent));
             }
             for record in sessions {
                 let done = match record.body.state {
@@ -2146,6 +2153,7 @@ impl Inner {
                 let job = self.harvest(live.id, body.workspace, hider);
                 let (harvesting, wait, id) =
                     (live.harvesting.clone(), self.harvest_wait(), live.id);
+                let spent = body.conversation.is_none().then(|| body.clone());
                 let (data, dir, secrets, keys) = (
                     self.data.clone(),
                     self.dir.clone(),
@@ -2163,6 +2171,9 @@ impl Inner {
                         tracing::warn!(session = %id, "lessons: the session-end harvest outlasted {wait:?}, so it is abandoned");
                     }
                     end_skills(&data, id).await;
+                    if let Some(spent) = spent {
+                        let _ = blocking(move || codex::remove_profile(&spent)).await;
+                    }
                     remove_files(&dir, secrets.as_deref(), id).await;
                 });
             }
@@ -2648,7 +2659,7 @@ struct Prepared {
 }
 
 enum Agent {
-    Claude(ClaudeLaunch),
+    Claude(claude::Launch),
     Codex(codex::Launch),
 }
 
@@ -2658,76 +2669,6 @@ impl Agent {
             Agent::Claude(_) => Provider::Claude,
             Agent::Codex(_) => Provider::Codex,
         }
-    }
-}
-
-struct ClaudeLaunch {
-    settings: PathBuf,
-    gateway: Option<Credential>,
-    account: Option<PathBuf>,
-    provider_key: Option<String>,
-    lessons: Option<String>,
-    stage: Option<PathBuf>,
-    conversation: Option<String>,
-    effort: Option<String>,
-}
-
-impl ClaudeLaunch {
-    fn command(
-        &self,
-        command: &[String],
-        model: &str,
-        factory: Option<&FactoryLaunch>,
-    ) -> (Vec<String>, Vec<(String, String)>) {
-        let mut argv = command.to_vec();
-        argv.extend([
-            "--settings".into(),
-            self.settings.to_string_lossy().into_owned(),
-            "--model".into(),
-            model.to_string(),
-        ]);
-        if let Some(prompt) = &self.lessons {
-            argv.extend(["--append-system-prompt".into(), prompt.clone()]);
-        }
-        if let Some(conversation) = &self.conversation {
-            argv.extend(claude::resume_args(conversation));
-        }
-        if let Some(effort) = &self.effort {
-            argv.extend(["--effort".into(), effort.clone()]);
-        }
-        let mut env: Vec<(String, String)> = self
-            .gateway
-            .as_ref()
-            .map(Credential::env)
-            .unwrap_or_default();
-        if let Some(dir) = &self.account {
-            env.push((
-                crate::claude_auth::CONFIG_DIR_VAR.into(),
-                dir.to_string_lossy().into_owned(),
-            ));
-        }
-        if let Some(factory) = factory {
-            argv.extend(match factory.args {
-                factory::FactoryArgs::Local => claude::local_factory_args(&factory.effort),
-                factory::FactoryArgs::Watching => claude::watching_factory_args(&factory.effort),
-                factory::FactoryArgs::Arbiter => claude::arbiter_factory_args(&factory.effort),
-                factory::FactoryArgs::Council => claude::council_factory_args(&factory.effort),
-                factory::FactoryArgs::Thread => claude::thread_factory_args(&factory.effort),
-            });
-            env.extend(factory.env.iter().cloned());
-        }
-        if let Some(stage) = &self.stage {
-            argv.extend(["--add-dir".into(), stage.to_string_lossy().into_owned()]);
-        }
-        let mut dropped: Vec<&str> = Vec::new();
-        if factory.is_some_and(|f| f.args == factory::FactoryArgs::Local) {
-            dropped.extend(claude::AGENTS);
-        }
-        if let Some(key) = &self.provider_key {
-            env.push((claude::KEY_VAR.into(), key.clone()));
-            dropped.extend(claude::KEY_RIVALS);
-        }
-        (claude::without(&dropped, argv), env)
     }
 }
 

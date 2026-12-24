@@ -483,10 +483,8 @@ impl Sessions {
                 Ok(())
             })
             .await?;
-        if deleted {
-            let gone = cleared.clone();
-            let _ = blocking(move || codex::remove_profile(&gone)).await;
-        }
+        let gone = cleared.clone();
+        let _ = blocking(move || codex::remove_profile(&gone)).await;
         if let Some(body) = held.as_deref_mut() {
             *body = cleared;
         }

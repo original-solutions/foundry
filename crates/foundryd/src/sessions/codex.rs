@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use foundry_proto::factory::Provider;
@@ -5,11 +7,12 @@ use foundry_proto::ids::SessionId;
 use foundry_proto::record::{Session, SessionAccount};
 use toml::{Table, Value};
 
+use crate::codex_auth::HOME_VAR;
+
 use super::state::Hook;
 use super::{SessionError, claude};
 
 pub(super) const KEY_VAR: &str = "FOUNDRY_PROVIDER_KEY";
-const HOME_VAR: &str = "CODEX_HOME";
 const OPENAI_URL: &str = "https://api.openai.com/v1";
 const KEY_PROVIDER: &str = "foundry";
 const EFFORT: &str = "model_reasoning_effort";
@@ -40,6 +43,15 @@ const MODEL_EVENTS: [&str; 2] = ["PreModelRequest", "PostModelRequest"];
 pub struct Key {
     pub value: String,
     pub base_url: Option<String>,
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Key")
+            .field("value", &"<redacted>")
+            .field("base_url", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Clone)]
@@ -235,6 +247,29 @@ pub(super) fn remove_profile(session: &Session) {
     remove(&profile_path(Path::new(&account.directory), session.id));
 }
 
+pub(super) fn sweep(accounts: &Path, keep: &HashSet<SessionId>) {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let homes = entries(accounts)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path());
+    for home in homes {
+        for entry in entries(&home) {
+            let id = entry.file_name().to_str().and_then(session_of);
+            let path = entry.path();
+            if id.is_some_and(|id| !keep.contains(&id) && path == profile_path(&home, id)) {
+                remove(&path);
+            }
+        }
+    }
+}
+
+fn session_of(profile: &str) -> Option<SessionId> {
+    let id = profile
+        .strip_prefix("foundry-")?
+        .strip_suffix(".config.toml")?;
+    uuid::Uuid::parse_str(id).ok().map(SessionId)
+}
+
 fn remove(profile: &Path) {
     if let Err(error) = std::fs::remove_file(profile)
         && error.kind() != std::io::ErrorKind::NotFound
@@ -293,6 +328,15 @@ mod tests {
 
     fn command() -> Vec<String> {
         vec!["codex".into()]
+    }
+
+    #[test]
+    fn a_key_is_never_printed() {
+        let shown = format!("{:?}", key(Some("https://me:pass@own.example/v1")));
+
+        assert!(shown.contains("Key"), "{shown}");
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(!shown.contains("pass"), "{shown}");
     }
 
     mod arguments {
@@ -591,6 +635,33 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
             assert_eq!(effort_of(&path).as_deref(), Some("high"));
             assert_eq!(effort_of(&home.path().join("gone")), None);
+        }
+
+        #[test]
+        fn a_sweep_removes_the_profiles_of_no_kept_session_and_nothing_else() {
+            let accounts = tempfile::tempdir().unwrap();
+            let home = accounts.path().join("one");
+            std::fs::create_dir(&home).unwrap();
+            std::fs::write(accounts.path().join("a file"), "").unwrap();
+            let kept = SessionId::random();
+            let gone = profile_path(&home, SessionId::random());
+            let left = [
+                profile_path(&home, kept),
+                home.join("config.toml"),
+                home.join("foundry-mine.config.toml"),
+                home.join(format!("{}.config.toml", SessionId::random())),
+            ];
+            for path in left.iter().chain([&gone]) {
+                std::fs::write(path, "").unwrap();
+            }
+
+            sweep(accounts.path(), &HashSet::from([kept]));
+
+            assert!(!gone.exists());
+            for path in left {
+                assert!(path.exists(), "{} is gone", path.display());
+            }
+            sweep(&accounts.path().join("none"), &HashSet::new());
         }
 
         #[test]
