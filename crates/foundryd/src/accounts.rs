@@ -39,6 +39,14 @@ pub(crate) fn live_here(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
     live_of(me, Provider::Claude)
 }
 
+pub(crate) fn live_any(me: MachineId) -> impl Fn(&AccountRecord) -> bool {
+    move |record| {
+        PROVIDERS
+            .iter()
+            .any(|provider| live_of(me, *provider)(record))
+    }
+}
+
 pub(crate) fn live_of(me: MachineId, provider: Provider) -> impl Fn(&AccountRecord) -> bool {
     move |record| {
         record.owner == me
@@ -916,11 +924,7 @@ impl Inner {
             Ok(store
                 .accounts()?
                 .into_iter()
-                .filter(|record| {
-                    PROVIDERS
-                        .iter()
-                        .any(|provider| live_of(me, *provider)(record))
-                })
+                .filter(live_any(me))
                 .filter_map(|record| {
                     let home = accounts.join(folder_name(&record));
                     home.join(ADDING)
@@ -5253,6 +5257,15 @@ pub(crate) mod codex_sign_in {
         let record = rig.has(AccountStatus::Ready, false);
         let live = |record: &AccountRecord| live_of(rig.me, Provider::Codex)(record);
         assert!(live(&record));
+        assert!(live_any(rig.me)(&record));
+        assert!(live_any(rig.me)(&AccountRecord {
+            provider: Provider::Claude,
+            ..record.clone()
+        }));
+        assert!(!live_any(rig.me)(&AccountRecord {
+            removed: true,
+            ..record.clone()
+        }));
         assert!(!live_here(rig.me)(&record));
         assert!(!live_of(rig.me, Provider::Claude)(&record));
         assert!(!live(&AccountRecord {

@@ -23,7 +23,9 @@ use foundry_proto::settings::{Machine, SharedSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::accounts::{GITHUB_SIGN_INS, PROVIDERS, live_here, live_of, removed_claude, removed_of};
+use crate::accounts::{
+    GITHUB_SIGN_INS, PROVIDERS, live_any, live_here, live_of, removed_claude, removed_of,
+};
 use crate::claude_auth::{LoggedOut, logged_in};
 use crate::codex_auth;
 use crate::file_stamp::FileStamp;
@@ -1535,12 +1537,10 @@ impl Held {
     async fn settle(&self, id: AccountId, answer: Answer) {
         let me = self.me;
         let written = on_store(&self.store, move |store| -> Result<(), StoreError> {
-            let held = store.accounts()?.into_iter().find(|record| {
-                record.id == id
-                    && PROVIDERS
-                        .iter()
-                        .any(|provider| live_of(me, *provider)(record))
-            });
+            let held = store
+                .accounts()?
+                .into_iter()
+                .find(|record| record.id == id && live_any(me)(record));
             if let Some(record) = held
                 && let Some(status) = status_after(&record, &answer)
             {
@@ -1894,11 +1894,7 @@ impl Login {
         let (records, settings) = held.read().await?;
         let there = records
             .iter()
-            .filter(|record| {
-                PROVIDERS
-                    .iter()
-                    .any(|provider| live_of(me, *provider)(record))
-            })
+            .filter(|record| live_any(me)(record))
             .find(|record| record.directory == account.directory);
         let provider = there.map_or(Provider::Claude, |record| record.provider);
         let email = there
