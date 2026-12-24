@@ -2311,8 +2311,8 @@ mod session_wrote_owner {
     )];
 
     fn leaves_paths_out(text: &str) -> bool {
-        text.contains(":!")
-            || text.contains(":^")
+        text.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'))
+            .any(|word| word.starts_with(":!") || word.starts_with(":^"))
             || text
                 .split(":(")
                 .skip(1)
@@ -2386,10 +2386,11 @@ mod session_wrote_owner {
             ":!.factory",
             ":^.factory",
             "git status --porcelain -- . ':(exclude).factory'",
+            "git status --porcelain -- . ':!.factory'",
         ] {
             assert!(leaves_paths_out(text), "{text}");
         }
-        for text in [".factory", ":(top).factory", "exclude: (a)"] {
+        for text in [".factory", ":(top).factory", "exclude: (a)", "[^a-z:!]"] {
             assert!(!leaves_paths_out(text), "{text}");
         }
     }
