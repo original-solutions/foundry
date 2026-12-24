@@ -1,4 +1,4 @@
-import { sessionDefaults } from "./accounts";
+import { sessionDefaults, type SessionProvider } from "./accounts";
 import type { AnyRecord } from "./api";
 import { FleetViewContext } from "./FleetView";
 import { sessionEnded } from "./labels";
@@ -10,6 +10,9 @@ export interface Draft {
   base: string;
   model: string;
   effort?: string;
+  provider?: SessionProvider;
+  codexModel?: string;
+  codexEffort?: string;
   projectId?: string;
   machine?: string;
   pr?: number;

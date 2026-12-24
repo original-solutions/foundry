@@ -1,4 +1,4 @@
-# 148. A fence, a hidden answer and a read-only session's write check each have one owner
+# 149. A fence, a hidden answer and a read-only session's write check each have one owner
 
 Status: accepted, 2026-12-24
 

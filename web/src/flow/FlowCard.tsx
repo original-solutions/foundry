@@ -220,7 +220,16 @@ export function Head({ card, projects, machines, peek = false }: { card: Placed;
 
 const settled = (m: Mutation<unknown, Error, unknown>) => m.state.status === "error" || m.state.status === "success";
 
-function ResolveConflicts({ run, url }: { run: string; url: string }) {
+function MergeNote({ note }: { note: string | undefined }) {
+  if (!note) return null;
+  return (
+    <p data-merge-note className="text-xs leading-[17px] break-words text-(--flow-muted)">
+      {note}
+    </p>
+  );
+}
+
+function ResolveConflicts({ run, url, note }: { run: string; url: string; note: string | undefined }) {
   const client = useQueryClient();
   const mutationKey = ["flow-resolve-conflicts", run];
   const resolve = useMutation({ mutationKey, mutationFn: resolveConflictsRun });
@@ -232,6 +241,7 @@ function ResolveConflicts({ run, url }: { run: string; url: string }) {
   const failed = last?.status === "error" ? last.error : null;
   return (
     <div className="flex flex-col gap-1 pt-1">
+      <MergeNote note={note} />
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
         <button
           type="button"
@@ -282,7 +292,7 @@ export function MergeActions({ card, projects }: { card: Placed; projects: Proje
   const url = live?.pr_url ?? card.prUrl;
   const pr = prNumber(url);
   if (!mergeable(card) || !live || !url) return null;
-  if (live.conflict === true) return <ResolveConflicts run={live.run} url={url} />;
+  if (live.conflict === true) return <ResolveConflicts run={live.run} url={url} note={live.merge_note} />;
   const title = titleOf(card);
   const confirm = () => {
     setAsking(false);
@@ -290,6 +300,7 @@ export function MergeActions({ card, projects }: { card: Placed; projects: Proje
   };
   return (
     <div className="flex flex-col gap-1 pt-1">
+      <MergeNote note={live.merge_note} />
       <div data-actions className="flex flex-wrap gap-1.5 max-md:gap-2">
         {blocked ? (
           <span className="min-w-0 self-center text-xs wrap-anywhere text-(--flow-muted) max-md:flex-1">{blocked}</span>

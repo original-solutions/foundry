@@ -34,15 +34,16 @@ pub use gh::{
     command_key, label_write_of,
 };
 pub use read::{
-    Activity, Blocker, BodyEdit, ChangedFile, ChangedFiles, CheckState, CheckStatus, Comment,
-    DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind, InlineComment, IssueDetail,
-    IssueLabels, IssueSnapshot, IssueSummary, Listing, MergeState, Mergeable, OpenPullRequest,
-    PullFile, PullRequest, PullSummary, SnapshotIssue,
+    Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
+    CheckStatus, ChecksRule, Comment, DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind,
+    InlineComment, InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary,
+    LatestReview, Listing, MergeState, Mergeable, OpenPullRequest, PullFile, PullHead, PullRequest,
+    PullSummary, PullToMerge, ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,
-    STATUS_MARKER, as_posted_body, claim_comment, claim_comment_in, claim_marker, newest_claim,
-    own_comments,
+    STATUS_MARKER, SquashMerge, as_posted_body, claim_comment, claim_comment_in, claim_marker,
+    newest_claim, own_comments,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -295,7 +296,7 @@ const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
     ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
+        $crate::factory::github::forward_tracker!($to => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
@@ -403,6 +404,51 @@ macro_rules! forward_tracker {
     (@ $to:ident actions_checks) => {
         fn actions_checks(&self, repo: &str, sha: &str, names: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::CheckStatus>, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::actions_checks(self.$to(), repo, sha, names)
+        }
+    };
+    (@ $to:ident branch_rules) => {
+        fn branch_rules(&self, repo: &str, branch: &str) -> ::std::result::Result<$crate::factory::github::BranchRules, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::branch_rules(self.$to(), repo, branch)
+        }
+    };
+    (@ $to:ident ruleset) => {
+        fn ruleset(&self, repo: &str, id: u64) -> ::std::result::Result<$crate::factory::github::RulesetView, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::ruleset(self.$to(), repo, id)
+        }
+    };
+    (@ $to:ident pull_to_merge) => {
+        fn pull_to_merge(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::PullToMerge, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::pull_to_merge(self.$to(), repo, pr)
+        }
+    };
+    (@ $to:ident workflow_run) => {
+        fn workflow_run(&self, repo: &str, check_url: &str) -> ::std::result::Result<$crate::factory::github::WorkflowRun, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::workflow_run(self.$to(), repo, check_url)
+        }
+    };
+    (@ $to:ident pull_head) => {
+        fn pull_head(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::PullHead, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::pull_head(self.$to(), repo, pr)
+        }
+    };
+    (@ $to:ident review_state) => {
+        fn review_state(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::ReviewState, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::review_state(self.$to(), repo, pr)
+        }
+    };
+    (@ $to:ident instructor_wrote) => {
+        fn instructor_wrote(&self, repo: &str, issue: u64, pr: u64, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::InstructorWords, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::instructor_wrote(self.$to(), repo, issue, pr, instructors)
+        }
+    };
+    (@ $to:ident squash_message) => {
+        fn squash_message(&self, repo: &str, pr: u64) -> ::std::result::Result<String, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::squash_message(self.$to(), repo, pr)
+        }
+    };
+    (@ $to:ident squash_merge) => {
+        fn squash_merge(&self, repo: &str, pr: u64, sha: &str, message: &str) -> ::std::result::Result<$crate::factory::github::SquashMerge, $crate::factory::github::TrackerError> {
+            $crate::factory::github::Tracker::squash_merge(self.$to(), repo, pr, sha, message)
         }
     };
     (@ $to:ident default_branch) => {
@@ -708,6 +754,36 @@ pub trait Tracker: Send + Sync {
         names: &[String],
     ) -> Result<Vec<CheckStatus>, TrackerError>;
 
+    fn branch_rules(&self, repo: &str, branch: &str) -> Result<BranchRules, TrackerError>;
+
+    fn ruleset(&self, repo: &str, id: u64) -> Result<RulesetView, TrackerError>;
+
+    fn pull_to_merge(&self, repo: &str, pr: u64) -> Result<PullToMerge, TrackerError>;
+
+    fn workflow_run(&self, repo: &str, check_url: &str) -> Result<WorkflowRun, TrackerError>;
+
+    fn pull_head(&self, repo: &str, pr: u64) -> Result<PullHead, TrackerError>;
+
+    fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError>;
+
+    fn instructor_wrote(
+        &self,
+        repo: &str,
+        issue: u64,
+        pr: u64,
+        instructors: &[String],
+    ) -> Result<InstructorWords, TrackerError>;
+
+    fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError>;
+
+    fn squash_merge(
+        &self,
+        repo: &str,
+        pr: u64,
+        sha: &str,
+        message: &str,
+    ) -> Result<SquashMerge, TrackerError>;
+
     /// The repo's default branch.
     fn default_branch(&self, repo: &str) -> Result<String, TrackerError>;
 
@@ -967,6 +1043,54 @@ impl<T: Gh> Tracker for T {
         names: &[String],
     ) -> Result<Vec<CheckStatus>, TrackerError> {
         read::actions_checks(self, repo, sha, names)
+    }
+
+    fn branch_rules(&self, repo: &str, branch: &str) -> Result<BranchRules, TrackerError> {
+        read::branch_rules(self, repo, branch)
+    }
+
+    fn ruleset(&self, repo: &str, id: u64) -> Result<RulesetView, TrackerError> {
+        read::ruleset(self, repo, id)
+    }
+
+    fn pull_to_merge(&self, repo: &str, pr: u64) -> Result<PullToMerge, TrackerError> {
+        read::pull_to_merge(self, repo, pr)
+    }
+
+    fn workflow_run(&self, repo: &str, check_url: &str) -> Result<WorkflowRun, TrackerError> {
+        read::workflow_run(self, repo, check_url)
+    }
+
+    fn pull_head(&self, repo: &str, pr: u64) -> Result<PullHead, TrackerError> {
+        read::pull_head(self, repo, pr)
+    }
+
+    fn review_state(&self, repo: &str, pr: u64) -> Result<ReviewState, TrackerError> {
+        read::review_state(self, repo, pr)
+    }
+
+    fn instructor_wrote(
+        &self,
+        repo: &str,
+        issue: u64,
+        pr: u64,
+        instructors: &[String],
+    ) -> Result<InstructorWords, TrackerError> {
+        read::instructor_wrote(self, repo, issue, pr, instructors)
+    }
+
+    fn squash_message(&self, repo: &str, pr: u64) -> Result<String, TrackerError> {
+        write::squash_message(self, repo, pr)
+    }
+
+    fn squash_merge(
+        &self,
+        repo: &str,
+        pr: u64,
+        sha: &str,
+        message: &str,
+    ) -> Result<SquashMerge, TrackerError> {
+        write::squash_merge(self, repo, pr, sha, message)
     }
 
     fn default_branch(&self, repo: &str) -> Result<String, TrackerError> {
