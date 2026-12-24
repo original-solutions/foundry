@@ -3854,7 +3854,7 @@ mod unsettle {
         path.to_string_lossy().into_owned()
     }
 
-    fn ended(f: &Fixture) -> Session {
+    pub(super) fn ended(f: &Fixture) -> Session {
         Session {
             provider: foundry_proto::factory::Provider::Claude,
             id: SessionId::random(),
@@ -3876,7 +3876,7 @@ mod unsettle {
         }
     }
 
-    fn put(f: &Fixture, owner: MachineId, deleted: bool, body: Session) -> SessionId {
+    pub(super) fn put(f: &Fixture, owner: MachineId, deleted: bool, body: Session) -> SessionId {
         let id = body.id;
         let mut store = f.store.lock().unwrap();
         let version = if owner == f.me {
@@ -6820,6 +6820,7 @@ mod codex_sessions {
 - exit: 0
 ";
     const SECRET: &str = "sk-marker-codex-52ab90";
+    const PROFILE: &str = "model_reasoning_effort = \"high\"\n";
 
     struct Codex {
         f: Fixture,
@@ -6954,6 +6955,46 @@ mod codex_sessions {
 
         fn command(&self, id: SessionId) -> String {
             super::key_accounts::command(&self.f, id)
+        }
+
+        fn held(&self, id: SessionId) -> Vec<String> {
+            self.f.sessions.inner.live(id).unwrap().given.clone()
+        }
+
+        fn ended(&self) -> Session {
+            Session {
+                provider: Provider::Codex,
+                account: Some(self.account(None).account),
+                ..super::unsettle::ended(&self.f)
+            }
+        }
+
+        fn ended_with_profile(&self, change: impl FnOnce(&mut Session)) -> (Session, Resume) {
+            let mut body = self.ended();
+            change(&mut body);
+            super::unsettle::put(&self.f, self.f.me, false, body.clone());
+            std::fs::write(self.profile(body.id), PROFILE).unwrap();
+            let resume = Resume {
+                workspace: body.workspace,
+                model: body.model.clone(),
+                from: body.id,
+                name: body.name.clone(),
+                folder: body.folder.clone(),
+                conversation: body.conversation.clone().unwrap(),
+                transcript: None,
+                account: body.account.clone(),
+                provider: body.provider,
+            };
+            (body, resume)
+        }
+
+        fn assert_left_alone(&self, old: &Session) {
+            assert_eq!(session_records(&self.f.store, self.f.me), 1);
+            assert_eq!(&self.f.record(old.id).unwrap().body, old);
+            let profile = std::fs::read_to_string(self.profile(old.id)).unwrap();
+            assert_eq!(profile, PROFILE);
+            assert_eq!(self.profiles(), 1);
+            assert!(lock(&self.f.sessions.inner.live).is_empty());
         }
     }
 
@@ -7168,6 +7209,22 @@ mod codex_sessions {
     }
 
     #[tokio::test]
+    async fn a_key_is_hidden_from_the_start_and_after_a_restart() {
+        let c = Codex::new().await;
+        let id = c.start_as(None, Some(key(None))).await.unwrap();
+        assert_eq!(c.held(id), [SECRET]);
+        assert!(c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
+        c.f.sessions.inner.live.lock().unwrap().remove(&id);
+        c.f.secrets.release(&id.to_string());
+        assert!(!c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
+
+        c.f.sessions.adopt().await;
+
+        assert_eq!(c.held(id), [SECRET]);
+        assert!(c.f.secrets.hidden().unwrap().contains(&SECRET.to_owned()));
+    }
+
+    #[tokio::test]
     async fn a_start_whose_profile_cannot_be_written_never_runs_codex() {
         let c = Codex::new().await;
         std::fs::set_permissions(c.home.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -7233,6 +7290,73 @@ mod codex_sessions {
         let forgot = c.f.sessions.forget_settled(id).await.unwrap();
         assert_eq!(forgot, Forgot::Done);
         assert!(!c.profile(id).exists());
+    }
+
+    #[tokio::test]
+    async fn the_profile_goes_when_its_settled_record_is_only_cleared() {
+        let c = Codex::new().await;
+        let id = c.settled(None).await;
+        c.rewrite(id, |body| body.since = Some(1));
+
+        c.f.sessions.expire_settled().await;
+
+        let record = c.f.record(id).unwrap();
+        assert!(!record.deleted);
+        assert_eq!(record.body.conversation, None);
+        assert!(!c.profile(id).exists());
+    }
+
+    #[tokio::test]
+    async fn the_profile_goes_with_a_session_that_had_no_conversation() {
+        let c = Codex::new().await;
+        let id = c.start().await;
+        seen(&c.f, id).await;
+        assert!(c.profile(id).exists());
+
+        c.f.enter(id).await;
+
+        c.f.until_state(id, SessionState::Finished).await;
+        until("the session's files to go", || c.f.files_gone(id)).await;
+        assert_eq!(c.f.record(id).unwrap().body.conversation, None);
+        assert!(!c.profile(id).exists());
+    }
+
+    #[tokio::test]
+    async fn a_restarted_daemon_removes_only_the_profiles_nothing_can_resume() {
+        let c = Codex::new().await;
+        let account = c.f.data.path().join("accounts").join("one");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(c.f.data.path().join("accounts").join("a file"), "").unwrap();
+        let write = |name: String| {
+            let path = account.join(name);
+            std::fs::write(&path, PROFILE).unwrap();
+            path
+        };
+        let of = |id: SessionId| write(format!("foundry-{id}.config.toml"));
+        let kept = c.ended();
+        let spent = Session {
+            conversation: None,
+            ..c.ended()
+        };
+        let removed = [of(SessionId::random()), of(spent.id)];
+        let left = [
+            of(kept.id),
+            write("config.toml".into()),
+            write("foundry-mine.config.toml".into()),
+            write(format!("{}.config.toml", SessionId::random())),
+        ];
+        for body in [kept, spent] {
+            super::unsettle::put(&c.f, c.f.me, false, body);
+        }
+
+        c.f.sessions.adopt().await;
+
+        for path in removed {
+            assert!(!path.exists(), "{} is left", path.display());
+        }
+        for path in left {
+            assert!(path.exists(), "{} is gone", path.display());
+        }
     }
 
     #[tokio::test]
@@ -7303,6 +7427,40 @@ mod codex_sessions {
         assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
         let seen = seen(&c.f, c.replacement(old).id).await;
         assert!(seen.contains(&format!("FOUNDRY_PROVIDER_KEY={SECRET}")));
+    }
+
+    #[tokio::test]
+    async fn a_codex_session_with_no_account_is_not_resumed() {
+        let c = Codex::new().await;
+        let (old, resume) = c.ended_with_profile(|body| body.account = None);
+
+        let refused =
+            c.f.sessions
+                .start_resumed(c.f.worktree.path(), &resume)
+                .await;
+
+        assert!(
+            matches!(refused, Err(SessionError::Refused(_))),
+            "{refused:?}"
+        );
+        c.assert_left_alone(&old);
+    }
+
+    #[tokio::test]
+    async fn a_claude_session_is_not_resumed_on_codex() {
+        let c = Codex::new().await;
+        let (old, resume) = c.ended_with_profile(|body| body.provider = Provider::Claude);
+
+        let refused =
+            c.f.sessions
+                .resume_codex(c.f.worktree.path(), &resume, None)
+                .await;
+
+        assert!(
+            matches!(refused, Err(SessionError::Refused(_))),
+            "{refused:?}"
+        );
+        c.assert_left_alone(&old);
     }
 
     #[tokio::test]

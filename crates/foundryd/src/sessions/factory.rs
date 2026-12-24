@@ -10600,6 +10600,33 @@ exec "$agent" "$@""#;
         }
 
         #[tokio::test]
+        async fn a_codex_session_is_not_resumed_as_a_build_session() {
+            let f = Fx::new("- wait_input\n").await;
+            let project = ProjectId::random();
+            let resume = Resume {
+                provider: foundry_proto::factory::Provider::Codex,
+                ..resume_of(WorkspaceId::random(), SessionId::random())
+            };
+
+            let refused = f
+                .sessions
+                .start_factory_resumed(
+                    f.worktree.path(),
+                    &resume,
+                    f.start_for(project),
+                    f.line(),
+                    None,
+                )
+                .await;
+
+            assert!(
+                matches!(refused, Err(SessionError::Refused(_))),
+                "{refused:?}"
+            );
+            f.assert_nothing_left(&f.sessions, project);
+        }
+
+        #[tokio::test]
         async fn an_end_that_comes_before_a_resumed_start_has_its_launch_wins() {
             let f = Fx::new("- wait_input\n").await;
             let project = ProjectId::random();
