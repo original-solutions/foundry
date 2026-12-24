@@ -1,4 +1,5 @@
 import { render } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ReplyText } from "./ReplyText";
 
@@ -127,6 +128,22 @@ describe("ReplyText", () => {
     expect(all(root, "p")).toEqual([text]);
   });
 
+  it("shows an indented dash item as one more item of the same list", () => {
+    const root = shown("- outer\n  - inner one\n  - inner two\n- next");
+    expect(root.querySelectorAll("ul")).toHaveLength(1);
+    expect(all(root, "ul > li")).toEqual(["outer", "inner one", "inner two", "next"]);
+  });
+
+  it.each([
+    ["Steps:\n1. one\n2. two", "Steps:", null, ["one", "two"]],
+    ["Last good run was\n14. It passed.", "Last good run was", "14", ["It passed."]],
+  ])("starts a numbered list straight after a paragraph line, at any number: %j", (text, before, start, items) => {
+    const root = shown(text);
+    expect(all(root, "p")).toEqual([before]);
+    expect(root.querySelector("ol")?.getAttribute("start")).toBe(start);
+    expect(all(root, "ol > li")).toEqual(items);
+  });
+
   it("shows a two-digit number as the number of its item", () => {
     const root = shown("12. twelfth");
     expect(root.querySelector("ol")?.getAttribute("start")).toBe("12");
@@ -173,6 +190,25 @@ describe("ReplyText", () => {
     expect(all(root, "ol > li")).toEqual(["a"]);
     expect(all(root, "p")).toEqual(["after"]);
     expect(root.querySelectorAll("ul, strong")).toHaveLength(0);
+  });
+
+  it("closes a fence opened with four backticks at the first line of exactly three", () => {
+    const root = shown("````\n```\nx\n````\nafter");
+    expect(all(root, "pre")).toEqual(["````\n```"]);
+    expect(all(root, "p")).toEqual(["x\n````\nafter"]);
+  });
+
+  it("opens a fence on a line that has more backticks after its first three", () => {
+    const root = shown("```npm ci``` installs it.\n\nThen **wait**.\n\n```sh\nnpm test\n```\nafter");
+    expect(all(root, "pre")).toEqual(["```npm ci``` installs it.\n\nThen **wait**.\n\n```sh\nnpm test\n```"]);
+    expect(all(root, "p")).toEqual(["after"]);
+  });
+
+  it("reads three backticks after an item's marker as the item's text, and the next fence line as an opener", () => {
+    const root = shown("- ```sh\n npm ci\n ```\n\nDone\n```\nafter");
+    expect(all(root, "ul > li")).toEqual(["```sh\nnpm ci"]);
+    expect(all(root, "pre")).toEqual([" ```\n\nDone\n```"]);
+    expect(all(root, "p")).toEqual(["after"]);
   });
 
   it("opens the next fence after a closing line", () => {
@@ -225,6 +261,7 @@ describe("ReplyText", () => {
     ["**#12**: waits", ["#12"], "#12: waits"],
     ["**unclosed and **#12** waits", ["#12"], "**unclosed and #12 waits"],
     ["**a**/**b**", ["a"], "a/**b**"],
+    ["**bold***", ["bold"], "bold*"],
     ["**a **b** c**", ["b"], "**a b c**"],
     ['Say "**yes**" or [**no**].', ["yes", "no"], 'Say "yes" or [no].'],
     ["**Note:** it waits (**twice**).", ["Note:", "twice"], "Note: it waits (twice)."],
@@ -246,18 +283,18 @@ describe("ReplyText", () => {
   });
 
   it.each([
-    ["unclosed bold", "**a ", 20000],
-    ["bold and code on one line", "`a` **b** ", 10000],
-    ["lone backticks", "`a\n", 20000],
-    ["fence openers with no closing line", "```sh\n", 20000],
-    ["fences", "```\n", 20000],
-    ["list items", "- a\n", 20000],
-  ])("shows a long reply of %s quickly", (_, piece, times) => {
-    const text = piece.repeat(times);
+    ["unclosed bold", "**a "],
+    ["bold and code on one line", "`a` **b** "],
+    ["lone backticks", "`a\n"],
+    ["fence openers with no closing line", "```sh\n"],
+    ["fences", "```\n"],
+    ["list items", "- a\n"],
+  ])("shows a long reply of %s quickly", (_, piece) => {
+    const text = piece.repeat(20000);
     const started = performance.now();
-    const root = shown(text);
+    const markup = renderToStaticMarkup(<ReplyText text={text} />);
     expect(performance.now() - started).toBeLessThan(2000);
-    expect(root.textContent?.replace(/\s/g, "").length).toBeGreaterThan(0);
+    expect(markup.length).toBeGreaterThan(20000);
   });
 
   it("shows nothing for an empty reply", () => {
