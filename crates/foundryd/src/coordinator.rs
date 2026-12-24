@@ -10766,7 +10766,11 @@ mod tests {
                 merge_queue: MergeQueue::Auto,
                 ..unqueued()
             };
-            for sent in [unmanaged, on] {
+            let on_with_another_director = ProjectFactory {
+                director: "another-director".into(),
+                ..on.clone()
+            };
+            for sent in [unmanaged, on, on_with_another_director] {
                 let (_dir, coordinator, acting, mut there) = acting_peer(BEFORE_QUEUE).await;
                 let made = coordinator
                     .edit_from(None, Instant::now(), EditId::random(), edit_of(sent))
