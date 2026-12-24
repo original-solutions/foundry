@@ -1967,6 +1967,9 @@ impl Tracker for FakeGitHub {
         sha: &str,
         may_send: &mut dyn FnMut() -> bool,
     ) -> Result<bool, TrackerError> {
+        if !may_send() {
+            return Ok(false);
+        }
         self.write(Op::MergePullRequest, format!("{pr} {sha}"), repo, |at| {
             let pull = &mut at.pull_mut(pr)?.pull;
             if pull.merged {

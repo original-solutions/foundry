@@ -942,6 +942,9 @@ pub fn merge_pull_request<G: Gh + ?Sized>(
         return Err(invalid_argument(sha, "a full commit id"));
     }
     let body = squash_message(gh, repo, pr)?;
+    if !may_send() {
+        return Ok(false);
+    }
     let mut args = repo_args(&["pr", "merge", &pr.to_string()], repo);
     args.extend([
         "--squash".to_owned(),

@@ -9975,6 +9975,16 @@ mod tests {
             with_copy_among(held, BEFORE_DIRECTOR, copy, &speaks).0
         }
 
+        fn from_newer(held: &SharedSettings, copy: SharedSettings) -> SharedSettings {
+            let speaks = held
+                .seen
+                .keys()
+                .chain(copy.seen.keys())
+                .map(|by| (*by, DIRECTOR_SETTINGS_SINCE))
+                .collect();
+            with_copy_among(held, DIRECTOR_SETTINGS_SINCE, copy, &speaks).0
+        }
+
         fn director_of(settings: &SharedSettings) -> &str {
             &settings.project_factory[&portal().id].director
         }
@@ -10010,7 +10020,7 @@ mod tests {
             let held = directed();
             for director in ["", "newboss"] {
                 let newer = numbered(&held, &edit_of(paused(director)), id(B));
-                let out = with_copy(&held, DIRECTOR_SETTINGS_SINCE, newer);
+                let out = from_newer(&held, newer);
                 assert_eq!(director_of(&out), director);
             }
         }
@@ -10105,7 +10115,7 @@ mod tests {
             let held = directed();
             let older = numbered(&as_older(&held), &edit_of(off("")), id(B));
             let at_c = from_older(&held, older);
-            let at_a = with_copy(&held, DIRECTOR_SETTINGS_SINCE, at_c.clone());
+            let at_a = from_newer(&held, at_c.clone());
             for out in [at_a, at_c] {
                 assert!(!out.project_factory[&portal().id].on);
                 assert_eq!(director_of(&out), "boss");
@@ -10120,8 +10130,8 @@ mod tests {
             let at_c = with_copy(&stale, BEFORE_DIRECTOR, as_older(&at_a));
             assert_eq!(director_of(&at_c), "boss");
             assert_eq!(factory_stamp(&at_c), factory_stamp(&stale));
-            let c_takes_a = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_a.clone());
-            let a_takes_c = with_copy(&at_a, DIRECTOR_SETTINGS_SINCE, at_c);
+            let c_takes_a = from_newer(&at_c, at_a.clone());
+            let a_takes_c = from_newer(&at_a, at_c);
             for out in [c_takes_a, a_takes_c] {
                 assert_eq!(director_of(&out), "amy");
             }
@@ -10198,8 +10208,8 @@ mod tests {
             let at_d = from_older(&at_a, at_b.clone());
             assert_eq!(director_of(&at_d), "amy");
             assert_eq!(factory_stamp(&at_d), factory_stamp(&at_b));
-            let c_takes_d = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_d.clone());
-            let d_takes_c = with_copy(&at_d, DIRECTOR_SETTINGS_SINCE, at_c);
+            let c_takes_d = from_newer(&at_c, at_d.clone());
+            let d_takes_c = from_newer(&at_d, at_c);
             for out in [c_takes_d, d_takes_c] {
                 assert!(out.project_factory[&portal().id].paused);
                 assert_eq!(director_of(&out), "amy");
@@ -10369,8 +10379,8 @@ mod tests {
             let older = numbered(&as_older(&held), &edit_of(paused("")), id(B));
             let at_c = from_older(&held, older.clone());
             assert_eq!(director_of(&at_c), "boss");
-            let c_takes_b = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, older.clone());
-            let b_takes_c = with_copy(&older, DIRECTOR_SETTINGS_SINCE, at_c);
+            let c_takes_b = from_newer(&at_c, older.clone());
+            let b_takes_c = from_newer(&older, at_c);
             for out in [c_takes_b, b_takes_c] {
                 assert!(out.project_factory[&portal().id].paused);
                 assert_eq!(director_of(&out), "");
@@ -10394,8 +10404,8 @@ mod tests {
             assert_eq!(director_of(&at_c), "boss");
             let at_b = as_older(&merge(&older, &as_older(&at_c)));
             assert_eq!(factory_stamp(&at_b), factory_stamp(&at_c));
-            let c_takes_b = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_b.clone());
-            let b_takes_c = with_copy(&at_b, DIRECTOR_SETTINGS_SINCE, at_c.clone());
+            let c_takes_b = from_newer(&at_c, at_b.clone());
+            let b_takes_c = from_newer(&at_b, at_c.clone());
             for out in [c_takes_b, b_takes_c] {
                 assert_eq!(director_of(&out), "");
                 let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];
@@ -10468,8 +10478,8 @@ mod tests {
             let at_c = numbered(&at_c, &edit_of(paused("boss")), id(C));
             let at_d = from_older(&at_a, at_b);
             assert!(!at_d.project_factory[&portal().id].on);
-            let c_takes_d = with_copy(&at_c, DIRECTOR_SETTINGS_SINCE, at_d.clone());
-            let d_takes_c = with_copy(&at_d, DIRECTOR_SETTINGS_SINCE, at_c);
+            let c_takes_d = from_newer(&at_c, at_d.clone());
+            let d_takes_c = from_newer(&at_d, at_c);
             for out in [c_takes_d, d_takes_c] {
                 assert!(out.project_factory[&portal().id].paused);
                 let item = &out.overwritten[&SettingKey::ProjectFactory(portal().id)];

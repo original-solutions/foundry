@@ -267,7 +267,6 @@ fn keep_directors(
         copy,
         speaks,
         DIRECTOR_SETTINGS_SINCE,
-        |_| true,
         |theirs, ours| theirs.director.clone_from(&ours.director),
     )
 }
@@ -282,7 +281,6 @@ fn keep_queue_settings(
         copy,
         speaks,
         MERGE_QUEUE_SETTINGS_SINCE,
-        sets_queue,
         |theirs, ours| QueueSettings::of(ours).put_in(theirs),
     )
 }
@@ -304,7 +302,6 @@ fn keep_in_project_factories(
     copy: &mut SharedSettings,
     speaks: &BTreeMap<MachineId, u16>,
     since: u16,
-    at_stake: impl Fn(&ProjectFactory) -> bool,
     keep: impl Fn(&mut ProjectFactory, &ProjectFactory),
 ) -> BTreeSet<SettingKey> {
     let held_at = |project: &ProjectId| {
@@ -326,8 +323,7 @@ fn keep_in_project_factories(
             .get(project)
             .cloned()
             .unwrap_or_default();
-        (at <= held_at(project) || (covered && author_known(&at.by, at.seq)) || !at_stake(&ours))
-            .then_some(ours)
+        (at <= held_at(project) || (covered && author_known(&at.by, at.seq))).then_some(ours)
     };
     let mut refused = BTreeSet::new();
     let stamps = copy.stamps.clone();

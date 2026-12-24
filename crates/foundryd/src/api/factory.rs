@@ -2270,16 +2270,18 @@ fn merges_through_its_queue(
         })
         .map(|project| project.id)
         .collect();
-    let on = |project: &ProjectId| {
-        settings
-            .project_factory
-            .get(project)
-            .is_some_and(|factory| factory.on)
+    let watched: Vec<ProjectId> = crate::factory::watched(settings)
+        .into_iter()
+        .map(|watched| watched.project)
+        .filter(|project| on_repo.contains(project))
+        .collect();
+    let deciding = if watched.is_empty() {
+        &on_repo
+    } else {
+        &watched
     };
-    let any_on = on_repo.iter().any(on);
-    on_repo
+    deciding
         .iter()
-        .filter(|project| !any_on || on(project))
         .any(|project| merging::queued(settings, *project))
 }
 
@@ -2613,15 +2615,14 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
         run.repo(),
         "the merge was not made",
         move |tracker, repo| {
-            let newest = lock(&store).settings();
-            match newest.map(|settings| merging::queued(&settings, project)) {
-                Ok(false) => {
-                    tracker.merge_pull_request(repo, pr, &pass.sha, &mut || true)?;
-                    Ok(Ok(true))
-                }
-                Ok(true) => Ok(Ok(false)),
-                Err(error) => Ok(Err(error)),
-            }
+            let mut unqueued = Ok(true);
+            tracker.merge_pull_request(repo, pr, &pass.sha, &mut || {
+                unqueued = lock(&store)
+                    .settings()
+                    .map(|settings| !merging::queued(&settings, project));
+                matches!(unqueued, Ok(true))
+            })?;
+            Ok(unqueued)
         },
     )
     .await??;
@@ -2950,12 +2951,13 @@ async fn merge_queue(
     if !settings.projects.iter().any(|held| held.id == project) {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     }
-    let shut = MergeQueueGate {
-        open: false,
+    let stored = merging::queued(&settings, project);
+    let gate = MergeQueueGate {
+        open: stored,
         waits_for: Vec::new(),
-        refused: None,
+        refused: stored.then(|| NO_MERGE_QUEUE.to_owned()),
     };
-    view.answer(to_json(&shut)?).await
+    view.answer(to_json(&gate)?).await
 }
 
 async fn project_factory(
