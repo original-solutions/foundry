@@ -9496,6 +9496,77 @@ mod view_tests {
             refused(holder, "text").await;
         }
 
+        mod an_issue_whose_pull_request_merged {
+            use super::*;
+
+            const MERGED: &str = "2026-12-02T00:00:00Z";
+            const AFTER: &str = "2026-12-03T00:00:00Z";
+
+            fn merged(machine: &Served, edits: &[(&str, &str)]) {
+                ready(machine);
+                the_issue(machine, &["factory:stuck"], edits);
+                machine.hub.merge_at(REPO, 12, "fac/8-1", MERGED);
+            }
+
+            fn said(machine: &Served) -> Vec<String> {
+                machine
+                    .hub
+                    .comments(REPO, ISSUE)
+                    .into_iter()
+                    .filter(|body| body.contains("what is still owed"))
+                    .collect()
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn is_refused_on_the_card_moved_to_proposed_and_told_once() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                merged(holder, &[]);
+                runs_allowed(holder, 2);
+
+                refused(holder, "#12").await;
+                assert_eq!(holder.hub.labels(REPO, ISSUE), ["factory:proposed"]);
+                let told = said(holder);
+                assert_eq!(told.len(), 1, "{told:?}");
+                assert!(told[0].contains("#12"), "{told:?}");
+                assert_eq!(free_slots(holder, 2), 2, "no run slot is taken");
+
+                holder.hub.set_labels(REPO, ISSUE, &["factory:stuck"]);
+                refused(holder, "#12").await;
+                assert_eq!(said(holder).len(), 1, "the comment is posted once");
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn is_resumed_on_the_card_once_an_instructor_has_edited_the_body() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                merged(holder, &[(AFTER, "softfac-owner")]);
+                runs_allowed(holder, 2);
+
+                let (status, answer) = holder.post(&resume_path(), None).await;
+                assert_eq!(status, 200, "{answer}");
+                assert_eq!(holder.hub.labels(REPO, ISSUE), ["factory:stuck"]);
+                assert_eq!(said(holder), Vec::<String>::new());
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn is_refused_with_the_reason_and_not_moved_while_its_edits_are_cut_off() {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                merged(holder, &[]);
+                runs_allowed(holder, 2);
+                let mut history =
+                    approval_history(APPROVED, "softfac-owner", &[(AFTER, "someone")]);
+                history.user_content_edits.total_count = 150;
+                holder.hub.set_history(REPO, ISSUE, history);
+
+                refused(holder, "cut off").await;
+                assert_eq!(holder.hub.labels(REPO, ISSUE), ["factory:stuck"]);
+                assert_eq!(said(holder), Vec::<String>::new());
+                assert_eq!(free_slots(holder, 2), 2, "no run slot is taken");
+            }
+        }
+
         type MakeError = fn() -> TrackerError;
 
         struct Refusing {

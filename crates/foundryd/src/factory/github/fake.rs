@@ -500,6 +500,7 @@ struct Repo {
     written_on: BTreeMap<u64, InstructorWords>,
     authors: BTreeMap<u64, Actor>,
     merges: BTreeMap<u64, (Actor, String)>,
+    merged_at: BTreeMap<u64, String>,
     refusals: BTreeMap<u64, String>,
     labels: Vec<String>,
     label_writes: u64,
@@ -1008,6 +1009,18 @@ impl FakeGitHub {
     pub fn refuse_merge(&self, repo: &str, pr: u64, message: &str) {
         self.edit(repo, |at| {
             at.refusals.insert(pr, message.to_owned());
+        });
+    }
+
+    pub fn merge_at(&self, repo: &str, pr: u64, branch: &str, at: &str) {
+        self.edit(repo, |known| {
+            let fake = known
+                .pulls
+                .entry(pr)
+                .or_insert_with(|| FakePull::new(pr, branch, SQUASHED_AS));
+            fake.pull.merged = true;
+            fake.pull.open = false;
+            known.merged_at.insert(pr, at.to_owned());
         });
     }
 

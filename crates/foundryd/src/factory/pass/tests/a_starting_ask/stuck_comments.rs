@@ -146,6 +146,8 @@ mod an_instructors_comment {
     use foundry_proto::ids::TerminalId;
     use foundry_proto::record::{AnyRecord, Record, Session};
 
+    mod an_issue_whose_pull_request_merged;
+
     const BEFORE: &str = "2031-05-06T07:08:00Z";
     const FIRST: &str = "2031-05-06T07:10:00Z";
     const SECOND: &str = "2031-05-06T07:11:00Z";

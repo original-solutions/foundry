@@ -14530,6 +14530,35 @@ mod director {
                 assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
             }
 
+            mod an_issue_whose_pull_request_merged {
+                use super::*;
+
+                #[test]
+                fn is_retried_by_the_director_and_held_at_the_claim() {
+                    let mut rig = Rig::new();
+                    let sends = sends(&mut rig);
+                    rig.hub.merge_at(12, "fac/5-1", "2031-05-06T08:00:00Z");
+                    directed(&mut rig, DIRECTOR);
+                    assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+
+                    rig.fleet_settings(|factory| factory.max_gates = 1);
+                    rig.clock.advance(SNAPSHOT_EVERY);
+                    let report = directed(&mut rig, DIRECTOR);
+                    assert_eq!(report.failed, None, "{report:?}");
+                    assert_eq!(rig.hub.labels(5), vec!["factory:proposed".to_string()]);
+                    assert_eq!(rig.ledger.next_attempt(REPO, 5).unwrap(), 2);
+                    let state = rig.hub.lock();
+                    let said: Vec<_> = state
+                        .comments
+                        .iter()
+                        .filter(|(_, issue, _, body)| {
+                            *issue == 5 && body.contains("what is still owed")
+                        })
+                        .collect();
+                    assert_eq!(said.len(), 1, "{said:?}");
+                }
+            }
+
             mod guarding_a_resumed_run {
                 use super::*;
                 use crate::factory::ledger::testing::put_resume_ask;
