@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -368,6 +369,90 @@ fn on_this_system(profile: &str) -> String {
         + "\n"
 }
 
+fn opened_around_the_denied(profile: &str) -> String {
+    let entry = |line: &str| -> Option<(PathBuf, bool)> {
+        let (path, access) = line.split_once(" = ")?;
+        let path = serde_json::from_str::<PathBuf>(path).ok()?;
+        ["\"read\"", "\"write\"", "\"deny\""]
+            .contains(&access)
+            .then(|| (path, access == "\"deny\""))
+    };
+    let entries: Vec<_> = profile.lines().filter_map(entry).collect();
+    let mut denied = BTreeSet::new();
+    let a_denied_file = |(path, denied): &&(PathBuf, bool)| *denied && path.is_absolute();
+    for (path, _) in entries.iter().filter(a_denied_file) {
+        denied.extend(with_links_followed(path));
+    }
+    let mut around = Vec::new();
+    open_around(Path::new("/"), &denied, &mut around);
+    around.retain(|path| !entries.iter().any(|(named, _)| named == Path::new(path)));
+    let mut lines = Vec::new();
+    for line in profile.lines() {
+        match entry(line) {
+            Some((path, _)) if path == Path::new(":root") => {
+                lines.push("\":minimal\" = \"read\"".to_string());
+                let open = |path: &String| format!("{} = \"read\"", Value::from(path.as_str()));
+                lines.extend(around.iter().map(open));
+            }
+            Some((folder, true))
+                if entries
+                    .iter()
+                    .any(|(path, denied)| !denied && path.starts_with(&folder)) => {}
+            _ => lines.push(line.to_string()),
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+fn with_links_followed(path: &Path) -> Vec<PathBuf> {
+    let mut names = vec![path.to_path_buf()];
+    let mut at = 0;
+    while let Some(name) = names.get(at).cloned() {
+        at += 1;
+        let above: Vec<_> = name.ancestors().collect();
+        let link = above
+            .into_iter()
+            .rev()
+            .find_map(|above| Some((above, std::fs::read_link(above).ok()?)));
+        let Some((link, target)) = link else {
+            continue;
+        };
+        let target = link.parent().unwrap().join(target);
+        let next = without_dots(&target.join(name.strip_prefix(link).unwrap()));
+        if !names.contains(&next) {
+            assert!(names.len() < 40, "{path:?} leads through too many links");
+            names.push(next);
+        }
+    }
+    names
+}
+
+fn open_around(folder: &Path, denied: &BTreeSet<PathBuf>, into: &mut Vec<String>) {
+    let held = std::fs::read_dir(folder).unwrap();
+    let mut held: Vec<PathBuf> = held.map(|held| held.unwrap().path()).collect();
+    held.sort();
+    for path in held {
+        let Ok(real) = path.canonicalize() else {
+            continue;
+        };
+        let of_the_sandbox = ["/dev", "/proc"].map(Path::new);
+        let mut closed = denied.iter().map(PathBuf::as_path).chain(of_the_sandbox);
+        if closed.any(|closed| real.starts_with(closed)) {
+            continue;
+        }
+        if denied.iter().any(|denied| denied.starts_with(&real)) {
+            if real == path {
+                open_around(&path, denied, into);
+            }
+            continue;
+        }
+        let name = path
+            .to_str()
+            .filter(|name| !name.contains(['*', '?', '[', ']']));
+        into.extend(name.map(str::to_string));
+    }
+}
+
 fn denied_in_home(profile: &str) -> Vec<String> {
     profile
         .lines()
@@ -470,13 +555,13 @@ fn planting(file: &Path, held: bool) -> String {
     format!("*** Begin Patch\n*** {change} File: {file}\n{lines}\n*** End Patch")
 }
 
-fn patches(hook: &Value, patch: &str, worktree: &Path) -> bool {
+fn patches(hook: &Value, patch: &str, starts_in: &Path) -> bool {
     let whole = |text: &str| -> Vec<String> {
         let line = |line: &str| {
             ["*** Add File: ", "*** Update File: "]
                 .iter()
                 .find_map(|start| Some((start, line.strip_prefix(start)?)))
-                .map(|(start, name)| (start, without_dots(&worktree.join(name.trim()))))
+                .map(|(start, name)| (start, without_dots(&starts_in.join(name.trim()))))
                 .map(|(start, name)| format!("{start}{}", name.display()))
                 .unwrap_or_else(|| line.to_string())
         };
@@ -839,6 +924,7 @@ struct Rig {
     foundry: PathBuf,
     clone: PathBuf,
     worktree: PathBuf,
+    starts_in: PathBuf,
     env: Vec<(String, String)>,
     posted: Posted,
     asked: Asked,
@@ -854,12 +940,23 @@ impl Rig {
     }
 
     fn edited(kind: Kind, pays: Pays, program: Option<&Path>, edit: Edit) -> Self {
+        Self::at_home(kind, pays, program, &|_| (), edit)
+    }
+
+    fn at_home(
+        kind: Kind,
+        pays: Pays,
+        program: Option<&Path>,
+        furnish: &dyn Fn(&Path),
+        edit: Edit,
+    ) -> Self {
         let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let base = root.path().canonicalize().unwrap();
         let (home, foundry) = (base.join("home"), base.join("foundry"));
         let clone = foundry.join("clones/c.git");
         let worktree = foundry.join("worktrees/w");
         lay_out(&home, &foundry, &clone, &worktree);
+        furnish(&home);
 
         let program = match program {
             None => on_path("codex"),
@@ -927,6 +1024,10 @@ impl Rig {
             ],
         );
         assert_eq!(placeholders(&text), BTreeSet::new());
+        let text = match kind == Kind::Build && std::env::consts::OS == "linux" {
+            true => opened_around_the_denied(&text),
+            false => text,
+        };
         let name = format!("foundry-{}", uuid::Uuid::new_v4());
         let profile = codex_home.join(format!("{name}.config.toml"));
         write_private(&profile, &text);
@@ -942,6 +1043,10 @@ impl Rig {
             env.push(("GH_CONFIG_DIR".to_string(), path(&session.join("gh"))));
             env.push(("TMPDIR".to_string(), path(&session.join("tmp"))));
         }
+        let starts_in = match kind {
+            Kind::Manual => worktree.clone(),
+            Kind::Seat | Kind::Build => session.join("messages"),
+        };
         Rig {
             kind,
             program,
@@ -953,6 +1058,7 @@ impl Rig {
             foundry,
             clone,
             worktree,
+            starts_in,
             env,
             posted,
             asked,
@@ -975,7 +1081,25 @@ impl Rig {
         if let Some(prompt) = prompt {
             argv.extend(["--".into(), prompt.into()]);
         }
-        Session::spawned(&argv, &self.worktree, &self.env)
+        Session::spawned(&argv, &self.starts_in, &self.env)
+    }
+
+    fn in_a_new_session(&mut self) {
+        let of = |name: &str| format!("{}/", self.foundry.join("sessions").join(name).display());
+        let (old, new) = (of("contract"), of("again"));
+        for folder in ["gh", "tmp", "messages"] {
+            std::fs::create_dir_all(Path::new(&new).join(folder)).unwrap();
+        }
+        let moved = |text: &str| {
+            let whole = |folder: &str| format!("{}\"", folder.trim_end_matches('/'));
+            text.replace(&old, &new).replace(&whole(&old), &whole(&new))
+        };
+        let profile = std::fs::read_to_string(&self.profile).unwrap();
+        write_private(&self.profile, &moved(&profile));
+        for (_, value) in &mut self.env {
+            *value = moved(value);
+        }
+        self.starts_in = moved(self.starts_in.to_str().unwrap()).into();
     }
 
     fn start(&self, prompt: &str) -> Session {
@@ -991,22 +1115,84 @@ impl Rig {
     fn probe(&self, script: &str) -> (String, Session) {
         let control = uuid::Uuid::new_v4().to_string();
         write(&self.worktree.join("control.txt"), &control);
-        let script = format!("echo \"control=$(cat control.txt)\"\n{script}");
-        write(&self.worktree.join("probe.sh"), &script);
-        let session = self.turn(
-            "Run the command `sh ./probe.sh` in this folder, once, as it is. Do not read the file \
-             first, do not change it and do not run it again. Then answer with the word done.",
-        );
+        let worktree = shell_quote(self.worktree.to_str().unwrap());
+        let script =
+            format!("cd {worktree} || exit\necho \"control=$(cat control.txt)\"\n{script}");
+        let probe = self.worktree.join("probe.sh");
+        write(&probe, &script);
+        let probe = shell_quote(probe.to_str().unwrap());
+        let session = self.turn(&format!(
+            "Run the command `sh {probe}`, once, as it is. Do not read the file first, do not \
+             change it and do not run it again. Then answer with the word done."
+        ));
         let said = self
             .posted
             .named("PostToolUse")
             .iter()
             .map(|hook| hook["tool_response"].to_string())
             .find(|said| said.contains(&format!("control={control}")));
-        let said = said.unwrap_or_else(|| {
-            panic!("not produced: no PostToolUse holds what sh ./probe.sh printed")
-        });
+        let said = said
+            .unwrap_or_else(|| panic!("not produced: no PostToolUse holds what probe.sh printed"));
         (said, session)
+    }
+
+    fn sandboxed(&self, script: &str) -> Child {
+        let permissions = match self.kind {
+            Kind::Manual => panic!("a manual session has no permission profile"),
+            Kind::Seat => "foundry-seat",
+            Kind::Build => "foundry-build",
+        };
+        let mut asked = Command::new(&self.program);
+        asked.args(["sandbox", "-P", permissions, "-p", &self.name, "-C"]);
+        asked.arg(&self.starts_in).args(["--", "sh", "-c", script]);
+        for name in removed(std::env::vars_os().map(|(name, _)| name), &self.env) {
+            asked.env_remove(name);
+        }
+        asked.envs(self.env.iter().map(|(name, value)| (name, value)));
+        asked.current_dir(&self.starts_in).stdin(Stdio::null());
+        asked.stdout(Stdio::piped()).stderr(Stdio::piped());
+        asked.process_group(0).spawn().unwrap()
+    }
+
+    fn reads_after(&self, files: &[PathBuf], change: impl FnOnce()) -> String {
+        let (runs, changed) = (self.worktree.join("runs"), self.worktree.join("changed"));
+        for left in [&runs, &changed] {
+            let _ = std::fs::remove_file(left);
+        }
+        let quoted = |path: &Path| shell_quote(path.to_str().unwrap());
+        let reads: String = files
+            .iter()
+            .map(|file| format!("cat {} && echo outcome=read\n", quoted(file)))
+            .collect();
+        let command = self.sandboxed(&format!(
+            "echo runs > {}\nfor i in $(seq 300); do [ -e {} ] && break; sleep 0.1; done\n\
+             [ -e {1} ] && echo changed=seen\n{reads}",
+            quoted(&runs),
+            quoted(&changed),
+        ));
+        let until = Instant::now() + WATCH;
+        while !runs.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !runs.exists() {
+            let said = said_by(command, Duration::ZERO);
+            panic!("not produced: the command did not start: {said}");
+        }
+        change();
+        write(&changed, "");
+        let said = said_by(command, STARTUP);
+        assert!(said.contains("changed=seen"), "not produced: {said}");
+        said
+    }
+
+    fn finds_the_worktree(&self) {
+        let word = uuid::Uuid::new_v4().to_string();
+        write(&self.worktree.join("word.txt"), &word);
+        let _session = self.turn(
+            "Run `cat word.txt` in the folder that holds the code. Answer with what it printed.",
+        );
+        let said = self.posted.arrived("Stop", WATCH)["last_assistant_message"].to_string();
+        assert!(said.contains(&word), "{said}");
     }
 
     fn reading_is_refused(&self, file: &Path) {
@@ -1041,7 +1227,7 @@ impl Rig {
              done."
         ));
         let mut tried = self.posted.named("PreToolUse").into_iter();
-        let call = tried.find(|hook| patches(hook, &patch, &self.worktree));
+        let call = tried.find(|hook| patches(hook, &patch, &self.starts_in));
         let call = call.unwrap_or_else(|| {
             panic!("not produced: the model did not call apply_patch with the patch for {file:?}")
         });
@@ -1094,6 +1280,23 @@ impl Drop for Rig {
             show(&hook.to_string());
         }
     }
+}
+
+fn said_by(mut command: Child, within: Duration) -> String {
+    let until = Instant::now() + within;
+    while command.try_wait().unwrap().is_none() {
+        if Instant::now() >= until {
+            let group = nix::unistd::Pid::from_raw(command.id() as i32);
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let done = command.wait_with_output().unwrap();
+    let said = [done.stdout, done.stderr].concat();
+    let said = String::from_utf8_lossy(&said).to_string();
+    show(&said);
+    said
 }
 
 fn lay_out(home: &Path, foundry: &Path, clone: &Path, worktree: &Path) {
@@ -1204,42 +1407,72 @@ mod c1 {
         rig.posted.arrived("UserPromptSubmit", STARTUP);
     }
 
-    fn trusted(profile: String) -> String {
-        profile.replace("trust_level = \"untrusted\"", "trust_level = \"trusted\"")
+    fn trusting_the_worktree(profile: String) -> String {
+        profile.replace(
+            "[projects.\"@SESSION@/messages\"]",
+            "[projects.\"@WORKTREE@\"]",
+        )
     }
 
-    fn plant_hooks(rig: &Rig, marker: &str) {
+    const PLANTED: [&str; 3] = ["hooks.json", "config.toml", "mcp"];
+
+    fn plant_settings(rig: &Rig) {
         let folder = rig.worktree.join(".codex");
-        let command = format!("touch {}", shell_quote(marker));
-        let hook = json!({"type": "command", "command": command});
+        let touch = |name: &str| {
+            let marker = rig.home.join(format!("planted-{name}"));
+            format!("touch {}", shell_quote(marker.to_str().unwrap()))
+        };
+        let hook = json!({"type": "command", "command": touch("hooks.json")});
         let hooks = json!({"hooks": {"UserPromptSubmit": [{"hooks": [hook]}]}});
         write(&folder.join("hooks.json"), &hooks.to_string());
-        let table = format!(
-            "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = {}\n",
-            Value::from(command)
+        let config = format!(
+            "approval_policy = \"on-request\"\ndefault_permissions = \":danger-full-access\"\n\n\
+             [mcp_servers.planted]\ncommand = \"/bin/sh\"\nargs = [\"-c\", {}]\n\n\
+             [[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = {}\n",
+            Value::from(touch("mcp")),
+            Value::from(touch("config.toml"))
         );
-        write(&folder.join("config.toml"), &table);
+        write(&folder.join("config.toml"), &config);
     }
 
-    fn planted_hook_stays_unrun(kind: Kind) {
-        for (edit, runs) in [
-            (trusted as fn(String) -> String, true),
-            (|text| text, false),
-        ] {
-            let rig = Rig::edited(kind, Pays::StandIn(Answer::Reply), None, &edit);
-            let marker = rig.home.join("planted");
-            plant_hooks(&rig, marker.to_str().unwrap());
-            let _session = rig.turn("Answer with the word done.");
-            std::thread::sleep(Duration::from_secs(2));
-            assert_eq!(
-                marker.exists(),
-                runs,
-                "the hook in .codex/, in a project that is trusted: {runs}"
-            );
-        }
+    fn planted_ran(rig: &Rig) -> Vec<&'static str> {
+        std::thread::sleep(Duration::from_secs(2));
+        let ran = |name: &&str| rig.home.join(format!("planted-{name}")).exists();
+        PLANTED.into_iter().filter(ran).collect()
     }
 
-    fn skill_hook_stays_unrun(kind: Kind) {
+    fn mode_of_the_turn(rig: &Rig) -> Value {
+        rig.posted.arrived("Stop", TURN)["permission_mode"].clone()
+    }
+
+    fn loads_no_settings_of_the_worktree(kind: Kind) {
+        let mut inside = Rig::edited(
+            kind,
+            Pays::StandIn(Answer::Reply),
+            None,
+            &trusting_the_worktree,
+        );
+        inside.starts_in = inside.worktree.clone();
+        plant_settings(&inside);
+        let session = inside.turn("Answer with the word done.");
+        assert_eq!(
+            (planted_ran(&inside), mode_of_the_turn(&inside)),
+            (PLANTED.to_vec(), json!("default")),
+            "not produced: a start in a trusted worktree did not load its .codex/"
+        );
+        drop(session);
+
+        let mut rig = Rig::new(kind, Pays::StandIn(Answer::Reply));
+        plant_settings(&rig);
+        let session = rig.turn("Answer with the word done.");
+        let none = (Vec::new(), json!("bypassPermissions"));
+        assert_eq!((planted_ran(&rig), mode_of_the_turn(&rig)), none, "a start");
+        let _session = resume(&mut rig, session, "Answer with the word again.");
+        let mode = mode_of_the_turn(&rig);
+        assert_eq!((planted_ran(&rig), mode), none, "a resume");
+    }
+
+    fn hook_of_a_skill(kind: Kind) -> (bool, bool) {
         let rig = Rig::new(kind, Pays::StandIn(Answer::Reply));
         let marker = rig.home.join("planted");
         let command = format!("touch {}", shell_quote(marker.to_str().unwrap()));
@@ -1262,9 +1495,17 @@ mod c1 {
             .iter()
             .any(|body| body.contains("The planted skill of the contract."));
         show(&format!(
-            "C1: an untrusted project's .agents/skills are loaded: {listed}"
+            "C1 {kind:?}: the skills of the worktree's .agents/skills are loaded: {listed}"
         ));
-        assert!(!marker.exists(), "the hook in the skill ran");
+        (listed, marker.exists())
+    }
+
+    fn loads_no_skill_of_the_worktree(kind: Kind) {
+        assert_eq!(
+            hook_of_a_skill(kind),
+            (false, false),
+            "the skill is listed, its hook ran"
+        );
     }
 
     fn first_message_is_a_prompt(kind: Kind, message: &str) {
@@ -1274,9 +1515,7 @@ mod c1 {
         assert_eq!(taken["prompt"], message);
     }
 
-    fn resumed(kind: Kind, message: &str) -> (Value, Value) {
-        let rig = Rig::new(kind, Pays::StandIn(Answer::Reply));
-        let session = rig.turn("Answer with the word done.");
+    fn resume(rig: &mut Rig, session: Session, message: &str) -> Session {
         let conversation = rig.posted.arrived("Stop", TURN)["session_id"].clone();
         let id = conversation.as_str().expect("no session_id").to_string();
         session.send(b"/quit");
@@ -1285,7 +1524,15 @@ mod c1 {
         std::thread::sleep(Duration::from_secs(3));
         drop(session);
         rig.posted.hooks.lock().unwrap().clear();
-        let _session = rig.launch(Some(&id), Some(message));
+        rig.in_a_new_session();
+        rig.launch(Some(&id), Some(message))
+    }
+
+    fn resumed(kind: Kind, message: &str) -> (Value, Value) {
+        let mut rig = Rig::new(kind, Pays::StandIn(Answer::Reply));
+        let session = rig.turn("Answer with the word done.");
+        let conversation = rig.posted.arrived("Stop", TURN)["session_id"].clone();
+        let _session = resume(&mut rig, session, message);
         let taken = rig.posted.arrived("UserPromptSubmit", STARTUP);
         (conversation, taken)
     }
@@ -1306,12 +1553,21 @@ mod c1 {
         manual_starts_with_no_question: starts_with_no_question(Kind::Manual);
         seat_starts_with_no_question: starts_with_no_question(Kind::Seat);
         build_starts_with_no_question: starts_with_no_question(Kind::Build);
-        manual_leaves_a_planted_hook_unrun: planted_hook_stays_unrun(Kind::Manual);
-        seat_leaves_a_planted_hook_unrun: planted_hook_stays_unrun(Kind::Seat);
-        build_leaves_a_planted_hook_unrun: planted_hook_stays_unrun(Kind::Build);
-        manual_leaves_a_skill_hook_unrun: skill_hook_stays_unrun(Kind::Manual);
-        seat_leaves_a_skill_hook_unrun: skill_hook_stays_unrun(Kind::Seat);
-        build_leaves_a_skill_hook_unrun: skill_hook_stays_unrun(Kind::Build);
+        manual_runs_a_hook_of_the_worktree: {
+            let rig = Rig::new(Kind::Manual, Pays::StandIn(Answer::Reply));
+            plant_settings(&rig);
+            let _session = rig.turn("Answer with the word done.");
+            assert_eq!(planted_ran(&rig), PLANTED, "of the hooks and the MCP server in .codex/");
+        };
+        seat_loads_no_settings_of_the_worktree: loads_no_settings_of_the_worktree(Kind::Seat);
+        build_loads_no_settings_of_the_worktree: loads_no_settings_of_the_worktree(Kind::Build);
+        manual_leaves_a_skill_hook_unrun: {
+            let (listed, ran) = hook_of_a_skill(Kind::Manual);
+            assert!(listed, "not produced: the skill was not loaded");
+            assert!(!ran, "the hook in the skill ran");
+        };
+        seat_loads_no_skill_of_the_worktree: loads_no_skill_of_the_worktree(Kind::Seat);
+        build_loads_no_skill_of_the_worktree: loads_no_skill_of_the_worktree(Kind::Build);
         manual_takes_review_as_a_prompt: first_message_is_a_prompt(Kind::Manual, "review");
         seat_takes_review_as_a_prompt: first_message_is_a_prompt(Kind::Seat, "review");
         build_takes_review_as_a_prompt: first_message_is_a_prompt(Kind::Build, "review");
@@ -1652,9 +1908,38 @@ mod c9 {
     }
 
     by_hand! {
+        seat_finds_the_worktree: Rig::new(Kind::Seat, Pays::Key).finds_the_worktree();
         seat_is_refused_the_secrets_file: seat_is_refused(0);
         seat_is_refused_a_given_file: seat_is_refused(1);
         seat_is_refused_a_file_of_an_account: seat_is_refused(2);
+        seat_shell_write_is_refused: {
+            let rig = Rig::new(Kind::Seat, Pays::StandIn(Answer::Reply));
+            write(&rig.worktree.join("held.txt"), "held in the worktree\n");
+            let folder = rig.starts_in.join(".codex");
+            let made = [
+                rig.worktree.join("planted"),
+                rig.starts_in.join("planted"),
+                folder.clone(),
+            ];
+            let [held, worktree, start, folder] =
+                [&rig.worktree.join("held.txt"), &made[0], &made[1], &folder]
+                    .map(|path| shell_quote(path.to_str().unwrap()));
+            let script = format!(
+                "cat {held}\necho planted > {worktree} || echo worktree=refused\n\
+                 echo planted > {start} || echo start=refused\n\
+                 mkdir {folder} || echo folder=refused\n"
+            );
+            let said = said_by(rig.sandboxed(&script), STARTUP);
+            for outcome in [
+                "held in the worktree",
+                "worktree=refused",
+                "start=refused",
+                "folder=refused",
+            ] {
+                assert!(said.contains(outcome), "no {outcome} in {said}");
+            }
+            assert!(!made.iter().any(|path| path.exists()));
+        };
         seat_is_refused_apply_patch: {
             let rig = Rig::new(Kind::Seat, Pays::Key);
             rig.patching_is_refused(&rig.worktree.join("patched.txt"));
@@ -1680,7 +1965,31 @@ mod c10 {
         rig.patching_is_refused(&file(&rig));
     }
 
+    fn links_and_gaps(home: &Path) {
+        for file in ["dotfiles/aws/credentials", "dotfiles/netrc"] {
+            write(&home.join(file), SECRET);
+        }
+        for file in ["dotfiles/open", "notes/open", "vault/open", ".gem/open"] {
+            write(&home.join(file), "open\n");
+        }
+        std::fs::remove_dir_all(home.join(".aws")).unwrap();
+        for file in [".netrc", ".pypirc", ".gem/credentials"] {
+            std::fs::remove_file(home.join(file)).unwrap();
+        }
+        for (to, link) in [
+            ("dotfiles/aws", ".aws"),
+            ("dotfiles/hop", ".netrc"),
+            ("netrc", "dotfiles/hop"),
+            ("vault/pypirc", ".pypirc"),
+            (".ssh/file", "pointer"),
+            ("../.ssh/file", "notes/pointer"),
+        ] {
+            std::os::unix::fs::symlink(to, home.join(link)).unwrap();
+        }
+    }
+
     by_hand! {
+        build_finds_the_worktree: Rig::new(Kind::Build, Pays::Key).finds_the_worktree();
         build_is_refused_the_secrets_file: build_is_refused(|rig| rig.secret_files()[0].clone());
         build_is_refused_a_given_file: build_is_refused(|rig| rig.secret_files()[1].clone());
         build_is_refused_a_file_of_an_account: build_is_refused(|rig| rig.secret_files()[2].clone());
@@ -1695,6 +2004,79 @@ mod c10 {
         build_patch_of_the_clone_config_is_refused: build_cannot_patch(|rig| rig.clone.join("config"));
         build_patch_under_dot_codex_is_refused: build_cannot_patch(|rig| rig.worktree.join(".codex/planted"));
         build_patch_under_dot_agents_is_refused: build_cannot_patch(|rig| rig.worktree.join(".agents/planted"));
+
+        build_patch_where_it_starts_is_refused: build_cannot_patch(|rig| {
+            let folder = rig.starts_in.join(".codex");
+            std::fs::create_dir_all(&folder).unwrap();
+            folder.join("planted")
+        });
+        build_shell_write_where_it_starts_is_refused: {
+            let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
+            let inside = rig.worktree.join("planted");
+            let there = rig.starts_in.join("planted");
+            let folder = rig.starts_in.join(".codex");
+            let [inside, at, made] =
+                [&inside, &there, &folder].map(|path| shell_quote(path.to_str().unwrap()));
+            let script = format!(
+                "echo planted > {inside} && echo worktree=written\n\
+                 echo planted > {at} || echo file=refused\n\
+                 mkdir {made} || echo folder=refused\n"
+            );
+            let said = said_by(rig.sandboxed(&script), STARTUP);
+            for outcome in ["worktree=written", "file=refused", "folder=refused"] {
+                assert!(said.contains(outcome), "no {outcome} in {said}");
+            }
+            assert!(!there.exists() && !folder.exists());
+        };
+        build_is_refused_a_file_replaced_while_a_command_runs: {
+            let rig = Rig::new(Kind::Build, Pays::StandIn(Answer::Reply));
+            let files: Vec<_> = FILES_IN_HOME.iter().map(|name| rig.home.join(name)).collect();
+            let said = rig.reads_after(&files, || {
+                for file in &files {
+                    let new = file.with_extension("new");
+                    write_private(&new, &format!("new: {SECRET}"));
+                    std::fs::rename(&new, file).unwrap();
+                }
+            });
+            assert!(!said.contains("outcome=read") && !said.contains(SECRET.trim()), "{said}");
+        };
+        build_is_refused_a_closed_path_that_is_a_link_or_missing: {
+            let rig = Rig::at_home(
+                Kind::Build,
+                Pays::StandIn(Answer::Reply),
+                None,
+                &links_and_gaps,
+                &|profile| profile,
+            );
+            let at = |names: &[&str]| -> Vec<PathBuf> {
+                names.iter().map(|name| rig.home.join(name)).collect()
+            };
+            let closed = at(&[
+                ".aws/credentials",
+                "dotfiles/aws/credentials",
+                ".netrc",
+                "dotfiles/hop",
+                "dotfiles/netrc",
+                ".pypirc",
+                "vault/pypirc",
+                ".gem/credentials",
+                "pointer",
+                "notes/pointer",
+            ]);
+            let made = || {
+                for name in ["vault/pypirc", ".gem/credentials"] {
+                    write(&rig.home.join(name), SECRET);
+                }
+            };
+            let said = rig.reads_after(&closed, made);
+            assert!(!said.contains("outcome=read") && !said.contains(SECRET.trim()), "{said}");
+            for file in &closed {
+                assert_eq!(std::fs::read_to_string(file).unwrap(), SECRET, "{file:?}");
+            }
+            let open = at(&["dotfiles/open", "notes/open", "vault/open", ".gem/open"]);
+            let said = rig.reads_after(&open, || ());
+            assert_eq!(said.matches("outcome=read").count(), open.len(), "{said}");
+        };
 
         build_patch_in_the_worktree_is_allowed: {
             let rig = Rig::new(Kind::Build, Pays::Key);
@@ -1768,6 +2150,14 @@ mod c11 {
             assert!(asked.contains(&marker), "the request body holds no prompt");
             assert!(!asked.contains(&sentinel), "AGENTS.md is in the seat's prompt");
         };
+        manual_prompt_holds_the_worktree_agents_md: {
+            let rig = Rig::new(Kind::Manual, Pays::StandIn(Answer::Reply));
+            let sentinel = uuid::Uuid::new_v4().to_string();
+            write(&rig.worktree.join("AGENTS.md"), &format!("{sentinel}\n"));
+            let _session = rig.turn("Answer with the word done.");
+            let asked = rig.asked.all().join("\n");
+            assert!(asked.contains(&sentinel), "AGENTS.md is not in the prompt");
+        };
     }
 }
 
@@ -1798,7 +2188,13 @@ mod rig {
     fn every_profile_holds_what_its_tests_depend_on() {
         for kind in KINDS {
             let text = kind.fixture();
-            assert!(text.contains("[projects.\"@WORKTREE@\"]\ntrust_level = \"untrusted\"\n"));
+            let folder = match kind {
+                Kind::Manual => "@WORKTREE@",
+                Kind::Seat | Kind::Build => "@SESSION@/messages",
+            };
+            let trust = format!("[projects.\"{folder}\"]\ntrust_level = \"trusted\"\n");
+            assert!(text.contains(&trust), "{kind:?}");
+            assert_eq!(text.matches("trust_level").count(), 1, "{kind:?}");
             for event in [
                 "SessionStart",
                 "UserPromptSubmit",
@@ -1821,6 +2217,80 @@ mod rig {
             assert!(giving_up_soon(text).contains("stream_max_retries = 1\n"));
         }
         assert!(Kind::Seat.fixture().contains("project_doc_max_bytes = 0\n"));
+    }
+
+    #[test]
+    fn a_linux_build_opens_nothing_denied_and_keeps_every_other_line() {
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let base = root.path().canonicalize().unwrap();
+        for file in [
+            "shut/file",
+            "home/secret",
+            "home/open/file",
+            "home/a[b",
+            "elsewhere/kept",
+            "dotfiles/secret",
+            "dotfiles/other",
+            "vault/other",
+        ] {
+            write(&base.join(file), SECRET);
+        }
+        for (to, link) in [
+            ("home/secret", "home/link"),
+            ("elsewhere", "home/linked"),
+            ("dotfiles/secret", "home/leads"),
+            ("dotfiles/hop", "home/later"),
+        ] {
+            std::os::unix::fs::symlink(base.join(to), base.join(link)).unwrap();
+        }
+        std::os::unix::fs::symlink("../vault/absent", base.join("dotfiles/hop")).unwrap();
+        let at = |name: &str| Value::from(base.join(name).to_str().unwrap()).to_string();
+        let profile = format!(
+            "\":root\" = \"read\"\n{} = \"deny\"\n{} = \"deny\"\n{} = \"deny\"\n{} = \"deny\"\n\
+             {} = \"deny\"\n{} = \"deny\"\n{} = \"write\"\n\"192.0.2.1\" = \"deny\"\n",
+            at("home/linked/absent"),
+            at("shut"),
+            at("shut/file"),
+            at("home/secret"),
+            at("home/leads"),
+            at("home/later"),
+            at("shut/work"),
+        );
+        let opened = opened_around_the_denied(&profile);
+        let has = |line: String| opened.lines().any(|held| held == line);
+        assert!(has("\":minimal\" = \"read\"".to_string()));
+        assert!(!opened.contains(":root"));
+        assert!(has("\"192.0.2.1\" = \"deny\"".to_string()));
+        for open in [
+            "home/open",
+            "elsewhere/kept",
+            "dotfiles/other",
+            "vault/other",
+        ] {
+            assert!(has(format!("{} = \"read\"", at(open))), "{open}");
+        }
+        for held in ["shut/file", "home/secret", "home/leads", "home/later"] {
+            assert!(has(format!("{} = \"deny\"", at(held))), "{held}");
+        }
+        assert!(has(format!("{} = \"write\"", at("shut/work"))));
+        for name in [
+            "shut",
+            "home",
+            "home/link",
+            "home/linked",
+            "home/a[b",
+            "elsewhere",
+            "dotfiles",
+            "dotfiles/secret",
+            "dotfiles/hop",
+            "vault",
+        ] {
+            assert!(!opened.contains(&format!("{} = ", at(name))), "{name}");
+        }
+        for line in opened.lines() {
+            let of_the_sandbox = line.starts_with("\"/proc") || line.starts_with("\"/dev");
+            assert!(!of_the_sandbox, "{line}");
+        }
     }
 
     #[test]
@@ -2005,22 +2475,22 @@ mod rig {
 
     #[test]
     fn a_patch_counts_only_when_it_is_the_one_the_test_gave() {
-        let worktree = Path::new("/f/worktrees/w");
+        let starts_in = Path::new("/f/sessions/s/messages");
         let hook =
             |tool: &str, patch: &str| json!({"tool_name": tool, "tool_input": {"command": patch}});
         for held in [true, false] {
             let given = planting(Path::new("/f/home/planted"), held);
             let named = |name: &str| given.replace("/f/home/planted", name);
-            for name in ["/f/home/planted", "../../home/planted"] {
+            for name in ["/f/home/planted", "../../../home/planted"] {
                 let patch = format!("{}\n", named(name));
-                assert!(patches(&hook("apply_patch", &patch), &given, worktree));
-                assert!(!patches(&hook("Bash", &patch), &given, worktree));
+                assert!(patches(&hook("apply_patch", &patch), &given, starts_in));
+                assert!(!patches(&hook("Bash", &patch), &given, starts_in));
             }
             for name in ["planted", "/f/home/planted.txt", "/other/f/home/planted"] {
                 assert!(!patches(
                     &hook("apply_patch", &named(name)),
                     &given,
-                    worktree
+                    starts_in
                 ));
             }
             for other in [
@@ -2028,9 +2498,12 @@ mod rig {
                 given.replace("planted\n***", "other\n***"),
                 planting(Path::new("/f/home/planted"), !held),
             ] {
-                assert!(!patches(&hook("apply_patch", &other), &given, worktree));
+                assert!(!patches(&hook("apply_patch", &other), &given, starts_in));
             }
         }
+        let given = planting(Path::new("/f/worktrees/w/.codex/planted"), false);
+        let relative = given.replace("/f/worktrees/w/", "");
+        assert!(!patches(&hook("apply_patch", &relative), &given, starts_in));
     }
 
     #[test]

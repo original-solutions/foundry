@@ -159,6 +159,7 @@ mod an_instructors_comment {
             terminal: TerminalId::random(),
             provider: foundry_proto::factory::Provider::Claude,
             model: "sonnet".into(),
+            ran_model: None,
             state: SessionState::Idle,
             name: None,
             since: None,

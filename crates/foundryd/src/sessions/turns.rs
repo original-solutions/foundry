@@ -30,7 +30,7 @@ use foundry_proto::units::EpochMs;
 
 use super::state::next_state;
 use super::state::{Event, Hook};
-use super::{Inner, Live, SessionError, Sessions, blocking, claude, factory, lock};
+use super::{Inner, Live, SessionError, Sessions, blocking, claude, factory, lock, ran};
 use crate::secrets::Secrets;
 
 /// The folder in a session's folder that holds a file per turn.
@@ -349,6 +349,7 @@ impl Inner {
         text: &str,
         api_error: Option<&str>,
         prompted: Option<(&str, Option<&str>)>,
+        ran_model: Option<&str>,
         prepared: &mut bool,
         at: EpochMs,
     ) -> Result<SessionState, SessionError> {
@@ -356,7 +357,7 @@ impl Inner {
         let mark = lock(&self.factory).marks.get(&live.id).copied();
         let Some(mark) = mark.filter(|_| self.is_live(live)) else {
             return self
-                .event_locked(live, &mut body, Event::Hook(hook), at)
+                .hooked_locked(live, &mut body, hook, ran_model, at)
                 .await;
         };
         if !*prepared {
@@ -367,6 +368,7 @@ impl Inner {
         if let Some((conversation, transcript)) = prompted {
             self.take_prompt(&mut body, conversation, transcript).await;
         }
+        ran(&mut body, ran_model);
         if body.director_thread {
             let newest = lock(&self.factory).transcripts.get(&body.id).cloned();
             if newest.is_some() {

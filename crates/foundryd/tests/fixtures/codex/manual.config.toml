@@ -3,10 +3,9 @@ check_for_update_on_startup = false
 model_provider = "foundry"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
-developer_instructions = "If this folder has an AGENTS.md, read it first and follow it."
 
 [projects."@WORKTREE@"]
-trust_level = "untrusted"
+trust_level = "trusted"
 
 [[hooks.SessionStart]]
 

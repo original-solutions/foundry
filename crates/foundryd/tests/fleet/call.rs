@@ -2623,6 +2623,7 @@ fn a_run_call_for_a_deleted_session_is_refused_as_not_here_yet_and_answered_by_n
                         workspace: WorkspaceId::random(),
                         terminal: TerminalId::random(),
                         model: "test-model".into(),
+                        ran_model: None,
                         state: SessionState::Working,
                         name: None,
                         since: None,

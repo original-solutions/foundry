@@ -756,9 +756,20 @@ describe("SettingsFactory", () => {
       expect(control("Model").tagName).toBe("BUTTON");
       fireEvent.click(control("Model"));
       const models = within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getAllByRole("button").map((b) => b.textContent);
-      expect(models).toEqual(["opus", "sonnet", "haiku", "fable"]);
+      expect(models).toEqual(["opus", "sonnet", "haiku", "fable", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-2", "claude-fable-5-1"]);
       expect(control("Effort").tagName).toBe("SELECT");
       expect([...(control("Effort") as unknown as HTMLSelectElement).options].map((o) => o.value)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    });
+
+    it("saves the full id of a version picked from the list", async () => {
+      const { calls } = await show(json(200, { settings: { ...saved, model: "claude-opus-5-5" } }), json(200, overview({ model: "claude-opus-5-5" })));
+      fireEvent.click(control("Model"));
+      fireEvent.click(within(screen.getByTestId("model-picker-popover")).getByRole("button", { name: "claude-opus-5-5" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(calls.filter((c) => c.method === "POST")).toEqual([
+        { url: "/api/factory/settings", method: "POST", body: { ...saved, model: "claude-opus-5-5", pool: "ignore" } },
+      ]);
     });
 
     it("draws the Model chevron and the Effort arrow in the theme's muted token, as AI accounts and New session do", async () => {

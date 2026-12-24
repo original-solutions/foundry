@@ -179,7 +179,7 @@ function settledOf(machine: MachineView, now: number): Destination[] {
       ago: agoText(s.since, now),
       unreachable,
       machine: machine.name,
-      words: `${s.name} ${s.workspace} ${s.model} ${machine.name}${unreachable ? " unreachable" : ""}`,
+      words: `${s.name} ${s.workspace} ${s.model} ${machine.name}${unreachable ? " unreachable" : ""} ${s.ranModel ?? ""}`,
       facets: [{ name: "machine", value: machine.name }],
     });
   }
@@ -201,7 +201,7 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
         const path = `${w.name} / ${r.name}`;
         const state = r.stated ?? r.fullLabel;
         const facets: Facet[] = state === r.label ? place : [...place.slice(0, 3), { name: "state", value: state }, ...place.slice(3)];
-        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `#${work.issue} ${work.title}` : path, path, name: r.name, place: w.name, group, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.label} ${state} ${r.title ?? ""} ${work?.title ?? ""}`, facets });
+        open.push({ kind: "terminal", key: r.terminal, terminal: r.terminal, title: work ? `#${work.issue} ${work.title}` : path, path, name: r.name, place: w.name, group, ...(work && { work }), subtitle: r.title, label: r.label, fullLabel: r.fullLabel, glyph: r.glyph, standing: standingOf(r.glyph, w.factory), machine: machine.name, words: `${where} ${r.name} ${r.label} ${state} ${r.title ?? ""} ${work?.title ?? ""} ${r.ranModel ?? ""}`, facets });
       }
       const title = `New shell in ${w.name}`;
       shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}`, facets: place });
