@@ -23,7 +23,6 @@ const HEADINGS = ["h3", "h4", "h5", "h6"] as const;
 const blank = (line: string) => line.trim() === "";
 const opensFence = (line: string) => FENCE_OPEN.exec(line)?.[1].length ?? 0;
 const closesFence = (line: string, run: number) => (FENCE_CLOSE.exec(line)?.[1].length ?? 0) >= run;
-const boldEdge = (char: string | undefined) => char !== undefined && char !== "*" && !/\s/.test(char);
 
 interface Marker {
   indent: number;
@@ -141,30 +140,33 @@ function closingTicks(text: string, from: number, count: number): number {
   return -1;
 }
 
-function closingBold(text: string, from: number): number {
-  let at = from;
-  while (at < text.length) {
-    if (text[at] === "`") {
-      const run = ticks(text, at);
-      const close = closingTicks(text, at + run, run);
-      at = close < 0 ? at + run : close + run;
-      continue;
-    }
-    if (at > from && text.startsWith("**", at) && boldEdge(text[at - 1]) && text[at + 2] !== "*") return at;
-    at += 1;
-  }
-  return -1;
+const WORD = /[\p{L}\p{N}\p{M}]/u;
+const PUNCTUATION = /[\p{P}\p{S}]/u;
+
+const space = (char: string | undefined) => char === undefined || /\s/.test(char);
+const punctuation = (char: string | undefined) => char !== undefined && PUNCTUATION.test(char);
+const wordOrSlash = (char: string | undefined) => char !== undefined && (char === "/" || WORD.test(char));
+
+function opensBold(before: string | undefined, after: string | undefined): boolean {
+  if (space(after) || wordOrSlash(before)) return false;
+  return !punctuation(after) || space(before) || punctuation(before);
 }
 
-function inline(text: string): ReactNode[] {
-  const shown: ReactNode[] = [];
+function closesBold(before: string | undefined, after: string | undefined): boolean {
+  if (space(before) || wordOrSlash(after)) return false;
+  return !punctuation(before) || space(after) || punctuation(after);
+}
+
+type Token = { kind: "text"; text: string } | { kind: "code"; text: string } | { kind: "bold"; opens: boolean; closes: boolean; pair: number };
+
+function tokens(text: string): Token[] {
+  const found: Token[] = [];
   let plain = "";
   const flush = () => {
-    if (plain) shown.push(plain);
+    if (plain) found.push({ kind: "text", text: plain });
     plain = "";
   };
   let at = 0;
-  let boldCloses = true;
   while (at < text.length) {
     if (text[at] === "`") {
       const run = ticks(text, at);
@@ -175,36 +177,81 @@ function inline(text: string): ReactNode[] {
         continue;
       }
       flush();
-      shown.push(
-        <code key={shown.length} className="rounded bg-neutral-800 px-1 py-0.5 font-mono text-[0.85em] wrap-anywhere text-neutral-100">
-          {text.slice(at + run, close)}
-        </code>,
-      );
+      found.push({ kind: "code", text: text.slice(at + run, close) });
       at = close + run;
       continue;
     }
-    if (boldCloses && text.startsWith("**", at) && text[at - 1] !== "*" && boldEdge(text[at + 2])) {
-      const close = closingBold(text, at + 2);
-      if (close < 0) {
-        boldCloses = false;
-        plain += "**";
-        at += 2;
-        continue;
+    if (text[at] === "*") {
+      let end = at;
+      while (text[end] === "*") end += 1;
+      const before = text[at - 1];
+      const after = text[end];
+      if (end - at === 2 && (opensBold(before, after) || closesBold(before, after))) {
+        flush();
+        found.push({ kind: "bold", opens: opensBold(before, after), closes: closesBold(before, after), pair: -1 });
+      } else {
+        plain += text.slice(at, end);
       }
-      flush();
-      shown.push(
-        <strong key={shown.length} className="font-semibold text-neutral-100">
-          {inline(text.slice(at + 2, close))}
-        </strong>,
-      );
-      at = close + 2;
+      at = end;
       continue;
     }
     plain += text[at];
     at += 1;
   }
   flush();
-  return shown;
+  return found;
+}
+
+function pairBold(found: Token[]) {
+  const open: number[] = [];
+  found.forEach((token, index) => {
+    if (token.kind !== "bold") return;
+    const opener = open.at(-1);
+    if (token.closes && opener !== undefined) {
+      open.pop();
+      token.pair = opener;
+      const match = found[opener];
+      if (match.kind === "bold") match.pair = index;
+      return;
+    }
+    if (token.opens) open.push(index);
+  });
+}
+
+function inline(text: string): ReactNode[] {
+  const found = tokens(text);
+  pairBold(found);
+  const frames: ReactNode[][] = [[]];
+  found.forEach((token, index) => {
+    const shown = frames[frames.length - 1];
+    if (token.kind === "text") {
+      shown.push(token.text);
+      return;
+    }
+    if (token.kind === "code") {
+      shown.push(
+        <code key={index} className="rounded bg-neutral-800 px-1 py-0.5 font-mono text-[0.85em] wrap-anywhere text-neutral-100">
+          {token.text}
+        </code>,
+      );
+      return;
+    }
+    if (token.pair < 0) {
+      shown.push("**");
+      return;
+    }
+    if (token.pair > index) {
+      frames.push([]);
+      return;
+    }
+    const inner = frames.pop() ?? [];
+    frames[frames.length - 1].push(
+      <strong key={index} className="font-semibold text-neutral-100">
+        {inner}
+      </strong>,
+    );
+  });
+  return frames[0];
 }
 
 function ListShown({ list }: { list: List }) {
