@@ -92,7 +92,7 @@ describe("ReplyText", () => {
     const root = shown("- a\n  ```\n  x\n\nDone\n\n## Next");
     expect(all(root, "pre")).toEqual(["```\nx"]);
     expect(all(root, ":scope > div > p")).toEqual(["Done"]);
-    expect(all(root, "h3")).toEqual(["Next"]);
+    expect(all(root, "h4")).toEqual(["Next"]);
   });
 
   it("shows a fence that opens on an item's own line as a block of that item, and ends the list after its closer", () => {

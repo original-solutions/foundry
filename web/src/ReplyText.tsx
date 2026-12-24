@@ -55,22 +55,43 @@ function addText(item: Item, line: string) {
   else item.parts.push({ kind: "text", lines: [line] });
 }
 
-function itemFence(lines: string[], from: number, indent: number, run: number): [string, number] {
-  const shown = [lines[from].slice(indent)];
-  let at = from + 1;
-  while (at < lines.length) {
-    const line = lines[at];
-    const own = indentOf(line);
-    const closes = closesFence(line.trimStart(), run);
-    if (!closes && !blank(line) && own < indent && marker(line)) break;
-    shown.push(line.slice(Math.min(own, indent)));
-    at += 1;
-    if (closes) break;
-  }
-  return [shown.join("\n"), at];
+type CloserAfter = (from: number, run: number) => number;
+
+function closers(lines: string[]): CloserAfter {
+  const runs = lines.map((line) => FENCE_CLOSE.exec(line.trimStart())?.[1].length ?? 0);
+  const last = new Map<number, number>();
+  return (from, run) => {
+    let end = last.get(run);
+    if (end === undefined) {
+      end = runs.length - 1;
+      while (end >= 0 && runs[end] < run) end -= 1;
+      last.set(run, end);
+    }
+    if (end <= from) return -1;
+    let at = from + 1;
+    while (runs[at] < run) at += 1;
+    return at;
+  };
 }
 
-function parseList(lines: string[], from: number, first: Marker): [List, number] {
+function itemFence(lines: string[], from: number, indent: number, run: number, closerAfter: CloserAfter): [string, number] {
+  const closer = closerAfter(from, run);
+  const end = closer < 0 ? lines.length : closer + 1;
+  const shown = [lines[from].slice(indent)];
+  let at = from + 1;
+  let kept = at;
+  while (at < end) {
+    const line = lines[at];
+    const own = indentOf(line);
+    if (closer < 0 && !blank(line) && own < indent) break;
+    shown.push(line.slice(Math.min(own, indent)));
+    at += 1;
+    if (!blank(line)) kept = at;
+  }
+  return [shown.slice(0, kept - from).join("\n"), kept];
+}
+
+function parseList(lines: string[], from: number, first: Marker, closerAfter: CloserAfter): [List, number] {
   const list: List = { ordered: first.ordered, start: first.start, indent: first.indent, items: [] };
   let at = from;
   while (at < lines.length) {
@@ -102,11 +123,18 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
       if (item.indent < list.indent) return [list, at];
       if (item.indent <= list.indent + 1 || !last) {
         if (item.ordered !== list.ordered) return [list, at];
+        const opens = opensFence(item.text);
+        if (opens) {
+          const [fence, next] = itemFence(lines, at, item.content, opens, closerAfter);
+          list.items.push({ number: item.start, content: item.content, parts: [{ kind: "fence", text: fence }] });
+          at = next;
+          continue;
+        }
         list.items.push({ number: item.start, content: item.content, parts: [{ kind: "text", lines: [item.text] }] });
         at += 1;
         continue;
       }
-      const [nested, next] = parseList(lines, at, item);
+      const [nested, next] = parseList(lines, at, item, closerAfter);
       last.parts.push({ kind: "list", list: nested });
       at = next;
       continue;
@@ -114,7 +142,7 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
     const indent = indentOf(line);
     const run = opensFence(line.trimStart());
     if (run && last && indent > list.indent) {
-      const [fence, next] = itemFence(lines, at, indent, run);
+      const [fence, next] = itemFence(lines, at, indent, run, closerAfter);
       last.parts.push({ kind: "fence", text: fence });
       at = next;
       continue;
@@ -129,6 +157,7 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
 
 function parseBlocks(text: string): Block[] {
   const lines = text.split(/\r?\n/);
+  const closerAfter = closers(lines);
   const blocks: Block[] = [];
   let at = 0;
   while (at < lines.length) {
@@ -153,7 +182,7 @@ function parseBlocks(text: string): Block[] {
     }
     const item = marker(line);
     if (item) {
-      const [list, next] = parseList(lines, at, item);
+      const [list, next] = parseList(lines, at, item, closerAfter);
       blocks.push({ kind: "list", list });
       at = next;
       continue;
