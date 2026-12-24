@@ -12221,7 +12221,7 @@ mod limit {
     fn prompted_after_the_read(run: &Run) {
         let store = run.f.store.clone();
         let (me, schedule, slot) = (run.f.me, run.schedule, run.slot);
-        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::pin(async move {
             store
                 .lock()
                 .unwrap()
@@ -12272,7 +12272,7 @@ mod limit {
         pass_time(&run, 120 * MINUTE);
         let store = run.f.store.clone();
         let longer = schedule(run.schedule, Some(240), Some(OnLimit::Stop));
-        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::pin(async move {
             let settings = SharedSettings {
                 seq: 2,
                 schedules: BTreeMap::from([(longer.id, longer)]),
@@ -12293,7 +12293,7 @@ mod limit {
         pass_time(&run, 120 * MINUTE);
         let store = run.f.store.clone();
         let notify = schedule(run.schedule, None, Some(OnLimit::Notify));
-        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::pin(async move {
             let settings = SharedSettings {
                 seq: 2,
                 schedules: BTreeMap::from([(notify.id, notify)]),
@@ -12313,16 +12313,50 @@ mod limit {
         assert_eq!(run.f.state(run.id), Some(SessionState::Working));
     }
 
+    fn idle_after_the_read(run: &Run) {
+        let live = run.f.sessions.inner.live(run.id).unwrap();
+        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::pin(async move {
+            live.body.lock().await.state = SessionState::Idle;
+        }));
+    }
+
     #[tokio::test]
     async fn a_session_that_went_idle_after_the_pass_read_the_store_is_not_stopped() {
         let run = scheduled().await;
         working(&run).await;
         pass_time(&run, 120 * MINUTE);
-        let live = run.f.sessions.inner.live(run.id).unwrap();
-        *run.f.sessions.inner.limit.after_read.lock().unwrap() = Some(Box::new(move || {
-            live.body.try_lock().unwrap().state = SessionState::Idle;
-        }));
+        idle_after_the_read(&run);
         pass(&run).await;
+        assert!(overs(&run).is_empty());
+        assert_eq!(tried(&run), 0);
+        assert!(run.f.sessions.inner.live(run.id).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_goes_idle_while_its_lock_is_held_after_the_read_is_not_stopped() {
+        let run = scheduled().await;
+        working(&run).await;
+        pass_time(&run, 120 * MINUTE);
+        idle_after_the_read(&run);
+        let live = run.f.sessions.inner.live(run.id).unwrap();
+        let held = live.body.lock().await;
+        let inner = run.f.sessions.inner.clone();
+        let passing = tokio::spawn(async move { inner.limit_pass().await });
+        until("the pass to read the store", || {
+            run.f
+                .sessions
+                .inner
+                .limit
+                .after_read
+                .lock()
+                .unwrap()
+                .is_none()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(held);
+        passing.await.unwrap();
+        assert_eq!(live.body.lock().await.state, SessionState::Idle);
         assert!(overs(&run).is_empty());
         assert_eq!(tried(&run), 0);
         assert!(run.f.sessions.inner.live(run.id).is_some());
