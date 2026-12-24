@@ -1621,7 +1621,7 @@ describe("App", () => {
         fireEvent.click(director);
         await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
         expect(await screen.findByRole("heading", { name: "Director" })).toBeDefined();
-        expect(screen.getByRole("switch", { name: "Pause Director" })).toBeDefined();
+        expect(screen.getByRole("switch", { name: "Run the Director" })).toBeDefined();
       });
 
       it("opens the Director page from the palette", async () => {

@@ -343,9 +343,17 @@ describe("settings in the palette", () => {
     expect(loose("poll")).toEqual([["Poll interval", false]]);
   });
 
-  it("still finds Claim new issues by its old name, Pause claims", () => {
-    expect(search(all, "pause").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Pause Director", "Claim new issues"]);
+  it("still finds Claim new issues and Run the Director by pause, which each was named for", () => {
+    expect(search(all, "pause").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues", "Run the Director"]);
     expect(search(all, "paused").filter((d) => d.kind === "setting").map((d) => d.title)).toEqual(["Claim new issues"]);
+  });
+
+  it("finds a machine's Take new work by pause and by its name, and opens its row", () => {
+    const [mini] = fleet([], settings({ machines: [{ id: OTHER, name: "mini", address: "b", key: "" }], paused: [OTHER] }), {}, []);
+    const found = settingRows(settingsToFind({ machines: [mini], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }));
+    for (const query of ["pause", "take new work"]) {
+      expect(search(found, query).find((d) => d.title === "Take new work")).toMatchObject({ kind: "setting", key: `setting:/settings/machines/${OTHER}#pause` });
+    }
   });
 
   it("puts settings found by a number in their value after the terminals and shells, loose like any other found by its value", () => {

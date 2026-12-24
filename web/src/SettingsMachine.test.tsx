@@ -117,7 +117,7 @@ describe("SettingsMachine", () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
     const shared = screen.getByRole("region", { name: "In the shared settings" });
     expect(within(shared).getByText("Paused (Max sessions 0)")).toBeDefined();
-    expect(shared.textContent).toContain("Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn on Pause this machine. To resume, set Max sessions back to what it was, or clear the limits.");
+    expect(shared.textContent).toContain("Placement starts no new runs, review-gate rounds, Director sessions or rulings here, but every project's gates still come. To keep gates off too, turn off Take new work. To resume, set Max sessions back to what it was, or clear the limits.");
     const note = within(shared).getByText("Paused (Max sessions 0)").parentElement?.textContent;
     expect(note).not.toContain("review_gate on");
     expect(note).not.toContain("Max load per core");
@@ -1015,8 +1015,9 @@ describe("machine limits and defaults", () => {
 });
 
 describe("machine pause", () => {
-  const pause = () => screen.getByRole<HTMLInputElement>("switch", { name: "Pause this machine" });
-  const section = () => screen.getByRole("region", { name: "Pause" });
+  const taking = () => screen.getByRole<HTMLInputElement>("switch", { name: "Take new work" });
+  const section = () => screen.getByRole("region", { name: "New work" });
+  const greenDot = (word: HTMLElement) => word.querySelector("[aria-hidden]")?.className.includes("bg-(--set-ok)") === true;
   const paused = { ...limited, paused: [OTHER] };
 
   describe("landing from the jump palette", () => {
@@ -1027,75 +1028,82 @@ describe("machine pause", () => {
       Element.prototype.animate = animate;
     });
 
-    it("lands on the pause switch the jump palette finds for this machine, scrolls its row into view and lights it once", async () => {
+    it("lands on the Take new work switch the jump palette finds for this machine, scrolls its row into view and lights it once", async () => {
       const scrolled = vi.fn();
       const lit = vi.fn();
       Element.prototype.scrollIntoView = scrolled;
       Element.prototype.animate = lit;
       const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
       const found = settingsToFind({ machines, notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).find((s) => s.href === `/settings/machines/${OTHER}#pause`);
-      expect(found?.label).toBe("Pause this machine");
+      expect(found?.label).toBe("Take new work");
       await show(OTHER, { path: found!.href });
-      await waitFor(() => expect(document.activeElement).toBe(pause()));
-      const target = pause().closest("[data-row]");
+      await waitFor(() => expect(document.activeElement).toBe(taking()));
+      const target = taking().closest("[data-row]");
       expect(scrolled.mock.contexts).toEqual([target]);
       expect(lit.mock.contexts).toEqual([target]);
     });
   });
 
-  it("puts the pause switch at the top of the page, before Update", async () => {
+  it("puts the Take new work switch, under New work, at the top of the page, before Update", async () => {
     await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings.slice(0, 2)).toEqual(["Pause", "Update"]);
-    expect(section().contains(pause())).toBe(true);
+    expect(headings.slice(0, 2)).toEqual(["New work", "Update"]);
+    expect(section().contains(taking())).toBe(true);
   });
 
-  it("reads Taking work for a machine that is not paused", async () => {
+  it("is on, with Taking work and the green dot beside it, for a machine with no pause recorded", async () => {
     await show(OTHER);
-    expect(pause().checked).toBe(false);
-    expect(within(section()).getByText("Taking work")).toBeDefined();
+    expect(taking().checked).toBe(true);
+    const word = within(section()).getByText("Taking work");
+    expect(greenDot(word)).toBe(true);
+    expect(word.className).not.toContain("text-(--set-warn)");
     expect(within(section()).queryByText("Paused")).toBeNull();
   });
 
-  it("reads an amber Paused for a paused machine, and leaves its limits as they are", async () => {
+  it("is off, with an amber Paused and no dot beside it, for a paused machine, and leaves its limits as they are", async () => {
     await show(OTHER, { given: paused });
-    expect(pause().checked).toBe(true);
+    expect(taking().checked).toBe(false);
     const word = within(section()).getByText("Paused");
     expect(word.className).toContain("text-(--set-warn)");
+    expect(greenDot(word)).toBe(false);
     expect(within(section()).queryByText("Taking work")).toBeNull();
     expect(field("Max sessions").value).toBe("4");
     expect(screen.queryByText("Paused (Max sessions 0)")).toBeNull();
   });
 
-  it("reflects only the pause: Max sessions 0 leaves the switch at Taking work and says Paused (Max sessions 0) beside the limits", async () => {
+  it("reflects only the pause: Max sessions 0 leaves the switch on at Taking work and says Paused (Max sessions 0) beside the limits", async () => {
     await show(OTHER, { given: { ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
-    expect(pause().checked).toBe(false);
+    expect(taking().checked).toBe(true);
     expect(within(section()).getByText("Taking work")).toBeDefined();
     expect(within(screen.getByRole("region", { name: "In the shared settings" })).getByText("Paused (Max sessions 0)")).toBeDefined();
   });
 
   it("says Paused (Max sessions 0) beside the limits whatever the switch says", async () => {
     await show(OTHER, { given: { ...paused, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } } });
-    expect(pause().checked).toBe(true);
+    expect(taking().checked).toBe(false);
     expect(within(screen.getByRole("region", { name: "In the shared settings" })).getByText("Paused (Max sessions 0)")).toBeDefined();
   });
 
-  it("saves the pause the moment the switch changes, with no review bar, and reads Paused once it is taken", async () => {
+  it("saves the pause the moment the switch is turned off, showing it off while the call is out, with no review bar, and reads Paused once it is taken", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     await show(OTHER);
-    fireEvent.click(pause());
+    fireEvent.click(taking());
+    expect(taking().checked).toBe(false);
+    expect(taking().disabled).toBe(true);
     expect(bar()).toBeNull();
     await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/pause`, method: "POST", body: { paused: true } }]));
-    await waitFor(() => expect(pause().disabled).toBe(false));
-    expect(pause().checked).toBe(true);
+    await waitFor(() => expect(taking().disabled).toBe(false));
+    expect(taking().checked).toBe(false);
     expect(within(section()).getByText("Paused")).toBeDefined();
     expect(bar()).toBeNull();
   });
 
-  it("unpauses a paused machine the moment the switch changes", async () => {
+  it("unpauses a paused machine the moment the switch is turned on, showing it on while the call is out", async () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     await show(OTHER, { given: paused });
-    fireEvent.click(pause());
+    fireEvent.click(taking());
+    expect(taking().checked).toBe(true);
+    expect(taking().disabled).toBe(true);
     await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/pause`, method: "POST", body: { paused: false } }]));
     await waitFor(() => expect(within(section()).getByText("Taking work")).toBeDefined());
   });
@@ -1104,19 +1112,20 @@ describe("machine pause", () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     await show(OTHER);
     type("Max sessions", "6");
-    fireEvent.click(pause());
+    fireEvent.click(taking());
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(bar()?.textContent).toContain("1 change");
     expect(bar()?.textContent).not.toContain("Pause");
+    expect(bar()?.textContent).not.toContain("Take new work");
   });
 
   it("shows the daemon's refusal on the pause row and goes back to what was saved", async () => {
     mockFetch(json(503, { error: "the acting coordinator cannot be reached" }));
     await show(OTHER);
-    fireEvent.click(pause());
+    fireEvent.click(taking());
     const alert = await within(section()).findByRole("alert");
     expect(alert.textContent).toBe("the acting coordinator cannot be reached");
-    expect(pause().checked).toBe(false);
+    expect(taking().checked).toBe(true);
     expect(within(section()).getByText("Taking work")).toBeDefined();
   });
 
@@ -1144,32 +1153,32 @@ describe("machine pause", () => {
     async function pressed() {
       mockFetch(new Response(null, { status: 204 }));
       const change = await live();
-      fireEvent.click(pause());
-      await waitFor(() => expect(pause().disabled).toBe(false));
-      expect(pause().checked).toBe(true);
+      fireEvent.click(taking());
+      await waitFor(() => expect(taking().disabled).toBe(false));
+      expect(taking().checked).toBe(false);
       return change;
     }
 
     it("follows the shared settings once they take the pause, and reads Taking work when another browser unpauses it", async () => {
       const change = await pressed();
       change(2, { paused: [OTHER] });
-      expect(pause().checked).toBe(true);
+      expect(taking().checked).toBe(false);
       change(3, { paused: [] });
-      expect(pause().checked).toBe(false);
+      expect(taking().checked).toBe(true);
       expect(within(section()).getByText("Taking work")).toBeDefined();
     });
 
     it("reads the shared settings once a newer copy arrives, even one that does not hold the pause", async () => {
       const change = await pressed();
       change(2, { paused: [ME] });
-      expect(pause().checked).toBe(false);
+      expect(taking().checked).toBe(true);
       expect(within(section()).getByText("Taking work")).toBeDefined();
     });
 
     it("keeps showing the pause it sent while the shared settings are the copy it was pressed on", async () => {
       const change = await pressed();
       change(limited.seq, {});
-      expect(pause().checked).toBe(true);
+      expect(taking().checked).toBe(false);
       expect(within(section()).getByText("Paused")).toBeDefined();
     });
   });
@@ -1177,8 +1186,8 @@ describe("machine pause", () => {
   it("disables the switch for a machine the fleet's list does not hold", async () => {
     const calls = mockFetch();
     await show(OTHER, { given: { ...limited, machines: [{ id: ME, name: "studio", address: "", key: "" }] } });
-    expect(pause().disabled).toBe(true);
-    fireEvent.click(pause());
+    expect(taking().disabled).toBe(true);
+    fireEvent.click(taking());
     await act(async () => {});
     expect(calls).toEqual([]);
   });
@@ -1196,16 +1205,16 @@ describe("machine pause", () => {
 
     it("disables the switch and says why, and a click sends nothing", async () => {
       const calls = await behind(MACHINE_PAUSE_SINCE - 1);
-      expect(pause().disabled).toBe(true);
+      expect(taking().disabled).toBe(true);
       expect(within(section()).getByText(reason)).toBeDefined();
-      fireEvent.click(pause());
+      fireEvent.click(taking());
       await act(async () => {});
       expect(calls).toEqual([]);
     });
 
     it("leaves the switch editable when the acting coordinator speaks the pause's protocol", async () => {
       await behind(MACHINE_PAUSE_SINCE);
-      expect(pause().disabled).toBe(false);
+      expect(taking().disabled).toBe(false);
       expect(screen.queryByText(reason)).toBeNull();
     });
   });
