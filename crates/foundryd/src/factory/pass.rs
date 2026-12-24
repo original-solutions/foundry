@@ -1990,12 +1990,8 @@ impl<'a, 'w> Pass<'a, 'w> {
             let waiting = building::waits_for_a_machine(&k.events);
             let waited = holds_slot(&k.info) && waiting;
             let resumed = resume::advance(&ctx, run)?;
-            let goes_on = match &resumed {
-                ResumeStep::NeedsMachine(_) => false,
-                ResumeStep::Skipped { .. } | ResumeStep::Moved { .. } => waited,
-                _ => waiting,
-            };
-            if goes_on && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
+            let goes_on = !matches!(resumed, ResumeStep::NeedsMachine(_));
+            if goes_on && waiting && building::waits_for_a_machine(&ctx.ledger.read(run)?) {
                 if waited && !self.take_run() {
                     return Ok(NO_SLOT_TO_RESUME.into());
                 }
