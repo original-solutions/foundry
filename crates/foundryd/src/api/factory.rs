@@ -5919,6 +5919,7 @@ mod view_tests {
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
+            queue: None,
         }
     }
 

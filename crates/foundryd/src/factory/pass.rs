@@ -2836,6 +2836,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                             })
                             .flatten(),
                         run,
+                        queue: None,
                     });
                 }
             }
