@@ -1476,7 +1476,6 @@ mod factory_check {
             assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
             assert_eq!(words(&out.stdout), "");
         }
-
     }
 
     #[test]

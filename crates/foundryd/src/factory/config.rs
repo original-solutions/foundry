@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::Path;
 
 use serde_yaml_ng::{Mapping, Value};
 
@@ -682,6 +683,219 @@ pub fn parse_with_set_limits(yaml: &str) -> Result<(ProjectConfig, SetLimits), C
         Some(config) if c.errors.is_empty() => Ok((config, c.set_limits)),
         _ => Err(fail(c.errors)),
     }
+}
+
+pub const QUEUE_BUILD_BRANCHES: [&str; 4] = [
+    "foundry-queue-build/1-1",
+    "foundry-queue-build/1-1-tip",
+    "foundry-queue-build/2048-17",
+    "foundry-queue-build/2048-17-tip",
+];
+
+pub fn push_runs_on(workflow: &Value, branch: &str) -> bool {
+    let Some(root) = workflow.as_mapping() else {
+        return false;
+    };
+    let on = root
+        .get(Value::String("on".to_string()))
+        .or_else(|| root.get(Value::Bool(true)));
+    match on {
+        Some(Value::String(event)) => event == "push",
+        Some(Value::Sequence(events)) => events.iter().any(|event| event.as_str() == Some("push")),
+        Some(Value::Mapping(events)) => match events.get("push") {
+            Some(Value::Null) => true,
+            Some(Value::Mapping(filters)) => filters_let_in(filters, branch),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn patterns(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(one) => vec![one.as_str()],
+        Value::Sequence(many) => many.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn filters_let_in(filters: &Mapping, branch: &str) -> bool {
+    if let Some(branches) = filters.get("branches") {
+        let mut runs = false;
+        for pattern in patterns(branches) {
+            match pattern.strip_prefix('!') {
+                Some(negated) if glob_matches(negated, branch) => runs = false,
+                None if glob_matches(pattern, branch) => runs = true,
+                _ => {}
+            }
+        }
+        return runs;
+    }
+    if let Some(ignored) = filters.get("branches-ignore") {
+        return !patterns(ignored)
+            .into_iter()
+            .any(|pattern| glob_matches(pattern, branch));
+    }
+    !filters.contains_key("tags") && !filters.contains_key("tags-ignore")
+}
+
+#[derive(Clone)]
+enum Atom {
+    Char(char),
+    Class(Vec<(char, char)>),
+}
+
+impl Atom {
+    fn matches(&self, c: char) -> bool {
+        match self {
+            Atom::Char(want) => *want == c,
+            Atom::Class(ranges) => ranges.iter().any(|(low, high)| (*low..=*high).contains(&c)),
+        }
+    }
+}
+
+enum Piece {
+    Star,
+    DoubleStar,
+    One(Atom),
+    Optional(Atom),
+    Many(Atom),
+}
+
+fn class(chars: &[char]) -> Option<(Atom, usize)> {
+    let close = chars.iter().skip(1).position(|c| *c == ']')? + 1;
+    let inner = &chars[1..close];
+    if inner.is_empty() {
+        return None;
+    }
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < inner.len() {
+        if i + 2 < inner.len() && inner[i + 1] == '-' {
+            ranges.push((inner[i], inner[i + 2]));
+            i += 3;
+        } else {
+            ranges.push((inner[i], inner[i]));
+            i += 1;
+        }
+    }
+    Some((Atom::Class(ranges), close + 1))
+}
+
+fn pieces(pattern: &str) -> Vec<Piece> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out: Vec<Piece> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '*' if chars.get(i + 1) == Some(&'*') => {
+                out.push(Piece::DoubleStar);
+                i += 2;
+            }
+            '*' => {
+                out.push(Piece::Star);
+                i += 1;
+            }
+            '?' | '+' => {
+                let quantified = match out.pop() {
+                    Some(Piece::One(atom)) if c == '?' => Piece::Optional(atom),
+                    Some(Piece::One(atom)) => Piece::Many(atom),
+                    other => {
+                        out.extend(other);
+                        Piece::One(Atom::Char(c))
+                    }
+                };
+                out.push(quantified);
+                i += 1;
+            }
+            '\\' if i + 1 < chars.len() => {
+                out.push(Piece::One(Atom::Char(chars[i + 1])));
+                i += 2;
+            }
+            '[' => match class(&chars[i..]) {
+                Some((atom, len)) => {
+                    out.push(Piece::One(atom));
+                    i += len;
+                }
+                None => {
+                    out.push(Piece::One(Atom::Char('[')));
+                    i += 1;
+                }
+            },
+            _ => {
+                out.push(Piece::One(Atom::Char(c)));
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn pieces_match(pieces: &[Piece], text: &[char]) -> bool {
+    let Some((first, rest)) = pieces.split_first() else {
+        return text.is_empty();
+    };
+    match first {
+        Piece::DoubleStar => (0..=text.len()).any(|n| pieces_match(rest, &text[n..])),
+        Piece::Star => {
+            let run = text.iter().take_while(|c| **c != '/').count();
+            (0..=run).any(|n| pieces_match(rest, &text[n..]))
+        }
+        Piece::One(atom) => {
+            text.first().is_some_and(|c| atom.matches(*c)) && pieces_match(rest, &text[1..])
+        }
+        Piece::Optional(atom) => {
+            (text.first().is_some_and(|c| atom.matches(*c)) && pieces_match(rest, &text[1..]))
+                || pieces_match(rest, text)
+        }
+        Piece::Many(atom) => {
+            let run = text.iter().take_while(|c| atom.matches(**c)).count();
+            (1..=run).any(|n| pieces_match(rest, &text[n..]))
+        }
+    }
+}
+
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let text: Vec<char> = text.chars().collect();
+    pieces_match(&pieces(pattern), &text)
+}
+
+pub fn workflows_on_queue_build(config: &Path) -> Vec<String> {
+    let Ok(config) = config.canonicalize() else {
+        return Vec::new();
+    };
+    let Some(repo) = config
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())
+    else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(repo.join(".github/workflows")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".yml") || name.ends_with(".yaml"))
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .filter(|name| {
+            std::fs::read_to_string(repo.join(".github/workflows").join(name))
+                .ok()
+                .and_then(|text| serde_yaml_ng::from_str::<Value>(&text).ok())
+                .is_some_and(|workflow| {
+                    QUEUE_BUILD_BRANCHES
+                        .iter()
+                        .any(|branch| push_runs_on(&workflow, branch))
+                })
+        })
+        .map(|name| format!(".github/workflows/{name}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -2546,7 +2760,10 @@ factory:
                     "check-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}"
                 )
             );
-            assert_eq!(tree["concurrency"]["cancel-in-progress"].as_bool(), Some(true));
+            assert_eq!(
+                tree["concurrency"]["cancel-in-progress"].as_bool(),
+                Some(true)
+            );
         }
 
         #[test]
@@ -2624,22 +2841,74 @@ factory:
             let cases = [
                 ("['**']", "foundry-queue-build/1-1", true),
                 ("'**'", "foundry-queue-build/1-1", true),
-                ("[main, 'foundry-queue*/**']", "foundry-queue-build/1-1", true),
+                (
+                    "[main, 'foundry-queue*/**']",
+                    "foundry-queue-build/1-1",
+                    true,
+                ),
                 ("['*/*']", "foundry-queue-build/1-1", true),
                 ("['*']", "foundry-queue-build/1-1", false),
                 ("['*']", "main", true),
-                ("[main, 'foundry-queue/**']", "foundry-queue-build/1-1", false),
-                ("['foundry-queue.build/**']", "foundry-queue-build/1-1", false),
-                ("['foundry-queue-build/**/x']", "foundry-queue-build/1-1", false),
-                ("['foundry-queue-build/\\**']", "foundry-queue-build/1-1", false),
-                ("['foundry-queue-build/\\**']", "foundry-queue-build/*1", true),
-                ("['x?foundry-queue-[a-z]+/[0-9]+-1']", "foundry-queue-build/1-1", true),
-                ("['x?foundry-queue-[a-z]+/[0-9]+-1']", "xfoundry-queue-build/12-1", true),
-                ("['x?foundry-queue-[a-z]+/[0-9]+-1']", "foundry-queue-/1-1", false),
-                ("['x?foundry-queue-[a-z]+/[0-9]+-1']", "foundry-queue-build/1-1-tip", false),
-                ("['foundry-queue-build/1-1-ti?']", "foundry-queue-build/1-1-t", true),
-                ("['!foundry-queue-build/**', '**']", "foundry-queue-build/1-1", true),
-                ("['**', '!foundry-queue-build/**']", "foundry-queue-build/1-1", false),
+                (
+                    "[main, 'foundry-queue/**']",
+                    "foundry-queue-build/1-1",
+                    false,
+                ),
+                (
+                    "['foundry-queue.build/**']",
+                    "foundry-queue-build/1-1",
+                    false,
+                ),
+                (
+                    "['foundry-queue-build/**/x']",
+                    "foundry-queue-build/1-1",
+                    false,
+                ),
+                (
+                    "['foundry-queue-build/\\**']",
+                    "foundry-queue-build/1-1",
+                    false,
+                ),
+                (
+                    "['foundry-queue-build/\\**']",
+                    "foundry-queue-build/*1",
+                    true,
+                ),
+                (
+                    "['x?foundry-queue-[a-z]+/[0-9]+-1']",
+                    "foundry-queue-build/1-1",
+                    true,
+                ),
+                (
+                    "['x?foundry-queue-[a-z]+/[0-9]+-1']",
+                    "xfoundry-queue-build/12-1",
+                    true,
+                ),
+                (
+                    "['x?foundry-queue-[a-z]+/[0-9]+-1']",
+                    "foundry-queue-/1-1",
+                    false,
+                ),
+                (
+                    "['x?foundry-queue-[a-z]+/[0-9]+-1']",
+                    "foundry-queue-build/1-1-tip",
+                    false,
+                ),
+                (
+                    "['foundry-queue-build/1-1-ti?']",
+                    "foundry-queue-build/1-1-t",
+                    true,
+                ),
+                (
+                    "['!foundry-queue-build/**', '**']",
+                    "foundry-queue-build/1-1",
+                    true,
+                ),
+                (
+                    "['**', '!foundry-queue-build/**']",
+                    "foundry-queue-build/1-1",
+                    false,
+                ),
                 ("['**', '!foundry-queue-build/**']", "main", true),
                 ("['[']", "[", true),
             ];
@@ -2652,10 +2921,18 @@ factory:
         #[test]
         fn branches_ignore_runs_on_every_branch_it_leaves_in() {
             let cases = [
-                ("[main, 'foundry-queue/**']", "foundry-queue-build/1-1", true),
+                (
+                    "[main, 'foundry-queue/**']",
+                    "foundry-queue-build/1-1",
+                    true,
+                ),
                 ("['*']", "foundry-queue-build/1-1", true),
                 ("['*']", "main", false),
-                ("['foundry-queue-build/**']", "foundry-queue-build/1-1", false),
+                (
+                    "['foundry-queue-build/**']",
+                    "foundry-queue-build/1-1",
+                    false,
+                ),
                 ("['foundry-queue-build/**']", "main", true),
             ];
             for (filter, branch, runs) in cases {
