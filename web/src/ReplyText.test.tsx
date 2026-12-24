@@ -190,11 +190,22 @@ describe("ReplyText", () => {
       expect(all(root, ":scope > div > p")).toEqual(["Text"]);
     });
 
-    it("ends an item's fence at an unindented code line that starts with a dash in a dash list", () => {
-      const root = shown("- Run:\n  ```yaml\nsteps:\n- run: x\n  ```\n- Next");
-      expect(all(root, "pre")[0]).toBe("```yaml");
-      expect(all(root, ":scope > div > p")).toEqual(["steps:"]);
-      expect(all(root, ":scope > div > ul:last-child > li")).toHaveLength(2);
+    it.each(["- Run:\n  ```yaml\nsteps:\n- run: x\n  ```\n- Next", "- Run:\n ```yaml\nsteps:\n- run: x\n ```\n- Next"])("keeps an item's fence whole up to its indented closer when an unindented code line starts with a dash in a dash list: %s", (reply) => {
+      const root = shown(reply);
+      expect(all(root, "pre")).toEqual(["```yaml\nsteps:\n- run: x\n```"]);
+      expect(root.querySelectorAll("ul ul, p")).toHaveLength(0);
+      expect(all(root, ":scope > div > ul > li")).toEqual(["Run:```yaml\nsteps:\n- run: x\n```", "Next"]);
+    });
+
+    it("still ends an item's fence at the next item when the code before it is indented and an unindented line comes after it", () => {
+      const root = shown("- a\n  ```\n  x\n- b\nz\n  ```\n- c");
+      expect(all(root, "pre")[0]).toBe("```\nx");
+      expect(all(root, ":scope > div > ul > li")[0]).toBe("a```\nx");
+    });
+
+    it("ends an item's fence with an unindented code line at the outer list's next item", () => {
+      const root = shown("1. a\n   - b\n     ```\nz\n2. c\n     ```");
+      expect(all(root, "pre")[0]).toBe("```");
     });
 
     it("ends a nested item's unclosed fence at the outer list's next item, and keeps that item's own fence", () => {
@@ -443,7 +454,7 @@ describe("ReplyText", () => {
     expect(root.querySelector("strong strong")?.textContent).toBe("b");
   });
 
-  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts", "Match src/a**/**, web/b** only"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too", "Changed src/**.ts and test/**.ts", "src/**:dest/**", "(see crates/**.) and (web/**.)", "Branches release/**, hotfix-** only", "Changed crates/**, web/src/Reply** only", "Ignore **/node_modules/** here", "Changed src/**Spec.ts and test/**.ts", "Match src/a**/**, web/b** only", "Branches hotfix-**, release-** only", "Ignore **/*.snap and hotfix-** too"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
@@ -464,6 +475,10 @@ describe("ReplyText", () => {
     ['**"a"**/**"b"**', ['"a"', '"b"'], '"a"/"b"'],
     ["Access is read/**write**", ["write"], "Access is read/write"],
     ["**Note** src/**.ts and test** too", ["Note"], "Note src/**.ts and test** too"],
+    ["Modes are `read`/**`write`**", ["write"], "Modes are read/write"],
+    ['Pick Retry/**"Skip"**', ['"Skip"'], 'Pick Retry/"Skip"'],
+    ["Open **/director** now", ["/director"], "Open /director now"],
+    ["Look in **crates/foundryd/** first", ["crates/foundryd/"], "Look in crates/foundryd/ first"],
   ])("bolds a word next to a slash or a suffix, and still leaves a glob or a power as typed: %s", (text, strong, plain) => {
     const root = shown(text);
     expect(all(root, "strong")).toEqual(strong);
