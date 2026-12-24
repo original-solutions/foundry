@@ -6898,11 +6898,17 @@ mod codex_sessions {
                 .count()
         }
 
-        async fn ended(&self, id: SessionId) {
+        async fn settled(&self, key: Option<codex::Key>) -> SessionId {
+            let id = self.start_as(Some("fix it"), key).await.unwrap();
             seen(&self.f, id).await;
+            until("the conversation to be recorded", || {
+                self.f.record(id).unwrap().body.conversation.is_some()
+            })
+            .await;
             self.f.enter(id).await;
             self.f.until_state(id, SessionState::Finished).await;
             until("the session's files to go", || self.f.files_gone(id)).await;
+            id
         }
 
         fn rewrite(&self, id: SessionId, change: impl FnOnce(&mut Session)) {
@@ -7220,20 +7226,19 @@ mod codex_sessions {
     #[tokio::test]
     async fn the_profile_outlives_its_session_and_goes_when_the_session_is_forgotten() {
         let c = Codex::new().await;
-        let id = c.start().await;
 
-        c.ended(id).await;
+        let id = c.settled(None).await;
 
         assert!(c.profile(id).exists());
-        c.f.sessions.forget_settled(id).await.unwrap();
+        let forgot = c.f.sessions.forget_settled(id).await.unwrap();
+        assert_eq!(forgot, Forgot::Done);
         assert!(!c.profile(id).exists());
     }
 
     #[tokio::test]
     async fn the_profile_goes_when_its_settled_record_expires() {
         let c = Codex::new().await;
-        let id = c.start().await;
-        c.ended(id).await;
+        let id = c.settled(None).await;
         let terminal = c.f.record(id).unwrap().body.terminal;
         c.f.terminals.close(terminal).await.unwrap();
         c.f.sessions.expire_settled().await;
@@ -7249,8 +7254,7 @@ mod codex_sessions {
     #[tokio::test]
     async fn a_resume_stays_on_codex_on_its_account_with_its_profile_written_again() {
         let c = Codex::new().await;
-        let old = c.start().await;
-        c.ended(old).await;
+        let old = c.settled(None).await;
         c.rewrite(old, |body| body.transcript = None);
         let conversation = c.f.record(old).unwrap().body.conversation.unwrap();
 
@@ -7285,8 +7289,7 @@ mod codex_sessions {
     #[tokio::test]
     async fn a_key_sessions_resume_needs_its_key() {
         let c = Codex::new().await;
-        let old = c.start_as(None, Some(key(None))).await.unwrap();
-        c.ended(old).await;
+        let old = c.settled(Some(key(None))).await;
         c.rewrite(old, |body| body.transcript = None);
 
         let refused = c.resumed(old, None).await;
@@ -7305,8 +7308,7 @@ mod codex_sessions {
     #[tokio::test]
     async fn a_factory_resume_reads_the_provider_from_the_old_session() {
         let c = Codex::new().await;
-        let old = c.start().await;
-        c.ended(old).await;
+        let old = c.settled(None).await;
         c.rewrite(old, |body| {
             body.transcript = None;
             body.run = Some(RunId::new("acme/web", 7, 1).unwrap());
