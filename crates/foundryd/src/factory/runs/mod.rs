@@ -1346,8 +1346,8 @@ fn send_once(
 }
 
 /// A comment on pull request `pr`, posted once, as [`post_once`] posts one on the issue: the
-/// intent is recorded first, and a pass that finds it posts only when the newest comment of the
-/// login on the pull request is not already this text.
+/// intent is recorded first, and a pass that finds it posts only when no newer comment of the
+/// factory on the pull request is already this text.
 fn post_once_on_pr(
     ctx: &RunContext<'_>,
     run: &RunId,
@@ -1363,7 +1363,7 @@ fn post_once_on_pr(
             ctx.write_step(run, &step, cause)?;
         }
         Some(above) => {
-            if newest_comment_is(ctx, pr, body, above)? {
+            if posted_above(ctx, pr, body, above)? {
                 return Ok(());
             }
         }
@@ -1391,7 +1391,7 @@ fn post_once(
             ctx.write_step(run, &intent(above), cause)?;
         }
         Some(above) => {
-            if newest_comment_is(ctx, issue, body, above)? {
+            if posted_above(ctx, issue, body, above)? {
                 return Ok(());
             }
         }
@@ -1432,16 +1432,18 @@ fn newest_own_id(ctx: &RunContext<'_>, issue: u64) -> Result<u64, RunError> {
     Ok(newest_own(ctx, issue)?.map_or(0, |own| own.id))
 }
 
-/// Whether the newest comment of the factory ([`newest_own`]) that carries its marker, newer
-/// than comment `above`, is `said` as it is posted.
-fn newest_comment_is(
+/// Whether a comment of the factory ([`own_comments`]) that carries its marker, newer than
+/// comment `above`, is `said` as it is posted.
+fn posted_above(
     ctx: &RunContext<'_>,
     issue: u64,
     said: &str,
     above: u64,
 ) -> Result<bool, RunError> {
     let expected = as_posted(ctx, said);
-    Ok(newest_own(ctx, issue)?.is_some_and(|own| own.id > above && own.body == expected))
+    Ok(own_comments(ctx, issue)?
+        .iter()
+        .any(|own| own.id > above && own.body == expected))
 }
 
 /// Stops the run's session before it goes stuck: ends the factory sessions of its build
