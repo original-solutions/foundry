@@ -163,7 +163,11 @@ impl Profile<'_> {
     }
 
     pub(super) fn write(&self, path: &Path) -> Result<(), SessionError> {
-        claude::write_new_private(path, self.text()?.as_bytes())
+        let written = claude::write_new_private(path, self.text()?.as_bytes());
+        if written.is_err() {
+            remove(path);
+        }
+        written
     }
 }
 
@@ -231,7 +235,7 @@ pub(super) fn remove_profile(session: &Session) {
     remove(&profile_path(Path::new(&account.directory), session.id));
 }
 
-pub(super) fn remove(profile: &Path) {
+fn remove(profile: &Path) {
     if let Err(error) = std::fs::remove_file(profile)
         && error.kind() != std::io::ErrorKind::NotFound
     {
@@ -562,6 +566,18 @@ mod tests {
 
             let projects = table["projects"].as_table().unwrap();
             assert_eq!(projects.keys().collect::<Vec<_>>(), [odd]);
+        }
+
+        #[test]
+        fn a_profile_that_cannot_be_written_whole_is_not_left_behind() {
+            let home = tempfile::tempdir().unwrap();
+            let path = profile_path(home.path(), SessionId::random());
+            std::fs::write(&path, "model_reasoning_effort = ").unwrap();
+
+            let refused = settings(None, None).write(&path);
+
+            assert!(refused.unwrap_err().to_string().contains("config.toml"));
+            assert!(!path.exists());
         }
 
         #[test]

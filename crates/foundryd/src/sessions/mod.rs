@@ -1212,7 +1212,7 @@ impl Inner {
         let key = account.key.clone();
         let given_values: Vec<String> = key.iter().map(|key| key.value.clone()).collect();
         let written = {
-            let (url, token, profile) = (self.hook_url(id), token.clone(), profile.clone());
+            let (url, token) = (self.hook_url(id), token.clone());
             let (dir, data) = (self.dir.clone(), self.data.clone());
             let skills_folder = crate::skills::folder(&self.data, id);
             let hub_home = self.hub_home();
@@ -1273,7 +1273,6 @@ impl Inner {
             Ok(first) => first,
             Err(error) => {
                 self.discard(id).await;
-                let _ = blocking(move || codex::remove(&profile)).await;
                 return Err(error);
             }
         };
