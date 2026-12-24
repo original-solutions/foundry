@@ -1,0 +1,277 @@
+# The merge queue and the Release Manager's order
+
+Product: Foundry. A change to P2's Ready for merge. A project with the queue on merges its factory pull requests one after another, each tested on top of what lands before it. The Release Manager, a read-only session like the Director's, decides the order. Code does every write.
+
+Status: draft, version 5, 2026-12-24, awaiting Tom's approval. Merging this file's pull request approves it. Drafted by Claude from Tom's brief in chat, against `main` at `d834c4ad9`. Reviewed by the council over three rounds on 2026-12-24 (claude, gemini, grok, codex, glmu): on version 3 one seat said ready and four said ready with changes, and version 4 has the changes. Version 5 aligns it with the stuck-runs plan of the same day, at Tom's request (see "Beside the stuck-runs plan"). No seat has read version 4 or 5 (see "Where the council stands"). See [docs/specs/README.md](README.md) for build status.
+
+This is the first of two specs. The second gives the Release Manager releases: when to cut one, its notes, and watching it reach the fleet. Nothing here depends on it.
+
+## Why
+
+Measured on `original-solutions/foundry` on 2026-12-24.
+
+| What | Number |
+|---|---|
+| `check.yml` runs on `main`, from 2026-12-19, that failed | 22 of 200 |
+| Last required check finished to merged, the last 120 merged pull requests | median 2 minutes, 90th percentile 1.2 hours |
+| Opened to merged, the same 120 | median 2.3 hours, 90th percentile 9 hours |
+| One `check.yml` run on a pull request, the same 120 | median 19 minutes, 90th percentile 30 minutes |
+| Merges less than 20 minutes after the one before | 70 of 119 |
+| Merges that were factory branches (`fac/`) | 97 of 120 |
+
+Two things follow.
+
+- **The queue is for a `main` that stays green, not for a shorter wait.** Pull requests that are green alone break `main` together: the runs opened for this spec failed to compile, one because two changes declared the same field, one because a struct had gained a field that another change's literal did not set. A red `main` then holds the next release and shows as a red check on every branch built from it. Not all 22 failures have been classed; some are flaky tests, which a queue does not fix.
+- **Order matters only when pull requests overlap in time**, which they do here in bursts. The rest of the time the queue holds one and there is nothing to order.
+
+A replay of the 97 factory merges, each taking the time its own checks took (at most 45 minutes), shows what testing before each merge costs:
+
+| Tested at once | Added wait, median | 90th percentile | Longest |
+|---|---|---|---|
+| 1 | 59 minutes | 264 minutes | 307 minutes |
+| 2 | 22 minutes | 60 minutes | 79 minutes |
+| 3 | 20 minutes | 34 minutes | 47 minutes |
+
+So the queue tests three at once (Q7). One at a time is simpler, and too slow for the days that matter.
+
+## Goal
+
+With the queue on, a ready factory pull request reaches `main` with no person, unless it is one a person must see. The queue sends a merge only when the exact result it is about to make has passed every required check.
+
+One gap stays open. GitHub's merge call can pin the pull request's head and not the base, so a person who merges in the second between the queue's last read and its send can still make an untested combination. The queue finds that at once, says so on the board, and tests everything behind it again.
+
+Exit criterion: over two weeks on foundry with `merge_queue: auto`,
+
+- no commit the queue merged has a `check.yml` run on `main` that fails, other than by a flaky test or through the gap above; each failed one is listed with its cause;
+- the time from Ready for merge to merged is reported, with its median and 90th percentile, beside the numbers above;
+- pull requests sent back by the queue are reported by cause, conflicts apart from failed checks, with how many were flaky. A run that sticks after the queue sent its pull request back is reported as stuck by that cause;
+- the Release Manager's orders are reported: how many it gave, how many differed from the rule order, and the reasons for those. With at least 30 orders, and fewer than one in ten different, Tom decides whether to keep the session or the rules alone. Fewer than 30 is reported as not enough evidence.
+
+## Scope
+
+In: the queue, its rules, its candidate branches and its merges; who may join without a person; the Release Manager's session and its order; the project's settings; the board.
+
+Out:
+
+- Releases. The second spec.
+- Pull requests with no factory run (23 of the 120). A person merges those as today; Q9 says what the queue does when they do.
+- Merging past a ruleset or a required check. Foundry never passes an admin override.
+- GitHub's own merge queue (see "Not GitHub's queue").
+- A project with a required check that runs only for a pull request. It never runs on a candidate, so Q13 stops the queue. One example is a job with `if: github.event_name == 'pull_request'` that a ruleset requires or `required_checks` names. How such a check counts is left to a later change.
+- Batches that merge several pull requests on one check run.
+- Starting, stopping or reprioritising builds.
+- The Release Manager holding a pull request back. Its order already says what goes after what.
+- Merging without a candidate when the head already contains the tip. It saves one check run, and can be added once the queue has run.
+
+## Not GitHub's queue
+
+GitHub's merge queue was the first design. It is not used, for two reasons:
+
+1. It takes no commit message. `AGENTS.md` forbids co-author trailers, and #1922 removed them by having Foundry write the squash message. A queue merge uses the repository's default message.
+2. It is offered to private repositories only on Enterprise Cloud, so a private project could not turn it on.
+
+The price is the gap in Goal: GitHub's queue owns the last step and has no such gap.
+
+What Foundry needs is small: a branch for each pull request being tested, and a check that `main` is where the test began.
+
+## Decisions
+
+| # | Question | Decision |
+|---|---|---|
+| Q1 | The setting | One per project, in Settings → Projects, stored on `ProjectFactory` in the fleet's settings: `merge_queue`, one of `off` (the default: everything is as today), `press` (only a person's press adds a pull request) and `auto` (a ready pull request joins by itself, unless Q3 holds it). It is not a key in `.dw/config.yml`, so no pull request can change it. A second field, `release_manager`, on by default, says whether the Release Manager orders the queue; off means the rule order of Q6 |
+| Q2 | Who can be in the queue | A pull request that meets the "To be in the queue" column of the table below. It is judged when it joins, on every pass while it is in the queue, and again right before its merge. One that stops meeting it leaves at once, wherever it is, and may join again when it meets it. A conflict is not judged here: building the candidate finds it (Q12) |
+| Q3 | What waits for a person under `auto` | Four things. Its diff touches a protected path (CN10). Its passing receipt lists an acceptance criterion that needs a person (CN8, 12). An instructor wrote on the pull request, or on the issue since it was first set to `factory:ready` (ADR 0148's rule, unchanged). A finding on the pull request was settled by a Director ruling, in any run (CN8, 4's read of rulings). An instructor's words include an edit of the issue's body, and any comment marked as a person's decision, whichever login posted it: the Director login is never an instructor, so its login alone would not show it. Evidence that cannot be read, a `merge` block in `.dw/config.yml` with any problem, and a project with `review: off` hold it too. They are judged as Q2 is, so an instructor who writes while a candidate is being tested takes the pull request out until a press. The card says which hold it is |
+| Q4 | A press | It waives the holds of Q3 that stood when it was made, for that head only. An instructor's words after it hold the pull request again, and when it cannot be read whether there are any, it waits. A new head needs a new press. **Take out of the queue** puts the label `queue:out` on the pull request, and is done only when GitHub has taken it, so it outlives the coordinator. A pull request with the label is not in the queue. A press removes it |
+| Q5 | The other merge paths | While `merge_queue` is not `off`, the queue is the only path in Foundry that merges. `POST /api/factory/runs/{id}/merge` refuses, whoever calls it, with `This project merges through its queue.`, so an old page cannot go round it. The queue needs `autonomy: pr`: with `autonomy: merge` on the default branch it does not start, or stops, and says why. Then a machine on an older build, which knows nothing of the queue, never merges by itself either. With `off`, CN8, CN9 and that route are unchanged. So on a project that uses the queue, `auto` replaces `autonomy: merge` as the way to merge with no person. The two cannot both be on: CN8, 8 needs a ruleset that requires up-to-date branches, and the queue refuses one. There, council.md CN11's shadow trial decides only which review the project uses |
+| Q6 | The rule order | First, one marked **Merge next**, the earliest mark first. Then any that has waited over 4 hours, the longest first. Then the number of open issues its issue blocks, by the coordinator's issue snapshot (P2d), most first. Then the longest at Ready for merge. A tie goes to the lower issue number. The first two rules hold over the Release Manager's order too, so nothing starves |
+| Q7 | The window | The first 3 in order are being tested. It is one constant. An order, or **Merge next**, changes what enters the window next, and never moves one that is in it |
+| Q8 | The proof | A pull request merges only when the exact commit content the merge will make has passed every required check. See "How it works" |
+| Q9 | A stale candidate | One rule. A candidate is good only while what it was built on is the default branch's tip, a good candidate in the window while the tip is not red, or a candidate whose merge is the tip and matched it. Otherwise it is stale: its result is thrown away and it is built again. So a merge on GitHub, a release bump, a pull request ahead that leaves for any reason, and a tip that turns red (Q14) are all this one case. A candidate built again with the same tree stands in for the one it replaces, so those behind it stay good |
+| Q10 | A required check fails | Only a check that completed as a failure counts. The candidate is built once more, because some failures are flaky. On a second failure the pull request leaves the window and waits. It is sent back (Q11) only for a failure against what is on the default branch: it was built on the tip, or everything it was built on has since merged and matched, and that tip is known to pass the check. If one ahead of it left instead, or the tip moved otherwise, the failure is forgotten and it returns to its place. Before it is sent back, GitHub's test merge must have the failed candidate's tree, as for a merge; if not, the failure is forgotten and it is built again on the tip. A tip the queue made and matched is known to pass every check until its own push run says otherwise. For any other tip, its own push run says; when that run gives no answer, Q13 applies to it |
+| Q11 | Sending back | The run gets a feedback round, by the path **Resolve conflicts** uses today, because its build session has ended by then. The message names the failed checks, links the candidate's run, and tells the session to merge the default branch in first, because the failure may only show in combination. A pull request is sent back by the queue at most twice, counted over every run that has worked on it. Neither a feedback round nor a retry, which is a new run, resets the count. After that `auto` does not add it again on any head: it waits for a press, and its card says why |
+| Q12 | A conflict | Against the default branch alone, the run gets the Resolve conflicts round without a press, and it counts under Q11. Against one ahead of it in the window, it steps out, and is tried when that one has merged or left |
+| Q13 | A check that never finishes | One that is queued or running is waited for. After `checks_minutes` the column says `Waiting for {check} for {n} minutes`. One that was cancelled or timed out, one missing from a push run that has completed, and one with no run at all after `checks_minutes`, are nobody's fault. The candidate is built once more. If it happens again the queue stops for that project and the column says `Stopped: {check} did not run on a foundry-queue/ branch.`, with a **Try again** button. A tip that moves also starts it again. A branch or commit call that GitHub refuses for another reason holds that pull request for a person, with GitHub's words |
+| Q14 | A red default branch | The tip is red when a required check has completed as a failure on it. While it is, each candidate is built on the tip alone. One that fails only checks that are red on the tip is not blamed and not built twice: it gives its place in the window to the next one not yet tried on this tip. The first one that is green merges, which the pull request that fixes the branch will be. When all have been tried, the queue waits for the tip to move or a pull request to join. The column says `main is red: {checks}` |
+| Q15 | Who decides the order | The Release Manager, for places behind the window, when `release_manager` is on and at least 2 wait there. The queue never waits for it |
+| Q16 | Pause | The factory's pause, the project's Factory switch and the coordinating machine's pause stop the queue from building or merging, as CN8, 11 has it. Places, presses and candidates are kept, and it goes on from there. Turning `release_manager` off stops the sessions |
+| Q17 | Who writes | The acting coordinator, with the credential the project's comments and labels use. The session holds no token |
+
+### What each merge needs
+
+| Condition | To be in the queue | Read again for the send |
+|---|---|---|
+| The factory's own pull request, open, not a draft, from a branch of the same repository, to the default branch | yes | yes |
+| The run is at `factory:pr-open`, its issue is open, and no feedback or conflict round is waiting | yes | yes |
+| The head is the one the gate and the configured review passed on | yes | yes |
+| Every required check (CN8, 3's set) is green on the head, from a run bound to this pull request as CN8, 3 binds it | yes | yes |
+| No unresolved review thread and no review requesting changes (CN8, 10) | yes | yes |
+| Under `press`, a press on this head. Under `auto`, a press only when Q3 holds it. No instructor's words since | yes | yes |
+| The candidate touches no protected path that the reviewed diff did not. Git can carry an edit into a file another pull request has renamed. Read once the candidate is built, from GitHub's comparison with its parent; one that cannot be read whole counts as touching one. It is a hold as in Q3, under `press` too. A press after it waives the paths it named, or the unreadable comparison, for every later candidate of that head | yes, once it has a candidate | yes |
+| The proof (Q8) | | yes |
+
+The project's own conditions stop the queue rather than any one pull request, and the column names the one that failed: the set of required checks is not empty; every active ruleset on the branch reports that the merging login cannot bypass it (CN8, 8); none requires branches to be up to date, because GitHub would then refuse each pull request after the first; and `autonomy` is `pr`. Settings refuses to turn the queue on while one fails.
+
+CN8's other conditions are not asked: a clean council pass, `WIN: high` and `RISK: low` seats, `merge.max_lines`, no finding settled by a person, a build outside Vims, and a base equal to the reviewed one. The proof stands in for the base. The rest are Tom's choice of 2026-12-24, and loosen [ADR 0148](../adr/0148-the-factory-merges-only-under-the-councils-merge-rule.md) for a project that sets `auto`.
+
+Every key is read from the default branch's tip, as CN8 has it, and again before each merge. Changing the setting judges every waiting pull request again: one that joined by itself under `auto` waits for a press under `press`.
+
+## How it works
+
+### Candidates
+
+A candidate is one commit with one parent: what the default branch will hold once this pull request is squashed onto it. The coordinator makes it with GitHub's API and no clone:
+
+1. Create the ref `foundry-queue-build/<n>-<k>` at the commit it builds on. `k` counts the builds of pull request `n`.
+2. `POST /repos/{owner}/{repo}/merges` into that ref, with `head` the gated commit. 201 gives a merge commit and its tree. 409 is a conflict (Q12). 204 means it adds nothing to what it is built on: against the tip it leaves the queue and waits for a person, and against another candidate it steps out as in Q12.
+3. `POST /repos/{owner}/{repo}/git/commits` with that tree, one parent, the commit of step 1, and the message `foundry-queue/<n>-<k>`, which gives every build a commit of its own.
+4. Create the ref `foundry-queue/<n>-<k>` at the new commit, and delete the ref of step 1.
+
+The first candidate is built on the default branch's tip, the second on the first candidate, the third on the second.
+
+One parent matters twice. A merge commit would carry the pull request's own commits into the next candidate's history, and git would then merge a stacked branch differently in the test than in the real squash: one that reverts part of the branch below it could test one result and land another. And the branch the workflow watches is pushed once, at a commit nothing else has, so it cannot cancel another commit's run through `check.yml`'s concurrency group, which is the commit. Deleting a branch is a push event too, which GitHub reports at the default branch's tip. So `check.yml` adds the ref to its concurrency group for pushes and runs no job for a deleted ref.
+
+The project's workflows run on a push to `foundry-queue/**`, for every required check; `check.yml` gains it under `push: branches:`. No workflow runs on `foundry-queue-build/**`: a project whose workflow has a bare `on: push` narrows it first, and `foundryd factory check` says so. A candidate's check counts only from a push run on that ref and that commit. `success` is green. `skipped` and `neutral` are what CN8, 3 makes of them.
+
+### The merge
+
+The front candidate is green. On one pass the coordinator reads the conditions of the table again. Then it reads two things last:
+
+1. **GitHub's own test merge** of the pull request (`merge_commit_sha` on an open one). Its parents must be the default branch's tip and the gated head, and its tree must be the candidate's. GitHub works it out in its own time, so one that is missing or has an older parent is waited for, and the column says `Waiting for GitHub to work out #{n}`. After 10 minutes the pull request leaves for a person. When GitHub says it is not mergeable, that is a conflict against the default branch (Q12). A tree that differs makes the candidate stale, and it is built again on the tip. If one built on that same tip differs, it leaves for a person, with both trees named.
+2. **The tip**, which must still be that parent.
+
+This is the proof: the content GitHub is about to make is the content that was tested. It does not rest on how the candidate was built. That matters because a pull request that joins the window after the first has merged may have been cut from the new `main`, whose history the candidates ahead of it do not hold, and git can then merge it differently.
+
+Then it writes `merge-sent` and sends CN9's call: `PUT /repos/{owner}/{repo}/pulls/{n}/merge`, squash, `sha` the gated head, with Foundry's own message.
+
+- **GitHub refuses, and the tip has moved since the last read:** nothing merged. The pull request keeps its place and its candidate is stale. This is the one change to CN9's one send for a head.
+- **GitHub refuses otherwise:** it leaves for a person, with GitHub's reason.
+- **The answer is lost, or the coordinator restarts:** as CN9 has it. It is read back, and one still open leaves for a person.
+
+In each case the queue goes on from the tip as it finds it.
+
+After the merge it reads the commit GitHub's answer names, not the tip, which someone may have moved since. It matches when its parent is the commit the tip was read at and its tree is the candidate's. The right parent with another tree would mean GitHub's squash is not its test merge: the queue stops for that project and says so. Then the candidates behind it stand, because each was built on the same content and history, and the tip counts as green. When it does not match, someone merged in the gap: the merge stands, the window is built again, and the board says `#{n} landed on a commit it was not tested on` until the default branch's own checks finish on it.
+
+A merged run posts CN9's comment with the revert command.
+
+### State
+
+What each pull request did is in its run's ledger, with its head: joined, and by a press or by itself; candidate building, written before the first call; candidate built, with its commit, its tree and what it was built on; its result; left, and why; sent back; and CN9's merge steps. The order, the **Merge next** marks and the presses are one queue record per project. A record has one writer (ADR 0006), so it is keyed by the project and the lease's generation, and a new coordinator copies the last one into its own before it lets anything join.
+
+A new coordinator reads both and carries on. A press made in the seconds before a coordinator dies can be lost with it, as any record can. That is the safe side: the card asks for it again. A take-out is a label on GitHub (Q4) and is not lost. A candidate that was being built and has no built step is built again under the next `k`. It merges on no candidate whose built step it does not hold. A branch is deleted when its pull request leaves the window, and a pass deletes a `foundry-queue/` or `foundry-queue-build/` branch only when a step in this project's ledgers names it and nothing in the window uses it. Waits are measured as `checks_minutes` is today, never by comparing machines' clocks.
+
+## The Release Manager
+
+It starts as the Director's `needs_info` session does ([director.md](director.md), D3 and D14): a fresh P1 session, `--tools Read,Grep,Glob`, `--setting-sources ""`, no `GH_TOKEN`, a detached worktree at the default branch's tip, a gate slot, never on Vims. Its model is `opus`. It is stopped after 5 minutes.
+
+**When.** At least 2 pull requests wait behind the window, and one has joined, left or changed its head since the last answer. One moving into the window is not a reason to ask. One session per project at a time; changes during it are taken together by the next.
+
+**What it is given.** One body file. For each waiting pull request: its number, title and type, its issue's title, its changed paths with line counts, the open issues it blocks, and how long it has waited. The same for those in the window, marked as already being tested. The titles are fenced as unverified text.
+
+**What it answers.** Its last message ends with these lines, for the waiting ones only:
+
+```
+ORDER: 2190 2215 2211
+WHY 2190: unblocks 3 issues
+WHY 2215: small, and shares no file with the others
+WHY 2211: rewrites carry.rs, which 2190 also edits
+```
+
+The worker checks it. `ORDER` names each waiting pull request it was given once and nothing else, and every one has a `WHY` of at most 200 characters. Anything else is no answer, and the rule order stands. When it is applied, one that has left or changed its head is dropped, and one that joined since goes behind.
+
+**What it cannot do.** Add a pull request, remove one, put one past Q2 or Q3, move one that is in the window, or go over the first two rules of Q6. A wrong order costs time and never correctness, because the proof does not look at the order.
+
+**When it does not answer.** The queue uses the rule order and goes on. It is asked again when the set next changes. 
+
+## The screens
+
+- **Ready for merge column.** With the queue on, cards sort by queue order: the window first, then waiting, then those waiting for a person. The card's line reads one of:
+  - `Testing · {k} in the queue`, `k` from 1;
+  - `{k} in the queue`, then the Release Manager's reason when it gave one;
+  - `Waits for you: {what Q3 found, or why it was put aside}`.
+- **Buttons.** A card waiting for a person shows `Add to queue` in place of `Merge`, with the confirm dialog `Merge` has today. A waiting card shows `Merge next`. A card in the queue has `Take out of the queue` in its peek. `Open PR` stays.
+- **Column head.** The queue's state when it is not simply running: `main is red: {checks}`, `Paused`, Q13's stop with `Try again`, or the untested landing.
+- **Settings → Projects → Merge queue.** `Off`, `When I press`, `Automatic`, and the switch `Release Manager orders the queue`. Turning on `Automatic` says what still waits for a person.
+
+## Protocol and mixed builds
+
+`MERGE_QUEUE_SINCE` gates the settings fields and the button routes. `merge_queue` can be set to `press` or `auto` only when every machine of the fleet that could take the lease, an offline one included, last reported a build that speaks it. An older build would merge outside the queue. Until then the setting shows `Waits for {machines} to update.` A machine on an older build that joins later stops the queue the same way. It cannot be stopped from taking the lease, and while it holds it the project behaves as it does today: with `autonomy: pr` (Q5) it merges only on a person's press. The guide says not to downgrade a machine while a queue is on. New record fields and steps follow the invariants in `AGENTS.md`.
+
+## Changes to other documents
+
+| Document | Change |
+|---|---|
+| A new ADR, amending 0148 | `auto` merges with no person and no council evidence, except for Q3's four, and names every CN8 condition it drops; the candidate proof stands in for "base is the tip" |
+| [council.md](council.md) | CN8 and CN9 name Q5; CN11's second exit criterion does not apply to a project that uses the queue; CN10's paths also hold the queue; the diff facts are recorded by the review round of whichever review the project runs, not only the council's |
+| [arbiter.md](arbiter.md), Risks | "A `wrong` ruling that is itself wrong": in a project whose queue is on, Q3's hold is what puts a person in front of it, in place of CN8, 4 |
+| [gate-session.md](gate-session.md), Out | "The factory never merges unasked" gains "except by a project's merge queue" |
+| [unattended-work.md](unattended-work.md), B1 | the same exception |
+| [flow-board.md](flow-board.md) | the Ready for merge column's order, lines and buttons |
+| `AGENTS.md` | the session invariant names the Release Manager session |
+| [director.md](director.md), Out | the queue is a factory path, not the Director's, and Pause Director does not stop it |
+| `docs/guide/`, `docs/feature-map/` | board, factory and settings pages |
+| `~/EA/skills/merge-ready-prs`, by hand | skips factory pull requests on a repo whose queue is on |
+
+## Risks
+
+- **`auto` removes the last person.** What is left is the gate, the review, the required checks, the candidate and Q3. `press` gives everything here but that. The four holds, and a protected-path list that includes `.github/` and `.dw/`, keep a pull request from weakening its own checks unseen. Foundry's own `merge.protected` is empty today: set it before `auto`.
+- **Each merge waits for a second check run.** The replay in Why puts that at 20 minutes in the middle and 34 at the 90th percentile, at best.
+- **CI load.** `check.yml` is eight Linux jobs and one macOS job, and GitHub runs at most 20 jobs at once here, 5 of them macOS. Three candidates are 27 jobs before any pull request's own. The replay ignores that, so its numbers are the best case. The `press` week reports how long candidate jobs sat queued. If it costs more than the third place saves, the window goes to 2 by hand.
+- **Work thrown away in a long burst.** A pull request cut from `main` during a burst can meet a false conflict with one ahead of it, or be found stale at the send. A stale candidate's run also keeps its runners until it ends. Both are safe and cost time. The trial counts them.
+- **A check that reads history**, such as a commit message lint, is outside the proof, which compares content. Foundry has none.
+- **Two retries of one failure.** A workflow that re-runs failed jobs acts on pull request runs only. On `foundry-queue/` branches it and Q10's second build would both retry the same failure.
+- **A flaky test costs more here**, because it rebuilds the window. A second build of the same content leaves the candidates behind it standing, and a second failure does not. The trial counts these.
+- **A session that steers the order from a title.** Titles are fenced, the answer is numbers checked against a list, and order cannot affect what may merge.
+- **A build session can still merge** with its own token, as council.md's Risks says. The ruleset is the guard, and this spec does not change it.
+
+## Testing
+
+- Unit: joining, each row of "What each merge needs" and each hold of Q3 on its own, with evidence missing; the rule order with ties and marks; blame with a base that is green, red, pending and gone; the red default branch with the fix fourth in line; a check that never starts; conflicts against the tip and a neighbour; a stacked branch that reverts part of the one below; a ruling in an earlier run of the same pull request; a marked decision posted by the Director login; send-backs counted across two runs; a tip that moved; words after a press; each setting change with pull requests in the queue; the old merge route; the answer's parser and a stale answer; the 4 hour rule; the send-back limit; each pause.
+- Feature: a coordinator that restarts at every ledger step; a hand-over; a lost answer to the merge; a build below `MERGE_QUEUE_SINCE`.
+- Against the fake GitHub, which gains refs, branch merges, commits and trees. No test spends a model call.
+- By hand, as the first issue of the cut, because the design rests on it. On a scratch repository with foundry's ruleset and the App's credential: the four calls work, also for a change under `.github/workflows/`; the push starts Actions once, and neither it nor deleting the branch cancels a run on `main`; the candidate's tree, the test merge's and the squash's are the same, for a stacked branch too; an open pull request's test merge follows the tip, and how soon; one cut from `main` after the first of three merged is caught when its tree differs, and one that then conflicts reads as not mergeable; the message has no trailer; and what GitHub answers when the tip moves before the send.
+
+## Acceptance criteria
+
+1. With `merge_queue: off`, every request to GitHub, card and button is as it is today.
+2. Two pull requests that are green alone and break together: the first merges, the second goes back to its build session naming the failed check, and the default branch stays green.
+3. No merge is sent unless GitHub's test merge of the gated head onto the tip, as last read before the send, has the tree of a candidate that passed every required check.
+4. Under `auto`, a ready pull request with none of Q3's holds merges with no press, and one with any of them waits and says why.
+5. Under `press`, nothing merges without a press. An instructor's words after a press stop that merge.
+6. A pull request merged on GitHub by a person while three are being tested causes a rebuild, and no blame.
+7. With the default branch red and the pull request that fixes it fourth in line, it merges, and no other is sent back for that check.
+8. The Release Manager's valid order is the order pull requests enter the window, under Q6's first two rules; an invalid, late or missing one changes nothing.
+9. A required check that never runs on a candidate stops the queue with its name, and sends nothing back.
+10. A squash commit the queue made has no `Co-authored-by:` line.
+11. After a restart or a hand-over at any step, no head is merged twice and none is merged without its proof. A take-out still holds.
+12. With the queue on, `POST /api/factory/runs/{id}/merge` sends no merge.
+13. A pull request the queue has sent back twice waits for a person, also when a retry has given it a new run.
+14. When a pull request in the window leaves for any reason, those built on it are tested again and none is stuck.
+15. A pull request whose failure is only in combination with one ahead is sent back after that one has merged, not before.
+16. A pause and its end lose no place and no press.
+17. A front pull request that GitHub says conflicts, or never works out, leaves the front, and the next one goes on.
+18. Under `auto`, a pull request with a finding settled by a Director ruling, or with a person's marked decision, waits for a press.
+
+## Turning it on
+
+1. The scratch-repository checks pass and every machine that can coordinate runs the release.
+2. `check.yml` runs on `foundry-queue/**` as "Candidates" says, `autonomy` is `pr`, and `merge.protected` names foundry's sensitive paths.
+3. The stuck-runs plan's two baselines are recorded, with the seven days each needs.
+4. Tom sets `press` for a week, then `auto`. No issue sets either.
+
+## Where the council stands
+
+Three rounds on 2026-12-24. All five seats hold: Foundry's own queue; three tested at once; candidates of one parent; GitHub's test merge as the proof; no strict up-to-date ruleset, which would give every waiting pull request a new head to gate and review after each merge; the scratch-repository issue first, blocking the rest.
+
+Cut on their advice: the Release Manager holding a pull request back, its view of the runs at the gate, a fleet switch to pause it, joining by CN8 under `press`, and merging with no candidate when the head holds the tip.
+
+Two seats noted that with three places the Release Manager is asked only when five pull requests are ready at once, so it will order seldom. It is here because Tom chose it, and the trial counts what it changes.
+
+## Beside the stuck-runs plan
+
+The plan for why runs get stuck was settled with the council on the same day. Its spec, `stuck-runs.md`, is #2228. What each takes from the other:
+
+- Its Director rules `wrong` more often, when all that is left of a finding is not owed. Q3's hold on a ruling is what it relies on for a person to look.
+- Its **Continue** posts a person's decision under the Director login, with a mark. Q3 reads the mark.
+- It lets an issue back in only by an instructor's edit of the body, so under `auto` those pull requests always wait for a press.
+- Its automatic retry is a new run on the same pull request. Q11 counts across them.
+- Its shadow trial decides the reviewer, not automatic merging.
