@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to P2's Ready for merge. A project with the queue on merges its factory pull requests one after another, each tested on top of what lands before it. The Release Manager, a read-only session like the Director's, decides the order. Code does every write.
 
-Status: draft, version 5, 2026-12-24, awaiting Tom's approval. Merging this file's pull request approves it. Drafted by Claude from Tom's brief in chat, against `main` at `d834c4ad9`. Reviewed by the council over three rounds on 2026-12-24 (claude, gemini, grok, codex, glmu): on version 3 one seat said ready and four said ready with changes, and version 4 has the changes. Version 5 aligns it with the stuck-runs plan of the same day, at Tom's request (see "Beside the stuck-runs plan"). No seat has read version 4 or 5 (see "Where the council stands"). See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom on 2026-12-24, by merging #2227, at version 5. Drafted by Claude from Tom's brief in chat, against `main` at `d834c4ad9`. Reviewed by the council over three rounds on 2026-12-24 (claude, gemini, grok, codex, glmu): on version 3 one seat said ready and four said ready with changes, and version 4 has the changes. Version 5 aligns it with the stuck-runs plan of the same day, at Tom's request (see "Beside the stuck-runs plan"). No seat has read version 4 or 5 (see "Where the council stands"). See [docs/specs/README.md](README.md) for build status.
 
 This is the first of two specs. The second gives the Release Manager releases: when to cut one, its notes, and watching it reach the fleet. Nothing here depends on it.
 
@@ -275,3 +275,28 @@ The plan for why runs get stuck was settled with the council on the same day. It
 - It lets an issue back in only by an instructor's edit of the body, so under `auto` those pull requests always wait for a press.
 - Its automatic retry is a new run on the same pull request. Q11 counts across them.
 - Its shadow trial decides the reviewer, not automatic merging.
+
+## Cut
+
+Each is one issue, filed on 2026-12-24 as `factory:proposed`. Nothing builds until Tom sets `factory:ready`.
+
+| Order | Issue | Waits for |
+|---|---|---|
+| 1, by hand, never `factory:ready` | #2247 the scratch-repository checks | A person |
+| 2, side by side | #2248 the project's settings, shut; #2249 the diff facts of every review; #2250 the rules; #2251 the Release Manager's session; #2252 the records and routes; #2253 the board; #2256 `check.yml` | Nothing |
+| 2 | #2254 who may be in the queue, and the holds | #2232, which defines the mark of a person's decision |
+| 2 | #2255 the GitHub calls | #2247 |
+| 3 | #2257 testing the candidates | #2250, #2252, #2254, #2255 |
+| 4 | #2258 the merge | #2257 |
+| 5 | #2259 the setting opens, the order is used, the documents | #2248, #2249, #2251, #2253, #2256, #2258 |
+
+The seven that wait for nothing use none of the facts #2247 checks, so they carry no link to it. If one of its checks fails, the design is open again and their work may be lost, so #2247 is best done before any of them is set ready.
+
+The check against the code at `c6d3a0d45` settled these, and the issues say them:
+
+- **A press (Q4)** waives the holds that the card showed, each by a key, in place of comparing the time of the press with the time of a comment. The two times come from different clocks. Words written after the card was drawn still hold.
+- **Words that cannot be read** are never waived by a press.
+- **A pull request put aside by the queue** (sent back twice, refused by GitHub, a lost answer, two trees) has a key too, so a press lets it join again.
+- **A fourth line on the card**, `Not in the queue: {why}`, is for one that cannot join yet and needs nobody.
+- **Three protocol constants, not one.** The session's calls and the queue record each ship before the queue can run, so each has its own. `MERGE_QUEUE_SINCE` comes last and still means that a machine can run a queue.
+- **The default branch's own checks** are read by workflow run and branch. GitHub reports the deletion of a branch at the default branch's tip, and its skipped jobs would otherwise read there as missing checks. #2247 checks what is posted.
