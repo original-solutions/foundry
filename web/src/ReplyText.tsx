@@ -55,12 +55,20 @@ function addText(item: Item, line: string) {
   else item.parts.push({ kind: "text", lines: [line] });
 }
 
-type CloserAfter = (from: number, run: number) => number;
+type CloserAfter = (from: number, run: number, margin: number) => number;
 
 function closers(lines: string[]): CloserAfter {
   const runs = lines.map((line) => FENCE_CLOSE.exec(line.trimStart())?.[1].length ?? 0);
+  const fences = lines.map((line) => (FENCE_OPEN.test(line.trimStart()) ? indentOf(line) : Infinity));
+  const smaller: number[] = [];
+  const stack: number[] = [];
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    while (stack.length > 0 && fences[stack[stack.length - 1]] >= fences[at]) stack.pop();
+    smaller[at] = stack.length > 0 ? stack[stack.length - 1] : lines.length;
+    stack.push(at);
+  }
   const last = new Map<number, number>();
-  return (from, run) => {
+  return (from, run, margin) => {
     let end = last.get(run);
     if (end === undefined) {
       end = runs.length - 1;
@@ -70,12 +78,14 @@ function closers(lines: string[]): CloserAfter {
     if (end <= from) return -1;
     let at = from + 1;
     while (runs[at] < run) at += 1;
-    return at;
+    let barrier = from + 1;
+    while (barrier <= at && fences[barrier] > margin) barrier = smaller[barrier];
+    return barrier <= at ? -1 : at;
   };
 }
 
-function itemFence(lines: string[], from: number, indent: number, run: number, closerAfter: CloserAfter): [string, number] {
-  const closer = closerAfter(from, run);
+function itemFence(lines: string[], from: number, indent: number, run: number, margin: number, closerAfter: CloserAfter): [string, number] {
+  const closer = closerAfter(from, run, margin);
   const end = closer < 0 ? lines.length : closer + 1;
   const shown = [lines[from].slice(indent)];
   let at = from + 1;
@@ -125,7 +135,7 @@ function parseList(lines: string[], from: number, first: Marker, closerAfter: Cl
         if (item.ordered !== list.ordered) return [list, at];
         const opens = opensFence(item.text);
         if (opens) {
-          const [fence, next] = itemFence(lines, at, item.content, opens, closerAfter);
+          const [fence, next] = itemFence(lines, at, item.content, opens, list.indent, closerAfter);
           list.items.push({ number: item.start, content: item.content, parts: [{ kind: "fence", text: fence }] });
           at = next;
           continue;
@@ -142,7 +152,7 @@ function parseList(lines: string[], from: number, first: Marker, closerAfter: Cl
     const indent = indentOf(line);
     const run = opensFence(line.trimStart());
     if (run && last && indent > list.indent) {
-      const [fence, next] = itemFence(lines, at, indent, run, closerAfter);
+      const [fence, next] = itemFence(lines, at, indent, run, list.indent, closerAfter);
       last.parts.push({ kind: "fence", text: fence });
       at = next;
       continue;
@@ -220,7 +230,8 @@ function closingTicks(text: string, from: number, count: number): number {
 
 const WORD = /[\p{L}\p{N}\p{M}]/u;
 const PUNCTUATION = /[\p{P}\p{S}]/u;
-const SEPARATOR = /[,.;:)]/;
+const SEPARATOR = /[,;)"'\]}|?!\u201d\u2019]/;
+const STOP = /[.:]/;
 
 const space = (char: string | undefined) => char === undefined || /\s/.test(char);
 const punctuation = (char: string | undefined) => char !== undefined && PUNCTUATION.test(char);
@@ -263,7 +274,8 @@ function tokens(text: string): Token[] {
       while (text[end] === "*") end += 1;
       const before = text[at - 1];
       const after = text[end];
-      const opens = opensBold(before, after) && !(before === "/" && after !== undefined && SEPARATOR.test(after));
+      const glob = before === "/" && after !== undefined && (SEPARATOR.test(after) || (STOP.test(after) && space(text[end + 1])));
+      const opens = opensBold(before, after) && !glob;
       const closes = closesBold(before, after);
       if (end - at === 2 && !(before === "/" && after === "/") && (opens || closes)) {
         flush();
