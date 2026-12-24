@@ -2466,6 +2466,7 @@ mod tests {
                 Step::CouncilBase { .. } => "CouncilBase",
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
+                Step::ReviewFacts { .. } => "ReviewFacts",
                 Step::CouncilPosted { .. } => "CouncilPosted",
                 Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
                 Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
@@ -2656,6 +2657,22 @@ mod tests {
                         clean: true,
                         diff_facts: Some("3a00".into()),
                         diff_facts_failed: String::new(),
+                    },
+                },
+                Step::ReviewFacts {
+                    k: 3,
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    diff: ReviewedDiff {
+                        diff_facts: Some("3a00".into()),
+                        diff_facts_failed: String::new(),
+                    },
+                },
+                Step::ReviewFacts {
+                    k: 4,
+                    head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
+                    diff: ReviewedDiff {
+                        diff_facts: None,
+                        diff_facts_failed: "the copy is shallow".into(),
                     },
                 },
                 Step::CouncilPosted { k: 3, comment: 99 },
@@ -3977,6 +3994,72 @@ mod tests {
                 );
                 assert_eq!(parsed.to_string(), *text);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod review_facts {
+    use super::*;
+    use crate::factory::ledger::OUTPUT_LIMIT;
+
+    const HEAD: &str = "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567";
+
+    fn recorded(facts: Result<String, String>) -> ReviewedDiff {
+        let step = Step::review_facts(3, HEAD, facts);
+        assert_eq!(Step::parse(&step.to_string()), step);
+        match step {
+            Step::ReviewFacts { k: 3, head, diff } if head == HEAD => diff,
+            other => panic!("not the facts of round 3: {other:?}"),
+        }
+    }
+
+    fn failed(why: &str) -> ReviewedDiff {
+        ReviewedDiff {
+            diff_facts: None,
+            diff_facts_failed: why.to_owned(),
+        }
+    }
+
+    #[test]
+    fn facts_that_fit_the_ledgers_cut_are_kept_and_one_byte_more_leaves_the_reason() {
+        let bare = Step::review_facts(3, HEAD, Ok(String::new()))
+            .to_string()
+            .len();
+        let room = (OUTPUT_LIMIT - bare) / 2;
+        let fits = "ab".repeat(room);
+        assert!(OUTPUT_LIMIT - (bare + fits.len()) < 2);
+        assert_eq!(recorded(Ok(fits.clone())).diff_facts, Some(fits));
+        assert_eq!(
+            recorded(Ok("ab".repeat(room + 1))),
+            failed("the diff's facts were too large to keep")
+        );
+    }
+
+    #[test]
+    fn a_failure_keeps_its_reason() {
+        assert_eq!(
+            recorded(Err("the copy is shallow".into())),
+            failed("the copy is shallow")
+        );
+    }
+
+    #[test]
+    fn facts_that_are_not_lowercase_hex_are_not_kept() {
+        for text in ["3a0", "3A00", "zz", "3a 0"] {
+            assert_eq!(
+                recorded(Ok(text.into())),
+                failed("the worker's diff facts are not lowercase hex"),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_cut_to_its_end_by_the_ledger_is_not_read_as_facts() {
+        let whole = Step::review_facts(3, HEAD, Ok("ab".repeat(40))).to_string();
+        for at in 1..whole.len() {
+            assert_eq!(Step::parse(&whole[at..]), Step::Unknown(whole[at..].into()));
         }
     }
 }
@@ -5708,6 +5791,7 @@ pub(crate) mod council_forms {
         "CouncilBase",
         "CouncilStarted",
         "CouncilEnded",
+        "ReviewFacts",
         "CouncilPosted",
         "CouncilShadowAsked",
         "CouncilShadowChosen",
@@ -5744,6 +5828,18 @@ pub(crate) mod council_forms {
         (
             "CouncilEnded",
             r#"council-ended 2 {"seats":[{"lens":"intent","model":"opus","effort":"high","ready":false,"win":"low","risk":"medium"}],"clean":false,"diff_facts":"3a00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":""}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":null,"diff_facts_failed":"the copy is shallow"}"#,
         ),
         (
             "CouncilEnded",
@@ -5900,6 +5996,35 @@ pub(crate) mod council_forms {
         (
             "CouncilBase",
             r#"council-base 02 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"#,
+        ),
+        ("ReviewFacts", "review-facts"),
+        (
+            "ReviewFacts",
+            "review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 02 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 nothead {"diff_facts":"3a00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a0"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3A00"}"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00"#,
+        ),
+        (
+            "ReviewFacts",
+            r#"review-facts 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 {"diff_facts":"3a00","token":"x"}"#,
         ),
         ("CouncilEnded", r#"council-ended 2"#),
         (

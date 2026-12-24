@@ -5074,11 +5074,47 @@ mod tests {
                 let said = ReviewRead {
                     state: ReviewState::Lost,
                     why: Some("it has no review-gate checkout".into()),
+                    ..ReviewRead::from(ReviewState::Lost)
                 };
                 assert_eq!(
                     serde_json::to_value(&said).unwrap(),
                     serde_json::json!({"state": "lost", "why": "it has no review-gate checkout"})
                 );
+            }
+
+            mod review_facts {
+                use super::*;
+
+                #[test]
+                fn a_read_carries_its_facts_or_the_reason_and_an_older_answer_has_neither() {
+                    let kept = ReviewRead {
+                        diff_facts: Some(String::new()),
+                        ..ReviewRead::from(ReviewState::Done)
+                    };
+                    assert_eq!(
+                        serde_json::to_value(&kept).unwrap(),
+                        serde_json::json!({"state": "done", "diff_facts": ""})
+                    );
+                    let failed = ReviewRead {
+                        diff_facts_failed: "the copy is shallow".into(),
+                        ..ReviewRead::from(ReviewState::Done)
+                    };
+                    assert_eq!(
+                        serde_json::to_value(&failed).unwrap(),
+                        serde_json::json!({
+                            "state": "done",
+                            "diff_facts_failed": "the copy is shallow"
+                        })
+                    );
+                    for read in [kept, failed] {
+                        let sent = serde_json::to_value(&read).unwrap();
+                        assert_eq!(serde_json::from_value::<ReviewRead>(sent).unwrap(), read);
+                    }
+                    let older: ReviewRead =
+                        serde_json::from_value(serde_json::json!({"state": "done"})).unwrap();
+                    assert_eq!(older.diff_facts, None);
+                    assert_eq!(older.diff_facts_failed, "");
+                }
             }
 
             #[test]
@@ -5087,6 +5123,7 @@ mod tests {
                 let said = ReviewRead {
                     state: ReviewState::Lost,
                     why: Some("review-round prepare exited 2".into()),
+                    ..ReviewRead::from(ReviewState::Lost)
                 };
                 fake.on_review_read(Ok(said.clone()));
                 assert_eq!(fake.review_state(WorkspaceId(id(5)), HEAD), Ok(said));

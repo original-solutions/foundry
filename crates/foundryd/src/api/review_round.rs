@@ -902,7 +902,7 @@ fn hidden_tail(stderr: &[u8], env: &[(String, String)]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -1875,8 +1875,8 @@ mod tests {
 
         fn read(state: ReviewState, why: Option<&str>) -> ReviewRead {
             ReviewRead {
-                state,
                 why: why.map(str::to_owned),
+                ..ReviewRead::from(state)
             }
         }
 
@@ -2033,6 +2033,180 @@ mod tests {
             assert!(!stops[1].load(Ordering::SeqCst));
             drop(stops);
             rig.release();
+        }
+    }
+
+    pub(in crate::api) mod review_facts {
+        use super::*;
+        use crate::factory::worker::ReviewRead;
+
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        }
+
+        fn committed(rig: &Rig) -> (String, String) {
+            let tree = &rig.host.worktree;
+            git(tree, &["init", "-q", "-b", "main"]);
+            std::fs::write(tree.join("a.rs"), "one\n").unwrap();
+            git(tree, &["add", "a.rs"]);
+            git(tree, &["commit", "-q", "-m", "base"]);
+            let base = git(tree, &["rev-parse", "HEAD"]);
+            std::fs::write(tree.join("b.rs"), "two\n").unwrap();
+            git(tree, &["add", "b.rs"]);
+            git(tree, &["commit", "-q", "-m", "head"]);
+            (base, git(tree, &["rev-parse", "HEAD"]))
+        }
+
+        fn verdict(status: &str, head: &str) -> String {
+            let (exit, score) = if status == "done" { (0, 5) } else { (10, 3) };
+            format!(
+                "commit: {head}\nexit: {exit}\nlast: review-gate: {status} round 1 score {score}/5 head {head} open 0/0 comment https://github.com/o/r/pull/12#issuecomment-77\n"
+            )
+        }
+
+        fn begin(rig: &Rig, base: &str, head: &str) {
+            let mut start = Rig::start_of(head, 1);
+            start.review.base_sha = base.to_owned();
+            rig.rounds.begin(rig.workspace, start);
+        }
+
+        async fn ended(rig: &Rig, head: &str) -> ReviewRead {
+            rig.until(head, ReviewState::Done).await;
+            rig.rounds.read(rig.workspace, head)
+        }
+
+        async fn reviewed(rig: &Rig, base: &str, head: &str, result: Option<&str>) -> ReviewRead {
+            begin(rig, base, head);
+            rig.until_reviewing().await;
+            assert_eq!(
+                rig.rounds.read(rig.workspace, head),
+                ReviewRead::from(ReviewState::Running)
+            );
+            if let Some(result) = result {
+                rig.write(REVIEW_RESULT, result);
+            }
+            rig.release();
+            ended(rig, head).await
+        }
+
+        pub(in crate::api) async fn of_a_passed_round(
+            repo: &Path,
+            base: &str,
+            head: &str,
+        ) -> ReviewRead {
+            let rig = Rig::new(0);
+            let from = repo.to_str().unwrap();
+            git(&rig.host.worktree, &["clone", "-q", from, "."]);
+            reviewed(&rig, base, head, Some(&verdict("done", head))).await
+        }
+
+        fn failed(why: &str) -> ReviewRead {
+            ReviewRead {
+                diff_facts_failed: why.to_owned(),
+                ..ReviewRead::from(ReviewState::Done)
+            }
+        }
+
+        fn paths(read: &ReviewRead) -> Vec<String> {
+            assert_eq!(read.diff_facts_failed, "");
+            let raw = crate::join::unhex(read.diff_facts.as_deref().unwrap()).unwrap();
+            crate::factory::council::diff_facts(&raw)
+                .unwrap()
+                .into_iter()
+                .map(|fact| fact.new_path)
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn a_round_that_ends_with_a_verdict_answers_the_facts_of_the_diff_it_reviewed() {
+            for status in ["done", "open"] {
+                let rig = Rig::new(0);
+                let (base, head) = committed(&rig);
+                let read = reviewed(&rig, &base, &head, Some(&verdict(status, &head))).await;
+                assert_eq!(read.state, ReviewState::Done);
+                assert_eq!(read.why, None);
+                assert_eq!(paths(&read), ["b.rs"], "{status}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_round_that_prepare_ends_with_a_verdict_answers_its_facts_too() {
+            for exit in [0, 14] {
+                let rig = Rig::new(exit);
+                let (base, head) = committed(&rig);
+                rig.write(REVIEW_RESULT, &verdict("done", &head));
+                begin(&rig, &base, &head);
+                assert_eq!(paths(&ended(&rig, &head).await), ["b.rs"], "{exit}");
+                assert_eq!(rig.log().len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_round_with_no_verdict_answers_neither_facts_nor_a_reason() {
+            for result in [None, Some(format!("commit: {HEAD}\nexit: 9\n"))] {
+                let rig = Rig::new(0);
+                let (base, head) = committed(&rig);
+                assert_eq!(
+                    reviewed(&rig, &base, &head, result.as_deref()).await,
+                    ReviewRead::from(ReviewState::Done)
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_round_whose_facts_cannot_be_read_is_still_done_and_says_why() {
+            let rig = Rig::new(0);
+            let (_, head) = committed(&rig);
+            let text = verdict("done", &head);
+            assert_eq!(
+                reviewed(&rig, OTHER, &head, Some(&text)).await,
+                failed("the copy's git fetch failed")
+            );
+            let rig = Rig::new(0);
+            let (_, head) = committed(&rig);
+            assert_eq!(
+                reviewed(&rig, "", &head, Some(&text)).await,
+                failed("the round has no base commit")
+            );
+        }
+
+        #[tokio::test]
+        async fn facts_over_the_limit_are_a_reason_and_the_round_is_still_done() {
+            let mut rig = Rig::new(0);
+            rig.rounds.facts_limit = 8;
+            let (base, head) = committed(&rig);
+            let text = verdict("done", &head);
+            assert_eq!(
+                reviewed(&rig, &base, &head, Some(&text)).await,
+                failed("the diff facts are over 0 KiB")
+            );
+        }
+
+        #[tokio::test]
+        async fn the_private_copy_goes_with_the_rounds_folder() {
+            let rig = Rig::new(0);
+            let (base, head) = committed(&rig);
+            let read = reviewed(&rig, &base, &head, Some(&verdict("done", &head))).await;
+            assert_eq!(paths(&read), ["b.rs"]);
+            let mine = rig.host.reviews.join(rig.workspace.to_string());
+            for _ in 0..1_000 {
+                if std::fs::read_dir(&mine).unwrap().next().is_none() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the round's folder was never removed");
         }
     }
 

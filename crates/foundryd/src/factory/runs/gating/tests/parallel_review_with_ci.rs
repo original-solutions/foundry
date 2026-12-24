@@ -766,6 +766,34 @@ fn red_ci_dropping_already_posted_review_saves_round_without_charging_review_rou
     assert_eq!(tally.review_rounds, 0);
 }
 
+mod review_facts {
+    use super::*;
+    use crate::factory::worker::ReviewRead;
+
+    #[test]
+    fn a_posted_review_saved_as_it_is_dropped_keeps_its_facts() {
+        let flow = started_while_ci_pending();
+        flow.rig.worker.on_review_read(Ok(ReviewRead {
+            diff_facts: Some("3a00".into()),
+            ..ReviewRead::from(ReviewState::Done)
+        }));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            text: Some(result(10, "open", 1, (1, 0))),
+            ..FileRead::default()
+        }));
+
+        red(&flow.hub);
+        assert_eq!(flow.go(), GateStep::SentBack { attempt: 1 });
+        let steps = flow.rig.steps(&flow.run);
+        let at = |prefix: &str| steps.iter().position(|step| step.starts_with(prefix));
+        let facts = at(&format!(r#"review-facts 2 {HEAD} {{"diff_facts":"3a00"}}"#));
+        assert!(facts.is_some(), "{steps:#?}");
+        assert!(facts < at("review-saved 2 "), "{steps:#?}");
+        assert!(at("review-saved 2 ") < at("review-dropped 2"), "{steps:#?}");
+    }
+}
+
 #[test]
 fn review_could_not_run_exhausts_while_ci_pending() {
     let mut flow = started_while_ci_pending();

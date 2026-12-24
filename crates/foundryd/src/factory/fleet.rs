@@ -2056,8 +2056,41 @@ mod tests {
                 Ok(ReviewRead {
                     state: ReviewState::Lost,
                     why: Some("the machine has no gateway key".into()),
+                    ..ReviewRead::from(ReviewState::Lost)
                 })
             );
+        }
+
+        mod review_facts {
+            use super::*;
+
+            #[test]
+            fn the_facts_are_read_whole() {
+                let facts = "3a00".repeat(20_000);
+                let body = serde_json::json!({ "state": "done", "diff_facts": facts }).to_string();
+                let read = review_state_read(&answer(200, &body)).unwrap();
+                assert_eq!(read.diff_facts, Some(facts));
+                assert_eq!(read.diff_facts_failed, "");
+            }
+
+            #[test]
+            fn a_reason_is_read_with_its_secrets_hidden_and_cut_short() {
+                let said = format!(
+                    "fetch https://bot:ghs_secret0123@github.com/a/b failed {}",
+                    "é".repeat(400)
+                );
+                let body =
+                    serde_json::json!({ "state": "done", "diff_facts_failed": said }).to_string();
+                let read = review_state_read(&answer(200, &body)).unwrap();
+                let why = read.diff_facts_failed;
+                assert!(!why.contains("ghs_secret0123"), "{why}");
+                assert!(
+                    why.starts_with("fetch https://***@github.com/a/b failed"),
+                    "{why}"
+                );
+                assert_eq!(why.chars().count(), 200);
+                assert_eq!(read.diff_facts, None);
+            }
         }
 
         #[test]
