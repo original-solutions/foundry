@@ -20002,7 +20002,7 @@ mod which_step_acts {
         run
     }
 
-    fn interrupted_with_its_resume_owed(rig: &mut Rig, pr_reported: bool) -> RunId {
+    pub(super) fn interrupted_with_its_resume_owed(rig: &mut Rig, pr_reported: bool) -> RunId {
         let run = if pr_reported {
             gated(rig)
         } else {

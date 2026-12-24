@@ -306,6 +306,7 @@ mod a_wait_for_an_allowed_machine {
     use super::super::stuck_runs_failed_starts_review_rounds_and_the_fleets_slots::{
         pass_reviewed, reviewed_pr_open,
     };
+    use super::super::which_step_acts::interrupted_with_its_resume_owed as reported_and_interrupted;
     use super::*;
     use crate::wall::system_ms;
 
@@ -529,6 +530,12 @@ mod a_wait_for_an_allowed_machine {
         assert!(waits.starts_with("feedback: Waiting"), "{waits}");
         assert!(steps_of(&rig, &run).contains(&"machine-waiting".to_owned()));
         assert!(!holds_a_slot(&rig));
+        for _ in 0..2 {
+            let waits = said(&mut rig);
+            assert!(waits.contains("feedback: Waiting"), "{waits}");
+            assert_eq!(times_over(&rig, &run), 0, "{waits}");
+            assert!(!holds_a_slot(&rig));
+        }
 
         let placed = format!("feedback-machine 1 {}", mini());
         let times_placed = |rig: &Rig| {
@@ -605,6 +612,111 @@ mod a_wait_for_an_allowed_machine {
         );
         assert_eq!(said_after_a_pass(&mut rig, &run), NO_SLOT);
         assert_eq!(times_over(&rig, &run), 0);
+    }
+
+    fn other_project_holds(rig: &Rig, runs: u32) {
+        rig.book.seed(
+            other_project(),
+            Held {
+                runs,
+                ..Held::default()
+            },
+        );
+    }
+
+    fn the_builder_is_back_with_the_old_workspace(online: bool) -> StoreView {
+        let view = StoreView::builder()
+            .online(me())
+            .online(mini())
+            .sample(sample(builder_machine(), 0))
+            .sample(sample(mini(), 3))
+            .held(builder_machine(), holding())
+            .held(mini(), holding())
+            .workspace(workspace_record(
+                builder_machine(),
+                WorkspaceId(uuid::Uuid::from_u128(0x55)),
+                "fac/5-1",
+            ));
+        if online {
+            view.online(builder_machine()).build()
+        } else {
+            view.build()
+        }
+    }
+
+    #[test]
+    fn a_resume_that_archives_its_old_workspace_again_no_longer_waits_for_a_machine() {
+        for (online, step) in [
+            (true, "resume: Archiving"),
+            (false, "resume: Waiting(Archive)"),
+        ] {
+            let mut rig = Rig::new();
+            let run = waiting_on_mini(&mut rig);
+            rig.view = the_builder_is_back_with_the_old_workspace(online);
+            other_project_holds(&rig, 1);
+            assert_eq!(said_after_a_pass(&mut rig, &run), NO_SLOT, "{step}");
+            assert_eq!(times_over(&rig, &run), 0, "{step}");
+            other_project_holds(&rig, 0);
+            for _ in 0..2 {
+                let said = said_after_a_pass(&mut rig, &run);
+                assert!(said.starts_with(step), "{said}");
+                assert_eq!(times_over(&rig, &run), 1, "{step}");
+                assert!(holds_a_slot(&rig), "{step}");
+            }
+            rig.view = both_free();
+            assert_eq!(
+                said_after_a_pass(&mut rig, &run),
+                "the resume waits for a machine: mini: paused"
+            );
+            assert!(!holds_a_slot(&rig), "{step}");
+        }
+    }
+
+    #[test]
+    fn an_issue_claimed_again_after_its_claim_waited_for_a_machine_needs_a_run_slot() {
+        let mut rig = Rig::new();
+        let first = a_claim_on_the_builder_cut_off(&mut rig);
+        rig.shared.paused.clear();
+        rig.hub.ready(5);
+        other_project_holds(&rig, 1);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(report.claimed.is_empty(), "{report:?}");
+        assert_eq!(rig.book.runs_free(1), 0);
+        let held = |rig: &Rig| -> Vec<RunId> {
+            rig.status()
+                .runs
+                .into_iter()
+                .filter(|run| run.holds_slot)
+                .map(|run| run.run)
+                .collect()
+        };
+        assert_eq!(held(&rig), Vec::<RunId>::new(), "{first:?}: {report:?}");
+        other_project_holds(&rig, 0);
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(held(&rig).len(), 1, "{report:?}");
+        assert_eq!(rig.book.runs_free(1), 0);
+    }
+
+    #[test]
+    fn a_resume_whose_pull_request_is_reported_waits_for_its_machine_and_no_run_slot() {
+        let mut rig = Rig::new();
+        add(&mut rig, mini(), "mini");
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let run = reported_and_interrupted(&mut rig, true);
+        rig.project_settings(|f| f.machines = [mini()].into());
+        rig.view = both_free();
+        rig.shared.paused.insert(mini());
+        assert_eq!(
+            said_after_a_pass(&mut rig, &run),
+            "the resume waits for a machine: mini: paused"
+        );
+        rig.shared.paused.clear();
+        other_project_holds(&rig, 1);
+        let before = targets(&rig).len();
+        let said = said_after_a_pass(&mut rig, &run);
+        assert_eq!(targets(&rig)[before..], [Target::Machine(mini())], "{said}");
     }
 }
 

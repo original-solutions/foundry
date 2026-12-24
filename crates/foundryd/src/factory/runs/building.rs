@@ -5158,6 +5158,70 @@ mod tests {
             clock_to(&cell, (50 * 60 + minutes) * MINUTE);
             assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
         }
+
+        fn a_gate_waits_for_a_machine() -> (Rig, RunId, Arc<AtomicU64>) {
+            let (rig, run, cell) = timed_built();
+            rig.step(&run, "turn-read 1");
+            rig.write(
+                &run,
+                Event::PrOpened {
+                    pr: 12,
+                    url: "https://github.com/rawphp/softfac/pull/12".into(),
+                },
+            );
+            stamp(&cell, MINUTE);
+            rig.step(&run, "machine-waiting");
+            (rig, run, cell)
+        }
+
+        fn times_over(rig: &Rig, run: &RunId) -> usize {
+            rig.events(run)
+                .iter()
+                .filter(|event| event.data["step"] == "machine-wait-over")
+                .count()
+        }
+
+        fn followed(rig: &Rig, run: &RunId) -> BuildStep {
+            advance(&rig.ctx(), run).unwrap()
+        }
+
+        #[test]
+        fn a_session_back_at_work_while_its_gate_waits_brings_the_time_limit_back() {
+            for (state, prompts) in [
+                (SessionState::Working, 2),
+                (SessionState::Starting, 2),
+                (SessionState::Stuck, 2),
+                (SessionState::Unreachable, 2),
+            ] {
+                let (mut rig, run, cell) = a_gate_waits_for_a_machine();
+                let minutes = rig.config.limits.minutes;
+                clock_to(&cell, 50 * 60 * MINUTE);
+                show(&mut rig, state, 1, prompts);
+                for _ in 0..2 {
+                    assert_eq!(followed(&rig, &run), BuildStep::Running, "{state:?}");
+                    assert_eq!(times_over(&rig, &run), 1, "{state:?}");
+                }
+                clock_to(&cell, (50 * 60 + minutes - 2) * MINUTE);
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{state:?}");
+                clock_to(&cell, (50 * 60 + minutes) * MINUTE);
+                assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT), "{state:?}");
+            }
+        }
+
+        #[test]
+        fn a_session_at_rest_leaves_its_gate_waiting() {
+            for state in [SessionState::Idle, SessionState::Unreachable] {
+                let (mut rig, run, cell) = a_gate_waits_for_a_machine();
+                clock_to(&cell, 50 * 60 * MINUTE);
+                show(&mut rig, state, 1, 1);
+                assert!(
+                    matches!(followed(&rig, &run), BuildStep::ReadyForGate { pr: 12, .. }),
+                    "{state:?}"
+                );
+                assert_eq!(times_over(&rig, &run), 0, "{state:?}");
+                assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{state:?}");
+            }
+        }
     }
 
     mod sandbox_wait {

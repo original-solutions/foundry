@@ -919,5 +919,32 @@ mod a_busy_fleet_makes_the_gate_wait {
         fn a_gate_that_waits_for_a_gate_slot_no_longer_waits_for_its_allowed_machine() {
             the_wait_stops_excusing_time(|_| {}, 0);
         }
+
+        #[test]
+        fn a_session_that_goes_back_to_work_ends_its_gates_wait() {
+            for (mut rig, run, _hub) in [on(), built()] {
+                rig.view = both_free();
+                let mut settings = only_on(&[mini()]);
+                settings.paused.insert(mini());
+                waits(
+                    step_with(&rig, &run, &settings),
+                    "waiting for an allowed machine: mini: paused",
+                );
+                assert!(over(&rig, &run).is_empty());
+                show(&mut rig, &run, SessionState::Working, 1, &[]);
+                for _ in 0..2 {
+                    assert_eq!(step_with(&rig, &run, &settings), GateStep::NotReady);
+                    assert_eq!(over(&rig, &run).len(), 1);
+                }
+                rig.view = both_free();
+                waits(
+                    step_with(&rig, &run, &settings),
+                    "waiting for an allowed machine: mini: paused",
+                );
+                assert!(crate::factory::runs::building::waits_for_a_machine(
+                    &rig.events(&run)
+                ));
+            }
+        }
     }
 }
