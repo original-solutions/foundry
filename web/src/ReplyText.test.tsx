@@ -128,35 +128,47 @@ describe("ReplyText", () => {
     expect(all(root, "p")).toEqual(["Run:", "Done"]);
   });
 
-  it("shows a fence with no end as written to the end of the reply", () => {
-    const root = shown("```\n- one\n\n- two");
-    expect(all(root, "pre")).toEqual(["```\n- one\n\n- two"]);
-    expect(root.querySelectorAll("ul")).toHaveLength(0);
+  it("shows a fence opener with no closing line as typed, and reads the lines after it", () => {
+    const root = shown("```\n- one\n\n- two **b**");
+    expect(root.querySelectorAll("pre")).toHaveLength(0);
+    expect(all(root, "p")).toEqual(["```"]);
+    expect(all(root, "ul > li")).toEqual(["one", "two b"]);
   });
 
-  it("shows a fence under a list item as written, whole to the next fence line, and goes on with the list after it", () => {
+  it("shows a fence under a list item as its own block, whole to its closing line, and starts a new list after it", () => {
     const root = shown("- Run:\n ```yaml\nsteps:\n- run: a\n\n- run: b\n ```\n- Next");
     expect(all(root, "pre")).toEqual([" ```yaml\nsteps:\n- run: a\n\n- run: b\n ```"]);
+    expect(root.querySelectorAll(":scope > div > ul")).toHaveLength(2);
     expect(all(root, "ul > li")).toEqual(["Run:", "Next"]);
     expect(root.querySelectorAll("li pre")).toHaveLength(0);
   });
 
-  it.each([
-    ["1. a\n ```\n x\n\nDone\n\n- b\n ```sh\n y\n ```", "a", [" ```\n x\n\nDone\n\n- b\n ```sh", " ```"]],
-    ["- a\n  ```\n  x\n\nDone **now**\n\n# Then\n\n```sh\ny\n```", "a", ["  ```\n  x\n\nDone **now**\n\n# Then\n\n```sh", "```"]],
-    ["````\n```\nx\n````\nafter", "", ["````\n```", "````\nafter"]],
-  ])("shows what follows a fence line as written up to the next fence line, losing no character when they do not pair up: %s", (reply, before, written) => {
-    const root = shown(reply);
-    const kept = (text: string | null) => text?.replace(/\s+/g, "");
-    expect(all(root, "pre")).toEqual(written);
-    expect(kept(root.textContent)).toBe(kept(before + reply.slice(reply.indexOf("`"))));
-    expect(root.querySelectorAll("strong, h3, li pre")).toHaveLength(0);
+  it("runs a fence to the next line that is exactly three backticks, whatever is between them", () => {
+    const root = shown("1. a\n ```\n x\n\nDone **now**\n\n- b\n ```sh\n y\n````\n ```\nafter");
+    expect(all(root, "pre")).toEqual([" ```\n x\n\nDone **now**\n\n- b\n ```sh\n y\n````\n ```"]);
+    expect(all(root, "ol > li")).toEqual(["a"]);
+    expect(all(root, "p")).toEqual(["after"]);
+    expect(root.querySelectorAll("ul, strong")).toHaveLength(0);
   });
 
-  it("parses nothing inside code, and closes code only on the same number of backticks", () => {
-    const root = shown("Use ``a `b` **c**`` then `x`");
-    expect(all(root, "code")).toEqual(["a `b` **c**", "x"]);
+  it("opens the next fence after a closing line", () => {
+    const root = shown("```\na\n```\n```\nb\n```");
+    expect(all(root, "pre")).toEqual(["```\na\n```", "```\nb\n```"]);
+  });
+
+  it("shows a line of backticks that close on it as typed when no closing line follows", () => {
+    const root = shown("```js``` inline\nnext **b**");
+    expect(root.querySelectorAll("pre")).toHaveLength(0);
+    expect(all(root, "code")).toEqual(["js"]);
+    expect(all(root, "strong")).toEqual(["b"]);
+    expect(root.textContent).toBe("``js`` inline\nnext b");
+  });
+
+  it("reads code from a backtick to the next backtick on its line, and nothing inside it", () => {
+    const root = shown("Run `a **b** c` then `x` and a lone ` tick\nand an empty `` pair, `open\nclose` too");
+    expect(all(root, "code")).toEqual(["a **b** c", "x"]);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
+    expect(root.textContent).toBe("Run a **b** c then x and a lone ` tick\nand an empty `` pair, `open\nclose` too");
   });
 
   it("does not close bold on a marker inside code", () => {
@@ -175,72 +187,46 @@ describe("ReplyText", () => {
     expect(root.firstElementChild?.className).toMatch(/min-w-0/);
   });
 
-
-  it("does not open a fence on a line whose backticks close on it", () => {
-    const root = shown("```js``` inline\nnext **b**");
-    expect(root.querySelectorAll("pre")).toHaveLength(0);
-    expect(all(root, "strong")).toEqual(["b"]);
-  });
-
   it("leaves runs of stars as typed", () => {
-    const text = "***** and ***bold*** and ****";
-    const root = shown(text);
-    expect(root.querySelectorAll("strong")).toHaveLength(0);
-    expect(root.textContent).toBe(text);
-  });
-
-  it.each(["***bold**", "**bold***"])("leaves a bold with a third star on one side as typed: %s", (text) => {
-    const root = shown(text);
-    expect(root.querySelectorAll("strong")).toHaveLength(0);
-    expect(root.textContent).toBe(text);
-  });
-
-  it("closes a bold on the nearest opener before it, leaving an unclosed one as typed", () => {
-    const root = shown("**unclosed and **#12** waits");
-    expect(all(root, "strong")).toEqual(["#12"]);
-    expect(root.textContent).toBe("**unclosed and #12 waits");
-  });
-
-  it("leaves a bold inside a bold to the inner pair", () => {
-    const root = shown("**a **b** c**");
-    expect(all(root, "strong")).toEqual(["b"]);
-    expect(root.textContent).toBe("**a b c**");
-  });
-
-  it.each(['Globs "**.ts", "web/**" only', "Paths (**.ts, web/**) only", 'Globs "**.ts", "**.js" only', "Changed **.ts and **.tsx files", "src/**/*.ts and test/**/*.ts", "Ignore **/node_modules/** here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**?", "Branches release/**, hotfix-** only", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here"])("shows the stars of a glob, a power or a call as written: %s", (text) => {
-    const root = shown(text);
-    expect(root.querySelectorAll("strong")).toHaveLength(0);
-    expect(root.textContent).toBe(text);
-  });
-
-  it.each(["Open **/director** now", "Look in **crates/foundryd/** first", "Copy **.env** first"])("shows a bold that starts at a slash or a stop, or ends at a slash, as written: %s", (text) => {
+    const text = "***** and ***bold*** and **** and ***bold**";
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
   });
 
   it.each([
-    ["Access is **read**/**write**", ["read", "write"], "Access is read/write"],
-    ["the **12**th run", ["12"], "the 12th run"],
-    ["three **PR**s open", ["PR"], "three PRs open"],
-    ["**see src/**/*.ts** first", ["see src/**/*.ts"], "see src/**/*.ts first"],
-    ["2**10 and 2**20 is **big**", ["big"], "2**10 and 2**20 is big"],
-    ["Waiting on **#12**/**#14**/**#15**", ["#12", "#14", "#15"], "Waiting on #12/#14/#15"],
-    ['Pick **"Retry"**/**"Skip"**', ['"Retry"', '"Skip"'], 'Pick "Retry"/"Skip"'],
-    ["**Note** src/**.ts and test/** too", ["Note"], "Note src/**.ts and test/** too"],
-    ["Modes are `read`/**`write`**", ["write"], "Modes are read/write"],
-    ["Open **`/director`** and copy **`.env`**", ["/director", ".env"], "Open /director and copy .env"],
+    ["**/director:** shows", ["/director:"], "/director: shows"],
+    ["**/director (new)** is live", ["/director (new)"], "/director (new) is live"],
+    ["(**.env**)", [".env"], "(.env)"],
+    ["**#12**: waits", ["#12"], "#12: waits"],
+    ["**unclosed and **#12** waits", ["#12"], "**unclosed and #12 waits"],
+    ["**a**/**b**", ["a"], "a/**b**"],
+    ["**a **b** c**", ["b"], "**a b c**"],
+    ['Say "**yes**" or [**no**].', ["yes", "no"], 'Say "yes" or [no].'],
     ["**Note:** it waits (**twice**).", ["Note:", "twice"], "Note: it waits (twice)."],
-  ])("bolds a pair next to a slash, a suffix or punctuation: %s", (text, strong, plain) => {
+    ["Open **/director** now", ["/director"], "Open /director now"],
+    ["Copy **.env** first", [".env"], "Copy .env first"],
+    ["2**10 and 2**20 is **big**", ["big"], "2**10 and 2**20 is big"],
+    ["Open **`/director`** and copy **`.env`**", ["/director", ".env"], "Open /director and copy .env"],
+    ["- **#12** needs **you**", ["#12", "you"], "#12 needs you"],
+  ])("bolds by the opening and closing rule: %s", (text, strong, plain) => {
     const root = shown(text);
     expect(all(root, "strong")).toEqual(strong);
     expect(root.textContent).toBe(plain);
   });
 
+  it.each(["src/**/*.ts and test/**/*.ts", "**/*.ts and **/*.js", "**a**b", "the **12**th run", "read/**write** access", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "Open ** spaced ** now", "**over two\nlines**"])("shows stars the rule does not open or close as typed: %s", (text) => {
+    const root = shown(text);
+    expect(root.querySelectorAll("strong")).toHaveLength(0);
+    expect(root.textContent).toBe(text);
+  });
+
   it.each([
     ["unclosed bold", "**a "],
-    ["unclosed code", "`a ``b "],
-    ["fence lines", "```\n"],
+    ["bold and code on one line", "`a` **b** "],
+    ["lone backticks", "`a\n"],
+    ["fence openers with no closing line", "```sh\n"],
+    ["fences", "```\n"],
     ["list items", "- a\n"],
   ])("shows a long reply of %s quickly", (_, piece) => {
     const text = piece.repeat(20000);
