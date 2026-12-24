@@ -351,7 +351,10 @@ pub fn read_earlier_comment(
     head: &str,
     disputed: &[String],
 ) -> Option<Earlier> {
-    let (attempt, k) = earlier_marker(last_line(text)?, run, head)?;
+    let (attempt, k) = marked_ruling(last_line(text)?, run, head)?;
+    if attempt >= run.attempt() {
+        return None;
+    }
     let found = comment_lines(text);
     Some(Earlier {
         attempt,
@@ -363,7 +366,15 @@ pub fn read_earlier_comment(
     })
 }
 
-fn earlier_marker(line: &str, run: &RunId, head: &str) -> Option<(u32, u32)> {
+pub fn is_posted(ruling: &Ruling, text: &str, run: &RunId, head: &str) -> bool {
+    last_line(text)
+        .and_then(|line| marked_ruling(line, run, head))
+        .is_some()
+        && comment_ruling(&comment_lines(text), &ruling.id)
+            .is_some_and(|posted| posted.verdict == ruling.verdict)
+}
+
+fn marked_ruling(line: &str, run: &RunId, head: &str) -> Option<(u32, u32)> {
     let inner = line
         .strip_prefix("<!-- foundry-arbiter ")?
         .strip_suffix(" -->")?;
@@ -377,7 +388,7 @@ fn earlier_marker(line: &str, run: &RunId, head: &str) -> Option<(u32, u32)> {
     let k: u32 = digits(k.strip_prefix('a')?)?;
     let head: String = head.chars().filter(char::is_ascii_hexdigit).collect();
     let same = issue == run.issue().to_string()
-        && attempt < run.attempt()
+        && attempt <= run.attempt()
         && !head.is_empty()
         && marked.eq_ignore_ascii_case(&head);
     same.then_some((attempt, k))
@@ -924,6 +935,21 @@ mod tests {
                 read_earlier_comment(&text, &attempt(2), HEAD, &disputed),
                 None
             );
+        }
+
+        #[test]
+        fn a_ruling_is_posted_when_a_comment_up_to_this_attempt_gives_it_on_this_head() {
+            let wrong = ruling("f1", Verdict::Wrong, "another reason");
+            let posted = |by: u32, ruling: &Ruling, head: &str| {
+                let text = comment(&attempt(by), 3, HEAD, &settled());
+                is_posted(ruling, &text, &attempt(2), head)
+            };
+            assert!(posted(1, &wrong, HEAD));
+            assert!(posted(2, &wrong, HEAD));
+            assert!(!posted(3, &wrong, HEAD));
+            assert!(!posted(1, &wrong, OTHER_HEAD));
+            assert!(!posted(1, &ruling("f2", Verdict::Wrong, "a reason"), HEAD));
+            assert!(!posted(1, &ruling("f9", Verdict::Wrong, "a reason"), HEAD));
         }
 
         #[test]

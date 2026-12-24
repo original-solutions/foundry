@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
-use super::progress::{read_progress, step_text};
-use super::resumed::{StuckAt, copied, stuck_at};
+use super::progress::{Seen, read_progress, step_text};
+use super::resumed::{StuckAt, copied, resumes, stuck_at};
 use super::start::{ClaimOutcome, stopped_run};
 use super::stuck::StuckCode;
-use super::{RunContext, RunError, own_comments, recorded_code};
+use super::{RunContext, RunError, own_comments, recorded_code, ruling};
 use crate::factory::arbiter::{self, Ruling, Verdict};
 use crate::factory::decision::{self, Answer, Asked, ChoiceKind};
 use crate::factory::github::read::FeedbackKind;
-use crate::factory::github::{DirectorPoster, NoPoster};
+use crate::factory::github::{DirectorPoster, IssueComment, NoPoster};
+use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::messages;
@@ -55,6 +56,10 @@ pub fn last(events: &[RunEvent]) -> Option<Told> {
     told(events).next_back()
 }
 
+pub(crate) fn waits(events: &[RunEvent], seen: &Seen) -> bool {
+    recorded_code(seen) == Some(StuckCode::ArbiterUnsure) && open(events).is_some()
+}
+
 fn open(events: &[RunEvent]) -> Option<Asked> {
     match last(events)? {
         Told::Asked(asked) => Some(asked),
@@ -80,7 +85,7 @@ pub(super) fn hold(ctx: &RunContext<'_>, issue: u64) -> Result<Hold, RunError> {
     };
     let events = ctx.ledger.read(&run)?;
     let seen = read_progress(&events);
-    if recorded_code(&seen) != Some(StuckCode::ArbiterUnsure) {
+    if !waits(&events, &seen) {
         return Ok(Hold::Free);
     }
     let Some(asked) = open(&events) else {
@@ -149,7 +154,25 @@ fn waive(ctx: &RunContext<'_>, run: &RunId, asked: &Asked) -> Result<Result<(), 
     if asked.decided.iter().all(|ruling| ruling.stands) {
         return Ok(Ok(()));
     }
-    let rulings: Vec<Ruling> = asked
+    if let Some(why) = ruling::refusal(ctx) {
+        return Ok(Err(why));
+    }
+    let poster: Arc<dyn DirectorPoster> = match ctx.tracker()?.ruling_poster() {
+        Ok(poster) => poster,
+        Err(NoPoster::Never(why) | NoPoster::Missing(why)) => return Ok(Err(why)),
+        Err(NoPoster::Later(error)) => return Err(error.into()),
+    };
+    let posted: Vec<IssueComment> = poster
+        .issue_comments(ctx.repo(), asked.pr)?
+        .into_iter()
+        .filter(|comment| {
+            comment
+                .author
+                .as_deref()
+                .is_some_and(|author| author.eq_ignore_ascii_case(poster.login()))
+        })
+        .collect();
+    let owed: Vec<Ruling> = asked
         .decided
         .iter()
         .map(|ruling| Ruling {
@@ -161,29 +184,17 @@ fn waive(ctx: &RunContext<'_>, run: &RunId, asked: &Asked) -> Result<Result<(), 
             },
             reason: ruling.reason.clone(),
         })
-        .collect();
-    let poster: Arc<dyn DirectorPoster> = match ctx.tracker()?.director_poster() {
-        Ok(poster) => poster,
-        Err(NoPoster::Never(why) | NoPoster::Missing(why)) => return Ok(Err(why)),
-        Err(NoPoster::Later(error)) => return Err(error.into()),
-    };
-    let posted = poster
-        .issue_comments(ctx.repo(), asked.pr)?
-        .iter()
-        .filter(|comment| {
-            comment
-                .author
-                .as_deref()
-                .is_some_and(|author| author.eq_ignore_ascii_case(poster.login()))
+        .filter(|ruling| {
+            !posted
+                .iter()
+                .any(|comment| arbiter::is_posted(ruling, &comment.body, run, &asked.head))
         })
-        .any(|comment| {
-            arbiter::read_comment(&comment.body, run, asked.k, &asked.head, &[]).is_some()
-        });
-    if !posted {
+        .collect();
+    if owed.iter().any(|ruling| ruling.verdict == Verdict::Wrong) {
         poster.post_comment(
             ctx.repo(),
             asked.pr,
-            &arbiter::comment(run, asked.k, &asked.head, &rulings),
+            &arbiter::comment(run, asked.k, &asked.head, &owed),
         )?;
     }
     Ok(Ok(()))
@@ -193,19 +204,47 @@ pub(super) fn answered_paragraph(
     ctx: &RunContext<'_>,
     run: &RunId,
 ) -> Result<Option<String>, RunError> {
+    let mut own = true;
+    let mut launched = false;
+    let mut continued: Option<String> = None;
+    let mut later: Vec<RunEvent> = Vec::new();
     for attempt in (1..=run.attempt()).rev() {
         let held = RunId::new(ctx.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
-        let answered = told(&ctx.ledger.read(&held)?)
-            .rev()
-            .find_map(|told| match told {
-                Told::Answered(answered) => Some(answered),
-                Told::Asked(_) => None,
-            });
-        if let Some(answered) = answered {
-            return Ok(Some(paragraph(ctx, &answered)));
+        let events = ctx.ledger.read(&held)?;
+        let seen = read_progress(&events);
+        own = own && (held == *run || resumes(&later, &held));
+        if own {
+            continued = continued.or(seen.launch_resumed_pr);
+        } else if completed(&events) {
+            return Ok(None);
+        } else {
+            launched |= seen.thread_id.is_some();
         }
+        let answered = told(&events).rev().find_map(|told| match told {
+            Told::Answered(answered) => Some(answered),
+            Told::Asked(_) => None,
+        });
+        if let Some(answered) = answered {
+            let same_pull = continued
+                .as_deref()
+                .is_some_and(|url| url.eq_ignore_ascii_case(&answered.asked.url));
+            return Ok((own || !launched || same_pull).then(|| paragraph(ctx, &answered)));
+        }
+        later = events;
     }
     Ok(None)
+}
+
+fn completed(events: &[RunEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            Event::from_parts(&event.event, &event.data),
+            Some(Event::StateChanged {
+                to: State::PrOpen,
+                ..
+            })
+        )
+    })
 }
 
 fn paragraph(ctx: &RunContext<'_>, answered: &Answered) -> String {

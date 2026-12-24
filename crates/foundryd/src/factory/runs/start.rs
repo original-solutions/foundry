@@ -1376,24 +1376,31 @@ fn launch_message(
     let named = (base != ctx.config.base).then_some(base);
     let events = ctx.ledger.read(run)?;
     let from = resumed.map(Resumed::resume_from);
-    let paragraphs: Vec<String> = director_paragraph(ctx, &events)?
-        .into_iter()
-        .chain(question::answered_paragraph(ctx, run)?)
-        .collect();
-    let paragraphs = (!paragraphs.is_empty()).then(|| paragraphs.join("\n\n"));
     let first = messages::directed_launch(
         ctx.repo(),
         run.issue(),
         login,
         from.as_ref(),
-        paragraphs.as_deref(),
+        paragraphs(ctx, run, &events)?.as_deref(),
         named,
         BODY_PATH,
     );
     Ok(messages::reviewed(first, ctx.config.review_gate))
 }
 
-pub(super) fn director_paragraph(
+pub(super) fn paragraphs(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<String>, RunError> {
+    let told: Vec<String> = director_paragraph(ctx, events)?
+        .into_iter()
+        .chain(question::answered_paragraph(ctx, run)?)
+        .collect();
+    Ok((!told.is_empty()).then(|| told.join("\n\n")))
+}
+
+fn director_paragraph(
     ctx: &RunContext<'_>,
     events: &[RunEvent],
 ) -> Result<Option<String>, RunError> {

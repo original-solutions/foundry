@@ -650,7 +650,7 @@ fn first_resumed_from(events: &[RunEvent]) -> Option<ResumedFrom> {
     }
 }
 
-fn resumes(events: &[RunEvent], run: &RunId) -> bool {
+pub(super) fn resumes(events: &[RunEvent], run: &RunId) -> bool {
     first_resumed_from(events).is_some_and(|from| from.run == run.to_string())
 }
 

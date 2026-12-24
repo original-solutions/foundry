@@ -659,7 +659,7 @@ fn ended(ctx: &RunContext<'_>) -> Option<&'static str> {
     }
 }
 
-fn refusal(ctx: &RunContext<'_>) -> Option<String> {
+pub(super) fn refusal(ctx: &RunContext<'_>) -> Option<String> {
     super::directing::refusal(
         &ctx.settings.project.director,
         &ctx.project.identity().logins,

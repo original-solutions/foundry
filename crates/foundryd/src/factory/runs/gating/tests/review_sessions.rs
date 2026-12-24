@@ -4715,6 +4715,37 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn a_found_ruling_is_kept_beside_the_question_the_fresh_one_asks() {
+                        use crate::factory::decision::Decided;
+                        use crate::factory::runs::question::{Told, last};
+
+                        let mut flow = second_attempt();
+                        left_by(&flow, ARB, HEAD, &[("F1", Verdict::Wrong)]);
+                        flow.started();
+                        assert_eq!(
+                            flow.finishes(ReviewState::Done, Some(two_found(1))),
+                            sent_back_at(1)
+                        );
+                        assert_eq!(asked_on(&mut flow, BOTH, 2), GateStep::Running);
+                        fleet(&mut flow, 2, &[2], None);
+                        ruled(&flow, "ruling F2 unsure: the spec says nothing");
+                        let Some(Told::Asked(asked)) = last(&flow.rig.events(&flow.run)) else {
+                            panic!("{:?}", flow.rig.steps(&flow.run));
+                        };
+                        assert_eq!(
+                            asked.decided,
+                            [Decided {
+                                id: "F1".into(),
+                                stands: false,
+                                reason: "the earlier attempt's reason".into(),
+                            }]
+                        );
+                        let ids: Vec<&str> =
+                            asked.questions.iter().map(|it| it.id.as_str()).collect();
+                        assert_eq!(ids, ["F2"]);
+                    }
+
+                    #[test]
                     fn a_found_ruling_that_stands_sends_back_with_the_fresh_one_ruled_wrong() {
                         let mut flow = second_attempt();
                         left_by(&flow, ARB, HEAD, &[("F1", Verdict::Stands)]);

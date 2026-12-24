@@ -459,6 +459,69 @@ mod an_instructors_comment {
     }
 
     #[test]
+    fn does_not_resume_a_run_whose_director_s_question_is_open() {
+        use crate::factory::runs::{Stop, StuckCode, StuckStop};
+
+        let asked = crate::factory::decision::Asked {
+            k: 1,
+            head: "0123456789abcdef0123456789abcdef01234567".into(),
+            pr: 12,
+            url: "https://github.com/original-solutions/foundry/pull/12".into(),
+            questions: vec![],
+            decided: vec![],
+        };
+        let answered = crate::factory::runs::question::Answered {
+            run: RunId::new(REPO, 7, 1).unwrap(),
+            asked: asked.clone(),
+            answers: vec![],
+        };
+        let asked = format!("director-asked {}", serde_json::to_string(&asked).unwrap());
+        let answered = format!(
+            "director-answered {}",
+            serde_json::to_string(&answered).unwrap()
+        );
+        let decision = |code| {
+            let stop = StuckStop {
+                code,
+                stop: Stop::new("it broke"),
+            };
+            serde_json::to_string(&stop).unwrap()
+        };
+        for (code, steps, state) in [
+            (StuckCode::ArbiterUnsure, vec![&asked], None),
+            (
+                StuckCode::ArbiterUnsure,
+                vec![&asked, &answered],
+                Some(ResumeState::Starting),
+            ),
+            (
+                StuckCode::ArbiterUnsure,
+                vec![],
+                Some(ResumeState::Starting),
+            ),
+            (
+                StuckCode::SessionStuck,
+                vec![&asked],
+                Some(ResumeState::Starting),
+            ),
+        ] {
+            let mut rig = Rig::new();
+            let mut events = stuck_events(&rig);
+            let steps = steps
+                .into_iter()
+                .cloned()
+                .chain([format!("stuck-stop {}", decision(code.clone()))]);
+            events.splice(0..0, steps.map(|step| Event::StepChanged { step }));
+            let run = stuck_after_a_pull_request_with(&rig, 7, events);
+            own(&rig, STUCK_SAID, STUCK_AT);
+            let run = resumable_run(&mut rig, run);
+            tom(&rig, "I will look tomorrow", FIRST);
+            clean(&mut rig);
+            assert_eq!(ask_state(&rig, &run), state, "{code:?}");
+        }
+    }
+
+    #[test]
     fn is_not_read_when_the_stuck_run_has_no_session_to_resume() {
         type Spoil = fn(&Rig, &RunId);
         let cases: [(&str, Spoil); 3] = [
