@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use foundry_proto::factory::{
-    FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, PoolMode, Priority, ProjectFactory,
-    RunEvent, RunId,
+    FactoryBody, FactoryRecord, FactorySettings, FactoryStatus, MergeQueue, PoolMode, Priority,
+    ProjectFactory, RunEvent, RunId,
 };
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::{
@@ -341,6 +341,8 @@ fn build_heavy_fleet(
                     priority: Priority::Normal,
                     arbiter: String::new(),
                     director: String::new(),
+                    merge_queue: MergeQueue::Off,
+                    release_manager: true,
                     legacy_login: false,
                 },
             );
@@ -1335,6 +1337,8 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             priority: Priority::Normal,
             arbiter: String::new(),
             director: String::new(),
+            merge_queue: MergeQueue::Off,
+            release_manager: true,
             legacy_login: false,
         },
     );

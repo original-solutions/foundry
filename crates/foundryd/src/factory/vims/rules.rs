@@ -32,6 +32,7 @@ pub mod field {
     /// The logins of a project's factory setting, which a factory edit's refusal names.
     pub const LOGINS: &str = "logins";
     pub const DIRECTOR: &str = "director";
+    pub const MERGE_QUEUE: &str = "merge_queue";
     /// A project's host pause switch.
     pub const PAUSED: &str = "paused";
     /// A project's build template.

@@ -59,6 +59,9 @@ pub fn advance(
         pass,
         pr,
     };
+    if merging.queued()? {
+        return Ok(Next::Later(None));
+    }
     match merging.step() {
         Err(RunError::Ledger(LedgerError::AlreadyFinished { .. })) => Ok(Next::Later(None)),
         other => other,
@@ -105,6 +108,10 @@ struct Merging<'a> {
 }
 
 impl Merging<'_> {
+    fn queued(&self) -> Result<bool, RunError> {
+        Ok(queued(&*(self.settings)()?, self.ctx.project.id))
+    }
+
     fn step(&self) -> Result<Next, RunError> {
         let past = Past::read(self.events, &self.pass.head);
         if past.held || past.commented {
@@ -237,6 +244,9 @@ impl Merging<'_> {
         }
         if let Some(next) = self.stops(past)? {
             return Ok(next);
+        }
+        if self.queued()? {
+            return Ok(Next::Later(None));
         }
         self.ctx.reads().keep_merge_look(self.run, None);
         self.send(&message)
@@ -508,6 +518,13 @@ impl Pauses {
     fn wait(&self) -> Option<&'static str> {
         council::pause_wait(self.factory, self.switch_on, self.machine)
     }
+}
+
+pub(crate) fn queued(shared: &SharedSettings, project: ProjectId) -> bool {
+    shared
+        .project_factory
+        .get(&project)
+        .is_some_and(|factory| !factory.merge_queue.is_off())
 }
 
 pub(super) fn switch_on(shared: &SharedSettings, project: ProjectId) -> bool {

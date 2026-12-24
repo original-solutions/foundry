@@ -142,7 +142,7 @@ use axum::routing::{get, post};
 use foundry_proto::factory::ResumeAsker;
 use foundry_proto::factory::{
     AgentModel, CODEX_OPEN, CouncilSettleRecord, FactorySettings, FactoryStatus, HostKind,
-    HostOptions, HostSettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
+    HostOptions, HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
     ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -175,6 +175,7 @@ use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::messages::{BODY_LIMIT, LINE_LIMIT, Message};
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
+use crate::factory::runs::merging;
 use crate::factory::runs::progress::{Seen, read_progress};
 use crate::factory::runs::resumed::{self, Asking, NotAsked};
 use crate::factory::runs::stop::{self, StopAnswer};
@@ -1467,6 +1468,7 @@ pub fn view_router(view: View) -> Router {
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
         .route("/api/factory/settings", post(fleet_settings))
         .route("/api/projects/{id}/factory", post(project_factory))
+        .route("/api/projects/{id}/merge-queue", get(merge_queue))
         .route(
             "/api/projects/{id}/issues/{issue}/labels",
             post(issue_labels),
@@ -2257,6 +2259,14 @@ async fn merge_run(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let queued = settings.projects.iter().any(|project| {
+        github_repo(&project.repo).is_some_and(|repo| repo.eq_ignore_ascii_case(run.repo()))
+            && merging::queued(&settings, project.id)
+    });
+    if queued {
+        return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
+    }
     let held = view
         .leases
         .of_repo(run.repo())
@@ -2719,6 +2729,8 @@ fn fleet_field_takes(key: &str) -> Option<String> {
     }
 }
 
+const NO_MERGE_QUEUE: &str = "This build has no merge queue yet.";
+const MERGES_THROUGH_ITS_QUEUE: &str = "This project merges through its queue.";
 const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
 
 pub(super) fn codex_sent(
@@ -2869,6 +2881,41 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     director: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    merge_queue: Option<MergeQueue>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    release_manager: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct MergeQueueGate {
+    open: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<String>>"))]
+    waits_for: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    refused: Option<String>,
+}
+
+async fn merge_queue(
+    State(view): State<Arc<View>>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    if !settings.projects.iter().any(|held| held.id == project) {
+        return Err(ApiError::NotFound(format!("no project {project} here")));
+    }
+    let shut = MergeQueueGate {
+        open: false,
+        waits_for: Vec::new(),
+        refused: None,
+    };
+    view.answer(to_json(&shut)?).await
 }
 
 async fn project_factory(
@@ -2879,6 +2926,12 @@ async fn project_factory(
 ) -> Result<Response, ApiError> {
     let project = parse_id(&id, "project", ProjectId)?;
     let edit: ProjectEdit = read(&body)?;
+    if edit.merge_queue.is_some_and(|mode| !mode.is_off()) {
+        return Err(unprocessable_field(
+            NO_MERGE_QUEUE.to_owned(),
+            rules::field::MERGE_QUEUE,
+        ));
+    }
     if edit.login.is_some() && edit.logins.is_some() {
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
@@ -3072,6 +3125,12 @@ async fn project_factory(
         priority: edit
             .priority
             .unwrap_or_else(|| settings.priority_of(project)),
+        merge_queue: edit
+            .merge_queue
+            .unwrap_or_else(|| held.map(|factory| factory.merge_queue).unwrap_or_default()),
+        release_manager: edit
+            .release_manager
+            .unwrap_or_else(|| held.is_none_or(|factory| factory.release_manager)),
         ..ProjectFactory::default()
     };
     view.readable().await?;
@@ -7494,13 +7553,14 @@ mod view_tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn the_queue_of_a_project_not_here_is_not_found() {
             let fleet = fleet(1, &format!("https://github.com/{REPO}"), None).await;
-            for (id, wanted) in [
-                ("00000000-0000-0000-0000-00000000dead", 404),
-                ("not-an-id", 400),
-            ] {
+            for id in ["00000000-0000-0000-0000-00000000dead", "not-an-id"] {
                 let path = format!("/api/projects/{id}/merge-queue");
                 let (status, answer) = fleet[0].get(&path).await;
-                assert_eq!(status, wanted, "{id}: {answer}");
+                assert_eq!(status, 404, "{id}: {answer}");
+                assert!(
+                    answer["error"].to_string().contains("no project"),
+                    "{id}: {answer}"
+                );
             }
         }
     }
