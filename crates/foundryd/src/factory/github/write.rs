@@ -2197,7 +2197,7 @@ mod tests {
             "--repo",
             REPO,
             "--json",
-            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt",
+            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,mergeStateStatus,createdAt",
         ])
     }
 
@@ -3353,7 +3353,7 @@ mod merge_from_the_board {
             "--repo",
             REPO,
             "--json",
-            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,createdAt",
+            "number,isDraft,state,headRefName,isCrossRepository,baseRefName,headRefOid,mergeable,mergeStateStatus,createdAt",
         ])
     }
 

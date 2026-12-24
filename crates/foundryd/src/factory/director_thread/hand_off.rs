@@ -3,18 +3,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
-    DirectorQuote, DirectorReply, ProposedLearning, RulingEnd, in_thread_order,
+    DirectorQuote, DirectorReply, ProposedLearning, RulingEnd,
 };
 use foundry_proto::factory::FactoryBody;
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DaysKept, SharedSettings, Stamp, learning_text};
 use serde::{Deserialize, Serialize};
 
-use super::DirectorThread;
 use super::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart, ThreadState,
 };
 use super::tokens::estimated_tokens;
+use super::{DirectorThread, settles_before};
 use crate::factory::director::fence;
 use crate::factory::ledger::{Hide, WallClock, format_ts, parse_ts};
 use crate::factory::text::sanitize;
@@ -373,15 +373,6 @@ fn readable(event: &DirectorEventKind) -> bool {
                 answer: Some(RulingEnd::Unknown)
             }
     )
-}
-
-fn settles_before(reply: &DirectorReply, held: &DirectorReply) -> bool {
-    let answered = |reply: &DirectorReply| matches!(reply.answer, DirectorAnswer::Answered { .. });
-    match (answered(reply), answered(held)) {
-        (true, false) => true,
-        (false, true) => false,
-        _ => in_thread_order(&reply.place, &held.place).is_lt(),
-    }
 }
 
 fn given_event(event: &DirectorEvent) -> Given {

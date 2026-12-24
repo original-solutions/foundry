@@ -27,6 +27,10 @@ use crate::attention::{Attention, Marks, Retrier};
 use crate::claude_auth;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
+use crate::factory::director_thread::conversation;
+use crate::factory::director_thread::sessions::ThreadSessions;
+use crate::factory::fleet::FleetThreads;
+use crate::factory::ledger::Hide;
 use crate::factory::status::Freshness;
 use crate::gateway;
 use crate::github_http::{Http, UreqHttp};
@@ -333,6 +337,7 @@ pub(crate) struct NodeConfig {
 #[derive(Default)]
 pub(crate) struct Seams {
     pub claude: Option<Vec<String>>,
+    pub codex: Option<Vec<String>>,
     pub sign_in: Option<Vec<String>>,
     pub dialer: Option<Arc<dyn crate::sync::Dialer>>,
     pub host_names: Option<Vec<String>>,
@@ -551,6 +556,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let lessons_hub = crate::skills::hub::path(user_home.clone().map(Into::into));
     let factory_lessons = lessons.sender();
     let claude = seams.claude.unwrap_or_else(|| vec!["claude".into()]);
+    let codex = seams.codex.unwrap_or_else(|| vec!["codex".into()]);
     let sessions = Sessions::new(
         me,
         store.clone(),
@@ -558,6 +564,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         &home,
         sessions::Config {
             claude: claude.clone(),
+            codex: codex.clone(),
             claude_json,
             hook_port: port,
             gateway_url: gateway_url.clone(),
@@ -751,11 +758,35 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let machine_update_routes = api::machine_update::bare(api.clone(), home.clone(), stop, exe);
     let machine_settings_routes = api::machine_settings::bare(&api, gateway_reader.clone());
     let machine_priority_routes = api::machine_priority::router(coordinator.clone(), store.clone());
-    let director_routes = api::director_settings::router(coordinator.clone(), store.clone()).merge(
-        api::director_save::router(coordinator.clone(), store.clone(), peers.clone()),
+    let director_threads: Arc<dyn ThreadSessions> = Arc::new(FleetThreads::new(
+        crate::api::factory::reach(&placing),
+        tokio::runtime::Handle::current(),
+        leases.book(),
+    ));
+    let hide: Hide = {
+        let secrets = secrets.clone();
+        Arc::new(move |text: &str| crate::secrets::hide_known(text, &*secrets))
+    };
+    let director_routes = api::director_settings::router(coordinator.clone(), store.clone())
+        .merge(api::director_save::router(
+            coordinator.clone(),
+            store.clone(),
+            peers.clone(),
+        ))
+        .merge(api::director_thread::messages(
+            coordinator.clone(),
+            store.clone(),
+            peers.clone(),
+            hide.clone(),
+        ));
+    let director_thread_routes = api::director_thread::router(
+        store.clone(),
+        me,
+        secrets.clone(),
+        default_claude,
+        api.workspaces.data_dir().to_path_buf(),
+        director_threads.clone(),
     );
-    let director_thread_routes =
-        api::director_thread::router(store.clone(), me, secrets.clone(), default_claude);
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
     let away_routes = api::away_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
@@ -833,6 +864,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 gateway_reader.clone(),
                 sandbox,
                 claude,
+                codex,
                 home.clone(),
             )),
         ),
@@ -915,6 +947,18 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 factory_lessons,
                 relay.clone(),
             )),
+        ),
+        (
+            "the Director conversation",
+            Box::pin(conversation::run(conversation::Driver {
+                me,
+                store: store.clone(),
+                hide,
+                wall: Arc::new(crate::wall::system_ms),
+                clock: clock.clone(),
+                acts: coordinator.clone(),
+                sessions: director_threads,
+            })),
         ),
         ("the relay", Box::pin(relay.run())),
         (
@@ -2278,6 +2322,25 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn the_codex_command_is_codex_unless_a_seam_names_another() {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(dir.path().join("data")).unwrap();
+            let node = built(dir.path()).await;
+            assert_eq!(node.sessions.codex(), ["codex"]);
+
+            let other = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(other.path().join("data")).unwrap();
+            let named = vec!["fake-codex".to_owned(), "--script".to_owned()];
+            let seams = Seams {
+                codex: Some(named.clone()),
+                ..Seams::default()
+            };
+            let home = other.path();
+            let node = built_with(home, home.join("foundry-holder"), None, seams).await;
+            assert_eq!(node.sessions.codex(), named);
+        }
+
+        #[tokio::test]
         async fn a_built_nodes_factory_build_is_denied_the_names_its_tailscale_gives() {
             use std::os::unix::fs::PermissionsExt as _;
 
@@ -2550,6 +2613,62 @@ mod tests {
             assert_eq!(held.expect("a record").sandbox, Some(false));
         }
 
+        mod the_codex_command_reaches_the_held_loop {
+            use super::*;
+            use crate::codex_models::{CODEX_READ_HOME, tests as codex};
+
+            #[tokio::test]
+            async fn a_built_nodes_held_record_has_the_version_each_command_it_was_given_prints() {
+                let dir = tempfile::tempdir().unwrap();
+                let data = dir.path().join("data");
+                make_home(&data).unwrap();
+                let models = codex::printing(dir.path(), codex::PRINTED);
+                let stand_in = codex::stand_in(dir.path(), "echo 'codex-cli 0.179.0'", &models);
+                let node = build(NodeConfig {
+                    seams: Seams {
+                        claude: Some(vec!["echo".into(), "2.1.300 (Claude Code)".into()]),
+                        codex: Some(vec![stand_in.display().to_string()]),
+                        ..Seams::default()
+                    },
+                    ..config(dir.path())
+                })
+                .await
+                .unwrap();
+                let (_, watch) = node
+                    .services
+                    .into_iter()
+                    .find(|(name, _)| *name == "the logins and skill this machine holds")
+                    .unwrap();
+                let watch = tokio::spawn(watch);
+                let mut held = None;
+                for _ in 0..600 {
+                    held = node.store.lock().unwrap().held(node.me).unwrap();
+                    if held
+                        .as_ref()
+                        .is_some_and(|held| held.claude.is_some() && !held.agents.is_empty())
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                watch.abort();
+
+                let held = held.expect("a record");
+                assert_eq!(held.claude.unwrap().version.as_deref(), Some("2.1.300"));
+                assert_eq!(held.agents.len(), 1, "{:?}", held.agents);
+                assert_eq!(held.agents[0].version.as_deref(), Some("0.179.0"));
+                assert_eq!(held.agents[0].models, codex::listed());
+                let home = data.join(CODEX_READ_HOME);
+                assert_eq!(
+                    codex::calls(dir.path()),
+                    [
+                        format!("--version|{}", home.display()),
+                        format!("debug models|{}", home.display()),
+                    ]
+                );
+            }
+        }
+
         #[test]
         fn a_daemon_is_given_this_machines_sandbox_check() {
             let config = node_config(
@@ -2611,6 +2730,7 @@ mod tests {
                     "schedules",
                     "the notify webhook",
                     "the factory",
+                    "the Director conversation",
                     "the relay",
                     "the cut-off",
                     "background fetches",
@@ -2635,6 +2755,7 @@ mod tests {
             let identity =
                 IdentityKey::new("4c1f0e1a-0000-4000-8000-000000000002", "a@example.com");
             let record = AccountRecord {
+                kind: foundry_proto::factory::AccountKind::Subscription,
                 id: AccountId::random(),
                 owner: node.me,
                 provider: Provider::Claude,

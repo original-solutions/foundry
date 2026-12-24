@@ -267,7 +267,7 @@ impl Here for Live {
 /// The hold ([`self`]): how long this machine has acted on every tick, and when the last tick
 /// was by the clock that counts through sleep.
 #[derive(Default)]
-struct Hold {
+pub(crate) struct Hold {
     /// The first tick of the run of acting ticks the last one belongs to, on tokio time.
     since: Option<Instant>,
     /// The last tick, by the clock that counts through sleep.
@@ -277,7 +277,7 @@ struct Hold {
 impl Hold {
     /// Notes a tick at `at` on tokio time and `read` on the clock that counts through sleep,
     /// with `acting` whether this machine acted on it, and says whether it may fire.
-    fn tick(&mut self, at: Instant, read: Duration, acting: bool) -> bool {
+    pub(crate) fn tick(&mut self, at: Instant, read: Duration, acting: bool) -> bool {
         let woke = self
             .last
             .is_some_and(|last| read.saturating_sub(last) > GAP);
@@ -1200,6 +1200,7 @@ mod firing {
             terminals.clone(),
             data,
             crate::sessions::Config {
+                codex: vec!["codex".into()],
                 claude: vec!["claude".into()],
                 claude_json: data.join(".claude.json"),
                 hook_port: 9,

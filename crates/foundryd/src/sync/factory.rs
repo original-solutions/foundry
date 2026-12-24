@@ -1527,6 +1527,7 @@ mod tests {
                 owner,
                 version,
                 body: FactoryBody::Account(AccountRecord {
+                    kind: foundry_proto::factory::AccountKind::Subscription,
                     id: AccountId::random(),
                     owner,
                     provider: Provider::Claude,

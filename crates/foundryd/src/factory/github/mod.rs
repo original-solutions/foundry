@@ -36,8 +36,8 @@ pub use gh::{
 pub use read::{
     Activity, Blocker, BodyEdit, ChangedFile, ChangedFiles, CheckState, CheckStatus, Comment,
     DropReason, Dropped, FactoryIdentity, Feedback, FeedbackKind, InlineComment, IssueDetail,
-    IssueLabels, IssueSnapshot, IssueSummary, Listing, Mergeable, OpenPullRequest, PullFile,
-    PullRequest, PullSummary, SnapshotIssue,
+    IssueLabels, IssueSnapshot, IssueSummary, Listing, MergeState, Mergeable, OpenPullRequest,
+    PullFile, PullRequest, PullSummary, SnapshotIssue,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, Retried,

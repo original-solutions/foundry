@@ -965,6 +965,7 @@ impl Harness {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let config = Config {
+            codex: vec!["codex".into()],
             claude: claude_command,
             claude_json,
             hook_port: port,
@@ -7460,5 +7461,271 @@ mod provider_keys {
         );
         assert_eq!(without_key("short k-1", "k-1"), format!("short {REMOVED}"));
         assert_eq!(without_key("no key", ""), "no key");
+    }
+}
+
+mod director_conversation {
+    use super::*;
+
+    const THRESHOLD: u64 = 100_000;
+    const FILES: usize = 8;
+    const LINES: usize = 1100;
+    const READING: Duration = Duration::from_secs(300);
+    const COMPACTING: Duration = Duration::from_secs(240);
+
+    fn contract() -> bool {
+        let on = std::env::var("FOUNDRY_CONTRACT").as_deref() == Ok("1");
+        if !on {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+        }
+        on
+    }
+
+    struct Conversation {
+        session: Session,
+        posted: Posted,
+        _runtime: tokio::runtime::Runtime,
+        _data: tempfile::TempDir,
+        _folder: tempfile::TempDir,
+        _config: tempfile::TempDir,
+    }
+
+    impl Conversation {
+        fn start(files: &[(String, String)], env: &[(&str, &str)], added: &[&str]) -> Self {
+            let config = tempfile::tempdir().unwrap();
+            let mut vars = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]
+                .map(|name| {
+                    let value = std::env::var(name).unwrap_or_default();
+                    assert!(
+                        !value.is_empty(),
+                        "{name} must be set for the contract test"
+                    );
+                    (name.to_owned(), value)
+                })
+                .to_vec();
+            vars.push((
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                config.path().display().to_string(),
+            ));
+            vars.extend(
+                env.iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+            );
+            let claude_json = config.path().join(".claude.json");
+            std::fs::write(&claude_json, r#"{"hasCompletedOnboarding":true}"#).unwrap();
+
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let token = uuid::Uuid::new_v4().simple().to_string();
+            let posted = Posted::default();
+            let port = runtime.block_on(posted.serve(token.clone()));
+            let data = tempfile::tempdir().unwrap();
+            let curl = data.path().join("sessions").join("contract.curl");
+            let settings = data.path().join("sessions").join("contract.json");
+            let url = format!("http://127.0.0.1:{port}/hooks/contract");
+            claude::write_curl_config(&curl, &url, &token).unwrap();
+            claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
+
+            let folder = tempfile::tempdir().unwrap();
+            let place = folder.path().canonicalize().unwrap();
+            for (name, text) in files {
+                std::fs::write(place.join(name), text).unwrap();
+            }
+            claude::mark_trusted(&claude_json, &place).unwrap();
+            let mut args = vec!["--strict-mcp-config", "--tools", "Read,Grep,Glob"];
+            args.extend(added);
+            let session = Session::launch(&place, &settings, &vars, &[], &args);
+            let this = Self {
+                session,
+                posted,
+                _runtime: runtime,
+                _data: data,
+                _folder: folder,
+                _config: config,
+            };
+            assert!(
+                this.within(0, "SessionStart", STARTUP).is_some(),
+                "no SessionStart within {STARTUP:?}:\n{}",
+                this.session.tail()
+            );
+            this
+        }
+
+        fn within(&self, from: usize, name: &str, within: Duration) -> Option<usize> {
+            let run = Run {
+                posted: &self.posted,
+                session: &self.session,
+            };
+            run.within(from, name, within)
+        }
+
+        fn turn(&self, text: &str, within: Duration) -> Vec<Value> {
+            let from = self.posted.len();
+            self.session.prompt(text);
+            let Some(stopped) = self.within(from, "Stop", within) else {
+                panic!("no Stop within {within:?}:\n{}", self.session.tail());
+            };
+            let stop = self.posted.all()[stopped].clone();
+            let (path, last) = (transcript(&stop), stop["last_assistant_message"].clone());
+            let last = last.as_str().expect("Stop has last_assistant_message");
+            let until = Instant::now() + Duration::from_secs(20);
+            while last_assistant_text(&path).as_deref() != Some(last) {
+                assert!(
+                    Instant::now() < until,
+                    "the transcript does not hold the turn"
+                );
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            entries(&path)
+        }
+
+        fn compacted_by_hand(&self, path: &Path) -> bool {
+            self.session.prompt("/compact");
+            let until = Instant::now() + COMPACTING;
+            while Instant::now() < until {
+                if boundaries(&entries(path)) > 0 {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            false
+        }
+
+        fn transcript(&self) -> PathBuf {
+            let hooks = self.posted.all();
+            transcript(hooks.last().expect("a hook arrived"))
+        }
+    }
+
+    fn transcript(hook: &Value) -> PathBuf {
+        PathBuf::from(
+            hook["transcript_path"]
+                .as_str()
+                .expect("a hook has transcript_path"),
+        )
+    }
+
+    fn entries(path: &Path) -> Vec<Value> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn boundaries(entries: &[Value]) -> usize {
+        entries
+            .iter()
+            .filter(|entry| entry["type"] == "system" && entry["subtype"] == "compact_boundary")
+            .count()
+    }
+
+    fn sizes(entries: &[Value]) -> Vec<u64> {
+        entries
+            .iter()
+            .filter(|entry| entry["type"] == "assistant" && entry["isSidechain"] != true)
+            .map(|entry| {
+                [
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                    "output_tokens",
+                ]
+                .iter()
+                .map(|name| {
+                    entry["message"]["usage"][*name]
+                        .as_u64()
+                        .unwrap_or_else(|| panic!("usage has no {name}: {}", entry["message"]))
+                })
+                .sum()
+            })
+            .collect()
+    }
+
+    fn long_files() -> Vec<(String, String)> {
+        (0..FILES)
+            .map(|file| {
+                let text = (0..LINES)
+                    .map(|line| format!("Shelf {file}, row {line}: a box of plain paper.\n"))
+                    .collect();
+                (format!("part-{file}.txt"), text)
+            })
+            .collect()
+    }
+
+    fn read_past_the_threshold(env: &[(&str, &str)]) -> (Conversation, Vec<Value>) {
+        let files = long_files();
+        let limit = THRESHOLD.to_string();
+        let conversation = Conversation::start(&files, env, &["--autocompact", &limit]);
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        conversation.turn(
+            &format!(
+                "Read these files whole, each with one Read call and all the calls in one \
+                 message: {}. Then reply with the word done and nothing else.",
+                names.join(", ")
+            ),
+            READING,
+        );
+        let entries = conversation.turn("Reply with the word again and nothing else.", READING);
+        (conversation, entries)
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_transcripts_usage_has_the_four_counts_a_directors_size_is_read_from() {
+        if !contract() {
+            return;
+        }
+        let conversation = Conversation::start(&[], &[(claude::NO_AUTO_COMPACT_VAR, "1")], &[]);
+        let first = sizes(&conversation.turn("Reply with the word one and nothing else.", TURN));
+        let second = sizes(&conversation.turn("Reply with the word two and nothing else.", TURN));
+        eprintln!("sizes after each turn: {first:?}, {second:?}");
+        let (first, second) = (first.last().unwrap(), second.last().unwrap());
+        assert!(
+            *first > 1000,
+            "the size leaves out the system prompt: {first}"
+        );
+        assert!(
+            second > first,
+            "a longer conversation is not larger: {first}, then {second}"
+        );
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn disable_auto_compact_stops_claude_codes_own_summary_and_not_a_typed_one() {
+        if !contract() {
+            return;
+        }
+        let (left_alone, held) = std::thread::scope(|scope| {
+            let left_alone = scope.spawn(|| read_past_the_threshold(&[]).1);
+            let held =
+                scope.spawn(|| read_past_the_threshold(&[(claude::NO_AUTO_COMPACT_VAR, "1")]));
+            (left_alone.join().unwrap(), held.join().unwrap())
+        });
+        let (conversation, held) = held;
+        eprintln!(
+            "without the variable: sizes {:?}, {} boundaries",
+            sizes(&left_alone),
+            boundaries(&left_alone)
+        );
+        eprintln!(
+            "with the variable: sizes {:?}, {} boundaries",
+            sizes(&held),
+            boundaries(&held)
+        );
+        assert!(
+            boundaries(&left_alone) > 0,
+            "Claude Code did not summarise without the variable, so the check below shows nothing"
+        );
+        assert!(
+            sizes(&held).last().unwrap() > &THRESHOLD,
+            "the session never passed the threshold"
+        );
+        assert_eq!(boundaries(&held), 0, "the variable did not stop a summary");
+        assert!(
+            conversation.compacted_by_hand(&conversation.transcript()),
+            "/compact wrote no compact_boundary:\n{}",
+            conversation.session.tail()
+        );
     }
 }

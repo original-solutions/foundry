@@ -1,16 +1,17 @@
 use std::path::PathBuf;
 
-use foundry_proto::factory::{FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN};
+use foundry_proto::factory::{CODEX_OPEN, FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN};
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE,
-    LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, SCHEDULES_SINCE,
-    SKILLS_SINCE, STORAGE_SINCE,
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, HOSTS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE,
+    MIN_PROTOCOL, SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
 };
 use serde_json::{Value, json};
 
+use crate::api::director_thread::MESSAGE_LIMIT;
 use crate::api::files::MAX_FILE;
 use crate::factory::pass::NO_SLOT;
 use crate::machine::SAMPLE_EVERY;
@@ -88,10 +89,13 @@ fn build() -> String {
         ),
         ("AWAY_SINCE", None, json!(AWAY_SINCE)),
         ("STORAGE_SINCE", None, json!(STORAGE_SINCE)),
+        ("AGENT_PROVIDERS_SINCE", None, json!(AGENT_PROVIDERS_SINCE)),
+        ("CODEX_OPEN", None, json!(CODEX_OPEN)),
         ("COUNCIL_LENSES", None, json!(CouncilLens::ALL.len())),
         ("EFFORTS", None, json!(EFFORTS)),
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
         ("DIRECTOR_MODEL", None, json!(ARBITER_MODEL)),
+        ("DIRECTOR_MESSAGE_LIMIT", None, json!(MESSAGE_LIMIT)),
         (
             "FACTORY_DEFAULTS",
             Some("FactorySettings"),
@@ -416,6 +420,7 @@ mod setting_access {
             Family::Pause => "MACHINE_PAUSE_SINCE",
             Family::Council => "COUNCIL_SETTINGS_SINCE",
             Family::Away => "AWAY_SINCE",
+            Family::Codex => "AGENT_PROVIDERS_SINCE",
         }
     }
 
@@ -436,5 +441,23 @@ mod the_director_model {
     fn the_model_a_director_session_starts_on_reaches_the_web() {
         let line = format!("export const DIRECTOR_MODEL = \"{ARBITER_MODEL}\";\n");
         assert!(build().contains(&line), "{}", build());
+    }
+
+    #[test]
+    fn the_longest_message_to_the_director_reaches_the_web() {
+        let line = "export const DIRECTOR_MESSAGE_LIMIT = 8000;\n";
+        assert!(build().contains(line), "{}", build());
+    }
+}
+
+#[test]
+fn the_web_reads_what_of_codex_is_open_and_the_protocol_it_needs() {
+    let written = build();
+    for line in [
+        format!("export const AGENT_PROVIDERS_SINCE = {AGENT_PROVIDERS_SINCE};\n"),
+        "export const CODEX_OPEN = {\"builds\":false,\"seats\":false,\"sessions\":false};\n"
+            .to_owned(),
+    ] {
+        assert!(written.contains(&line), "{line} in {written}");
     }
 }

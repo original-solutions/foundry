@@ -529,14 +529,7 @@ impl Store {
         #[cfg(test)]
         let faults = &self.faults;
         let from_str = from.to_string();
-        let touched = if records
-            .iter()
-            .all(|record| matches!(record.record().body, FactoryBody::RunEvent(_)))
-        {
-            Touched::RunEvents
-        } else {
-            Touched::Fleet
-        };
+        let touched = touched_by(records.iter().map(|record| &record.record().body));
         let (stored, outcome) = self.db.write(touched, |tx| {
             let mut stored = Vec::new();
             let mut covered = Covered::default();
@@ -665,10 +658,7 @@ impl Store {
     ) -> Result<(u64, Applied), StoreError> {
         #[cfg(test)]
         self.fault(super::Op::ApplyFactory)?;
-        let touched = match body {
-            FactoryBody::RunEvent(_) => Touched::RunEvents,
-            _ => Touched::Fleet,
-        };
+        let touched = touched_by(std::iter::once(&body));
         self.db
             .write(touched, |tx| write_own_in_tx(tx, owner, body))
     }
@@ -737,7 +727,7 @@ impl Store {
     ) -> Result<(Stamp, Applied), StoreError> {
         #[cfg(test)]
         self.fault(super::Op::ApplyFactory)?;
-        self.db.write(Touched::Fleet, |tx| {
+        self.db.write(Touched::Thread, |tx| {
             write_thread_entry_in_tx(tx, owner, entry)
         })
     }
@@ -752,7 +742,7 @@ impl Store {
         self.fault(super::Op::ApplyFactory)?;
         #[cfg(test)]
         let faults = &self.faults;
-        self.db.write(Touched::Fleet, |tx| {
+        self.db.write(Touched::Thread, |tx| {
             let (version, applied) = write_own_in_tx(tx, owner, body)?;
             if applied == Applied::Stored {
                 #[cfg(test)]
@@ -2311,6 +2301,19 @@ fn next_own_factory_version(tx: &Transaction<'_>) -> Result<u64, StoreError> {
         )?
         .query_row([], |row| row.get(0))?;
     Ok(from_sql(version))
+}
+
+fn touched_by<'a>(bodies: impl Iterator<Item = &'a FactoryBody>) -> Touched {
+    let mut touched = Touched::RunEvents;
+    for body in bodies {
+        if body.place().is_some() {
+            return Touched::Thread;
+        }
+        if !matches!(body, FactoryBody::RunEvent(_)) {
+            touched = Touched::Fleet;
+        }
+    }
+    touched
 }
 
 fn write_thread_entry_in_tx(
@@ -4123,6 +4126,7 @@ mod accounts {
 
     fn account(owner: MachineId, id: AccountId, email: &str) -> AccountRecord {
         AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id,
             owner,
             provider: Provider::Claude,
@@ -5053,6 +5057,7 @@ mod arrived_as_sent {
 
     fn account(owner: MachineId) -> FactoryBody {
         FactoryBody::Account(AccountRecord {
+            kind: foundry_proto::factory::AccountKind::Subscription,
             id: AccountId::random(),
             owner,
             provider: Provider::Claude,

@@ -687,6 +687,7 @@ mod digest {
                             id,
                             workspace: WorkspaceId::random(),
                             terminal,
+                            provider: foundry_proto::factory::Provider::Claude,
                             model: "sonnet".into(),
                             state: SessionState::WaitingForYou,
                             name: None,

@@ -1,4 +1,4 @@
-import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, IdentityKey, LessonId, MachineId, Origin, Priority, ProjectFactory, ProjectId, Provider, RunId, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -48,6 +48,8 @@ export type DigestSlot = { schedule: ScheduleId, name: string, project?: Project
 
 export type DigestWedgedSlot = { slot: DigestSlot, why: SlotWedged, };
 
+export type DirectorConversation = { machine: MachineId, workspace: WorkspaceId, terminal: TerminalId, session: SessionId, };
+
 export type DirectorCount = { decided: number, unchanged: number, };
 
 export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };
@@ -61,6 +63,8 @@ export type DirectorLearningSaved = Record<symbol, never>;
 export type DirectorLearnings = { learnings: Array<DirectorLearning>, };
 
 export type DirectorMessageEntry = { stamp: Stamp, at: string, id: DirectorMessageId, text: string, };
+
+export type DirectorMessageSent = { id: DirectorMessageId, };
 
 export type DirectorProposalSaved = { saved: boolean, };
 
@@ -76,7 +80,7 @@ export type DirectorSummaryEntry = { stamp: Stamp, at: string, text: string, lea
 
 export type DirectorThreadEntry = { "kind": "event" } & DirectorEventEntry | { "kind": "message" } & DirectorMessageEntry | { "kind": "reply" } & DirectorReplyEntry | { "kind": "summary" } & DirectorSummaryEntry;
 
-export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, };
+export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, paused: boolean, conversation?: DirectorConversation, replying?: DirectorMessageId, held?: string, };
 
 export type DirectorWorkShown = { "state": "kept", steps: Array<DirectorStep>, } | { "state": "gone" };
 
@@ -158,7 +162,7 @@ export type ScheduleRuns = { slots: Array<ScheduleSlot>, };
 
 export type ScheduleSlot = { slot: EpochMs, end: SlotEnd, events: Array<SlotEvent>, transcript?: TranscriptKept, };
 
-export type SessionStartAsk = { model: string, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, origin?: Origin, limit_minutes?: number, on_limit?: string, };
+export type SessionStartAsk = { model: string, provider?: Provider, prompt?: string, account?: IdentityKey, try_again?: boolean, effort?: string, origin?: Origin, limit_minutes?: number, on_limit?: string, };
 
 export type Share = { title: string, text: string, url: string, files: Array<SharedFile>, };
 

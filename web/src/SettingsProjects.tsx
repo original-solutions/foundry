@@ -810,6 +810,7 @@ const effectTerm = "text-neutral-400";
 const effectTag = "ml-2 rounded border border-neutral-700 px-1 text-[10px] tracking-wide text-neutral-400 uppercase";
 
 function InEffect({ project, fleet, loaded }: { project: Project; fleet: FactorySettings; loaded: FactoryConfig | undefined }) {
+  const build = fleet.codex ?? fleet;
   const heading = useId();
   return (
     <section aria-labelledby={heading} data-testid="in-effect-block" className="mt-1 border-t border-neutral-800 pt-3">
@@ -824,7 +825,7 @@ function InEffect({ project, fleet, loaded }: { project: Project; fleet: Factory
             </Link>
           </dt>
           <dd className="text-neutral-200">
-            <span className="font-mono">{`${fleet.model} · ${fleet.effort}`}</span>
+            <span className="font-mono">{`${build.model} · ${build.effort}`}</span>
             <span className={effectTag}>fleet</span>
           </dd>
         </div>

@@ -60,8 +60,9 @@ use axum::http::uri::PathAndQuery;
 use axum::http::{Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use foundry_proto::factory::Provider;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::ACCOUNTS_SINCE;
+use foundry_proto::messages::{ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE};
 use serde::Deserialize;
 
 use super::{Api, ApiError, error, on_store, redact};
@@ -360,6 +361,7 @@ fn target(path: &str) -> Option<Target> {
                 .ok()?;
             Some(Target::View)
         }
+        ["director", "messages"] => Some(Target::View),
         ["director", "summaries", seq, by, "learnings", index, "save"] => {
             seq.parse::<u64>().ok()?;
             by.parse::<uuid::Uuid>().ok()?;
@@ -411,7 +413,20 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         .headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
-    let body = if starts(parts.uri.path()) && older(api.peers.protocols().get(&owner).copied()) {
+    let speaks = api.peers.protocols().get(&owner).copied();
+    let body = if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE) {
+        if names_codex(parts.uri.path(), &body) {
+            return older_for_codex(&machine_name(&api, owner).await);
+        }
+        if starts(parts.uri.path()) {
+            claude_left_out(body)
+        } else {
+            body
+        }
+    } else {
+        body
+    };
+    let body = if starts(parts.uri.path()) && older(speaks) {
         if chooses(parts.uri.path(), &body) {
             return older_for_choice(&machine_name(&api, owner).await);
         }
@@ -446,7 +461,7 @@ fn is_github_sign_in(path: &str) -> bool {
         .is_some_and(|(_, rest)| rest == "github/sign-in" || rest.starts_with("github/sign-in/"))
 }
 
-fn untaken(answer: &Answer) -> bool {
+pub(crate) fn untaken(answer: &Answer) -> bool {
     answer.status == 400
         && serde_json::from_slice::<serde_json::Value>(&answer.body).is_ok_and(|body| {
             body.get("reason")
@@ -470,6 +485,23 @@ fn starts(path: &str) -> bool {
     )
 }
 
+fn signs_in(path: &str) -> bool {
+    matches!(
+        path.strip_prefix("/api/machines/")
+            .map(|rest| rest.split('/').collect::<Vec<_>>())
+            .as_deref(),
+        Some([_, "accounts", "sign-in"])
+    )
+}
+
+fn names_codex(path: &str, body: &[u8]) -> bool {
+    (starts(path) || signs_in(path))
+        && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|body| {
+            body.get("provider")
+                .is_some_and(|provider| provider == Provider::Codex.as_str())
+        })
+}
+
 fn chooses(path: &str, body: &[u8]) -> bool {
     if !starts(path) {
         return false;
@@ -480,6 +512,7 @@ fn chooses(path: &str, body: &[u8]) -> bool {
     let set = |name: &str| fields.get(name).is_some_and(|value| !value.is_null());
     set("account")
         || set("effort")
+        || set("provider")
         || fields.get("try_again") == Some(&serde_json::Value::Bool(true))
 }
 
@@ -506,6 +539,13 @@ fn older(speaks: Option<u16>) -> bool {
     speaks.is_some_and(|speak| speak < ACCOUNTS_SINCE)
 }
 
+fn older_for_codex(name: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("{name} runs an older Foundry, which cannot run Codex. Update it first."),
+    )
+}
+
 fn older_for_choice(name: &str) -> Response {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -513,6 +553,20 @@ fn older_for_choice(name: &str) -> Response {
             "{name} runs an older Foundry, which cannot start a session on a chosen account, try again at a limit or set its effort: start it without them, or update {name}"
         ),
     )
+}
+
+fn claude_left_out(body: Bytes) -> Bytes {
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_slice(&body) else {
+        return body;
+    };
+    if !fields
+        .get("provider")
+        .is_some_and(|provider| provider.is_null() || provider == Provider::Claude.as_str())
+    {
+        return body;
+    }
+    fields.remove("provider");
+    serde_json::to_vec(&fields).map_or(body, Bytes::from)
 }
 
 fn unchosen_left_out(body: Bytes) -> Bytes {
@@ -938,6 +992,17 @@ mod tests {
 
     mod director_thread {
         use super::*;
+
+        #[test]
+        fn a_message_to_the_director_is_carried_and_only_by_its_exact_path() {
+            assert!(matches!(
+                target("/api/director/messages"),
+                Some(Target::View)
+            ));
+            assert!(carries("/api/director/messages"));
+            assert!(target("/api/director/messages/1").is_none());
+            assert!(!carries("/api/director"));
+        }
 
         #[test]
         fn an_entrys_work_is_carried_to_the_machine_it_names() {
@@ -1464,6 +1529,8 @@ mod tests {
                 r#"{"try_again":true}"#,
                 r#"{"effort":"high"}"#,
                 r#"{"prompt":"go","effort":"low","account":null}"#,
+                r#"{"prompt":"go","provider":"codex"}"#,
+                r#"{"prompt":"go","provider":"claude"}"#,
             ] {
                 assert!(chooses(&start, body.as_bytes()), "{body}");
             }
@@ -1473,6 +1540,7 @@ mod tests {
                 "not json",
                 r#"{"prompt":"go","model":"m"}"#,
                 r#"{"account":null,"try_again":false,"effort":null}"#,
+                r#"{"provider":null}"#,
             ] {
                 assert!(!chooses(&start, body.as_bytes()), "{body}");
             }
@@ -1675,6 +1743,7 @@ mod tests {
                 terminals.clone(),
                 dir.path(),
                 sessions::Config {
+                    codex: vec!["codex".into()],
                     claude: vec!["claude".into()],
                     claude_json: dir.path().join(".claude.json"),
                     hook_port: 9,
@@ -2211,6 +2280,103 @@ mod tests {
                 }
                 assert_eq!(owning.ran.load(Ordering::SeqCst), 2);
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+            }
+
+            mod agent_providers {
+                use foundry_proto::messages::AGENT_PROVIDERS_SINCE;
+
+                use super::*;
+
+                const START: &str = r#"{"model":"m","prompt":"go","provider":"codex"}"#;
+                const SIGN_IN: &str = r#"{"provider":"codex","label":"work"}"#;
+
+                async fn sent(
+                    protocol: u16,
+                    calls: &[(bool, &str)],
+                ) -> (Vec<(u16, serde_json::Value)>, Vec<serde_json::Value>) {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    let workspace = manual(owner);
+                    let start = format!("/api/workspaces/{}/sessions", workspace.workspace);
+                    let sign_in = format!("/api/machines/{owner}/accounts/sign-in");
+                    hold(&calling, owner, 1, FactoryBody::ManualWorkspace(workspace));
+                    let mut answers = Vec::new();
+                    for (starts, body) in calls {
+                        let path = if *starts { &start } else { &sign_in };
+                        answers.push(start_on(&calling, path, body).await);
+                    }
+                    assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
+                    let heard = heard.lock().unwrap().clone();
+                    (answers, heard)
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_codex_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ACCOUNTS_SINCE - 1, AGENT_PROVIDERS_SINCE - 1] {
+                        let (answers, heard) =
+                            sent(protocol, &[(true, START), (false, SIGN_IN)]).await;
+                        for answer in answers {
+                            assert_eq!(
+                                answer,
+                                (
+                                    503,
+                                    serde_json::json!({
+                                        "error": "vps runs an older Foundry, which cannot run Codex. Update it first."
+                                    })
+                                ),
+                                "protocol {protocol}"
+                            );
+                        }
+                        assert_eq!(heard, Vec::<serde_json::Value>::new(), "{protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_codex_is_sent_to_an_owner_at_the_constant() {
+                    let (answers, heard) =
+                        sent(AGENT_PROVIDERS_SINCE, &[(true, START), (false, SIGN_IN)]).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(
+                        heard,
+                        [START, SIGN_IN]
+                            .map(|body| serde_json::from_str::<serde_json::Value>(body).unwrap())
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_start_that_names_claude_or_no_provider_reaches_an_older_owner_without_it()
+                 {
+                    let calls = [
+                        (true, r#"{"prompt":"go","provider":"claude"}"#),
+                        (true, r#"{"prompt":"go","provider":null}"#),
+                    ];
+                    for protocol in [ACCOUNTS_SINCE - 1, AGENT_PROVIDERS_SINCE - 1] {
+                        let (answers, heard) = sent(protocol, &calls).await;
+                        assert!(
+                            answers.iter().all(|(status, _)| *status == 202),
+                            "protocol {protocol}: {answers:?}"
+                        );
+                        let bare = serde_json::json!({ "prompt": "go" });
+                        assert_eq!(heard, [bare.clone(), bare], "protocol {protocol}");
+                    }
+                    let (_, heard) = sent(AGENT_PROVIDERS_SINCE, &calls).await;
+                    assert_eq!(
+                        heard,
+                        calls.map(|(_, body)| {
+                            serde_json::from_str::<serde_json::Value>(body).unwrap()
+                        })
+                    );
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_call_that_names_no_codex_is_sent_to_an_older_owner() {
+                    let calls = [
+                        (true, r#"{"prompt":"codex","effort":"high"}"#),
+                        (false, r#"{"provider":"claude"}"#),
+                    ];
+                    let (answers, heard) = sent(AGENT_PROVIDERS_SINCE - 1, &calls).await;
+                    assert!(answers.iter().all(|(status, _)| *status == 202));
+                    assert_eq!(heard.len(), 2);
+                }
             }
 
             mod machine_storage {

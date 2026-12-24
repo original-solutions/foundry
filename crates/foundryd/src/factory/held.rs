@@ -21,12 +21,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
-    SessionKeys,
+    AgentCan, AgentHeld, ClaudeCode, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind,
+    KeysMode, MachineHeld, Provider, SessionKeys,
 };
 use foundry_proto::ids::MachineId;
 
 use crate::clock::Clock;
+use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::file_stamp::FileStamp;
 use crate::process::ran;
 use crate::sandbox::{SANDBOX_REASON, SandboxCheck};
@@ -105,6 +106,7 @@ pub const SANDBOX_REFUSED: &str = "sandbox_refused";
 
 const UNKNOWN_AFTER: Duration = Duration::from_secs(60);
 const CLAUDE_READ_EVERY: Duration = Duration::from_secs(5 * 60);
+const CLAUDE_READ: &str = "claude --version";
 
 #[derive(Clone, Debug)]
 pub(crate) struct ReviewCheck {
@@ -198,6 +200,90 @@ impl SandboxWatch {
     }
 }
 
+struct CodexWatch {
+    command: Vec<String>,
+    home: Option<PathBuf>,
+    read: CodexKept,
+    running: Option<tokio::task::JoinHandle<Result<CodexRead, String>>>,
+    models_unable: Option<String>,
+}
+
+impl CodexWatch {
+    fn new(command: Vec<String>, data: Option<&Path>) -> Self {
+        Self {
+            command,
+            home: data.map(|data| data.join(CODEX_READ_HOME)),
+            read: CodexKept::default(),
+            running: None,
+            models_unable: None,
+        }
+    }
+
+    fn begin_when_due(&mut self, now: Duration, found: Option<Binary>, clock: &Arc<dyn Clock>) {
+        let (Some(home), Some(_)) = (&self.home, &found) else {
+            self.read = CodexKept::default();
+            self.running = None;
+            self.models_unable = None;
+            return;
+        };
+        if self.running.is_none() && self.read.due(now, &found) {
+            self.read.begun(found);
+            let (command, home, clock) = (self.command.clone(), home.clone(), clock.clone());
+            self.running = Some(tokio::task::spawn_blocking(move || {
+                codex_models::read(&command, &home, &*clock)
+            }));
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+    }
+
+    async fn read_finished(&mut self, now: Duration) {
+        if let Some(done) = self.running.take_if(|running| running.is_finished()) {
+            let read = joined("the read of codex", done.await);
+            let mut models_failed = false;
+            if let Ok(read) = &read {
+                self.note_models(read.models.as_ref().err());
+                models_failed = read.models.is_err();
+            }
+            self.read.read(read, now);
+            if models_failed {
+                self.read.next_at = Some(now + UNKNOWN_AFTER);
+            }
+        }
+    }
+
+    fn note_models(&mut self, why: Option<&String>) {
+        match why {
+            Some(why) if self.models_unable.as_ref() != Some(why) => {
+                tracing::warn!(%why, "the models Codex offers cannot be read");
+                self.models_unable = Some(why.clone());
+            }
+            None if self.models_unable.take().is_some() => {
+                tracing::info!("the models Codex offers can be read again");
+            }
+            _ => {}
+        }
+    }
+
+    fn held(&self) -> Vec<AgentHeld> {
+        self.read
+            .known
+            .iter()
+            .map(|read| AgentHeld {
+                provider: Provider::Codex,
+                version: Some(read.version.clone()),
+                models: read.models.clone().unwrap_or_default(),
+                seat: AgentCan::default(),
+                build: AgentCan::default(),
+            })
+            .collect()
+    }
+}
+
 /// Keeps this machine's [`MachineHeld`] record current, for ever.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
@@ -209,6 +295,7 @@ pub async fn run(
     reader: Arc<crate::gateway::Reader>,
     sandbox: Option<SandboxCheck>,
     claude: Vec<String>,
+    codex: Vec<String>,
     data: PathBuf,
 ) {
     let home = std::env::var_os("HOME");
@@ -228,6 +315,7 @@ pub async fn run(
         review,
         sandbox,
         claude,
+        codex,
         Some(data),
         crate::clock::system(),
     )
@@ -251,10 +339,12 @@ pub(crate) async fn run_with(
     review: Option<ReviewCheck>,
     sandbox: Option<SandboxCheck>,
     claude: Vec<String>,
+    codex: Vec<String>,
     data: Option<PathBuf>,
     clock: Arc<dyn Clock>,
 ) {
     let mut written: Option<MachineHeld> = None;
+    let mut codex = CodexWatch::new(codex, data.as_deref());
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
         switch: data,
@@ -273,7 +363,7 @@ pub(crate) async fn run_with(
     let started = clock.now();
     claude_read.begun({
         let (claude, search) = (claude.clone(), search.clone());
-        tokio::task::spawn_blocking(move || claude_binary(&claude, search.as_deref()))
+        tokio::task::spawn_blocking(move || binary_of(&claude, search.as_deref()))
             .await
             .ok()
             .flatten()
@@ -289,7 +379,7 @@ pub(crate) async fn run_with(
             () = tokio::time::sleep(POLL) => None,
         };
         if let Some(done) = done {
-            claude_read.read(joined(done), clock.now());
+            claude_read.read(joined(CLAUDE_READ, done), clock.now());
             reading = None;
         }
     }
@@ -297,7 +387,7 @@ pub(crate) async fn run_with(
     loop {
         let checked = clock.now();
         if let Some(done) = reading.take_if(|reading| reading.is_finished()) {
-            claude_read.read(joined(done.await), checked);
+            claude_read.read(joined(CLAUDE_READ, done.await), checked);
         }
         let rewrite = checked.saturating_sub(written_at) >= REWRITE_EVERY;
         if let Some(done) = probing.take_if(|probe| probe.is_finished()) {
@@ -318,6 +408,7 @@ pub(crate) async fn run_with(
             probing = Some(tokio::task::spawn_blocking(move || probe(&review, &*clock)));
             probed_at = Some(checked);
         }
+        codex.read_finished(checked).await;
         sandbox.read_finished().await;
         sandbox.begin_when_due(&clock);
         let able = sandbox.able;
@@ -331,10 +422,11 @@ pub(crate) async fn run_with(
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
         );
-        let (last, claude_code, command, path) = (
+        let (last, claude_code, agents, commands, path) = (
             written.clone().filter(|_| !rewrite),
             claude_read.held(),
-            claude.clone(),
+            codex.held(),
+            [claude.clone(), codex.command.clone()],
             search.clone(),
         );
         let epoch = reader.pool_epoch();
@@ -364,16 +456,19 @@ pub(crate) async fn run_with(
                 epoch,
                 last,
                 Some(claude_code),
+                agents,
             );
-            (review, held, claude_binary(&command, path.as_deref()))
+            let found = commands.map(|command| binary_of(&command, path.as_deref()));
+            (review, held, found)
         })
         .await
-        .map(|(review, held, found)| {
+        .map(|(review, held, [found, codex_found])| {
             note_review(&mut unable, review);
             if reading.is_none() && claude_read.due(checked, &found) {
                 claude_read.begun(found);
                 reading = Some(read_in_background(&claude, &clock));
             }
+            codex.begin_when_due(checked, codex_found, &clock);
             held
         }) {
             Ok(Ok(held)) => {
@@ -404,6 +499,7 @@ pub(crate) async fn run_with(
                 .as_ref()
                 .is_some_and(tokio::task::JoinHandle::is_finished)
             && !sandbox.finished()
+            && !codex.finished()
         {
             let Some(read) = reading.as_mut() else {
                 tokio::time::sleep(POLL).await;
@@ -415,7 +511,7 @@ pub(crate) async fn run_with(
             };
             if let Some(done) = done {
                 let before = claude_read.held();
-                claude_read.read(joined(done), clock.now());
+                claude_read.read(joined(CLAUDE_READ, done), clock.now());
                 reading = None;
                 if claude_read.held() != before {
                     break;
@@ -466,6 +562,7 @@ fn check(
     epoch: Option<(String, u64)>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
+    agents: Vec<AgentHeld>,
 ) -> Result<MachineHeld, HeldError> {
     let logins = secrets::github_logins(secrets)?;
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
@@ -495,6 +592,7 @@ fn check(
         (listing, seen.note(has), writes_lessons)
     };
     let held = MachineHeld {
+        agents,
         logins,
         skill,
         writes_lessons,
@@ -597,16 +695,16 @@ fn read_in_background(
     tokio::task::spawn_blocking(move || read_claude(&claude, &*clock))
 }
 
-fn joined(
-    done: Result<Result<ClaudeVersion, String>, tokio::task::JoinError>,
-) -> Result<ClaudeVersion, String> {
+fn joined<T>(
+    what: &str,
+    done: Result<Result<T, String>, tokio::task::JoinError>,
+) -> Result<T, String> {
     done.unwrap_or_else(|error| {
         Err(if error.is_panic() {
-            "claude --version panicked"
+            format!("{what} panicked")
         } else {
-            "claude --version was cancelled"
-        }
-        .to_owned())
+            format!("{what} was cancelled")
+        })
     })
 }
 
@@ -615,7 +713,7 @@ fn read_claude(claude: &[String], clock: &dyn Clock) -> Result<ClaudeVersion, St
         .split_first()
         .ok_or_else(|| "no claude command is set".to_owned())?;
     let output = ran(
-        "claude --version",
+        CLAUDE_READ,
         Command::new(program).args(args).arg("--version"),
         clock,
     )?;
@@ -642,8 +740,8 @@ struct Binary {
     stamp: FileStamp,
 }
 
-fn claude_binary(claude: &[String], search: Option<&OsStr>) -> Option<Binary> {
-    let name = claude.first()?;
+fn binary_of(command: &[String], search: Option<&OsStr>) -> Option<Binary> {
+    let name = command.first()?;
     let candidate = if name.contains('/') {
         PathBuf::from(name)
     } else {
@@ -665,16 +763,53 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-#[derive(Debug, Default)]
-struct ClaudeRead {
-    known: Option<ClaudeVersion>,
+trait Kept {
+    const WHAT: &'static str;
+
+    fn version(&self) -> String;
+}
+
+impl Kept for ClaudeVersion {
+    const WHAT: &'static str = "Claude Code's version";
+
+    fn version(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl Kept for CodexRead {
+    const WHAT: &'static str = "Codex's version";
+
+    fn version(&self) -> String {
+        self.version.clone()
+    }
+}
+
+type ClaudeRead = CliRead<ClaudeVersion>;
+type CodexKept = CliRead<CodexRead>;
+
+#[derive(Debug)]
+struct CliRead<T> {
+    known: Option<T>,
     failing_since: Option<Duration>,
     unable: Option<String>,
     next_at: Option<Duration>,
     binary: Option<Binary>,
 }
 
-impl ClaudeRead {
+impl<T> Default for CliRead<T> {
+    fn default() -> Self {
+        Self {
+            known: None,
+            failing_since: None,
+            unable: None,
+            next_at: None,
+            binary: None,
+        }
+    }
+}
+
+impl<T: Kept> CliRead<T> {
     fn begun(&mut self, binary: Option<Binary>) {
         self.binary = binary;
     }
@@ -683,19 +818,19 @@ impl ClaudeRead {
         self.next_at.is_none_or(|next| now >= next) || self.binary != *binary
     }
 
-    fn read(&mut self, result: Result<ClaudeVersion, String>, at: Duration) {
+    fn read(&mut self, result: Result<T, String>, at: Duration) {
         match result {
-            Ok(version) => {
+            Ok(read) => {
                 if self.unable.take().is_some() {
-                    tracing::info!(%version, "Claude Code's version can be read again");
+                    tracing::info!(version = %read.version(), "{} can be read again", T::WHAT);
                 }
-                self.known = Some(version);
+                self.known = Some(read);
                 self.failing_since = None;
                 self.next_at = Some(at + CLAUDE_READ_EVERY);
             }
             Err(why) => {
                 if self.unable.as_ref() != Some(&why) {
-                    tracing::warn!(%why, "Claude Code's version cannot be read");
+                    tracing::warn!(%why, "{} cannot be read", T::WHAT);
                     self.unable = Some(why);
                 }
                 self.next_at = Some(at + UNKNOWN_AFTER);
@@ -706,7 +841,9 @@ impl ClaudeRead {
             }
         }
     }
+}
 
+impl ClaudeRead {
     fn held(&self) -> ClaudeCode {
         ClaudeCode {
             version: self.known.map(|version| version.to_string()),
@@ -804,7 +941,7 @@ mod tests {
         review: Option<ReviewCheck>,
         claude: Vec<String>,
     ) -> (Rig, Arc<AtomicUsize>) {
-        rig_checking(dir, review, None, claude)
+        rig_checking(dir, review, None, claude, Vec::new())
     }
 
     fn fake_claude(dir: &Path) -> PathBuf {
@@ -854,6 +991,7 @@ mod tests {
         review: Option<ReviewCheck>,
         sandbox: Option<SandboxCheck>,
         claude: Vec<String>,
+        codex: Vec<String>,
     ) -> (Rig, Arc<AtomicUsize>) {
         let store = Arc::new(Mutex::new(
             Store::open(dir.path().join("foundry.db")).unwrap(),
@@ -878,6 +1016,7 @@ mod tests {
             review,
             sandbox,
             claude,
+            codex,
             Some(dir.path().to_path_buf()),
             clock.clone(),
         ));
@@ -939,6 +1078,7 @@ mod tests {
         assert_eq!(
             held(&rig),
             Some(MachineHeld {
+                agents: Vec::new(),
                 writes_lessons: false,
                 vims: Some(false),
                 logins: vec![],
@@ -1253,6 +1393,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
         )
         .unwrap();
         let version = version_of(&store, me);
@@ -1270,6 +1411,7 @@ mod tests {
             None,
             Some(first.clone()),
             None,
+            Vec::new(),
         )
         .unwrap();
         assert_eq!(again, first);
@@ -1325,6 +1467,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
         )
         .unwrap();
 
@@ -1378,6 +1521,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
         )
         .unwrap();
 
@@ -1403,6 +1547,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
         )
         .unwrap();
         assert_eq!(first.default.as_deref(), Some("octocat"));
@@ -1424,7 +1569,8 @@ mod tests {
                 |_| None,
                 None,
                 Some(first.clone()),
-                None
+                None,
+                Vec::new(),
             )
             .is_err()
         );
@@ -1453,7 +1599,8 @@ mod tests {
                 |_| None,
                 None,
                 None,
-                None
+                None,
+                Vec::new(),
             )
             .is_err()
         );
@@ -1477,6 +1624,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
         )
         .unwrap();
         assert_eq!(first.logins, ["octocat"]);
@@ -1497,6 +1645,7 @@ mod tests {
             None,
             Some(first),
             None,
+            Vec::new(),
         )
         .unwrap();
         assert!(second.logins.is_empty());
@@ -1592,6 +1741,7 @@ mod tests {
             None,
             None,
             Vec::new(),
+            Vec::new(),
             None,
             clock.clone(),
         ));
@@ -1682,6 +1832,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
         );
 
         assert!(matches!(result, Err(HeldError::NotStored(_))), "{result:?}");
@@ -1737,7 +1888,7 @@ mod tests {
                 socat: tools.socat.clone(),
             };
             let claude = fake_claude(dir.path()).display().to_string();
-            let (rig, _) = rig_checking(dir, None, Some(check), vec![claude]);
+            let (rig, _) = rig_checking(dir, None, Some(check), vec![claude], Vec::new());
             (rig, tools)
         }
 
@@ -1924,6 +2075,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
             )
             .unwrap()
             .gateway
@@ -1975,6 +2127,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                 )
                 .unwrap();
                 let json = serde_json::to_string(&held).unwrap();
@@ -2031,6 +2184,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
             )
             .unwrap()
             .session_keys
@@ -2166,6 +2320,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
                 clock.clone(),
             ));
@@ -2204,6 +2359,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
                 Arc::new(FakeClock::new()),
@@ -2571,7 +2727,7 @@ mod tests {
             fn a_path_names_its_own_file() {
                 let dir = tempfile::tempdir().unwrap();
                 let path = script(dir.path(), "true");
-                let found = claude_binary(&[path.display().to_string()], None).unwrap();
+                let found = binary_of(&[path.display().to_string()], None).unwrap();
                 assert_eq!(found.path, std::fs::canonicalize(&path).unwrap());
             }
 
@@ -2589,7 +2745,7 @@ mod tests {
                     second.clone(),
                 ])
                 .unwrap();
-                let found = claude_binary(&["claude".into()], Some(&path)).unwrap();
+                let found = binary_of(&["claude".into()], Some(&path)).unwrap();
                 assert_eq!(
                     found.path,
                     std::fs::canonicalize(second.join("claude")).unwrap()
@@ -2601,10 +2757,10 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let path = script(dir.path(), "echo '2.1.322 (Claude Code)'");
                 let command = [path.display().to_string()];
-                let before = claude_binary(&command, None);
-                assert_eq!(claude_binary(&command, None), before);
+                let before = binary_of(&command, None);
+                assert_eq!(binary_of(&command, None), before);
                 script(dir.path(), "echo '2.2.0 (Claude Code)' upgraded");
-                assert_ne!(claude_binary(&command, None), before);
+                assert_ne!(binary_of(&command, None), before);
             }
 
             #[test]
@@ -2614,7 +2770,7 @@ mod tests {
                 let first = std::fs::metadata(&path).unwrap();
                 let modified = first.modified().unwrap();
                 let command = [path.display().to_string()];
-                let before = claude_binary(&command, None);
+                let before = binary_of(&command, None);
                 let staged = dir.path().join("staged");
                 executable(&staged, "echo '2.1.399 (Claude Code)'");
                 std::fs::File::options()
@@ -2627,7 +2783,7 @@ mod tests {
                 let after = std::fs::metadata(&path).unwrap();
                 assert_eq!(after.modified().unwrap(), modified);
                 assert_eq!(after.len(), first.len());
-                assert_ne!(claude_binary(&command, None), before);
+                assert_ne!(binary_of(&command, None), before);
             }
 
             #[test]
@@ -2639,25 +2795,25 @@ mod tests {
                 let link = dir.path().join("claude");
                 std::os::unix::fs::symlink(&old, &link).unwrap();
                 let command = [link.display().to_string()];
-                let before = claude_binary(&command, None);
+                let before = binary_of(&command, None);
                 std::fs::remove_file(&link).unwrap();
                 std::os::unix::fs::symlink(&new, &link).unwrap();
-                assert_ne!(claude_binary(&command, None), before);
+                assert_ne!(binary_of(&command, None), before);
             }
 
             #[test]
             fn a_missing_program_and_an_empty_command_find_nothing() {
                 let dir = tempfile::tempdir().unwrap();
-                assert_eq!(claude_binary(&[], None), None);
+                assert_eq!(binary_of(&[], None), None);
                 assert_eq!(
-                    claude_binary(
+                    binary_of(
                         &["no-such-claude".into()],
                         Some(OsStr::new(dir.path().as_os_str()))
                     ),
                     None
                 );
                 assert_eq!(
-                    claude_binary(&[dir.path().join("gone").display().to_string()], None),
+                    binary_of(&[dir.path().join("gone").display().to_string()], None),
                     None
                 );
             }
@@ -2790,6 +2946,216 @@ mod tests {
         }
     }
 
+    mod codex_agent {
+        use foundry_proto::factory::{AgentCan, AgentHeld, AgentHeldModel, Provider};
+
+        use super::*;
+        use crate::codex_models::tests::{PRINTED, calls, listed, printing, stand_in};
+
+        const VERSION: &str = "echo 'codex-cli 0.179.0'";
+
+        fn rig_running(dir: tempfile::TempDir) -> Rig {
+            let claude = fake_claude(dir.path()).display().to_string();
+            let codex = dir.path().join("codex-under-test").display().to_string();
+            rig_checking(dir, None, None, vec![claude], vec![codex]).0
+        }
+
+        fn rig_of(version: &str) -> Rig {
+            let dir = tempfile::tempdir().unwrap();
+            let models = printing(dir.path(), PRINTED);
+            stand_in(dir.path(), version, &models);
+            rig_running(dir)
+        }
+
+        fn agents(rig: &Rig) -> Vec<AgentHeld> {
+            held(rig).map(|held| held.agents).unwrap_or_default()
+        }
+
+        fn codex(version: &str, models: Vec<AgentHeldModel>) -> AgentHeld {
+            AgentHeld {
+                provider: Provider::Codex,
+                version: Some(version.to_owned()),
+                models,
+                seat: AgentCan::default(),
+                build: AgentCan::default(),
+            }
+        }
+
+        async fn polled(done: impl Fn() -> bool) {
+            for _ in 0..1_000 {
+                if done() {
+                    return;
+                }
+                tokio::time::advance(POLL).await;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        async fn agents_become(rig: &Rig, wanted: &[AgentHeld]) {
+            polled(|| agents(rig) == wanted).await;
+            assert_eq!(agents(rig), wanted);
+        }
+
+        async fn checks(rig: &Rig, count: usize) {
+            for _ in 0..count {
+                let_a_check_run();
+                pass(rig, CHECK_EVERY).await;
+            }
+            let_a_check_run();
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_is_one_entry_that_can_neither_seat_nor_build_and_claude_keeps_its_field() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322")
+            );
+            let home = rig.dir.path().join("codex-models").display().to_string();
+            assert_eq!(
+                calls(rig.dir.path()),
+                [format!("--version|{home}"), format!("debug models|{home}")]
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_machine_with_no_codex_has_no_entry_and_no_folder_for_it() {
+            let rig = rig_running(tempfile::tempdir().unwrap());
+            version_after(&rig, None).await.expect("a record at once");
+            checks(&rig, 2).await;
+            assert_eq!(agents(&rig), []);
+            assert!(!rig.dir.path().join("codex-models").exists());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_that_names_no_version_has_no_entry() {
+            let rig = rig_of("echo 'codex-cli'");
+            polled(|| !calls(rig.dir.path()).is_empty()).await;
+            checks(&rig, 2).await;
+            assert_eq!(agents(&rig), []);
+            assert_eq!(calls(rig.dir.path()).len(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_whose_models_cannot_be_read_has_its_version_and_no_models() {
+            let logged = crate::test_log::Logged::everywhere();
+            let dir = tempfile::tempdir().unwrap();
+            stand_in(dir.path(), VERSION, "exit 41");
+            let rig = rig_running(dir);
+            agents_become(&rig, &[codex("0.179.0", Vec::new())]).await;
+            checks(&rig, 1).await;
+            assert_eq!(calls(rig.dir.path()).len(), 2, "not tried at each check");
+            pass(&rig, UNKNOWN_AFTER).await;
+            polled(|| calls(rig.dir.path()).len() == 4).await;
+            checks(&rig, 1).await;
+            assert_eq!(calls(rig.dir.path()).len(), 4, "tried after a minute");
+            assert_eq!(agents(&rig), [codex("0.179.0", Vec::new())]);
+            let home = rig.dir.path().display().to_string();
+            let warnings: Vec<String> = logged
+                .warnings()
+                .into_iter()
+                .filter(|line| {
+                    line.contains("codex debug models exited with code 41") && !line.contains(&home)
+                })
+                .collect();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+        }
+
+        async fn read_after(rig: &Rig, by: Duration, wanted: usize) {
+            pass(rig, by).await;
+            polled(|| calls(rig.dir.path()).len() == wanted).await;
+            checks(rig, 1).await;
+            assert_eq!(calls(rig.dir.path()).len(), wanted);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_failed_read_of_known_models_empties_the_list_at_once_and_is_tried_after_a_minute()
+         {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            let printed = rig.dir.path().join("printed.json");
+            let aside = rig.dir.path().join("aside.json");
+            std::fs::rename(&printed, &aside).unwrap();
+            read_after(&rig, CLAUDE_READ_EVERY, 4).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", Vec::new())]);
+            std::fs::rename(&aside, &printed).unwrap();
+            read_after(&rig, UNKNOWN_AFTER, 6).await;
+            assert_eq!(agents(&rig), [codex("0.179.0", listed())]);
+            checks(&rig, 12).await;
+            assert_eq!(calls(rig.dir.path()).len(), 6, "a good read lasts");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn codex_is_read_again_only_after_five_minutes() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            checks(&rig, 12).await;
+            assert_eq!(calls(rig.dir.path()).len(), 2, "one read in a minute");
+            pass(&rig, Duration::from_secs(4 * 60)).await;
+            polled(|| calls(rig.dir.path()).len() == 4).await;
+            assert_eq!(calls(rig.dir.path()).len(), 4, "read after five minutes");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_new_codex_binary_is_read_at_the_next_check() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            stand_in(rig.dir.path(), "echo 'codex-cli 0.180.0'", "exit 2");
+            checks(&rig, 1).await;
+            agents_become(&rig, &[codex("0.180.0", Vec::new())]).await;
+            assert_eq!(calls(rig.dir.path()).len(), 4);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_that_is_removed_loses_its_entry_and_one_put_back_is_read_at_once() {
+            let rig = rig_of(VERSION);
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+            let path = rig.dir.path().join("codex-under-test");
+            let aside = rig.dir.path().join("aside");
+            std::fs::rename(&path, &aside).unwrap();
+            checks(&rig, 2).await;
+            assert_eq!(agents(&rig), []);
+            assert_eq!(calls(rig.dir.path()).len(), 2);
+            std::fs::rename(&aside, &path).unwrap();
+            checks(&rig, 1).await;
+            agents_become(&rig, &[codex("0.179.0", listed())]).await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_codex_that_hangs_holds_up_no_login_no_skill_and_no_claude_version() {
+            let rig = rig_of("exec sleep 47");
+            let first = version_after(&rig, None).await;
+            assert_eq!(
+                held(&rig).unwrap().claude.unwrap().version.as_deref(),
+                Some("2.1.322"),
+                "the first record has Claude's version"
+            );
+            polled(|| !calls(rig.dir.path()).is_empty()).await;
+            assert_eq!(calls(rig.dir.path()).len(), 1, "codex --version is running");
+
+            set_from(
+                &*rig.secrets,
+                "github:octocat",
+                "ghp_held_codex\n".as_bytes(),
+            )
+            .unwrap();
+            let skill = rig.skill.join(crate::skills::hub::FACTORY_BUILD);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                "---\nname: factory-build\ndescription: Builds.\n---\n",
+            )
+            .unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, first).await > first);
+            let now = held(&rig).unwrap();
+            assert_eq!(now.logins, ["octocat"]);
+            assert!(now.skill);
+            assert_eq!(now.agents, []);
+        }
+    }
+
     mod pool_epoch {
         use axum::Router;
         use axum::routing::get;
@@ -2872,6 +3238,7 @@ mod tests {
                 epoch.map(|epoch| (URL.to_owned(), epoch)),
                 None,
                 None,
+                Vec::new(),
             )
             .unwrap()
         }
@@ -3021,6 +3388,7 @@ mod tests {
                     None,
                     None,
                     Vec::new(),
+                    Vec::new(),
                     None,
                     self.clock.clone(),
                 )));
@@ -3105,6 +3473,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
             )
             .unwrap()
             .gateway
@@ -3181,6 +3550,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    Vec::new(),
                 )
                 .unwrap();
                 assert_eq!(held.gateway, None, "{key}");
@@ -3784,6 +4154,7 @@ mod tests {
                 None,
                 None,
                 None,
+                Vec::new(),
             )
             .unwrap()
         }

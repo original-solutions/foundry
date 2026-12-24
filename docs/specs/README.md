@@ -44,7 +44,7 @@ A status is one of:
 | [Machine skills](machine-skills.md) | approved | none | `crates/foundryd/src/skills/`, `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/lessons.rs`, `web/src/SettingsSkills.tsx` |
 | [The council](council.md) | building | none | `crates/foundryd/src/factory/council.rs`, `crates/foundryd/src/factory/runs/gating/`, `crates/foundryd/src/factory/config.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/sessions/hooks.rs`, `crates/foundryd/src/api/council_settings.rs`, `crates/foundryd/src/api/council_review.rs`, `web/src/SettingsCouncil.tsx` |
 | [Onboarding personas](onboarding-personas.md) | approved | none | `docs/install.md`, `docs/guide/`, `web/e2e/global-setup.ts`, `docs/feature-map/launch.sh`, `crates/foundry-fake-agent/`, `crates/foundryd/tests/fleet/factory/` |
-| [Agent providers](agent-providers.md) | draft | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/secrets.rs`, `crates/foundryd/src/factory/held.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
+| [Agent providers](agent-providers.md) | approved | none | `crates/foundry-proto/src/factory.rs`, `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/coordinator.rs`, `crates/foundryd/src/coordinator/`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/secrets.rs`, `crates/foundryd/src/factory/held.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
 
 Steps that are not code and are still open:
 

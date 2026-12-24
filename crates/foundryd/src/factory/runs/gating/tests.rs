@@ -303,6 +303,7 @@ impl crate::factory::github::Gh for Hub {
                     "baseRefName": pull.base,
                     "headRefOid": pull.head,
                     "mergeable": pull.mergeable,
+                    "mergeStateStatus": "CLEAN",
                     "createdAt": LABELED_AT,
                     "title": "Make it faster",
                     "body": "Closes #8",

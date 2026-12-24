@@ -1,6 +1,7 @@
 import { MAX_FILE_BYTES } from "./generated/limits";
 import type {
   ActingAs,
+  AgentModel,
   AnyRecord,
   Capabilities,
   FactorySettings,
@@ -54,6 +55,7 @@ import type {
   Chosen,
   Commit,
   DirectorThreadEntry,
+  DirectorThreadList,
   DirectorWorkShown,
   FactoryOverview,
   FileChange,
@@ -548,11 +550,15 @@ export async function setIssueLabels(project: string, issue: number, change: { p
   if (status !== 200) throw refused(status, json);
 }
 
-export async function saveFactorySettings(settings: FactorySettings): Promise<FactorySettings> {
+export type FactorySave = Omit<FactorySettings, "codex"> & { codex?: AgentModel | null };
+
+export async function saveFactorySettings(settings: FactorySave, codexRead?: AgentModel): Promise<FactorySettings> {
   const { status, json } = await post("/api/factory/settings", settings);
   if (status !== 200) throw refused(status, json);
   const answered = json.settings as FactorySettings;
-  return unreadable(json) ? { ...answered, model: settings.model, effort: settings.effort } : answered;
+  if (!unreadable(json)) return answered;
+  const codex = answered.codex && (settings.codex ?? codexRead ?? answered.codex);
+  return { ...answered, model: settings.model, effort: settings.effort, ...(codex && { codex }) };
 }
 
 export async function setProjectFactory(project: string, factory: Omit<ProjectFactoryAsk, "login">): Promise<Written<ProjectFactorySaved>> {
@@ -580,10 +586,15 @@ export async function setProjectHost(project: string, host: ProjectHostEdit): Pr
   return { kind: "vims", ...(json.host as Omit<ProjectHost, "kind">) };
 }
 
-export async function directorThread(): Promise<DirectorThreadEntry[]> {
-  const { entries } = await get("/api/director/thread");
-  if (!Array.isArray(entries)) throw new Error("the answer was not a thread");
-  return entries as DirectorThreadEntry[];
+export async function directorThread(): Promise<DirectorThreadList> {
+  const list = await get("/api/director/thread");
+  if (!Array.isArray(list.entries)) throw new Error("the answer was not a thread");
+  return list as DirectorThreadList;
+}
+
+export async function sendDirectorMessage(text: string): Promise<void> {
+  const { status, json } = await post("/api/director/messages", { text });
+  if (status !== 200) throw refused(status, json);
 }
 
 async function within<T>(ms: number, signal: AbortSignal | undefined, ask: (signal: AbortSignal) => Promise<T>): Promise<T> {

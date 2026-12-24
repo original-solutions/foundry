@@ -137,6 +137,7 @@ mod hub_lessons {
                 terminals,
                 data.path(),
                 sessions::Config {
+                    codex: vec!["codex".into()],
                     claude: vec![
                         claude.display().to_string(),
                         "--script".into(),

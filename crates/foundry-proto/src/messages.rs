@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = PULL_READ_SINCE;
+pub const PROTOCOL: u16 = AGENT_PROVIDERS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -98,6 +98,7 @@ pub const SCHEDULED_STARTS_SINCE: u16 = 49;
 pub const DIRECTOR_SAVE_SINCE: u16 = 50;
 pub const DIRECTOR_CALLS_SINCE: u16 = 51;
 pub const PULL_READ_SINCE: u16 = 52;
+pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -107,6 +108,7 @@ pub struct TerminalSize {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum PeerMessageOf<R> {
     Hello {
         protocol: u16,
@@ -932,7 +934,7 @@ mod tests {
         fn a_read_of_a_ready_runs_pull_request_needs_the_protocol_after_the_director_calls_and_this_build_speaks_it()
          {
             assert_eq!(PULL_READ_SINCE, DIRECTOR_CALLS_SINCE + 1);
-            assert_eq!(PROTOCOL, PULL_READ_SINCE);
+            const { assert!(PROTOCOL >= PULL_READ_SINCE) };
         }
     }
 
@@ -1426,6 +1428,7 @@ mod tests {
             protocol: 6,
             machine,
             held: MachineHeld {
+                agents: Vec::new(),
                 writes_lessons: false,
                 sandbox: None,
                 vims: None,
@@ -1953,5 +1956,16 @@ mod legacy_login_tests {
         assert_eq!(read(r#"{"on":true,"login":"old","logins":["a"]}"#), ["a"]);
         assert!(read(r#"{"on":true,"login":""}"#).is_empty());
         assert!(read(r#"{"on":true}"#).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod agent_providers_tests {
+    use super::*;
+
+    #[test]
+    fn agent_providers_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(AGENT_PROVIDERS_SINCE, PULL_READ_SINCE + 1);
+        const { assert!(PROTOCOL >= AGENT_PROVIDERS_SINCE) };
     }
 }

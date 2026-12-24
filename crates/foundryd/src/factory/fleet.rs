@@ -744,6 +744,7 @@ impl FleetThreads {
         let said = reason(&answer);
         Err(match answer.status {
             _ if refused_for(&answer, SANDBOX_REFUSED) => WorkerError::Held(said),
+            409 => WorkerError::Held(said),
             404 | 410 => WorkerError::Gone(said),
             _ => WorkerError::Failed(said),
         })
@@ -1572,6 +1573,7 @@ mod tests {
                     terminals.clone(),
                     dir,
                     sessions::Config {
+                        codex: vec!["codex".into()],
                         claude: vec!["claude".into()],
                         claude_json: dir.join(".claude.json"),
                         hook_port: 9,
@@ -2251,6 +2253,7 @@ mod tests {
                 seats: CouncilLens::ALL
                     .into_iter()
                     .map(|lens| CouncilSeatStart {
+                        provider: foundry_proto::factory::Provider::Claude,
                         lens,
                         model: "opus".into(),
                         effort: "high".into(),
@@ -2721,6 +2724,7 @@ mod tests {
                     path,
                     sessions::Config {
                         claude: vec!["claude".into()],
+                        codex: vec!["codex".into()],
                         claude_json: path.join(".claude.json"),
                         hook_port: 9,
                         gateway_url: None,
@@ -3063,7 +3067,8 @@ mod tests {
                 )]
             );
             for (status, expected) in [
-                (409, WorkerError::Failed("said".to_owned())),
+                (409, WorkerError::Held("said".to_owned())),
+                (500, WorkerError::Failed("said".to_owned())),
                 (410, WorkerError::Gone("said".to_owned())),
                 (404, WorkerError::Gone("said".to_owned())),
             ] {

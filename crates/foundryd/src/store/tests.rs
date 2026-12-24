@@ -56,6 +56,7 @@ fn session(owner: MachineId, version: u64) -> AnyRecord {
         version,
         deleted: false,
         body: Session {
+            provider: foundry_proto::factory::Provider::Claude,
             id: SessionId(uuid::Uuid::from_u128(4)),
             workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
             terminal: TerminalId(uuid::Uuid::from_u128(3)),
@@ -1202,6 +1203,7 @@ fn live_session_count_counts_only_live_sessions_of_that_owner() {
                 version,
                 deleted: del,
                 body: Session {
+                    provider: foundry_proto::factory::Provider::Claude,
                     id: SessionId(uuid::Uuid::from_u128(id)),
                     workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
                     terminal: TerminalId(uuid::Uuid::from_u128(3)),
@@ -5238,6 +5240,7 @@ mod perf_indexes {
                     version,
                     deleted,
                     body: Session {
+                        provider: foundry_proto::factory::Provider::Claude,
                         id: SessionId(uuid::Uuid::from_u128(u128::from(version))),
                         workspace: WorkspaceId(uuid::Uuid::from_u128(1)),
                         terminal: TerminalId(uuid::Uuid::from_u128(3)),
@@ -5690,5 +5693,128 @@ mod over_limit_index {
             steps.contains("factory_records_schedule_event_name") && !steps.contains("SCAN"),
             "over_limit_trails_since plan: {steps}"
         );
+    }
+}
+
+mod thread_revision {
+    use foundry_proto::director_thread::{
+        DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+        DirectorReply, DirectorSummary,
+    };
+    use foundry_proto::settings::Stamp;
+
+    use super::*;
+
+    const AT: &str = "2026-12-22T09:00:00.000Z";
+
+    fn message(place: Stamp) -> FactoryBody {
+        FactoryBody::DirectorMessage(DirectorMessage {
+            id: DirectorMessageId(uuid::Uuid::from_u128(7)),
+            place,
+            at: AT.into(),
+            text: "Why?".into(),
+        })
+    }
+
+    fn entries(place: Stamp) -> [FactoryBody; 4] {
+        [
+            message(place),
+            FactoryBody::DirectorReply(DirectorReply {
+                place,
+                at: AT.into(),
+                message: DirectorMessageId(uuid::Uuid::from_u128(7)),
+                answer: DirectorAnswer::Answered { text: "So.".into() },
+                work: None,
+            }),
+            FactoryBody::DirectorEvent(DirectorEvent {
+                place,
+                at: AT.into(),
+                project: None,
+                issue: None,
+                run: None,
+                event: DirectorEventKind::DraftMade,
+                text: "One.".into(),
+                work: None,
+            }),
+            FactoryBody::DirectorSummary(DirectorSummary {
+                place,
+                at: AT.into(),
+                covers: vec![],
+                text: "One.".into(),
+                learnings: vec![],
+            }),
+        ]
+    }
+
+    fn revisions(store: &Store) -> (u64, u64) {
+        (
+            store.thread_revision().unwrap().0,
+            store.fleet_revision().unwrap().0,
+        )
+    }
+
+    #[test]
+    fn every_kind_of_entry_moves_it_whichever_machine_wrote_it() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        for seq in 1..=4 {
+            let (thread, fleet) = revisions(&store);
+            let mine = entries(Stamp { seq, by: me })[seq as usize - 1].clone();
+            store.write_own_factory(me, mine).unwrap();
+            assert_eq!(revisions(&store), (thread + 1, fleet + 1), "own {seq}");
+
+            let theirs = entries(Stamp { seq, by: peer })[seq as usize - 1].clone();
+            store.apply_factory(&fr(peer, seq, theirs), peer).unwrap();
+            assert_eq!(revisions(&store), (thread + 2, fleet + 2), "peer {seq}");
+        }
+    }
+
+    #[test]
+    fn an_entry_moves_it_when_it_comes_with_other_records() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let run = RunId::new("acme/scope", 1, 1).unwrap();
+        let (thread, fleet) = revisions(&store);
+        let batch = [
+            run_event(peer, 1, &run, 1, 1),
+            held(peer, 2, &["bot"]),
+            fr(peer, 3, message(Stamp { seq: 1, by: peer })),
+            run_event(peer, 4, &run, 1, 4),
+        ];
+        store
+            .apply_factory_batch(&batch, peer, |_| {}, |_| {})
+            .unwrap();
+        assert_eq!(revisions(&store), (thread + 1, fleet + 1));
+
+        store.write_thread_entry(me, message).unwrap();
+        assert_eq!(revisions(&store), (thread + 2, fleet + 2));
+
+        let event = run_event(me, 0, &run, 1, 1).body;
+        store.write_own_factory_telling(me, event, message).unwrap();
+        assert_eq!(revisions(&store), (thread + 3, fleet + 3));
+    }
+
+    #[test]
+    fn nothing_outside_the_thread_moves_it() {
+        let (_dir, mut store) = open();
+        let (me, peer) = (MachineId::random(), MachineId::random());
+        let run = RunId::new("acme/scope", 1, 1).unwrap();
+        let (before, _) = revisions(&store);
+
+        store.apply(&sample(peer, 1), peer).unwrap();
+        store.write_own(|version| sample(me, version)).unwrap();
+        store.apply(&workspace(peer, 2), peer).unwrap();
+        let batch = [run_event(peer, 1, &run, 1, 1), held(peer, 2, &["bot"])];
+        store
+            .apply_factory_batch(&batch, peer, |_| {}, |_| {})
+            .unwrap();
+        let turn = FactoryBody::Turn(turn_body(SessionId::random(), 1));
+        store.write_own_factory(me, turn).unwrap();
+        store.own_next_factory_version().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        assert!(store.apply_settings(settings).unwrap());
+
+        assert_eq!(revisions(&store).0, before);
     }
 }

@@ -113,6 +113,7 @@ impl Served {
             terminals.clone(),
             data.path(),
             sessions::Config {
+                codex: vec!["codex".into()],
                 claude: vec!["false".into()],
                 claude_json: data.path().join(".claude.json"),
                 hook_port: 9,
