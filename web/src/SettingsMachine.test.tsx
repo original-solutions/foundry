@@ -43,10 +43,10 @@ const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
 const row = (label: string) => field(label).closest("[data-row]") as HTMLElement;
 
 describe("SettingsMachine", () => {
-  it("shows its sections in order: the pause, the update, the shared settings, then Remove", async () => {
+  it("shows its sections in order: new work, the update, the shared settings, then Remove", async () => {
     await show(OTHER, { records: [at(ME, 1), at(OTHER, 1, { version: "0.9.0", update_ready: "v0.9.1" })] });
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual(["Pause", "Update", "In the shared settings", "Model gateway", "Kept on this machine", "Remove from the fleet"]);
+    expect(headings).toEqual(["New work", "Update", "In the shared settings", "Model gateway", "Kept on this machine", "Remove from the fleet"]);
   });
 
   it("reads the peer's capabilities from the state: its kept section is editable, and its Vims token is locked as older", async () => {
