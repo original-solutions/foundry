@@ -11157,18 +11157,25 @@ mod view_tests {
                 }
             }
 
-            struct QueuedMeanwhile {
+            struct Meanwhile {
                 hub: Arc<FakeGitHub>,
-                store: Arc<Mutex<Store>>,
+                happens: Box<dyn Fn() + Send + Sync>,
             }
 
-            impl QueuedMeanwhile {
+            fn meanwhile(machine: &Served, happens: impl Fn() + Send + Sync + 'static) {
+                *machine.tracker.lock().unwrap() = Some(Arc::new(Meanwhile {
+                    hub: machine.hub.clone(),
+                    happens: Box::new(happens),
+                }));
+            }
+
+            impl Meanwhile {
                 fn hub(&self) -> &FakeGitHub {
                     &self.hub
                 }
             }
 
-            impl Tracker for QueuedMeanwhile {
+            impl Tracker for Meanwhile {
                 crate::factory::github::forward_tracker!(hub => label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, put_file, open_pull_request, merged_hold, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, compare_commits, has_pull_label, ref_checks);
 
                 fn retry_stuck(
@@ -11187,7 +11194,7 @@ mod view_tests {
                     sha: &str,
                     may_send: &mut dyn FnMut() -> bool,
                 ) -> Result<bool, TrackerError> {
-                    queued_in(&self.store, project_id(), MergeQueue::Press);
+                    (self.happens)();
                     Tracker::merge_pull_request(self.hub(), repo, pull, sha, may_send)
                 }
             }
@@ -11199,13 +11206,35 @@ mod view_tests {
                 held(holder, 3);
                 ready_run(holder, 3, Some(HEAD));
                 pull_at(holder, HEAD);
-                *holder.tracker.lock().unwrap() = Some(Arc::new(QueuedMeanwhile {
-                    hub: holder.hub.clone(),
-                    store: holder.store.clone(),
-                }));
+                let store = holder.store.clone();
+                meanwhile(holder, move || {
+                    queued_in(&store, project_id(), MergeQueue::Press);
+                });
                 let (status, answer) = holder.post(&merge_path(), None).await;
                 assert_eq!(status, 409, "{answer}");
                 assert_eq!(error_of(&answer), THROUGH_THE_QUEUE);
+                assert_eq!(holder.hub.writes(), []);
+                assert!(!merged(holder));
+            }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn settings_that_cannot_be_read_while_github_is_read_for_the_merge_stop_the_send()
+            {
+                let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+                let holder = &fleet[0];
+                held(holder, 3);
+                ready_run(holder, 3, Some(HEAD));
+                pull_at(holder, HEAD);
+                let path = holder._dir.path().join("foundry.db");
+                meanwhile(holder, move || {
+                    let hidden = rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute("UPDATE settings SET settings = 'unreadable'", [])
+                        .unwrap();
+                    assert_eq!(hidden, 1);
+                });
+                let (status, answer) = holder.post(&merge_path(), None).await;
+                assert_eq!(status, 500, "{answer}");
                 assert_eq!(holder.hub.writes(), []);
                 assert!(!merged(holder));
             }
