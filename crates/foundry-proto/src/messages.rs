@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SUITE_ELSEWHERE_SINCE;
+pub const PROTOCOL: u16 = RULING_UNSEEN_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -101,6 +101,7 @@ pub const PULL_READ_SINCE: u16 = 52;
 pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 pub const COUNCIL_MERGE_SINCE: u16 = 54;
 pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
+pub const RULING_UNSEEN_SINCE: u16 = 56;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -1990,5 +1991,16 @@ mod suite_elsewhere_tests {
     fn a_suite_that_runs_elsewhere_is_the_newest_thing_this_build_speaks() {
         assert_eq!(SUITE_ELSEWHERE_SINCE, COUNCIL_MERGE_SINCE + 1);
         const { assert!(PROTOCOL >= SUITE_ELSEWHERE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod ruling_unseen_tests {
+    use super::*;
+
+    #[test]
+    fn a_ruling_start_that_says_what_the_review_saw_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(RULING_UNSEEN_SINCE, SUITE_ELSEWHERE_SINCE + 1);
+        const { assert!(PROTOCOL >= RULING_UNSEEN_SINCE) };
     }
 }

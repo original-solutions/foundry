@@ -896,7 +896,7 @@ async fn review_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Respon
 }
 
 const RULING_FIELDS: &str = "project, effort, token, login, repo, pull_request, issue_body, \
-     title, pull_request_body, findings, message, base, head and run";
+     title, pull_request_body, findings, message, base, head, run and unseen_commits";
 
 async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let ask: RulingStart = read_fields(body, RULING_FIELDS)?;
