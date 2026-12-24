@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = RULING_UNSEEN_SINCE;
+pub const PROTOCOL: u16 = MERGE_QUEUE_SETTINGS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = UPDATES_SINCE;
 
@@ -102,6 +102,7 @@ pub const AGENT_PROVIDERS_SINCE: u16 = 53;
 pub const COUNCIL_MERGE_SINCE: u16 = 54;
 pub const SUITE_ELSEWHERE_SINCE: u16 = 55;
 pub const RULING_UNSEEN_SINCE: u16 = 56;
+pub const MERGE_QUEUE_SETTINGS_SINCE: u16 = 57;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
@@ -2003,5 +2004,16 @@ mod ruling_unseen_tests {
     fn a_ruling_start_that_says_what_the_review_saw_is_the_newest_thing_this_build_speaks() {
         assert_eq!(RULING_UNSEEN_SINCE, SUITE_ELSEWHERE_SINCE + 1);
         const { assert!(PROTOCOL >= RULING_UNSEEN_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod merge_queue_settings_tests {
+    use super::*;
+
+    #[test]
+    fn a_projects_merge_queue_settings_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(MERGE_QUEUE_SETTINGS_SINCE, RULING_UNSEEN_SINCE + 1);
+        const { assert!(PROTOCOL >= MERGE_QUEUE_SETTINGS_SINCE) };
     }
 }
