@@ -67,6 +67,10 @@ pub(super) struct Create {
     effort: Option<String>,
 }
 
+pub(super) fn conflict(message: String) -> ApiError {
+    ApiError::Rejected(StatusCode::CONFLICT, message)
+}
+
 pub(super) fn unprocessable(message: String) -> ApiError {
     ApiError::Rejected(StatusCode::UNPROCESSABLE_ENTITY, message)
 }

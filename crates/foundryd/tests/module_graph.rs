@@ -2191,6 +2191,35 @@ mod shared_rules {
             .collect()
     }
 
+    fn defined(code: &str, name: &str) -> usize {
+        tokens(&strip_test_items(&code_only(code)))
+            .windows(2)
+            .filter(|pair| matches!(pair[0].as_str(), "fn" | "const") && pair[1] == name)
+            .count()
+    }
+
+    #[test]
+    fn a_definition_counts_and_a_call_a_comment_or_a_test_does_not() {
+        assert_eq!(
+            defined("pub(crate) fn conflict(m: String) {}", "conflict"),
+            1
+        );
+        assert_eq!(defined("const PLAIN: [&str; 1] = [\"a\"];", "PLAIN"), 1);
+        assert_eq!(defined("fn conflict() {}\nfn conflict() {}", "conflict"), 2);
+        assert_eq!(
+            defined("fn f() { conflict(\"fn conflict\"); }", "conflict"),
+            0
+        );
+        assert_eq!(defined("// fn conflict() {}\nfn g() {}", "conflict"), 0);
+        assert_eq!(
+            defined(
+                "#[cfg(test)]\nmod tests {\n    fn conflict() {}\n}\n",
+                "conflict"
+            ),
+            0
+        );
+    }
+
     #[test]
     fn only_git_auth_isolates_a_git_call_on_a_worktree_a_session_can_write() {
         for needle in ["GIT_OPTIONAL_LOCKS", "GIT_NO_LAZY_FETCH"] {
@@ -2226,5 +2255,33 @@ mod shared_rules {
             set(&["api/carry.rs"]),
             "answer it with carry::misdirected"
         );
+    }
+
+    fn definers(name: &str) -> BTreeMap<String, usize> {
+        production_files()
+            .into_keys()
+            .map(|path| {
+                let source = fs::read_to_string(src().join(&path)).unwrap();
+                let n = defined(&source, name);
+                (path, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    }
+
+    fn once_in(owner: &str) -> BTreeMap<String, usize> {
+        BTreeMap::from([(owner.to_owned(), 1)])
+    }
+
+    #[test]
+    fn the_api_builds_a_conflict_in_one_place() {
+        let in_api = |name: &str| -> BTreeMap<String, usize> {
+            definers(name)
+                .into_iter()
+                .filter(|(path, _)| path.starts_with("api/"))
+                .collect()
+        };
+        assert_eq!(in_api("conflict"), once_in("api/actions.rs"));
+        assert_eq!(in_api("unprocessable"), once_in("api/actions.rs"));
     }
 }

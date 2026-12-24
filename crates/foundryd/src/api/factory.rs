@@ -155,6 +155,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::accounts::can_run;
+use super::actions::conflict;
 use super::carry::{self, Owner, Worker};
 use super::{
     Api, ApiError, created, director_job, edit_status, no_route, on_store, parse_id, unprocessable,
@@ -1896,10 +1897,6 @@ async fn hand_back_session(
         .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(keyboard_refusal)?;
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-fn conflict(message: String) -> ApiError {
-    ApiError::Rejected(StatusCode::CONFLICT, message)
 }
 
 async fn stop_run(
