@@ -5119,7 +5119,8 @@ mod director {
 
     use super::arbiter::{HEAD, a_repo_in, answer, held, owned};
     use super::*;
-    use crate::api::director::{DirectorHost, Directors, Files, Unprepared};
+    use crate::api::director::{Director, Directors, Files};
+    use crate::api::session_job::{SessionHost, Unprepared};
     use crate::factory::worker::{DirectorCitation, DirectorRead, DirectorResult, DirectorState};
 
     const RESULT: &str = crate::factory::worker::FactoryFile::DirectorResult.path();
@@ -5130,7 +5131,7 @@ mod director {
         prepared: AtomicUsize,
     }
 
-    impl DirectorHost for Arc<Waits> {
+    impl SessionHost<Director> for Arc<Waits> {
         fn prepare(
             &self,
             _: WorkspaceId,
@@ -13092,7 +13093,8 @@ mod release_manager {
 
     use super::arbiter::{HEAD, a_repo_in, answer, owned};
     use super::*;
-    use crate::api::release_manager::{Files, ReleaseManagerHost, ReleaseManagers, Unprepared};
+    use crate::api::release_manager::{Files, ReleaseManager, ReleaseManagers};
+    use crate::api::session_job::{SessionHost, Unprepared};
     use crate::factory::release_manager::Placed;
     use crate::factory::worker::ReleaseManagerResult;
 
@@ -13104,7 +13106,7 @@ mod release_manager {
         prepared: AtomicUsize,
     }
 
-    impl ReleaseManagerHost for Arc<Waits> {
+    impl SessionHost<ReleaseManager> for Arc<Waits> {
         fn prepare(
             &self,
             _: WorkspaceId,
@@ -13129,6 +13131,10 @@ mod release_manager {
             _: SessionId,
         ) -> futures::future::BoxFuture<'static, crate::api::arbiter::Look> {
             Box::pin(futures::future::pending())
+        }
+
+        fn transcript(&self, _: SessionId) -> Option<String> {
+            None
         }
 
         fn end(&self, _: WorkspaceId) -> futures::future::BoxFuture<'static, ()> {

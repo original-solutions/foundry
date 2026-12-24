@@ -1,16 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
-use futures::future::BoxFuture;
 
 use super::arbiter::names_head;
 use super::session_job::{
-    self, Kind, LiveHost, Running, plain_factory, remove_stale, write_new, write_result,
+    self, Heard, Kind, Reader, Running, SessionHost, plain_factory, remove_stale, write_new,
+    write_result,
 };
-pub(crate) use super::session_job::{Look, Unprepared};
 use crate::factory::messages::Message;
 use crate::factory::release_manager::{self, Candidate};
 use crate::factory::worker::{ReleaseManagerResult, ReleaseManagerStart};
@@ -36,26 +35,6 @@ const NO_LAST_MESSAGE: &str = "it ended with no last message";
 pub(crate) struct Files {
     pub(super) head: String,
     pub(super) body: String,
-}
-
-pub(crate) trait ReleaseManagerHost: Send + Sync + 'static {
-    fn prepare(
-        &self,
-        workspace: WorkspaceId,
-        files: Files,
-    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>>;
-
-    fn start(
-        &self,
-        workspace: WorkspaceId,
-        start: ArbiterStart,
-        first: Message,
-        stopped: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<SessionId, String>>;
-
-    fn look(&self, session: SessionId) -> BoxFuture<'static, Look>;
-
-    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
 }
 
 #[derive(Default)]
@@ -85,34 +64,6 @@ impl Kind for ReleaseManager {
         sessions
             .start_release_manager_session(workspace, worktree, start, first)
             .await
-    }
-}
-
-impl ReleaseManagerHost for LiveHost<ReleaseManager> {
-    fn prepare(
-        &self,
-        workspace: WorkspaceId,
-        files: Files,
-    ) -> BoxFuture<'static, Result<PathBuf, Unprepared>> {
-        self.prepare_files(workspace, files)
-    }
-
-    fn start(
-        &self,
-        workspace: WorkspaceId,
-        start: ArbiterStart,
-        first: Message,
-        stopped: Arc<AtomicBool>,
-    ) -> BoxFuture<'static, Result<SessionId, String>> {
-        self.open_session(workspace, start, first, stopped)
-    }
-
-    fn look(&self, session: SessionId) -> BoxFuture<'static, Look> {
-        self.look_session(session)
-    }
-
-    fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
-        self.end_sessions(workspace)
     }
 }
 
@@ -173,14 +124,14 @@ fn key(head: &str) -> (String, String) {
 
 #[derive(Clone)]
 pub(crate) struct ReleaseManagers {
-    host: Arc<dyn ReleaseManagerHost>,
+    host: Arc<dyn SessionHost<ReleaseManager>>,
     jobs: Running,
     look_every: Duration,
     limit: Duration,
 }
 
 impl ReleaseManagers {
-    pub(crate) fn new(host: Arc<dyn ReleaseManagerHost>) -> Self {
+    pub(crate) fn new(host: Arc<dyn SessionHost<ReleaseManager>>) -> Self {
         Self {
             host,
             jobs: Running::default(),
@@ -205,12 +156,14 @@ impl ReleaseManagers {
         let key = key(&start.head);
         session_job::begin(&self.jobs, workspace, key, |stopped| {
             Job {
-                workspace,
                 start,
-                host: self.host.clone(),
-                look_every: self.look_every,
-                limit: self.limit,
-                stopped,
+                reader: Reader {
+                    host: self.host.clone(),
+                    workspace,
+                    look_every: self.look_every,
+                    limit: self.limit,
+                    stopped,
+                },
             }
             .run()
         });
@@ -221,55 +174,22 @@ impl ReleaseManagers {
     }
 }
 
-struct Ending {
-    host: Arc<dyn ReleaseManagerHost>,
-    workspace: WorkspaceId,
-    ended: bool,
-}
-
-impl Ending {
-    fn skip(mut self) {
-        self.ended = true;
-    }
-
-    async fn end(mut self) {
-        self.ended = true;
-        let _ = tokio::spawn(self.host.end(self.workspace)).await;
-    }
-}
-
-impl Drop for Ending {
-    fn drop(&mut self) {
-        if !self.ended {
-            tokio::spawn(self.host.end(self.workspace));
-        }
-    }
-}
-
 struct Job {
-    workspace: WorkspaceId,
     start: ReleaseManagerStart,
-    host: Arc<dyn ReleaseManagerHost>,
-    look_every: Duration,
-    limit: Duration,
-    stopped: Arc<AtomicBool>,
+    reader: Reader<ReleaseManager>,
 }
 
 impl Job {
-    fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
-    }
-
     async fn run(self) -> bool {
-        let workspace = self.workspace;
-        let worktree = match self.host.prepare(workspace, self.files()).await {
+        let workspace = self.reader.workspace;
+        let worktree = match self.reader.host.prepare(workspace, self.files()).await {
             Ok(worktree) => worktree,
             Err(unprepared) => {
                 tracing::warn!(%workspace, why = %redact(&unprepared.why), "a release manager's files could not be written");
                 let Some(worktree) = unprepared.worktree else {
                     return false;
                 };
-                if self.stopped() {
+                if self.reader.stopped() {
                     return false;
                 }
                 return self.record(&worktree, &no_answer(FILES_NOT_WRITTEN)).await;
@@ -278,15 +198,15 @@ impl Job {
         if held(&worktree, &self.start.head).await {
             return true;
         }
-        let ended = self.ask(workspace).await;
-        if self.stopped() {
+        let ended = self.ask().await;
+        if self.reader.stopped() {
             return false;
         }
         self.record(&worktree, &ended).await
     }
 
     async fn record(&self, worktree: &Path, result: &ReleaseManagerResult) -> bool {
-        let workspace = self.workspace;
+        let workspace = self.reader.workspace;
         let json = match serde_json::to_string(result) {
             Ok(json) => json,
             Err(error) => {
@@ -311,7 +231,7 @@ impl Job {
         }
     }
 
-    async fn ask(&self, workspace: WorkspaceId) -> ReleaseManagerResult {
+    async fn ask(&self) -> ReleaseManagerResult {
         let start = ArbiterStart {
             project: self.start.project,
             effort: self.start.effort.clone(),
@@ -320,44 +240,20 @@ impl Job {
             line: release_manager::first_message(),
             body: None,
         };
-        let ending = Ending {
-            host: self.host.clone(),
-            workspace,
-            ended: false,
-        };
-        let session = match self
-            .host
-            .start(workspace, start, first, self.stopped.clone())
-            .await
-        {
-            Ok(session) => session,
-            Err(why) => {
-                ending.skip();
+        let message = match self.reader.hear(start, first).await {
+            Heard::Said { message, .. } => message,
+            Heard::NotStarted(why) => {
+                let workspace = self.reader.workspace;
                 tracing::warn!(%workspace, why = %redact(&why), "a release manager session did not start");
                 return no_answer(NOT_STARTED);
             }
-        };
-        let looked = tokio::time::timeout(self.limit, self.watch(session)).await;
-        ending.end().await;
-        let message = match looked {
-            Err(_) => return no_answer(TIMED_OUT),
-            Ok(Look::Ended(message)) if !message.trim().is_empty() => message,
-            Ok(_) => return no_answer(NO_LAST_MESSAGE),
+            Heard::TimedOut => return no_answer(TIMED_OUT),
+            Heard::NoLastMessage => return no_answer(NO_LAST_MESSAGE),
         };
         let waiting: Vec<u64> = self.start.waiting.iter().map(|c| c.number).collect();
         match release_manager::order(&redact(&message), &waiting) {
             Ok(order) => ReleaseManagerResult::Order { order },
             Err(why) => no_answer(why),
-        }
-    }
-
-    async fn watch(&self, session: SessionId) -> Look {
-        loop {
-            tokio::time::sleep(self.look_every).await;
-            match self.host.look(session).await {
-                Look::Running => {}
-                ended => return ended,
-            }
         }
     }
 }
@@ -373,6 +269,7 @@ mod tests {
     use futures::future::BoxFuture;
     use uuid::Uuid;
 
+    use super::super::session_job::{Look, Unprepared};
     use super::*;
     use crate::factory::release_manager::{BODY_PATH, ChangedPath, Placed, TIME_LIMIT};
 
@@ -444,7 +341,7 @@ mod tests {
         }
     }
 
-    impl ReleaseManagerHost for Host {
+    impl SessionHost<ReleaseManager> for Host {
         fn prepare(
             &self,
             _workspace: WorkspaceId,
@@ -494,6 +391,10 @@ mod tests {
                 Script::Gone => Look::Gone,
             };
             Box::pin(async move { look })
+        }
+
+        fn transcript(&self, _session: SessionId) -> Option<String> {
+            None
         }
 
         fn end(&self, _workspace: WorkspaceId) -> BoxFuture<'static, ()> {
