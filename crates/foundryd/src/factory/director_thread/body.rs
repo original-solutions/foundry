@@ -15,6 +15,7 @@ use crate::factory::text::{sanitize, unverified_block};
 pub const KEEP: usize = 20;
 const SUMMARIES: usize = 3;
 const FIRST_OPEN: usize = 5;
+const UNCHECKED: &str = "its issues could not be checked";
 const FULL_LIST: &str =
     "The full list, with every open line, is in `projects.md`, beside this file.";
 
@@ -233,19 +234,27 @@ fn project_lines(projects: &[Project], quiet: bool, lines: Lines) -> String {
     }
     let mut out = String::new();
     let mut others = 0;
+    let mut others_unchecked = 0;
     let mut cut = false;
     for project in projects {
         let name = line(project.name);
         let open = project.open();
         if open.is_empty() {
-            if quiet {
-                out.push_str(&format!("- {name}: nothing open\n"));
-            } else {
-                others += 1;
+            match (quiet, project.unchecked) {
+                (true, true) => out.push_str(&format!("- {name}: {UNCHECKED}\n")),
+                (true, false) => out.push_str(&format!("- {name}: nothing open\n")),
+                (false, true) => others_unchecked += 1,
+                (false, false) => others += 1,
             }
             continue;
         }
-        out.push_str(&format!("- {name}\n"));
+        if project.unchecked {
+            out.push_str(&format!(
+                "- {name}: {UNCHECKED}, so some of these may be finished\n"
+            ));
+        } else {
+            out.push_str(&format!("- {name}\n"));
+        }
         let kept = match lines {
             Lines::Every | Lines::One => open.len(),
             Lines::FirstOpen => open.len().min(FIRST_OPEN),
@@ -265,6 +274,12 @@ fn project_lines(projects: &[Project], quiet: bool, lines: Lines) -> String {
     }
     if others > 0 {
         out.push_str(&format!("- and {others} other projects\n"));
+        cut = true;
+    }
+    if others_unchecked > 0 {
+        out.push_str(&format!(
+            "- and {others_unchecked} other projects, whose issues could not be checked\n"
+        ));
         cut = true;
     }
     if cut {

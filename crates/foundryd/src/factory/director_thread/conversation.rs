@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ use crate::factory::ledger::events::Event;
 use crate::factory::ledger::list::unfinished_events;
 use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::{Hide, WallClock};
+use crate::factory::lifecycle::State;
 use crate::factory::worker::WorkerError;
 use crate::factory::{ActingCoordinator, github_repo};
 use crate::schedule::Hold;
@@ -595,7 +596,13 @@ impl Conversation {
         for project in &settings.projects {
             let mut open = Open::default();
             if let Some(repo) = github_repo(&project.repo) {
-                let held = self.lock().director_records(&repo)?;
+                let (held, runs) = {
+                    let store = self.lock();
+                    (store.director_records(&repo)?, store.runs_of(&repo)?)
+                };
+                let last = last_attempts(&runs);
+                let read = (self.issues)(&repo);
+                open.unchecked = read.is_none();
                 let ruled = unfinished_events(&self.store, &repo)?;
                 open.rulings = ruled
                     .into_iter()
@@ -603,16 +610,30 @@ impl Conversation {
                     .map(|(run, _)| run)
                     .collect();
                 for held in &held {
-                    let run = held.record.run.clone();
-                    match held.record.state {
+                    let lines = match held.record.state {
                         DirectorState::Waiting | DirectorState::Drafting { .. } => {
-                            open.waiting.push(run);
+                            &mut open.waiting
                         }
                         DirectorState::Drafted
                         | DirectorState::Sending
                         | DirectorState::Held
-                        | DirectorState::LeftForPerson => open.drafts.push(run),
-                        _ => {}
+                        | DirectorState::LeftForPerson => &mut open.drafts,
+                        _ => continue,
+                    };
+                    let run = &held.record.run;
+                    if last
+                        .get(&run.issue())
+                        .is_some_and(|last| *last > run.attempt())
+                    {
+                        continue;
+                    }
+                    match waits(read.as_deref(), run.issue()) {
+                        Some(true) => lines.push(run.clone()),
+                        Some(false) => {}
+                        None => {
+                            lines.push(run.clone());
+                            open.unchecked = true;
+                        }
                     }
                 }
                 records.push(held.iter().filter_map(|held| json(&held.record)).collect());
@@ -637,6 +658,29 @@ struct Open {
     rulings: Vec<RunId>,
     waiting: Vec<RunId>,
     unchecked: bool,
+}
+
+fn last_attempts(runs: &[RunId]) -> HashMap<u64, u32> {
+    let mut last = HashMap::new();
+    for run in runs {
+        let attempt = last.entry(run.issue()).or_insert(0);
+        *attempt = run.attempt().max(*attempt);
+    }
+    last
+}
+
+fn waits(read: Option<&IssueSnapshot>, issue: u64) -> Option<bool> {
+    let read = read?;
+    let Some(issue) = read.issue(issue) else {
+        return (!read.cut).then_some(false);
+    };
+    let stopped = [State::Stuck.label(), State::NeedsInfo.label()];
+    Some(
+        issue
+            .labels
+            .iter()
+            .any(|label| stopped.contains(&label.as_str())),
+    )
 }
 
 fn followed(read: &Result<ThreadRead, WorkerError>, from: u64) -> Followed {
