@@ -228,6 +228,21 @@ mod written {
     }
 
     #[test]
+    fn facts_already_written_by_a_pass_cut_short_are_kept_when_the_round_is_read_again() {
+        let mut flow = Flow::ci();
+        flow.started();
+        let kept = Step::review_facts(2, HEAD, Ok(change_of("src/lib.rs"))).to_string();
+        flow.rig.step(&flow.run, &kept);
+        flow.rig
+            .worker
+            .on_review_read(Ok(ReviewRead::from(ReviewState::Done)));
+        let step = flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0))));
+        assert_eq!(step, GateStep::Passed { pr: 12 });
+        assert_eq!(facts_steps(&flow), [kept]);
+        assert_eq!(files_of(&flow), Some(vec![changed("src/lib.rs")]));
+    }
+
+    #[test]
     fn a_round_with_open_findings_writes_its_facts_and_answers_none() {
         let (flow, step) = reviewed(
             read_with(Some(change_of("src/lib.rs")), ""),
