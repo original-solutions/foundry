@@ -78,7 +78,7 @@ use std::time::Duration;
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
     FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey, Keyboard,
-    ManualWorkspace, NotHolding, RunId, SessionTask, StuckCode,
+    ManualWorkspace, MergeQueue, NotHolding, RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
@@ -1118,6 +1118,14 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             }
             if factory.paused {
                 text.push_str(", claims paused");
+            }
+            match factory.merge_queue {
+                MergeQueue::Off => {}
+                MergeQueue::Press => text.push_str(", merge queue on press"),
+                MergeQueue::Auto => text.push_str(", merge queue automatic"),
+            }
+            if !factory.release_manager {
+                text.push_str(", Release Manager off");
             }
             text
         }
