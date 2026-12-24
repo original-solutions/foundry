@@ -28,7 +28,7 @@ use crate::factory::ledger::steps::Step;
 use crate::factory::ledger::{Hide, WallClock};
 use crate::factory::lifecycle::State;
 use crate::factory::worker::WorkerError;
-use crate::factory::{ActingCoordinator, github_repo};
+use crate::factory::{ActingCoordinator, github_repo, watched};
 use crate::schedule::Hold;
 use crate::store::{Store, StoreError};
 
@@ -593,6 +593,7 @@ impl Conversation {
     fn open(&self, settings: &SharedSettings) -> Result<(Vec<Open>, Records), StoreError> {
         let mut all = Vec::new();
         let mut records = Vec::new();
+        let watched: HashSet<_> = watched(settings).iter().map(|one| one.project).collect();
         for project in &settings.projects {
             let mut open = Open::default();
             if let Some(repo) = github_repo(&project.repo) {
@@ -602,7 +603,7 @@ impl Conversation {
                 };
                 let last = last_attempts(&runs);
                 let read = (self.issues)(&repo);
-                open.unchecked = read.is_none();
+                open.unchecked = read.is_none() && watched.contains(&project.id);
                 let ruled = unfinished_events(&self.store, &repo)?;
                 open.rulings = ruled
                     .into_iter()
@@ -1036,7 +1037,7 @@ mod tests {
     };
     use foundry_proto::factory::{
         DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, FactorySettings,
-        Provider, RunEvent, RunId,
+        ProjectFactory, Provider, RunEvent, RunId,
     };
     use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
     use foundry_proto::record::{AnyRecord, MachineSample, Record, Session};
@@ -2937,9 +2938,23 @@ mod tests {
                 );
             }
 
+            fn factories_on(rig: &Rig) {
+                rig.settings(|settings| {
+                    for project in &settings.projects {
+                        let on = ProjectFactory {
+                            on: true,
+                            logins: vec!["tom".into()],
+                            ..ProjectFactory::default()
+                        };
+                        settings.project_factory.insert(project.id, on);
+                    }
+                });
+            }
+
             #[test]
             fn issues_that_could_not_be_read_keep_the_lines_and_are_said() {
                 let mut rig = given_three(&DirectorState::LeftForPerson);
+                factories_on(&rig);
                 rig.another_machine_writes(stopped(ACME, 4, DirectorState::Waiting, "four"));
                 rig.another_machine_writes(attempt(ACME, 2, 2));
                 rig.told(ACME, None);
@@ -2961,6 +2976,56 @@ mod tests {
                     assert!(file.contains(&format!("- foundry: {said}\n")), "{file}");
                     assert!(!file.contains("nothing open"), "{file}");
                 }
+            }
+
+            #[test]
+            fn a_project_whose_factory_runs_is_not_marked_once_its_issues_were_read() {
+                let mut rig = given_three(&DirectorState::LeftForPerson);
+                factories_on(&rig);
+                rig.told(ACME, Some(read(&[(1, STUCK)])));
+                rig.told(FOUNDRY, Some(read(&[])));
+                let files = given(&mut rig);
+
+                assert_eq!(
+                    acme_lines(&files),
+                    ["- acme", "  - Draft open: tom/acme#1, attempt 1"]
+                );
+                let projects = text(&files, "projects.md");
+                assert!(projects.contains("- foundry: nothing open\n"), "{projects}");
+            }
+
+            #[test]
+            fn a_project_whose_factory_does_not_run_is_not_checked_only_when_it_has_a_line_to_check()
+             {
+                let mut rig = two_projects();
+                rig.told(ACME, None);
+                rig.told(FOUNDRY, None);
+                rig.another_machine_writes(stopped(ACME, 1, DirectorState::Drafted, "one"));
+                let files = given(&mut rig);
+
+                assert_eq!(
+                    text(&files, "projects.md"),
+                    [
+                        "# Projects",
+                        "",
+                        "- foundry: nothing open",
+                        "- acme: its issues could not be checked, so some of these may be finished",
+                        "  - Draft open: tom/acme#1, attempt 1",
+                        "",
+                    ]
+                    .join("\n")
+                );
+            }
+
+            #[test]
+            fn a_project_whose_factory_does_not_run_lists_a_ruling_with_no_word_on_its_issues() {
+                let mut rig = two_projects();
+                rig.told(ACME, None);
+                rig.another_machine_writes(ruling(8));
+                assert_eq!(
+                    acme_lines(&given(&mut rig)),
+                    ["- acme", "  - Ruling in flight: tom/acme#8, attempt 1"]
+                );
             }
 
             #[test]

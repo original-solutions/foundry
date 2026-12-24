@@ -248,13 +248,12 @@ fn project_lines(projects: &[Project], quiet: bool, lines: Lines) -> String {
             }
             continue;
         }
-        if project.unchecked {
-            out.push_str(&format!(
-                "- {name}: {UNCHECKED}, so some of these may be finished\n"
-            ));
-        } else {
-            out.push_str(&format!("- {name}\n"));
-        }
+        let judged = !project.drafts.is_empty() || !project.waiting.is_empty();
+        out.push_str(&match (project.unchecked, judged) {
+            (true, true) => format!("- {name}: {UNCHECKED}, so some of these may be finished\n"),
+            (true, false) => format!("- {name}: {UNCHECKED}\n"),
+            (false, _) => format!("- {name}\n"),
+        });
         let kept = match lines {
             Lines::Every | Lines::One => open.len(),
             Lines::FirstOpen => open.len().min(FIRST_OPEN),
@@ -1187,6 +1186,24 @@ mod tests {
                     &files.projects,
                     "- unread too: its issues could not be checked\n",
                 );
+            }
+
+            #[test]
+            fn only_a_draft_or_a_waiting_run_is_said_to_be_perhaps_finished() {
+                let (one, two) = ([run(1)], [run(2)]);
+                let unread = |drafts, rulings, waiting| Project {
+                    unchecked: true,
+                    ..project(1, "unread", drafts, rulings, waiting)
+                };
+                let head = |project: Project| {
+                    let lines = project_lines(&[project], true, Lines::Every);
+                    lines.lines().next().unwrap().to_owned()
+                };
+                let said = "- unread: its issues could not be checked";
+                let doubted = format!("{said}, so some of these may be finished");
+                assert_eq!(head(unread(&[], &one, &[])), said);
+                assert_eq!(head(unread(&two, &one, &[])), doubted);
+                assert_eq!(head(unread(&[], &one, &two)), doubted);
             }
 
             #[test]
