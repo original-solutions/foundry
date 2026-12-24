@@ -434,6 +434,7 @@ pub(super) fn read_session(
                 workspace,
                 terminal: setup_terminal(run, entry.role),
                 model: entry.model.clone().unwrap_or_default(),
+                ran_model: None,
                 state: shown,
                 name: None,
                 since: None,

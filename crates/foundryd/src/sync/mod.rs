@@ -716,6 +716,7 @@ mod tests {
                 workspace: WorkspaceId(uuid::Uuid::from_u128(2)),
                 terminal: TerminalId(uuid::Uuid::from_u128(3)),
                 model: "opus".into(),
+                ran_model: None,
                 state: SessionState::Working,
                 name: None,
                 since: Some(1_764_547_200_000),

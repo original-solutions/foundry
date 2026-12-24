@@ -507,8 +507,8 @@ describe("the model picker", () => {
     expect(popover.getByRole("textbox", { name: "Search models" }).getAttribute("placeholder")).toBe("Search models");
     expect(within(popover.getByRole("group", { name: "Models" })).queryAllByRole("option")).toEqual([]);
     expect(popover.queryByRole("listbox")).toBeNull();
-    expect(models(popover).map((o) => o.textContent)).toEqual(["opus", "sonnet", "haiku", "fable"]);
-    expect(models(popover).map((o) => o.getAttribute("aria-pressed"))).toEqual(["true", "false", "false", "false"]);
+    expect(models(popover).map((o) => o.textContent)).toEqual(["opus", "sonnet", "haiku", "fable", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-2", "claude-fable-5-1"]);
+    expect(models(popover).filter((o) => o.getAttribute("aria-pressed") === "true").map((o) => o.textContent)).toEqual(["opus"]);
     expect(popover.getByRole("button", { name: "Custom model…" })).toBeDefined();
     expect(efforts(popover)).toEqual(["auto", "low", "medium", "high", "xhigh", "max"]);
   });
@@ -517,7 +517,7 @@ describe("the model picker", () => {
     const dialog = await openWith();
     const popover = await picker(dialog);
     fireEvent.change(popover.getByRole("textbox", { name: "Search models" }), { target: { value: "SON" } });
-    expect(models(popover).map((o) => o.textContent)).toEqual(["sonnet"]);
+    expect(models(popover).map((o) => o.textContent)).toEqual(["sonnet", "claude-sonnet-5-6", "claude-sonnet-5-5"]);
   });
 
   it("takes a custom model typed in the row on Enter", async () => {
@@ -548,6 +548,18 @@ describe("the model picker", () => {
     start(dialog);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(calls).toEqual([{ url: "/api/workspaces/w1/sessions", method: "POST", body: { model: "haiku", effort: "xhigh" } }]);
+  });
+
+  it("sends the full id of a version picked from the list", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const dialog = await openWith();
+    const popover = await picker(dialog);
+    fireEvent.click(popover.getByRole("button", { name: "claude-opus-5-5" }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("model-picker-popover")).toBeNull());
+    start(dialog);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls[0].body).toEqual({ model: "claude-opus-5-5" });
   });
 
   it("sends the model alone, as before, with no defaults stored and nothing picked", async () => {

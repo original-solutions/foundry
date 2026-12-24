@@ -658,3 +658,46 @@ describe("the work under way on an issue or pull request", () => {
     });
   });
 });
+
+describe("the model version a session ran, in the palette", () => {
+  const NOW = 1_800_000_000_000;
+  const gone = session(ME, "s2", "w2", "t2", "finished", { since: NOW - 60_000, ran_model: "claude-opus-5-6" });
+  const all = () =>
+    destinations(
+      fleet(
+        [
+          sample(ME, 1),
+          workspace(ME, "w1", "fix login"),
+          terminal(ME, "t1", "w1", "running"),
+          session(ME, "s1", "w1", "t1", "working", { ran_model: "claude-opus-5-6" }),
+          workspace(ME, "w2", "tidy readme"),
+          terminal(ME, "t2", "w2", "exited", { deleted: true }),
+          { ...gone, body: { ...gone.body, conversation: "c2" } } as AnyRecord,
+          workspace(ME, "w3", "far away"),
+          terminal(ME, "t3", "w3", "running"),
+          session(ME, "s3", "w3", "t3", "working", { model: "sonnet" }),
+        ],
+        settings(),
+        {},
+        undefined,
+        undefined,
+        { now: NOW },
+      ),
+      [],
+      undefined,
+      NOW,
+    );
+
+  it.each(["opus", "opus 5.6", "claude-opus-5-6"])("finds the live session and the settled one by %s", (query) => {
+    expect(
+      search(all(), query)
+        .map((d) => d.key)
+        .sort(),
+    ).toEqual(["settled:s2", "t1"]);
+  });
+
+  it("is in a live session's title and under a settled one's", () => {
+    expect(all().find((d) => d.key === "t1")).toMatchObject({ title: "fix login / opus 5.6" });
+    expect(all().find((d) => d.key === "settled:s2")).toMatchObject({ subtitle: "opus 5.6" });
+  });
+});

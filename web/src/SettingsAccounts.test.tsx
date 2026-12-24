@@ -443,7 +443,7 @@ describe("SettingsAccounts edits", () => {
     expect(effortControl().value).toBe("low");
     fireEvent.click(screen.getByRole("button", { name: "Model claude-sonnet-5-5[1m]" }));
     const popover = within(await screen.findByTestId("model-picker-popover"));
-    expect(within(popover.getByRole("group", { name: "Models" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["opus", "sonnet", "haiku", "fable"]);
+    expect(within(popover.getByRole("group", { name: "Models" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["opus", "sonnet", "haiku", "fable", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-2", "claude-fable-5-1"]);
     expect((popover.getByRole("textbox", { name: "Custom model" }) as HTMLInputElement).value).toBe("claude-sonnet-5-5[1m]");
   });
 

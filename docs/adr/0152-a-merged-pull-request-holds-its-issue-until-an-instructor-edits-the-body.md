@@ -1,4 +1,4 @@
-# 151. A merged pull request holds its issue until an instructor edits the body
+# 152. A merged pull request holds its issue until an instructor edits the body
 
 Status: accepted, 2026-12-24
 

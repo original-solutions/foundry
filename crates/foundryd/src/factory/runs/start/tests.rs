@@ -3436,6 +3436,46 @@ mod the_launch {
             assert_eq!(start_sessions(&rig).len(), 4);
         }
 
+        mod credential_link_wait {
+            use std::sync::atomic::Ordering;
+
+            use super::*;
+            use crate::sandbox::CREDENTIALS_REASON;
+
+            #[test]
+            fn a_launch_refused_for_a_link_for_fifteen_minutes_is_stuck_with_that_reason() {
+                let refusal = format!(
+                    "{CREDENTIALS_REASON}: the link ~/.aws/credentials leads out to a place the sandbox does not close"
+                );
+                let mut rig = Rig::new();
+                rig.worker.on_create(Ok(ws_id()));
+                let run = claim_run(&rig);
+                pass(&rig, &run);
+                show_workspace(&mut rig);
+                let cell = clocked(&mut rig);
+                let refuse = |rig: &Rig| {
+                    rig.worker
+                        .on_start_session(Err(WorkerError::Held(refusal.clone())));
+                };
+                refuse(&rig);
+                assert!(advance(&rig.ctx(), &run).is_err());
+                cell.fetch_add(SANDBOX_LAST_WAIT, Ordering::SeqCst);
+                refuse(&rig);
+                assert_eq!(
+                    pass(&rig, &run),
+                    StartStep::Stuck {
+                        reason: CREDENTIALS_REASON.into()
+                    }
+                );
+                let events = rig.events(&run);
+                let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+                assert_eq!(stuck.data["reason"], refusal);
+                let comment = stuck_comment(&rig);
+                assert!(comment.contains(CREDENTIALS_REASON), "{comment}");
+                assert!(!comment.contains(".aws"), "{comment}");
+            }
+        }
+
         mod sandbox_wait {
             use std::sync::atomic::Ordering;
 
