@@ -295,6 +295,8 @@ A stuck run can offer either button, both or neither. They sit side by side on i
 
 If the factory refuses, its reason shows under the box and your message stays in it. When the reason is that no slot is free or the session's machine is offline or paused, try again later. A machine with **Max sessions** 0 counts as paused. A machine at its session, load or disk limits does not stop a resume you ask for. If the resume fails after the factory took it up, the card's reason says why.
 
+When a run offers neither button, read the factory's last comment on the issue, fix the cause, then move the issue to `factory:ready`.
+
 ### Answer the Director's question
 
 When the Director cannot tell whether a disputed review finding needs a change, the run is stuck and the factory's comment on the issue opens with a question. It lists two to four choices, links the pull request, and gives one line to paste for each choice.
@@ -307,9 +309,9 @@ Only an instructor's comment answers. If you paste two lines for the same findin
 
 Findings the Director was sure about are listed under the question as already decided. They are applied once you have answered: the factory posts the ones that need no change on the pull request as the project's **Director** login, for your decision, and gives the others to the build session to fix.
 
-Answering does not edit the issue. To change what the issue asks for, edit the issue.
+A comment on the issue does not answer, and does not resume the run while the question is open.
 
-When a run offers neither button, read the factory's last comment on the issue, fix the cause, then move the issue to `factory:ready`.
+Answering does not edit the issue. To change what the issue asks for, edit the issue.
 
 ### The Director
 
