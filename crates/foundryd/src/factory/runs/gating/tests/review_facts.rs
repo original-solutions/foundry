@@ -261,6 +261,60 @@ mod written {
         );
         assert_eq!(facts_steps(&flow), Vec::<String>::new());
     }
+
+    #[test]
+    fn a_result_file_left_by_a_post_that_wrote_nothing_is_not_read_as_the_rounds_verdict() {
+        for text in [
+            result(10, "open", 1, (1, 0)),
+            result(0, "done", 1, (0, 0)),
+            "not a result file".to_owned(),
+        ] {
+            let (flow, step) = reviewed(unposted(), &text);
+            assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+            let steps = flow.rig.steps(&flow.run);
+            assert!(
+                steps
+                    .iter()
+                    .any(|step| step.starts_with("review-could-not-run ")
+                        && step.contains("the review was not posted: post wrote no result")),
+                "{steps:?}"
+            );
+            for never in ["review-facts ", "review-ended ", "review-saved "] {
+                assert!(
+                    !steps.iter().any(|step| step.starts_with(never)),
+                    "{steps:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_that_wrote_outside_its_directory_still_sticks_when_post_wrote_nothing() {
+        let mut flow = Flow::ci();
+        flow.started();
+        flow.show(SessionState::Finished);
+        flow.rig.worker.on_review_read(Ok(unposted()));
+        flow.rig.worker.on_factory_file(Ok(FileRead {
+            head: HEAD.into(),
+            text: Some(result(10, "open", 1, (1, 0))),
+            status: vec!["src/lib.rs".into()],
+            ..FileRead::default()
+        }));
+        assert!(matches!(flow.go(), GateStep::Stuck { .. }));
+        assert!(
+            flow.rig
+                .steps(&flow.run)
+                .iter()
+                .all(|step| !step.starts_with("review-could-not-run "))
+        );
+    }
+
+    fn unposted() -> ReviewRead {
+        ReviewRead {
+            posted: Some(false),
+            ..read_with(Some(change_of("src/lib.rs")), "")
+        }
+    }
 }
 
 mod read_back {

@@ -2221,6 +2221,7 @@ pub(super) mod tests {
                 (0, None),
                 (10, None),
                 (15, None),
+                (1, Some(false)),
                 (2, Some(false)),
                 (9, Some(false)),
             ] {
@@ -2235,6 +2236,20 @@ pub(super) mod tests {
                 assert_eq!(read.state, ReviewState::Done, "post exited {code}");
                 assert_eq!(read.posted, posted, "post exited {code}");
             }
+        }
+
+        #[tokio::test]
+        async fn a_done_round_whose_post_was_killed_says_post_wrote_nothing() {
+            let rig = Rig::new(0);
+            post_ends(&rig, "kill -9 $$");
+            let (base, head) = committed(&rig);
+            begin(&rig, &base, &head);
+            rig.until_reviewing().await;
+            rig.write(REVIEW_RESULT, &verdict("open", &head));
+            rig.release();
+            let read = ended(&rig, &head).await;
+            assert_eq!(read.state, ReviewState::Done);
+            assert_eq!(read.posted, Some(false));
         }
 
         #[tokio::test]
@@ -2257,9 +2272,13 @@ pub(super) mod tests {
         }
 
         fn post_exits(rig: &Rig, code: i32) {
+            post_ends(rig, &format!("exit {code}"));
+        }
+
+        fn post_ends(rig: &Rig, last: &str) {
             let script = std::fs::read_to_string(&rig.host.program).unwrap();
             let steps = script.strip_suffix("exit 0\n").unwrap();
-            std::fs::write(&rig.host.program, format!("{steps}exit {code}\n")).unwrap();
+            std::fs::write(&rig.host.program, format!("{steps}{last}\n")).unwrap();
         }
 
         #[tokio::test]
