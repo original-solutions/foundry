@@ -13941,6 +13941,28 @@ mod merge_queue {
     }
 
     #[test]
+    fn a_skipped_check_waits_for_a_run_that_does_not_name_it_yet() {
+        let skipped = || rows(vec![job("check", "completed", Some("skipped"))]);
+        let unnamed = || rows(vec![job("deploy", "in_progress", None)]);
+        let pending = (
+            RefCheckState::Pending,
+            "in_progress".to_owned(),
+            Some("8".to_owned()),
+        );
+        for (skips, waits, jobs) in [
+            (1, 2, [skipped(), unnamed()]),
+            (2, 1, [unnamed(), skipped()]),
+        ] {
+            let done = run(7, skips, "completed");
+            let going = run(8, waits, "in_progress");
+            for listed in [vec![done.clone(), going.clone()], vec![going, done]] {
+                let [first, second] = jobs.clone();
+                assert_eq!(standing(vec![rows(listed), first, second]), pending);
+            }
+        }
+    }
+
+    #[test]
     fn a_link_that_does_not_point_at_github_is_not_passed_on() {
         let read = standing(vec![
             rows(vec![with(

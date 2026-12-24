@@ -869,8 +869,16 @@ impl Repo {
         let tip = self.tips.get(branch).cloned().ok_or_else(not_found)?;
         self.known(head).ok_or_else(not_found)?;
         self.learn(&tip);
+        let moved = || TrackerError::Other {
+            kind: OtherKind::Parse,
+            message: "the merge is not of the two commits asked for".into(),
+        };
         if self.holds(&tip, head) {
-            return Ok(QueueMerge::Nothing);
+            return if tip == base {
+                Ok(QueueMerge::Nothing)
+            } else {
+                Err(moved())
+            };
         }
         let tree = match self.join(branch, &tip, head) {
             FakeMerge::Tree(tree) => tree,
@@ -885,10 +893,7 @@ impl Repo {
         self.commits.insert(sha.clone(), shape);
         self.move_tip(branch, &sha);
         if tip != base {
-            return Err(TrackerError::Other {
-                kind: OtherKind::Parse,
-                message: "the merge is not of the two commits asked for".into(),
-            });
+            return Err(moved());
         }
         if tree == base_tree {
             return Ok(QueueMerge::Nothing);
@@ -4819,6 +4824,14 @@ mod merge_queue {
         ])
     }
 
+    fn tip_call(branch: &str) -> Vec<String> {
+        args(&["api", &format!("repos/{REPO}/git/ref/heads/{branch}")])
+    }
+
+    fn tip_answer(sha: &str) -> Answer {
+        Answer::ok(serde_json::json!({"object": {"type": "commit", "sha": sha}}).to_string())
+    }
+
     fn merge_call(head: &str) -> Vec<String> {
         args(&[
             "api",
@@ -5003,10 +5016,30 @@ mod merge_queue {
             },
             Case {
                 name: "a head that is in the base",
-                gh: vec![base(), (merge_call(TIP), Answer::ok(""))],
+                gh: vec![
+                    base(),
+                    (merge_call(TIP), Answer::ok("")),
+                    (tip_call(BUILD), tip_answer(TIP)),
+                ],
                 fake: built(None),
                 ask: merge(TIP, TIP),
                 says: "Nothing",
+            },
+            Case {
+                name: "a merge sent again after its answer was lost",
+                gh: vec![
+                    base(),
+                    (merge_call(HEAD), Answer::ok("")),
+                    (tip_call(BUILD), tip_answer(MADE)),
+                ],
+                fake: Box::new(|hub| {
+                    hub.create_queue_ref(REPO, BUILD, TIP).unwrap();
+                    hub.lose(Op::MergeIntoQueueRef, 1);
+                    hub.merge_into_queue_ref(REPO, BUILD, TIP, HEAD)
+                        .unwrap_err();
+                }),
+                ask: merge(TIP, HEAD),
+                says: "Err(Parse)",
             },
             Case {
                 name: "a head whose squash is in the base",

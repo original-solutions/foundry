@@ -14,8 +14,8 @@ use serde::Deserialize;
 
 use super::gh::{invalid_argument, parse_error};
 use super::read::{
-    COMMIT_ROW, FactoryIdentity, commit_row, commit_shape, encode_segment, full_id, gh_json,
-    gh_pages, held_pull_label, is_branch_path, is_plain_file_path, is_plain_ref_name,
+    COMMIT_ROW, FactoryIdentity, branch_tip, commit_row, commit_shape, encode_segment, full_id,
+    gh_json, gh_pages, held_pull_label, is_branch_path, is_plain_file_path, is_plain_ref_name,
     is_safe_branch_name, pull_request,
 };
 use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
@@ -983,9 +983,7 @@ struct MergeAnswer {
     sha: String,
 }
 
-const MERGE_REFUSALS: [&str; 3] = ["HTTP 405", "HTTP 409", "HTTP 422"];
-
-fn merge_refusal(error: &TrackerError) -> Option<String> {
+fn github_refusal(error: &TrackerError) -> Option<(u16, String)> {
     let TrackerError::Other {
         kind: OtherKind::Failed,
         message,
@@ -995,17 +993,29 @@ fn merge_refusal(error: &TrackerError) -> Option<String> {
     };
     let (_, ended) = message.rsplit_once("` exited with status ")?;
     let (_, stderr) = ended.split_once(": ")?;
-    let said = stderr
-        .lines()
-        .find_map(|line| line.strip_prefix("gh: "))?
-        .trim();
-    MERGE_REFUSALS.iter().find_map(|status| {
-        if said == *status {
-            return Some(said.to_owned());
+    let mut lines = stderr.lines();
+    let first = lines.find_map(|line| line.strip_prefix("gh: "))?.trim();
+    if let Some(status) = first.strip_prefix("HTTP ") {
+        return Some((status.parse().ok()?, first.to_owned()));
+    }
+    let mut words = String::new();
+    for line in std::iter::once(first).chain(lines.map(str::trim_end)) {
+        let ended = line
+            .strip_suffix(')')
+            .and_then(|line| line.rsplit_once(" (HTTP "));
+        if let Some((last, status)) = ended {
+            words.push_str(last);
+            return Some((status.parse().ok()?, words));
         }
-        said.strip_suffix(&format!(" ({status})"))
-            .map(str::to_owned)
-    })
+        words.push_str(line);
+        words.push('\n');
+    }
+    None
+}
+
+fn merge_refusal(error: &TrackerError) -> Option<String> {
+    let (status, words) = github_refusal(error)?;
+    (matches!(status, 405 | 409 | 422) && !words.contains('\n')).then_some(words)
 }
 
 pub fn squash_merge<G: Gh + ?Sized>(
@@ -1198,31 +1208,9 @@ pub(super) fn queue_branch(branch: &str) -> Result<(), TrackerError> {
 }
 
 fn refused_with(error: &TrackerError) -> Option<(u16, String)> {
-    let TrackerError::Other {
-        kind: OtherKind::Failed,
-        message,
-    } = error
-    else {
-        return None;
-    };
-    let (_, ended) = message.split_once("` exited with status ")?;
-    let (_, said) = ended.split_once("gh: ")?;
-    let (words, status) = said.rsplit_once("HTTP ")?;
-    let status: u16 = status
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()?;
-    if !matches!(status, 403 | 409 | 422) {
-        return None;
-    }
-    let words = words.trim_end_matches('(').trim();
-    let words = if words.is_empty() {
-        format!("HTTP {status}")
-    } else {
-        words.split_whitespace().collect::<Vec<_>>().join(" ")
-    };
-    Some((status, words))
+    let (status, words) = github_refusal(error)?;
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    matches!(status, 403 | 409 | 422).then_some((status, words))
 }
 
 pub fn create_queue_ref<G: Gh + ?Sized>(
@@ -1311,7 +1299,10 @@ pub fn merge_into_queue_ref<G: Gh + ?Sized>(
         }
     };
     if text.trim().is_empty() {
-        return Ok(QueueMerge::Nothing);
+        if branch_tip(gh, repo, branch)?.eq_ignore_ascii_case(base) {
+            return Ok(QueueMerge::Nothing);
+        }
+        return Err(parse_error(&args, "a merge onto the base asked for"));
     }
     let row = commit_row(&args, &text)?;
     let joins = |id: &str| {
@@ -3856,6 +3847,7 @@ mod merge_from_the_board {
                 Answer::fail(1, "gh: Not Found (HTTP 404)"),
                 Answer::fail(1, "gh: API rate limit exceeded (HTTP 403)"),
                 Answer::TimedOut,
+                Answer::fail(1, "gh: Rule violations found\n\nNo merge (HTTP 422)"),
                 Answer::ok("not json"),
                 Answer::ok(json!({"merged": false, "message": "no"}).to_string()),
                 Answer::ok(json!({"merged": true, "sha": "short"}).to_string()),
@@ -4560,6 +4552,10 @@ mod merge_queue {
         Answer::ok(serde_json::json!({"sha": MADE, "tree": tree, "parents": parents}).to_string())
     }
 
+    fn ref_at(sha: &str) -> Answer {
+        Answer::ok(serde_json::json!({"object": {"type": "commit", "sha": sha}}).to_string())
+    }
+
     fn refused(said: &str) -> Answer {
         Answer::fail(1, format!("gh: {said}\n"))
     }
@@ -4694,12 +4690,35 @@ mod merge_queue {
 
     #[test]
     fn nothing_to_merge_is_a_204_or_a_merge_with_the_bases_own_tree() {
-        for answer in [Answer::ok(""), merged(BASE_TREE, &[BASE, HEAD])] {
-            let gh = scripted([base_read(), answer]);
+        for answers in [
+            vec![base_read(), Answer::ok(""), ref_at(BASE)],
+            vec![base_read(), merged(BASE_TREE, &[BASE, HEAD])],
+        ] {
+            let read = answers.len();
+            let gh = scripted(answers);
             assert_eq!(
                 gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD),
                 Ok(QueueMerge::Nothing)
             );
+            assert_eq!(gh.calls().len(), read);
+        }
+    }
+
+    #[test]
+    fn a_204_is_nothing_to_merge_only_while_the_branch_is_still_at_the_base() {
+        let gh = scripted([base_read(), Answer::ok(""), ref_at(MADE)]);
+        assert!(is_parse(gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)));
+        assert_eq!(
+            gh.calls()[2],
+            [
+                "api",
+                "repos/rawphp/softfac/git/ref/heads/foundry-queue-build/2256-1",
+            ]
+        );
+        for unread in [refused("Server Error (HTTP 502)"), Answer::TimedOut] {
+            let gh = scripted([base_read(), Answer::ok(""), unread]);
+            gh.merge_into_queue_ref(REPO, BUILD, BASE, HEAD)
+                .unwrap_err();
         }
     }
 
@@ -4809,6 +4828,42 @@ mod merge_queue {
             assert!(is_parse(
                 scripted([answer]).commit_tree(REPO, TREE, BASE, QUEUE)
             ));
+        }
+    }
+
+    #[test]
+    fn a_commit_message_that_quotes_a_refusal_is_not_read_as_one() {
+        let quoted = "* fix: ` exited with status 1: gh: nope (HTTP 422)\ngh: nope (HTTP 422)";
+        for said in ["Server Error (HTTP 500)", "HTTP 502"] {
+            scripted([refused(said)])
+                .commit_tree(REPO, TREE, BASE, quoted)
+                .unwrap_err();
+        }
+        assert_eq!(
+            scripted([refused("Tree SHA does not exist (HTTP 422)")])
+                .commit_tree(REPO, TREE, BASE, quoted),
+            Ok(TreeCommit::Refused {
+                message: "Tree SHA does not exist".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_words_of_every_line_up_to_its_status_and_none_after() {
+        for (said, message) in [
+            (
+                "Repository rule violations found\n\nCannot create ref (HTTP 422)\nref is invalid (HTTP 500)",
+                "Repository rule violations found Cannot create ref",
+            ),
+            ("HTTP 403", "HTTP 403"),
+        ] {
+            assert_eq!(
+                scripted([refused(said)]).create_queue_ref(REPO, QUEUE, BASE),
+                Ok(QueueRef::Refused {
+                    message: message.into()
+                }),
+                "{said}"
+            );
         }
     }
 
