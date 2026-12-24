@@ -10,9 +10,11 @@ function TryAgain({ project, name, seen }: HeadLine) {
   const label = busy ? "Trying again…" : "Try again";
   return (
     <>
-      <button type="button" aria-label={name === undefined ? undefined : `${label}: ${name}`} disabled={busy} onClick={() => send.mutate(seen)} className={`${look(true)} disabled:opacity-60`}>
-        {label}
-      </button>
+      <div className="flex w-full">
+        <button type="button" aria-label={name === undefined ? undefined : `${label}: ${name}`} disabled={busy} onClick={() => send.mutate(seen)} className={`${look(true)} disabled:opacity-60`}>
+          {label}
+        </button>
+      </div>
       {send.isError && (
         <p role="alert" className={`min-w-0 text-xs wrap-anywhere ${TONE.err}`}>
           {send.error.message}
