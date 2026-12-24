@@ -20148,7 +20148,8 @@ mod the_snapshot {
 
         #[test]
         fn a_pass_that_does_not_reach_a_good_read_tells_none_until_one_does() {
-            let ends: [(&str, fn(&mut Rig), fn(&mut Rig)); 3] = [
+            type Step = fn(&mut Rig);
+            let ends: [(&str, Step, Step); 3] = [
                 (
                     "the search failed",
                     |rig| {

@@ -1164,7 +1164,7 @@ mod tests {
             #[test]
             fn it_is_still_said_when_the_quiet_projects_are_folded_and_the_lines_counted() {
                 let asked = message(9, ASKED);
-                let open: Vec<_> = (1..=3_000).map(|issue| run(issue)).collect();
+                let open: Vec<_> = (1..=3_000).map(run).collect();
                 let projects = [
                     unchecked(1, "busy", &open),
                     unchecked(2, "unread", &[]),
