@@ -88,6 +88,37 @@ describe("ReplyText", () => {
     expect(all(root, ":scope > div > p")).toEqual(["Done"]);
   });
 
+  it("shows a paragraph and then a fence after blank lines under a two-digit item as parts of that item", () => {
+    const root = shown("10. Deploy:\n\n    Run this:\n\n    ```yaml\n    - run: x\n    ```\n11. Check");
+    const items = root.querySelectorAll(":scope > div > ol > li");
+    expect(items).toHaveLength(2);
+    expect(all(items[0], ":scope > p")).toEqual(["Run this:"]);
+    expect(all(items[0], ":scope > pre")).toEqual(["```yaml\n- run: x\n```"]);
+    expect(root.querySelectorAll("ol ul, :scope > div > p")).toHaveLength(0);
+    expect(items[1].textContent).toBe("Check");
+  });
+
+  it("shows a paragraph and then a fence after blank lines under a nested item as parts of that item", () => {
+    const root = shown("- a\n  - b\n\n    Run this:\n\n    ```yaml\n    - run: x\n    ```\n- c");
+    expect(all(root, "ul ul > li > p")).toEqual(["Run this:"]);
+    expect(all(root, "ul ul > li > pre")).toEqual(["```yaml\n- run: x\n```"]);
+    expect(root.querySelectorAll("ul ul ul, :scope > div > p")).toHaveLength(0);
+    expect(root.querySelector(":scope > div > ul")?.children).toHaveLength(2);
+  });
+
+  it("ends a list at a paragraph after a blank line that is not indented to the item's text", () => {
+    const root = shown("10. Deploy\n\n  Then rest");
+    expect(all(root, "ol > li")).toEqual(["Deploy"]);
+    expect(all(root, ":scope > div > p")).toEqual(["  Then rest"]);
+  });
+
+  it("keeps an item's fence whole when its code is not indented, and goes on with the list after it", () => {
+    const root = shown("1. Run:\n\n   ```\nnpm ci\n   ```\n2. Next\n\nDone");
+    expect(all(root, "pre")).toEqual(["```\nnpm ci\n```"]);
+    expect(all(root, ":scope > div > ol > li")).toEqual(["Run:```\nnpm ci\n```", "Next"]);
+    expect(all(root, ":scope > div > p")).toEqual(["Done"]);
+  });
+
   it("keeps a list with blank lines between its items and before a nested bullet as one list", () => {
     const root = shown("1. Answer #12\n\n   - run `cargo fmt`\n\n2. Retry #14");
     const lists = root.querySelectorAll(":scope > div > ol");
@@ -265,6 +296,8 @@ describe("ReplyText", () => {
     ["three **PR**s open", ["PR"], "three PRs open"],
     ["**see src/**/*.ts** first", ["see src/**/*.ts"], "see src/**/*.ts first"],
     ["2**10 and 2**20 is **big**", ["big"], "2**10 and 2**20 is big"],
+    ["Access is **read**/**write**/**admin**", ["read", "write", "admin"], "Access is read/write/admin"],
+    ["Waiting on **#12**/**#14**/**#15**", ["#12", "#14", "#15"], "Waiting on #12/#14/#15"],
   ])("bolds a word next to a slash or a suffix, and still leaves a glob or a power as typed: %s", (text, strong, plain) => {
     const root = shown(text);
     expect(all(root, "strong")).toEqual(strong);
