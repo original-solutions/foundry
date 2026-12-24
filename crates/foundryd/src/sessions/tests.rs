@@ -10674,6 +10674,14 @@ mod limit {
         until("limit_done to be written", || !done(run).is_empty()).await;
     }
 
+    async fn until_exit_applied(run: &Run) {
+        run.f.until_state(run.id, SessionState::Finished).await;
+        until("the exit to be applied", || {
+            run.f.sessions.inner.live(run.id).is_none()
+        })
+        .await;
+    }
+
     async fn restart(run: &mut Run, before_adopt: impl FnOnce(&Sessions)) {
         let f = &mut run.f;
         f.server.abort();
@@ -10968,7 +10976,7 @@ mod limit {
         let mut run = scheduled_with("- wait_input\n- exit: 0\n", Some((None, None))).await;
         working(&run).await;
         run.f.enter(run.id).await;
-        run.f.until_state(run.id, SessionState::Finished).await;
+        until_exit_applied(&run).await;
         note(
             &run.f,
             run.schedule,
@@ -11049,7 +11057,7 @@ mod limit {
             .await;
             working(&run).await;
             run.f.enter(run.id).await;
-            run.f.until_state(run.id, SessionState::Finished).await;
+            until_exit_applied(&run).await;
             over_notify(&run);
             restart(&mut run, |_| {}).await;
             assert!(done(&run).is_empty());
