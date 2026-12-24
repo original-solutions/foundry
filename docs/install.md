@@ -203,7 +203,7 @@ sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
 
 On Linux and on a Mac, a factory build cannot read the folders that hold your credentials. A link inside one of them can still lead to a file it can read: when `~/.aws/credentials` is a link to `~/dotfiles/aws/credentials`, the sandbox closes `~/.aws` and not `~/dotfiles`. The daemon looks for such links in `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.config/gh` and `~/.config/gcloud` (without its `virtenv`). It reads the names and the links there and opens no file.
 
-A machine with a link that leads out to a place a build may read takes no factory build and no gate session. An issue waiting for a machine shows the reason with the link's name: +REASON+. A credential folder the daemon cannot read holds the machine in the same way. Manual sessions and tasks still run.
+A machine with a link that leads out to a place a build may read takes no factory build, no gate session and no council review. An issue waiting for a machine shows the reason with the link's name: `a build may be able to read a credential on this machine: the link ~/.aws/credentials leads out to a place the sandbox does not close`. A credential folder the daemon cannot read holds the machine in the same way. Manual sessions and tasks still run.
 
 To make the machine able again, do one of these. The daemon looks every minute, so it needs no restart.
 
