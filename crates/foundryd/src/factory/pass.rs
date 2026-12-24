@@ -3807,6 +3807,9 @@ pub(crate) mod testing {
                 (Some("api"), Some("graphql")) if joined.contains("closedByPullRequestsReferences") => {
                     Ok(json!({"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}}).to_string())
                 }
+                (Some("api"), Some("graphql")) if joined.contains("nameWithOwner") => {
+                    Ok(json!({"data": {"repository": {"nameWithOwner": REPO}}}).to_string())
+                }
                 (Some("api"), Some("graphql")) if joined.contains("resource(url:") => {
                     // The batched read of issues' labels: each issue the hub has, or null. Each
                     // URL comes as a `uN=<url>` variable.

@@ -338,6 +338,22 @@ enum IssueState {
     Closed,
 }
 
+#[derive(serde::Deserialize)]
+struct RawNamedAnswer {
+    data: RawNamedData,
+}
+
+#[derive(serde::Deserialize)]
+struct RawNamedData {
+    repository: RawNamed,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawNamed {
+    name_with_owner: String,
+}
+
 /// The answer to [`issue_labels`]'s query: each alias with the issue it found, or null.
 #[derive(serde::Deserialize)]
 struct RawLabelledAnswer {
@@ -831,10 +847,12 @@ const LABELLED_FRAGMENT: &str =
 /// size and GitHub's limits however many numbers are asked for.
 const LABELLED_PER_CALL: usize = 100;
 
-/// The labels and open or closed state of each issue numbered, read 100 to a GraphQL call
-/// (one call up to 100 numbers, none for no number); any failed call fails the read. A number
-/// GitHub has no issue for is not in the answer: each is looked up by its URL, which GitHub
-/// answers with null, where `issue(number:)` would fail the whole call.
+const NAME_WITH_OWNER_QUERY: &str = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
+
+/// The labels and open or closed state of each issue numbered, read 100 to a GraphQL call;
+/// any failed call fails the read. A number GitHub has no issue for is not in the answer: each
+/// is looked up by its URL, which GitHub answers with null, where `issue(number:)` would fail
+/// the whole call.
 pub fn issue_labels<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -851,17 +869,44 @@ pub fn issue_labels<G: Gh + ?Sized>(
     }
     // Each URL names the repo, so one not written as a plain `owner/name` would send every
     // lookup elsewhere and let every run go: refuse it before any call.
-    let plain = repo
-        .split_once('/')
-        .is_some_and(|(owner, name)| is_plain_segment(owner) && is_plain_segment(name));
-    if !plain {
+    let Some((owner, name)) = plain_owner_and_name(repo) else {
         return Err(invalid_argument(repo, "a repo written as owner/name"));
-    }
+    };
+    let spelled = name_with_owner(gh, owner, name)?;
     let mut found = BTreeMap::new();
     for chunk in numbers.chunks(LABELLED_PER_CALL) {
-        found.extend(issue_labels_of(gh, repo, chunk)?);
+        found.extend(issue_labels_of(gh, &spelled, chunk)?);
     }
     Ok(found)
+}
+
+fn plain_owner_and_name(repo: &str) -> Option<(&str, &str)> {
+    repo.split_once('/')
+        .filter(|(owner, name)| is_plain_segment(owner) && is_plain_segment(name))
+}
+
+fn name_with_owner<G: Gh + ?Sized>(
+    gh: &G,
+    owner: &str,
+    name: &str,
+) -> Result<String, TrackerError> {
+    let args = [
+        "api".to_string(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query={NAME_WITH_OWNER_QUERY}"),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ];
+    let expected = "a GraphQL response with the repo's name and owner";
+    let answer: RawNamedAnswer = gh_json(gh, &args, expected)?;
+    let spelled = answer.data.repository.name_with_owner;
+    if plain_owner_and_name(&spelled).is_none() {
+        return Err(parse_error(&args, expected));
+    }
+    Ok(spelled)
 }
 
 /// One call of [`issue_labels`]: `numbers`, at most [`LABELLED_PER_CALL`] of them. Each URL is
@@ -4560,6 +4605,24 @@ mod tests {
 
     // Several issues' labels in one read.
 
+    fn repo_name_call() -> Vec<String> {
+        let (owner, name) = REPO.split_once('/').unwrap();
+        args(&[
+            "api",
+            "graphql",
+            "-f",
+            "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+        ])
+    }
+
+    fn repo_named() -> Answer {
+        Answer::ok(json!({"data": {"repository": {"nameWithOwner": REPO}}}).to_string())
+    }
+
     /// The one call that reads the labels of `numbers`, as `issue_labels` makes it: each URL is
     /// a variable, so the query text holds nothing read from outside.
     fn issue_labels_call(numbers: &[u64]) -> Vec<String> {
@@ -4606,6 +4669,7 @@ mod tests {
     #[test]
     fn issue_labels_reads_the_labels_and_state_of_each_number_in_one_call() {
         let fake = FakeTracker::new();
+        fake.on(repo_name_call(), repo_named());
         fake.on(
             issue_labels_call(&[5, 7]),
             Answer::ok(
@@ -4618,7 +4682,7 @@ mod tests {
         );
         // Asked out of order and twice: each number is read once, in one call.
         let read = issue_labels(&fake, REPO, &[7, 5, 7]).unwrap();
-        assert_eq!(fake.calls().len(), 1, "{:?}", fake.calls());
+        assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
         assert_eq!(
             read.into_iter().collect::<Vec<_>>(),
             vec![
@@ -4647,6 +4711,7 @@ mod tests {
     #[test]
     fn issue_labels_leaves_out_a_number_github_does_not_return() {
         let fake = FakeTracker::new();
+        fake.on(repo_name_call(), repo_named());
         fake.on(
             issue_labels_call(&[5, 8, 9]),
             Answer::ok(
@@ -4668,6 +4733,7 @@ mod tests {
     #[test]
     fn issue_labels_leaves_out_an_issue_github_answers_with_another_number() {
         let fake = FakeTracker::new();
+        fake.on(repo_name_call(), repo_named());
         fake.on(
             issue_labels_call(&[5, 6]),
             Answer::ok(
@@ -4694,6 +4760,7 @@ mod tests {
     #[test]
     fn issue_labels_reads_more_than_100_numbers_100_to_a_call() {
         let fake = FakeTracker::new();
+        fake.on(repo_name_call(), repo_named());
         let first: Vec<u64> = (1..=100).collect();
         fake.on(issue_labels_call(&first), Answer::ok(all_stuck(&first)));
         fake.on(
@@ -4702,7 +4769,7 @@ mod tests {
         );
         let asked: Vec<u64> = (1..=101).rev().collect();
         let read = issue_labels(&fake, REPO, &asked).unwrap();
-        assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
+        assert_eq!(fake.calls().len(), 3, "{:?}", fake.calls());
         assert_eq!(
             read.keys().copied().collect::<Vec<_>>(),
             (1..=101).collect::<Vec<_>>()
@@ -4715,16 +4782,20 @@ mod tests {
     #[test]
     fn issue_labels_fails_when_any_of_its_calls_fails() {
         let first: Vec<u64> = (1..=100).collect();
-        let fake = FakeTracker::answering([Answer::ok(all_stuck(&first)), Answer::fail(1, "boom")]);
+        let fake = FakeTracker::answering([
+            repo_named(),
+            Answer::ok(all_stuck(&first)),
+            Answer::fail(1, "boom"),
+        ]);
         let asked: Vec<u64> = (1..=101).collect();
         let error = issue_labels(&fake, REPO, &asked).unwrap_err();
         assert!(is_failed(&error), "{error}");
-        assert_eq!(fake.calls().len(), 2, "{:?}", fake.calls());
+        assert_eq!(fake.calls().len(), 3, "{:?}", fake.calls());
     }
 
     #[test]
     fn issue_labels_errors_are_typed() {
-        let failing = FakeTracker::answering([Answer::fail(1, "boom")]);
+        let failing = FakeTracker::answering([repo_named(), Answer::fail(1, "boom")]);
         let failed = issue_labels(&failing, REPO, &[5]).unwrap_err();
         assert!(is_failed(&failed), "{failed}");
         assert!(failed.to_string().contains("status 1"), "{failed}");
@@ -4741,7 +4812,7 @@ mod tests {
             // An issue in a state GitHub does not have.
             json!({"data": {"i5": labelled(5, "GONE", &[])}}).to_string(),
         ] {
-            let fake = FakeTracker::answering([Answer::ok(wrong.clone())]);
+            let fake = FakeTracker::answering([repo_named(), Answer::ok(wrong.clone())]);
             let error = issue_labels(&fake, REPO, &[5]).unwrap_err();
             assert!(is_parse(&error), "{wrong}: {error}");
         }
