@@ -150,3 +150,4 @@
 - [148. The factory merges a pull request only under the council's merge rule](0148-the-factory-merges-only-under-the-councils-merge-rule.md)
 - [149. A build session whose suite runs elsewhere is refused the whole suite, as guidance and not as a bound](0149-a-build-session-whose-suite-runs-elsewhere-is-refused-the-whole-suite.md)
 - [150. A fence, a hidden answer and a read-only session's write check each have one owner](0150-a-safety-rule-on-text-has-one-owner.md)
+- [151. A merged pull request holds its issue until an instructor edits the body](0151-a-merged-pull-request-holds-its-issue-until-an-instructor-edits-the-body.md)

@@ -22,6 +22,16 @@ An issue's place on the line is its `factory:` label on GitHub, and it holds one
 
 ![The factory labels: proposed, ready, triage, building and pr-open along the main line, with needs-info and stuck below it, and a person moving issues back to ready](images/factory-labels.png)
 
+### An issue whose pull request has merged
+
+A pull request that says `Refs #N` instead of `Closes #N` leaves its issue open when it merges, usually because something is still owed by a person. The factory does not build such an issue again just because it is set to `factory:ready`. It moves the issue to `factory:proposed` and comments once, naming the merged pull request.
+
+To have the factory build what is left, an instructor edits the issue's body to what is still owed, then sets `factory:ready`. Only an instructor's edit of the body made after the merge counts: a comment, a label or a new title does not. If that work merges and leaves the issue open too, the issue is held again until the next edit. If nothing is owed, close the issue.
+
+**Resume**, a comment on a stuck issue and the Director's retry are held the same way. When the factory cannot read the merge or the edits from GitHub, the issue keeps its label and waits with that reason, and the factory reads them again on a later pass.
+
+Because an instructor has written on the issue, the factory never merges its next pull request by itself (see [Let the factory merge](#let-the-factory-merge)): you merge it.
+
 ## Turn a project's factory on
 
 You turn a project's factory on in **Settings → Projects**. The **Projects** dialog has the same controls, as a shortcut from the task box: open the New task dialog, then click **Projects**.
