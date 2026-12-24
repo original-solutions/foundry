@@ -29,6 +29,30 @@ describe("ReplyText", () => {
     expect(all(root, "ol > li")).toEqual(["one", "two"]);
   });
 
+  it("shows each numbered item with the number it was written with", () => {
+    const root = shown("3. Always run fmt\n4. Then test\n7. Never touch the lockfile");
+    const items = root.querySelectorAll("ol > li");
+    expect(root.querySelector("ol")?.getAttribute("start")).toBe("3");
+    expect(items[0].hasAttribute("value")).toBe(false);
+    expect(items[1].hasAttribute("value")).toBe(false);
+    expect(items[2].getAttribute("value")).toBe("7");
+  });
+
+  it("shows a fence under a nested item as a block of that item, as written", () => {
+    const root = shown("- a\n  - b\n    ```yaml\n    steps:\n    - run: x\n    ```\n- c");
+    expect(all(root, "ul ul > li > pre")).toEqual(["```yaml\nsteps:\n- run: x\n```"]);
+    expect(all(root, "ul ul > li")).toHaveLength(1);
+    expect(root.querySelectorAll("ul ul ul")).toHaveLength(0);
+    expect(root.querySelector(":scope > div > ul")?.children).toHaveLength(2);
+  });
+
+  it("shows a fence under a two-digit item as a block of that item", () => {
+    const root = shown("10. Deploy:\n    ```\n    **x**\n    ```\n11. Check");
+    expect(all(root, "ol > li > pre")).toEqual(["```\n**x**\n```"]);
+    expect(root.querySelectorAll("strong")).toHaveLength(0);
+    expect(all(root, "ol > li")).toHaveLength(2);
+  });
+
   it("nests a list indented under an item", () => {
     const root = shown("- outer\n  - inner one\n  - inner two\n- next");
     const outer = root.querySelector(":scope > div > ul");
