@@ -6787,6 +6787,7 @@ exec "$agent" "$@""#;
             AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider,
         };
         use foundry_proto::ids::AccountId;
+        use foundry_proto::settings::ProviderAccounts;
 
         use super::*;
 
@@ -6815,17 +6816,17 @@ exec "$agent" "$@""#;
             asked
         }
 
+        fn signed_in(email: &str) -> String {
+            format!(
+                r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","subscriptionType":"max"}}"#
+            )
+        }
+
         fn account(f: &Fx, email: &str, status: AccountStatus) -> AccountRecord {
             let id = AccountId::random();
             let directory = f.data.path().join("accounts").join(id.to_string());
             std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(
-                directory.join("status.json"),
-                format!(
-                    r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","subscriptionType":"max"}}"#
-                ),
-            )
-            .unwrap();
+            std::fs::write(directory.join("status.json"), signed_in(email)).unwrap();
             let record = AccountRecord {
                 kind: foundry_proto::factory::AccountKind::Subscription,
                 id,
@@ -6848,17 +6849,24 @@ exec "$agent" "$@""#;
             record
         }
 
-        fn ordered(f: &Fx, order: &[&AccountRecord]) {
+        fn changed(f: &Fx, change: impl FnOnce(&mut ProviderAccounts)) {
             let mut store = f.store.lock().unwrap();
             let mut settings = store.settings().unwrap();
             settings.seq += 1;
-            settings
-                .accounts
-                .providers
-                .entry(Provider::Claude)
-                .or_default()
-                .order = order.iter().map(|r| r.identity.clone()).collect();
+            change(
+                settings
+                    .accounts
+                    .providers
+                    .entry(Provider::Claude)
+                    .or_default(),
+            );
             store.apply_settings(settings).unwrap();
+        }
+
+        fn ordered(f: &Fx, order: &[&AccountRecord]) {
+            changed(f, |accounts| {
+                accounts.order = order.iter().map(|r| r.identity.clone()).collect();
+            });
         }
 
         fn gate(project: ProjectId) -> GateStart {
@@ -6914,7 +6922,6 @@ exec "$agent" "$@""#;
 
         mod on_a_key {
             use foundry_proto::factory::AccountKind;
-            use foundry_proto::settings::ProviderAccounts;
 
             use crate::secrets::GATEWAY_URL;
 
@@ -6941,26 +6948,6 @@ exec "$agent" "$@""#;
 
             fn default_answers(f: &Fx, text: &str) {
                 std::fs::write(default_login(f).join("status.json"), text).unwrap();
-            }
-
-            fn signed_in(email: &str) -> String {
-                format!(
-                    r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}","orgId":"{ORG}","subscriptionType":"max"}}"#
-                )
-            }
-
-            fn changed(f: &Fx, change: impl FnOnce(&mut ProviderAccounts)) {
-                let mut store = f.store.lock().unwrap();
-                let mut settings = store.settings().unwrap();
-                settings.seq += 1;
-                change(
-                    settings
-                        .accounts
-                        .providers
-                        .entry(Provider::Claude)
-                        .or_default(),
-                );
-                store.apply_settings(settings).unwrap();
             }
 
             fn checks(asked: &Path) -> String {
