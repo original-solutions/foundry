@@ -5056,6 +5056,54 @@ pub(crate) mod tests {
         }
     }
 
+    mod allowed_machines {
+        use super::*;
+
+        fn limited(machines: &[u128]) -> ProjectFactory {
+            ProjectFactory {
+                on: true,
+                logins: vec!["softfac-bot".into()],
+                machines: machines
+                    .iter()
+                    .map(|id| MachineId(uuid::Uuid::from_u128(*id)))
+                    .collect(),
+                ..ProjectFactory::default()
+            }
+        }
+
+        #[test]
+        fn a_project_setting_carries_its_allowed_machines_and_reads_them_back() {
+            let setting = limited(&[1, 2]);
+            let json = serde_json::to_value(&setting).unwrap();
+            assert_eq!(
+                json["machines"],
+                serde_json::json!([
+                    "00000000-0000-0000-0000-000000000001",
+                    "00000000-0000-0000-0000-000000000002"
+                ])
+            );
+            assert_round_trip(&setting);
+        }
+
+        #[test]
+        fn a_project_setting_for_any_machine_writes_no_field_and_reads_an_absent_one_as_any() {
+            let json = serde_json::to_value(limited(&[])).unwrap();
+            assert!(json.get("machines").is_none(), "{json}");
+            let read: ProjectFactory = serde_json::from_str(
+                r#"{"on":true,"logins":["softfac-bot"],"paused":false,"priority":"normal"}"#,
+            )
+            .unwrap();
+            assert!(read.machines.is_empty());
+            assert_eq!(read, limited(&[]));
+        }
+
+        #[test]
+        fn a_project_setting_differing_only_in_its_allowed_machines_is_unequal() {
+            assert_ne!(limited(&[1]), limited(&[]));
+            assert_ne!(limited(&[1]).with_legacy_login(), limited(&[2]));
+        }
+    }
+
     #[test]
     fn a_held_up_run_from_an_older_peer_is_not_retryable() {
         let mut json = serde_json::to_value(status()).unwrap();

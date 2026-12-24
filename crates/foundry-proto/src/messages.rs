@@ -1992,3 +1992,14 @@ mod suite_elsewhere_tests {
         const { assert!(PROTOCOL >= SUITE_ELSEWHERE_SINCE) };
     }
 }
+
+#[cfg(test)]
+mod allowed_machines_tests {
+    use super::*;
+
+    #[test]
+    fn the_allowed_machines_of_a_project_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(ALLOWED_MACHINES_SINCE, SUITE_ELSEWHERE_SINCE + 1);
+        const { assert!(PROTOCOL >= ALLOWED_MACHINES_SINCE) };
+    }
+}
