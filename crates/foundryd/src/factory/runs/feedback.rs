@@ -9140,6 +9140,48 @@ mod tests {
         }
     }
 
+    mod allowed_machines {
+        use foundry_proto::factory::ProjectFactory;
+
+        use super::*;
+
+        fn round_with(studio: MachineId, allowed: MachineId) -> FeedbackStep {
+            let world = World::reviewed();
+            let mut settings = shared();
+            settings.machines.push(Machine {
+                id: studio,
+                name: "studio".into(),
+                ..settings.machines[0].clone()
+            });
+            settings.project_factory.insert(
+                world.ctx().project.id,
+                ProjectFactory {
+                    machines: [allowed].into(),
+                    ..ProjectFactory::default()
+                },
+            );
+            advance(
+                &world.ctx(),
+                &world.run,
+                &settings,
+                &mut slots(1),
+                &mut Reserved::default(),
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn a_feedback_round_waits_for_an_allowed_machine_though_another_is_free() {
+            let studio = MachineId::random();
+            assert!(matches!(
+                round_with(studio, m1()),
+                FeedbackStep::Decided { .. }
+            ));
+            let waits = round_with(studio, studio);
+            assert!(matches!(waits, FeedbackStep::Waiting { .. }), "{waits:?}");
+        }
+    }
+
     mod review_gate_post_ignored {
         use super::*;
 
