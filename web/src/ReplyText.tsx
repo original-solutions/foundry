@@ -76,6 +76,10 @@ function parseList(lines: string[], from: number, first: Marker): [List, number]
     if (blank(line)) {
       let next = at;
       while (next < lines.length && blank(lines[next])) next += 1;
+      if (next < lines.length && list.items.length > 0 && opensFence(lines[next].trimStart()) && indentOf(lines[next]) > list.indent) {
+        at = next;
+        continue;
+      }
       const item = next < lines.length ? marker(lines[next]) : null;
       if (!item || item.indent < list.indent || (item.indent <= list.indent + 1 && item.ordered !== list.ordered)) return [list, at];
       at = next;
