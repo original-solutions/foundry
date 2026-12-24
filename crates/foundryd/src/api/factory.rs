@@ -2623,13 +2623,13 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
         "the merge was not made",
         move |tracker, repo| {
             let mut unqueued = Ok(true);
-            tracker.merge_pull_request(repo, pr, &pass.sha, &mut || {
+            let sent = tracker.merge_pull_request(repo, pr, &pass.sha, &mut || {
                 unqueued = lock(&store)
                     .settings()
                     .map(|settings| !merging::queued(&settings, project));
                 matches!(unqueued, Ok(true))
             })?;
-            Ok(unqueued)
+            Ok(unqueued.map(|_| sent))
         },
     )
     .await??;
