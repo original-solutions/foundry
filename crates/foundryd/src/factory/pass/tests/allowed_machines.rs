@@ -718,6 +718,26 @@ mod a_wait_for_an_allowed_machine {
         let said = said_after_a_pass(&mut rig, &run);
         assert_eq!(targets(&rig)[before..], [Target::Machine(mini())], "{said}");
     }
+
+    #[test]
+    fn a_resume_whose_pull_request_is_reported_archives_its_old_workspace_with_no_run_slot() {
+        let mut rig = Rig::new();
+        add(&mut rig, mini(), "mini");
+        rig.fleet_settings(|f| f.max_runs = 1);
+        let run = reported_and_interrupted(&mut rig, true);
+        rig.project_settings(|f| f.machines = [mini()].into());
+        rig.view = both_free();
+        rig.shared.paused.insert(mini());
+        assert_eq!(
+            said_after_a_pass(&mut rig, &run),
+            "the resume waits for a machine: mini: paused"
+        );
+        rig.view = the_builder_is_back_with_the_old_workspace(true);
+        other_project_holds(&rig, 1);
+        let said = said_after_a_pass(&mut rig, &run);
+        assert!(said.starts_with("resume: Archiving"), "{said}");
+        assert_eq!(times_over(&rig, &run), 1, "{said}");
+    }
 }
 
 mod a_claim_whose_workspace_was_archived {
