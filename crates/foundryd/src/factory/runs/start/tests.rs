@@ -3893,6 +3893,7 @@ mod the_launch {
         #[derive(Debug)]
         struct Desk {
             posted: Arc<Mutex<Vec<String>>>,
+            by: &'static str,
         }
 
         impl DirectorPoster for Desk {
@@ -3916,7 +3917,7 @@ mod the_launch {
                     .zip(1..)
                     .map(|(body, id)| IssueComment {
                         id,
-                        author: Some(DIRECTOR.into()),
+                        author: Some(self.by.into()),
                         body: body.clone(),
                         created_at: LABELED_AT.into(),
                     })
@@ -3929,6 +3930,10 @@ mod the_launch {
         }
 
         fn directed_rig() -> (Rig, Arc<Mutex<Vec<String>>>) {
+            rig_with_comments_by(DIRECTOR)
+        }
+
+        fn rig_with_comments_by(by: &'static str) -> (Rig, Arc<Mutex<Vec<String>>>) {
             let mut rig = rig_for_second_attempt();
             let posted: Arc<Mutex<Vec<String>>> = Arc::default();
             let desk = posted.clone();
@@ -3938,6 +3943,7 @@ mod the_launch {
                     move || {
                         Ok(Arc::new(Desk {
                             posted: desk.clone(),
+                            by,
                         }) as Arc<dyn DirectorPoster>)
                     },
                 ));
@@ -4164,6 +4170,31 @@ mod the_launch {
         }
 
         #[test]
+        fn a_line_in_a_review_answers_nothing() {
+            let rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[]));
+            rig.sim.review_as("tom", "settle F1: Keep it.");
+            waits(&rig, "F1");
+            rig.sim.comment_as("tom", "settle F1: Keep it.");
+            starts(&rig);
+        }
+
+        #[test]
+        fn a_secret_in_an_answer_is_hidden_before_it_is_kept() {
+            let mut rig = rig_for_second_attempt();
+            stop(&rig, &asked(&["F1"], &[]));
+            rig.tracker = Hiding::new(
+                rig.sim.clone(),
+                Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+            );
+            rig.sim.comment_as("tom", "fix F1: Drop hunter2 now.");
+            let run = starts(&rig);
+            let steps = rig.steps(&run).join("\n");
+            assert!(steps.contains("Drop [hidden] now."), "{steps}");
+            assert!(!steps.contains("hunter2"), "{steps}");
+        }
+
+        #[test]
         fn every_open_question_needs_its_own_line() {
             let rig = rig_for_second_attempt();
             stop(&rig, &asked(&["F1", "F2"], &[]));
@@ -4231,22 +4262,24 @@ mod the_launch {
         }
 
         #[test]
-        fn a_kept_wrong_ruling_already_posted_is_not_posted_again() {
-            let (rig, posted) = directed_rig();
-            let run = stop(&rig, &asked(&["F1"], &[("F2", false)]));
-            posted.lock().unwrap().push(arbiter::comment(
-                &run,
-                1,
-                HEAD,
-                &[arbiter::Ruling {
-                    id: "F2".into(),
-                    verdict: arbiter::Verdict::Wrong,
-                    reason: "the reason for F2".into(),
-                }],
-            ));
-            rig.sim.comment_as("tom", "settle F1: Keep it.");
-            starts(&rig);
-            assert_eq!(posted.lock().unwrap().len(), 1);
+        fn a_kept_wrong_ruling_is_posted_again_only_when_its_comment_is_not_the_directors() {
+            for (by, comments) in [(DIRECTOR, 1), ("stranger", 2)] {
+                let (rig, posted) = rig_with_comments_by(by);
+                let run = stop(&rig, &asked(&["F1"], &[("F2", false)]));
+                posted.lock().unwrap().push(arbiter::comment(
+                    &run,
+                    1,
+                    HEAD,
+                    &[arbiter::Ruling {
+                        id: "F2".into(),
+                        verdict: arbiter::Verdict::Wrong,
+                        reason: "the reason for F2".into(),
+                    }],
+                ));
+                rig.sim.comment_as("tom", "settle F1: Keep it.");
+                starts(&rig);
+                assert_eq!(posted.lock().unwrap().len(), comments, "{by}");
+            }
         }
 
         #[test]

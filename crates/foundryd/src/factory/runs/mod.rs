@@ -2199,6 +2199,7 @@ pub(crate) mod testing {
         closed: bool,
         /// The comments in the order GitHub lists them: id, author, body.
         comments: Vec<(u64, String, String)>,
+        reviews: Vec<(u64, String, String)>,
         next_comment: u64,
         approval: String,
         pulls: BTreeMap<u64, SimPull>,
@@ -2262,6 +2263,7 @@ pub(crate) mod testing {
                     assignees: vec![],
                     closed: false,
                     comments: vec![],
+                    reviews: vec![],
                     next_comment: 100,
                     approval: approval_answer(LABELED_AT, "tom", &[]),
                     pulls: BTreeMap::new(),
@@ -2346,6 +2348,15 @@ pub(crate) mod testing {
                 .comments
                 .push((id, author.to_string(), body.to_string()));
             id
+        }
+
+        pub fn review_as(&self, author: &str, body: &str) {
+            let mut state = self.lock();
+            let id = state.next_comment;
+            state.next_comment += 1;
+            state
+                .reviews
+                .push((id, author.to_string(), body.to_string()));
         }
 
         pub fn edit_comment(&self, id: u64, body: &str) {
@@ -2557,8 +2568,22 @@ pub(crate) mod testing {
                             "editor": null,
                         }))
                         .collect();
+                    let reviews: Vec<Value> = state
+                        .reviews
+                        .iter()
+                        .map(|(id, author, body)| json!({
+                            "fullDatabaseId": id.to_string(),
+                            "state": "COMMENTED",
+                            "body": body,
+                            "submittedAt": created_at(*id),
+                            "author": {"__typename": "User", "login": author},
+                            "lastEditedAt": null,
+                            "editor": null,
+                            "comments": {"nodes": []},
+                        }))
+                        .collect();
                     Ok(json!({"data": {"repository": {"pullRequest": {
-                        "reviews": {"nodes": []},
+                        "reviews": {"nodes": reviews},
                         "comments": {"nodes": comments},
                     }}}})
                     .to_string())
