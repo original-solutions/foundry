@@ -46,6 +46,13 @@ describe("ReplyText", () => {
     expect(root.querySelector(":scope > div > ul")?.children).toHaveLength(2);
   });
 
+  it("ends a list at a line on the margin after an item's fence", () => {
+    const root = shown("- a\n  ```\n  x\n  ```\nafter\n\n- b\n  ```\n  y\n  ```\n  more of b");
+    expect(all(root, ":scope > div > p")).toEqual(["after"]);
+    expect(all(root, "ul > li > pre")).toEqual(["```\nx\n```", "```\ny\n```"]);
+    expect(all(root, "ul > li")).toEqual(["a```\nx\n```", "b```\ny\n```more of b"]);
+  });
+
   it("shows a fence under a two-digit item as a block of that item", () => {
     const root = shown("10. Deploy:\n    ```\n    **x**\n    ```\n11. Check");
     expect(all(root, "ol > li > pre")).toEqual(["```\n**x**\n```"]);
