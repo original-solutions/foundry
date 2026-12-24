@@ -503,6 +503,10 @@ impl BlockerRead {
 }
 
 impl Memo {
+    fn forget_asked(&self) {
+        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     pub fn telling(issues: IssuesRead) -> Self {
         Self {
             issues,
@@ -674,6 +678,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
             // A step that ran before the panic may have recorded a run that holds a slot: the
             // book is set from the ledger, as after any failed pass. A ledger that cannot be
             // read leaves it to the next pass.
+            forget_asked_without_lease(world, memo);
             finish_from_ledger(world, memo, ticket);
             // The panic's own text is left out: it may quote what a call answered.
             failed(
@@ -742,12 +747,23 @@ fn refresh_book(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
     world.book.prune(ticket, pass);
 }
 
+fn forget_asked_without_lease(world: &World<'_>, memo: &Memo) {
+    if world.guard.check().is_err() {
+        memo.forget_asked();
+    }
+}
+
+fn let_go(world: &World<'_>, memo: &Memo, ticket: Ticket, pass: u64) {
+    memo.forget_asked();
+    world.book.stop_waiting(ticket);
+    refresh_book(world, memo, ticket, pass);
+}
+
 fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> PassReport {
     let mut report = PassReport::default();
     let project = world.project.id;
     if matches!(world.lease, LeaseState::NoToken) {
-        world.book.stop_waiting(ticket);
-        refresh_book(world, memo, ticket, pass);
+        let_go(world, memo, ticket, pass);
         let why = NotHolding::NoToken {
             login: world.project.fleet_login.clone(),
         };
@@ -763,9 +779,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     let config = match read_config(world, memo) {
         Ok(config) => config,
         Err(error) => {
-            if world.guard.check().is_ok()
-                && let Some(host) = world.worker.host()
-            {
+            if world.guard.check().is_err() {
+                let_go(world, memo, ticket, pass);
+            } else if let Some(host) = world.worker.host() {
                 host.tidy();
             }
             return failed(world, memo, report, pass, error);
@@ -776,8 +792,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         // Only the passes that hold the lease count toward the idle reason.
         memo.failures = 0;
         memo.failed = None;
-        world.book.stop_waiting(ticket);
-        refresh_book(world, memo, ticket, pass);
+        let_go(world, memo, ticket, pass);
         not_holding(world, &mut report, pass);
         return report;
     };
@@ -856,6 +871,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             // What the pass placed stays held as its ledger shows it, and a session it launched
             // is noted, so the hold ends once a sample shows it even if no pass of this project
             // begins again here.
+            one.memo.forget_asked();
             finish_book(
                 world,
                 ticket,
@@ -872,6 +888,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         Err(Ended::Failed(error)) => {
             // A step that failed may have recorded a run that holds a slot: the book is set
             // from the ledger before the next pass, so that no other project's pass claims it.
+            forget_asked_without_lease(world, one.memo);
             finish_book(
                 world,
                 ticket,

@@ -144,6 +144,10 @@ pub(super) struct Hold {
 }
 
 impl Hold {
+    fn is_unnamed_claim(&self) -> bool {
+        self.run.is_none() && self.gate.is_none()
+    }
+
     fn picked(machine: MachineId) -> Self {
         Hold {
             machine,
@@ -701,7 +705,7 @@ impl Book {
         if let Some(hold) = book
             .holds
             .get_mut(&ticket.project)
-            .and_then(|holds| holds.iter_mut().find(|hold| hold.run.is_none()))
+            .and_then(|holds| holds.iter_mut().find(|hold| hold.is_unnamed_claim()))
         {
             hold.run = Some(run.clone());
             hold.state = Some(State::Triage);
@@ -713,7 +717,7 @@ impl Book {
         if state.current(ticket)
             && let Some(holds) = state.holds.get_mut(&ticket.project)
         {
-            holds.retain(|hold| hold.run.is_some());
+            holds.retain(|hold| !hold.is_unnamed_claim());
         }
     }
 
