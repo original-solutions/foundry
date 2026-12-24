@@ -68,7 +68,7 @@ Out:
 
 | # | Topic | Decision |
 |---|-------|----------|
-| D1 | Where the snapshot lives | In the project's pass [`Memo`](../../crates/foundryd/src/factory/pass.rs), in memory, on the acting coordinator only. It is dropped when this machine stops acting. A new coordinator starts with none and refreshes on its first pass |
+| D1 | Where the snapshot lives | In the project's pass [`Memo`](../../crates/foundryd/src/factory/pass.rs), in memory, on the acting coordinator only. It is dropped when this machine stops acting. A new coordinator starts with none and refreshes on its first pass. The Director's conversation reads the snapshot of the project's last pass ([director-thread.md](director-thread.md), P5) and never refreshes it. It is given none when that pass did not reach a good read, so an old snapshot is never taken for a new one |
 | D2 | Refresh | A pass refreshes the snapshot when it is 60 seconds old or marked stale. With `poll_seconds` at 30, every other pass refreshes. There is no separate task |
 | D3 | Query | One GraphQL `search` per project: `repo:OWNER/NAME is:issue is:open label:factory:ready,factory:triage,factory:needs-info,factory:building,factory:pr-open,factory:stuck,factory:proposed`. The comma is GitHub's OR. Fields per issue: number, title, body, author, labels, assignees, `updatedAt`. The same document asks for `rateLimit { cost remaining limit resetAt }` |
 | D4 | Claims | A claim never trusts the snapshot. [`start::claim`](../../crates/foundryd/src/factory/runs/start.rs) already fetches the issue live. That fetch now also refuses a `postponed` issue, and the blocker check runs live on the issue about to be claimed |
