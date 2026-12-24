@@ -1382,6 +1382,7 @@ pub const UNRESOLVED_THREAD: &str = "the pull request has an unresolved review t
 pub const CHANGES_REQUESTED: &str = "a review requests changes.";
 pub const INSTRUCTOR_WROTE: &str =
     "an instructor has written on this pull request, or on its issue since the build began.";
+pub const BUILD_START_UNKNOWN: &str = "the factory has no record of the issue's first attempt, so it cannot tell when the build began.";
 pub const WAIT_MERGEABILITY: &str = "GitHub's mergeability check";
 pub const WAIT_CHECK: &str = "the required check <name>";
 pub const WAIT_FACTORY_PAUSE: &str = "the factory pause";
@@ -4445,6 +4446,14 @@ mod tests {
         #[test]
         fn every_word_constant_is_pinned() {
             assert_eq!(NOT_MERGED, "Not merged by the factory: ");
+            assert_eq!(
+                INSTRUCTOR_WROTE,
+                "an instructor has written on this pull request, or on its issue since the build began."
+            );
+            assert_eq!(
+                BUILD_START_UNKNOWN,
+                "the factory has no record of the issue's first attempt, so it cannot tell when the build began."
+            );
             assert_eq!(
                 WILL_MERGE,
                 "The factory will merge this once <wait> clears."

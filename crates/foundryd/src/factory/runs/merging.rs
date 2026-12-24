@@ -17,7 +17,7 @@ use crate::factory::council::{
 use crate::factory::github::read::{self, CheckState, CheckStatus, PullHead, PullToMerge};
 use crate::factory::github::write::SquashMerge;
 use crate::factory::github::{Tracker, TrackerError};
-use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
+use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::ledger::steps::{CouncilKind, MergeHeld, Step};
 use crate::factory::ledger::{LedgerError, format_ts};
 use crate::factory::placing;
@@ -187,20 +187,11 @@ impl Merging<'_> {
         })
     }
 
-    fn feedback(&self) -> Result<Option<Next>, RunError> {
-        match self.written() {
+    fn feedback(&self, since: &str) -> Result<Option<Next>, RunError> {
+        match self.written(since) {
             Ok(Written::Nothing) => Ok(None),
             Ok(Written::Closed) => Ok(Some(self.leaves(None))),
-            Ok(Written::ByAnInstructor) => Ok(Some(self.fails(
-                10,
-                &format!("{}{}", council::NOT_MERGED, council::INSTRUCTOR_WROTE),
-            )?)),
-            Ok(Written::Unknown) => Ok(Some(
-                self.leaves(Some(
-                    "error: the runs this one continues could not be read, so nothing was merged"
-                        .to_owned(),
-                )),
-            )),
+            Ok(Written::ByAnInstructor) => self.to_a_person(council::INSTRUCTOR_WROTE).map(Some),
             Err(RunError::Tracker(error)) => Ok(Some(self.leaves(Some(format!(
                 "error: the instructors' feedback could not be read, so nothing was merged: {error}"
             ))))),
@@ -208,19 +199,20 @@ impl Merging<'_> {
         }
     }
 
-    fn written(&self) -> Result<Written, RunError> {
+    fn to_a_person(&self, why: &str) -> Result<Next, RunError> {
+        self.fails(10, &format!("{}{why}", council::NOT_MERGED))
+    }
+
+    fn written(&self, since: &str) -> Result<Written, RunError> {
         let ctx = self.ctx;
         let (repo, issue) = (ctx.repo(), self.run.issue());
         let tracker = ctx.tracker()?;
         if tracker.issue(repo, issue)?.closed {
             return Ok(Written::Closed);
         }
-        let Some(since) = self.floor()? else {
-            return Ok(Written::Unknown);
-        };
         let instructors = &ctx.config.instructors;
         Ok(
-            if tracker.instructor_wrote(repo, issue, self.pr, &since, instructors)? {
+            if tracker.instructor_wrote(repo, issue, self.pr, since, instructors)? {
                 Written::ByAnInstructor
             } else {
                 Written::Nothing
@@ -228,46 +220,25 @@ impl Merging<'_> {
         )
     }
 
-    fn floor(&self) -> Result<Option<String>, RunError> {
-        let mut run = self.run.clone();
-        let mut events = self.events.to_vec();
-        let mut began = u64::MAX;
-        loop {
-            let Some(first) = events.first() else {
-                return Ok(None);
-            };
-            began = began.min(first.ms);
-            let launch = events
-                .iter()
-                .find(|event| event.event == names::SESSION_LAUNCHED);
-            let from = match launch.map(|launch| Event::from_parts(&launch.event, &launch.data)) {
-                None
-                | Some(Some(Event::SessionLaunched {
-                    resumed_from: None, ..
-                })) => break,
-                Some(Some(Event::SessionLaunched {
-                    resumed_from: Some(from),
-                    ..
-                })) => from,
-                Some(_) => return Ok(None),
-            };
-            let Ok(mut from) = from.run.parse::<RunId>() else {
-                return Ok(None);
-            };
-            if from == run {
-                from = RunId::new(run.repo(), run.issue(), 1).map_err(RunError::Invalid)?;
-            }
-            if from.attempt() >= run.attempt() {
-                return Ok(None);
-            }
-            events = self.ctx.ledger.read(&from)?;
-            run = from;
+    fn build_began(&self) -> Result<Option<String>, RunError> {
+        let events = self
+            .ctx
+            .ledger
+            .issue_events(self.ctx.repo(), self.run.issue())?;
+        if !events.iter().any(|event| event.run.attempt() == 1) {
+            return Ok(None);
         }
-        let floor = format_ts(began.saturating_sub(SKEW_MS));
-        Ok(Some(format!("{}Z", &floor[..19])))
+        let first = events.iter().map(|event| event.ms).min();
+        Ok(first.map(|first| {
+            let since = format_ts(first.saturating_sub(SKEW_MS));
+            format!("{}Z", &since[..19])
+        }))
     }
 
     fn decide(&self, past: &Past) -> Result<Next, RunError> {
+        let Some(since) = self.build_began()? else {
+            return self.to_a_person(council::BUILD_START_UNKNOWN);
+        };
         if let Some(next) = self.stops(past)? {
             return Ok(next);
         }
@@ -279,7 +250,7 @@ impl Merging<'_> {
                 ))));
             }
         };
-        if let Some(next) = self.feedback()? {
+        if let Some(next) = self.feedback(&since)? {
             return Ok(next);
         }
         if let Some(next) = self.stops(past)? {
@@ -541,7 +512,6 @@ enum Written {
     Nothing,
     ByAnInstructor,
     Closed,
-    Unknown,
 }
 
 struct Pauses {
@@ -765,7 +735,7 @@ mod merging {
         WorkflowRun,
     };
     use crate::factory::github::{NoPoster, TrackerError};
-    use crate::factory::ledger::events::ResumedFrom;
+    use crate::factory::ledger::events::{Event, ResumedFrom, names};
     use crate::factory::ledger::steps::{ReadResult, Ruled, Ruling};
     use crate::factory::runs::activity::merge_note;
     use crate::factory::runs::gating::GateStep;
@@ -2184,6 +2154,7 @@ mod merging {
         use super::*;
 
         const WORDS: &str = "an instructor has written on this pull request, or on its issue since the build began.";
+        const NO_START: &str = "the factory has no record of the issue's first attempt, so it cannot tell when the build began.";
         const LATE: &str = "2999-01-01T00:00:00Z";
 
         fn asked(flow: &Flow) -> Vec<String> {
@@ -2227,14 +2198,33 @@ mod merging {
             }
         }
 
-        fn continuing(from: &str) -> Flow {
-            let mut flow = begin(Review::Council);
-            flow.run = run_id(3);
-            flow.rig.write(&flow.run, launched(from));
+        fn third_run(flow: Flow) -> Flow {
             let mut flow = flow.resumed_run(HEAD, LATE);
-            assert_eq!(flow.run, run_id(4));
+            assert_eq!(flow.run, run_id(3));
             assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
             allowed(flow)
+        }
+
+        fn asks_from_the_first_run(flow: &Flow) {
+            let first = began(flow, 1);
+            assert!(first < began(flow, flow.run.attempt()));
+            assert_eq!(flow.step(), LATER);
+            let since = a_minute_before(first);
+            assert_eq!(asked(flow), [format!("8 {PR} {since} tom")]);
+            assert_eq!(flow.merges().len(), 1);
+        }
+
+        fn forget_the_first_run(flow: &Flow) {
+            let path = flow.rig._dir.path().join("foundry.db");
+            let gone = rusqlite::Connection::open(path)
+                .unwrap()
+                .execute(
+                    "DELETE FROM factory_records WHERE kind = 'run_event' AND id LIKE ?1 || '/%'",
+                    [run_id(1).to_string()],
+                )
+                .unwrap();
+            assert!(gone > 0);
+            assert!(flow.rig.ledger.read(&run_id(1)).unwrap().is_empty());
         }
 
         #[test]
@@ -2276,86 +2266,54 @@ mod merging {
         }
 
         #[test]
-        fn a_resumed_run_asks_from_the_start_of_the_first_run_it_continues() {
+        fn a_resumed_run_asks_from_the_start_of_the_issues_first_run() {
             for times in [1, 2] {
-                let flow = resumed(times);
-                let first = began(&flow, 1);
-                assert!(first < began(&flow, times + 1));
-                assert_eq!(flow.step(), LATER);
-                let since = a_minute_before(first);
-                assert_eq!(asked(&flow), [format!("8 {PR} {since} tom")], "{times}");
-                assert_eq!(flow.merges().len(), 1);
+                asks_from_the_first_run(&resumed(times));
             }
         }
 
         #[test]
-        fn a_run_that_continues_one_that_cannot_be_read_is_never_merged() {
-            let unread = [
+        fn a_fresh_attempt_asks_from_the_start_of_the_issues_first_run() {
+            let mut flow = begin(Review::Council).second_run(HEAD);
+            assert_eq!(flow.reviewed(passed()), GateStep::Passed { pr: PR });
+            asks_from_the_first_run(&allowed(flow));
+        }
+
+        #[test]
+        fn a_run_that_resumed_one_that_never_launched_asks_from_the_start_of_the_issues_first_run()
+        {
+            let mut flow = begin(Review::Council);
+            flow.run = run_id(2);
+            flow.wrote(&Step::LaunchResuming {
+                branch: BRANCH.into(),
+            });
+            asks_from_the_first_run(&third_run(flow));
+        }
+
+        #[test]
+        fn what_a_run_says_it_continues_does_not_move_the_start() {
+            for from in [
                 "not a run".to_owned(),
                 run_id(5).to_string(),
                 run_id(2).to_string(),
-            ];
-            for from in unread {
-                let flow = continuing(&from);
-                for _ in 0..2 {
-                    let Next::Later(Some(note)) = flow.step() else {
-                        panic!("{from} was not said");
-                    };
-                    assert_eq!(
-                        note,
-                        "error: the runs this one continues could not be read, so nothing was merged"
-                    );
-                    assert!(asked(&flow).is_empty(), "{from}");
-                    assert!(flow.merges().is_empty(), "{from}");
-                    assert!(flow.merge_steps().is_empty(), "{from}");
-                    flow.rig.clock.advance(PR_EVERY);
-                }
+            ] {
+                let mut flow = begin(Review::Council);
+                flow.run = run_id(2);
+                flow.rig.write(&flow.run, launched(&from));
+                asks_from_the_first_run(&third_run(flow));
             }
         }
 
         #[test]
-        fn a_run_resumed_onto_an_open_pull_request_asks_from_the_start_of_the_issues_first_run() {
-            let flow = continuing(&run_id(3).to_string());
-            let first = began(&flow, 1);
-            assert!(first < began(&flow, 3));
+        fn an_issue_whose_first_run_is_not_on_the_ledger_is_held_before_github_is_read() {
+            let flow = resumed(1);
+            forget_the_first_run(&flow);
+            let before = flow.rig.fake.calls().len();
+            held_for(10, &flow, NO_START);
+            flow.rig.clock.advance(PR_EVERY);
             assert_eq!(flow.step(), LATER);
-            let since = a_minute_before(first);
-            assert_eq!(asked(&flow), [format!("8 {PR} {since} tom")]);
-            assert_eq!(flow.merges().len(), 1);
-        }
-
-        #[test]
-        fn a_first_run_resumed_onto_a_pull_request_no_run_is_known_to_have_opened_is_never_merged()
-        {
-            let flow = ready();
-            let mut events = flow.rig.events(&flow.run);
-            let launch = events
-                .iter_mut()
-                .find(|event| event.event == names::SESSION_LAUNCHED)
-                .unwrap();
-            launch.data["resumed_from"] =
-                serde_json::json!({"run": flow.run.to_string(), "branch": BRANCH});
-            let settings = || Ok(Arc::new(flow.settings.clone()));
-            let next = advance(&flow.rig.ctx(), &flow.run, &events, &settings, machine());
-            assert!(matches!(next.unwrap(), Next::Later(Some(_))));
-            assert!(asked(&flow).is_empty());
-            assert!(flow.merges().is_empty());
-        }
-
-        #[test]
-        fn a_launch_that_cannot_be_read_is_a_chain_that_cannot_be_read() {
-            let flow = ready();
-            let mut events = flow.rig.events(&flow.run);
-            let launch = events
-                .iter_mut()
-                .find(|event| event.event == names::SESSION_LAUNCHED)
-                .unwrap();
-            launch.data["resumed_from"] = serde_json::json!(7);
-            let settings = || Ok(Arc::new(flow.settings.clone()));
-            let next = advance(&flow.rig.ctx(), &flow.run, &events, &settings, machine());
-            assert!(matches!(next.unwrap(), Next::Later(Some(_))));
-            assert!(asked(&flow).is_empty());
-            assert!(flow.merges().is_empty());
+            assert_eq!(flow.rig.fake.calls().len(), before);
+            assert_eq!(flow.merge_steps().len(), 1);
         }
 
         #[test]

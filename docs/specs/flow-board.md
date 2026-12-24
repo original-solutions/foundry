@@ -251,6 +251,7 @@ A card has 12 px padding, radius 8, a `flow-card` fill and a `flow-border` strok
      | 10 | `the pull request has an unresolved review thread.` |
      | 10 | `a review requests changes.` |
      | 10 | `an instructor has written on this pull request, or on its issue since the build began.` |
+     | 10 | `the factory has no record of the issue's first attempt, so it cannot tell when the build began.` |
      | Any, when its evidence cannot be read | `<what> could not be read.` |
      | The merge GitHub refused (CN9) | `GitHub refused the merge: <message>.` |
      | The merge whose answer was lost (CN9) | `the answer to its merge was lost, so it will not send it again.` |

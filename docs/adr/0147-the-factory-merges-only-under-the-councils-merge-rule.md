@@ -21,7 +21,8 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 - On the pull request, at any time, an instructor's review in any state (a dismissed one too), inline comment or conversation comment holds. One review is exempt: an approval with an empty body and no inline comment of an instructor's.
 - On the issue, a comment of an instructor's written or last edited since the build began holds, and so does any edit of the issue body by an instructor since then, judged by its editors and not by the issue's author or its last editor. So does a rename of the issue's title by an instructor since then. A history of body edits, or a list of renames, that is cut off or cannot be read for that time holds.
 - A comment or a review is judged by its author alone, whoever edited it later. No factory marker and no recorded id exempts one. The factory posts as its GitHub App, which is no instructor. A project whose factory posts with an instructor's own login never merges by itself: give the factory its App first.
-- The build began when the earliest run in the chain of resumed runs started, less one minute for clock skew. A run that was started onto an earlier attempt's open pull request names itself, so its chain goes on at the issue's first run. A chain that cannot be read never merges.
+- The build began when the issue's first attempt started, less one minute for clock skew. What a later attempt resumed from, or whether it ever launched, does not move it. So an instructor's comment between two attempts holds, an answer to the factory's question too. The start is worked out from the ledger before anything is read from GitHub. A ledger without the issue's first attempt fails the merge, final for the head, and the card says so.
+- An earlier design walked the chain of resumed runs back from the run that passed. It was dropped because the walk stopped at an attempt that never launched, and because an instruction written before a fresh attempt was not counted. The issue's first attempt is the earliest any of its runs can start, so no history of attempts can hide an instruction.
 - It is the last read before the facts are read again for the send, on every page. A read that fails merges nothing and is made again. Deleting a comment before that read withdraws it. Once the read has held a head, only a new head is looked at again.
 - Out of scope: an instructor's edit of the pull request's title or body, or of somebody else's comment, which P2 does not treat as instructions; words written elsewhere; and words written between the last read and the send.
 - One merge is sent for a head at most. After a restart or a lost answer the coordinator reads the pull request and records what it finds. It never sends a second merge.
@@ -29,10 +30,10 @@ The council review (`docs/specs/council.md`) gives each pull request three indep
 
 ## Code
 
-- `crates/foundryd/src/factory/council.rs`: `MergeFacts`, `conditions`, `decide`, `Decision`, `NOT_MERGED`, `INSTRUCTOR_WROTE`, `MERGE_LOST`, `merged_marker`
+- `crates/foundryd/src/factory/council.rs`: `MergeFacts`, `conditions`, `decide`, `Decision`, `NOT_MERGED`, `INSTRUCTOR_WROTE`, `BUILD_START_UNKNOWN`, `MERGE_LOST`, `merged_marker`
 - `crates/foundryd/src/factory/config.rs`: `Autonomy`, `MergeConfig`, `MergeNote`, `read_merge`, `protected_prefix`
 - `crates/foundryd/src/factory/github/write.rs`: `SquashMerge`, `squash_merge`, `squash_message`
 - `crates/foundryd/src/factory/github/read.rs`: `PullHead`, `pull_head`, `instructor_wrote`
 - `crates/foundryd/src/factory/ledger/steps.rs`: `MergeSent`, `MergeHeld`, `MergeRecorded`, `MergeCommented`
 - `crates/foundryd/src/factory/runs/feedback.rs`: `waiting`
-- `crates/foundryd/src/factory/runs/merging.rs`: `advance`, `send`, `recover`, `merged_by_the_factory`, `written`, `floor`
+- `crates/foundryd/src/factory/runs/merging.rs`: `advance`, `send`, `recover`, `merged_by_the_factory`, `written`, `build_began`
