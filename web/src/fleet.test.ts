@@ -764,7 +764,8 @@ describe("the Release Manager's session", () => {
   });
 
   it("is no build session, whether or not the project has live runs", () => {
-    for (const live of [{}, { o__r__12__1: ["w2"] }]) {
+    const lives: Record<string, string[]>[] = [{}, { o__r__12__1: ["w2"] }];
+    for (const live of lives) {
       const [marked] = withFactory(fleet(asked, settings()), factoryStatus("p1", live)).flatMap((m) => m.workspaces);
       expect(marked.factory).toBeUndefined();
       expect(builtByFactory(marked.factory)).toBe(false);

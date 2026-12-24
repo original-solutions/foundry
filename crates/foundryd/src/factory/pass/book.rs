@@ -224,16 +224,28 @@ impl Queueing<'_> {
         settings: &SharedSettings,
         login: &str,
         need: placing::Need,
-        _name: &str,
+        name: &str,
     ) -> Result<MachineId, placing::Refused> {
-        placing::place_check(
+        let mut state = self.book.lock();
+        let on = state.counted(view);
+        let kept = state.for_gates(
             view,
-            settings,
-            login,
+            &settings.paused,
+            Some(self.ticket.project),
+            None,
             need,
-            &|_| 0,
-            &placing::ForGates::default(),
-        )
+        );
+        let count = |machine| on.get(&machine).copied().unwrap_or(0);
+        let picked = placing::place_check(view, settings, login, need, &count, &kept)?;
+        if state.current(self.ticket) {
+            let holds = state.holds.entry(self.ticket.project).or_default();
+            holds.retain(|hold| hold.run.is_some() || hold.gate.as_deref() != Some(name));
+            holds.push(Hold {
+                gate: Some(name.to_owned()),
+                ..Hold::picked(picked)
+            });
+        }
+        Ok(picked)
     }
 }
 
@@ -370,6 +382,7 @@ fn reviews(need: placing::Need) -> bool {
         placing::Need::GateSession
             | placing::Need::Arbiter
             | placing::Need::Director
+            | placing::Need::ReleaseManager
             | placing::Need::Council
             | placing::Need::Thread { .. }
     )
@@ -545,7 +558,10 @@ impl BookState {
         let holds = self.holds.entry(project).or_default();
         holds.retain_mut(|hold| {
             let Some(run) = &hold.run else {
-                return true;
+                return hold
+                    .gate
+                    .as_ref()
+                    .is_none_or(|name| held.shadows.contains(name));
             };
             if let Some(name) = &hold.gate {
                 return held.shadows.contains(name)
@@ -601,7 +617,7 @@ impl BookState {
 
     fn between_passes(&mut self, project: ProjectId) {
         if let Some(holds) = self.holds.get_mut(&project) {
-            holds.retain(|hold| hold.run.is_some());
+            holds.retain(|hold| hold.run.is_some() || hold.gate.is_some());
         }
     }
 

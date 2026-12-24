@@ -98,6 +98,7 @@ use crate::factory::messages::{
 };
 use crate::factory::runs::building::SESSION_WAITING;
 use crate::factory::runs::directing::NO_TEXT_TO_EDIT;
+use crate::factory::runs::progress::shown_name;
 use crate::factory::status::{Freshness, SPENT_UNTIL, believed};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
@@ -388,7 +389,8 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     let workspace_name = |id| {
         workspaces
             .get(&id)
-            .map_or_else(|| "a workspace".to_owned(), |w| w.body.name.clone())
+            .map_or("a workspace", |w| shown_name(&w.body.name))
+            .to_owned()
     };
     let closed = |id| terminals.get(&id).is_some_and(|(deleted, _)| *deleted);
     let exit = |id| match terminals.get(&id).and_then(|(_, t)| t.exit_code) {
@@ -3721,7 +3723,9 @@ mod tests {
             for name in ["fac/12-1", "release-manager"] {
                 assert_eq!(
                     asks_in(name),
-                    [format!("A session in {name} on this-mac is waiting for you")]
+                    [format!(
+                        "A session in {name} on this-mac is waiting for you"
+                    )]
                 );
             }
         }

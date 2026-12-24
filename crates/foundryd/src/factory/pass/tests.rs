@@ -11055,7 +11055,10 @@ mod director {
                 let report = rig.pass();
                 assert_eq!(report.failed, None);
                 let calls = rig.worker.inner.calls();
-                assert!(calls.contains(&Call::EndSessions { workspace }), "{calls:?}");
+                assert!(
+                    calls.contains(&Call::EndSessions { workspace }),
+                    "{calls:?}"
+                );
                 assert_eq!(archives_of(&rig, workspace), 1);
                 assert_eq!(gates(&rig), 0);
             }

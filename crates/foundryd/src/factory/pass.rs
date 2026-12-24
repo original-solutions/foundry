@@ -229,7 +229,8 @@ use super::runs::feedback::{self, FeedbackStep};
 use super::runs::gating::{self, GateStep};
 use super::runs::merging;
 use super::runs::progress::{
-    Seen, build_name, read_placement, read_progress, session_of, stuck_machine, workspaces_of,
+    Seen, build_name, read_placement, read_progress, release_manager_name, session_of,
+    stuck_machine, workspaces_of,
 };
 use super::runs::release_managing;
 use super::runs::resume::{self, ResumeStep};
@@ -394,6 +395,38 @@ impl Room for DraftRoom<'_> {
             run,
             name,
         )
+    }
+}
+
+struct ReleaseRoom<'a> {
+    book: &'a Book,
+    ticket: Ticket,
+    pass: u64,
+    max_gates: u32,
+}
+
+impl release_managing::Room for ReleaseRoom<'_> {
+    fn take(&self) -> bool {
+        self.book.take_gate(self.ticket, self.max_gates, None)
+    }
+
+    fn give(&self) {
+        self.book.give_gate(self.ticket);
+    }
+
+    fn place(
+        &self,
+        view: &dyn FleetView,
+        shared: &SharedSettings,
+        login: &str,
+        name: &str,
+    ) -> Result<MachineId, placing::Refused> {
+        let room = Queueing {
+            book: self.book,
+            ticket: self.ticket,
+            pass: self.pass,
+        };
+        room.place_alone(view, shared, login, placing::Need::ReleaseManager, name)
     }
 }
 
@@ -644,7 +677,7 @@ pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
 }
 
 fn finish_from_ledger(world: &World<'_>, memo: &Memo, ticket: Ticket) {
-    let drafting = directing::count_drafting(&directing::records_read(
+    let drafting = memo.sessions(&directing::records_read(
         &world.ledger.director_records(),
         &world.project.repo,
     ));
@@ -806,7 +839,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             finish_book(
                 world,
                 ticket,
-                directing::count_drafting(&one.drafts.borrow()),
+                one.memo.sessions(&one.drafts.borrow()),
                 known_of(one.ledger, &world.project.repo),
                 one.memo.shadows_made(),
             );
@@ -822,7 +855,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             finish_book(
                 world,
                 ticket,
-                directing::count_drafting(&one.drafts.borrow()),
+                one.memo.sessions(&one.drafts.borrow()),
                 known_of(one.ledger, &world.project.repo),
                 one.memo.shadows_made(),
             );
@@ -834,11 +867,20 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
 
 impl Memo {
     fn shadows_made(&self) -> BTreeSet<String> {
-        self.reads
+        let mut made = self
+            .reads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .shadows
-            .made()
+            .made();
+        if release_managing::holding(&self.asked) > 0 {
+            made.insert(release_manager_name());
+        }
+        made
+    }
+
+    fn sessions(&self, drafts: &[StoredDirector]) -> u32 {
+        directing::count_drafting(drafts).saturating_add(release_managing::holding(&self.asked))
     }
 }
 
@@ -1370,7 +1412,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             self.world.project.id,
             Some(self.world.view),
             Some(self.world.worker),
-            directing::count_drafting(&self.drafts.borrow()),
+            self.memo.sessions(&self.drafts.borrow()),
             resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
             self.memo.shadows_made(),
         );
@@ -1502,7 +1544,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             world.project.id,
             Some(world.view),
             Some(world.worker),
-            directing::count_drafting(&self.drafts.borrow()),
+            self.memo.sessions(&self.drafts.borrow()),
             resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
             self.memo.shadows_made(),
         );
@@ -1684,7 +1726,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 world.project.id,
                 Some(world.view),
                 Some(world.worker),
-                directing::count_drafting(&self.drafts.borrow()),
+                self.memo.sessions(&self.drafts.borrow()),
                 resume_asks::count_starting(self.world.ledger, &self.world.project.repo)?,
                 self.memo.shadows_made(),
             ),
@@ -3102,6 +3144,25 @@ impl<'a, 'w> Pass<'a, 'w> {
         }
         drafter.unvisited(&visited).map_err(|_| Ended::Lost)?;
         drafter.cleanup().map_err(|_| Ended::Lost)?;
+        release_managing::Asker {
+            project: world.project,
+            guard: world.guard,
+            tracker: world.tracker,
+            worker: world.worker,
+            view: world.view,
+            shared: world.shared,
+            clock: world.clock,
+            effort: self.settings.fleet.effort.clone(),
+            room: &ReleaseRoom {
+                book: world.book,
+                ticket: self.ticket,
+                pass: self.results.pass,
+                max_gates: self.settings.fleet.max_gates,
+            },
+            asked: &self.memo.asked,
+        }
+        .sweep()
+        .map_err(|_| Ended::Lost)?;
         let mut done: Vec<&Done> = self.memo.finished.values().flatten().collect();
         // Newest first by where the `finished` event stands, then by run id for a tie.
         done.sort_by(|a, b| (&b.at, &b.run.run).cmp(&(&a.at, &a.run.run)));

@@ -28,7 +28,8 @@ use foundry_proto::factory::{FactorySettings, MachineHeld, RunId};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
-    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, REVIEW_SESSION_SINCE, SANDBOX_SINCE,
+    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE,
+    SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -412,6 +413,7 @@ fn place_avoiding(
                 Need::GateSession
                     | Need::Arbiter
                     | Need::Director
+                    | Need::ReleaseManager
                     | Need::Council
                     | Need::Thread { .. }
             ) || limits.max_sessions > 0
@@ -730,12 +732,17 @@ fn not_held(
         ),
         Need::Arbiter => why.extend(below(speaks, ARBITER_SINCE, "ARBITER_SINCE")),
         Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
+        Need::ReleaseManager => why.extend(below(
+            speaks,
+            RELEASE_MANAGER_SINCE,
+            "RELEASE_MANAGER_SINCE",
+        )),
         Need::Council => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
                 .or_else(|| below(speaks, COUNCIL_REVIEW_SINCE, "COUNCIL_REVIEW_SINCE")),
         ),
-        Need::ReleaseManager | Need::Run | Need::Gate | Need::Thread { .. } => {}
+        Need::Run | Need::Gate | Need::Thread { .. } => {}
     }
     if matches!(
         need,

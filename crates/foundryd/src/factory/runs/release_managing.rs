@@ -82,29 +82,267 @@ pub struct Asker<'a> {
     pub asked: &'a Mutex<Option<Asked>>,
 }
 
-pub fn holding(_asked: &Mutex<Option<Asked>>) -> u32 {
-    0
+pub fn holding(asked: &Mutex<Option<Asked>>) -> u32 {
+    u32::from(
+        asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some(),
+    )
+}
+
+enum Reading {
+    Running,
+    Unseen,
+    Ended(Answer),
 }
 
 impl Asker<'_> {
     pub fn ask(
         &self,
-        _waiting: Vec<Candidate>,
-        _testing: Vec<Candidate>,
+        waiting: Vec<Candidate>,
+        testing: Vec<Candidate>,
     ) -> Result<Asking, LeaseLost> {
-        Ok(Asking::Later)
+        if waiting.is_empty() {
+            return Ok(Asking::Later);
+        }
+        if self.asked().is_some() {
+            return Ok(Asking::Already);
+        }
+        if !self.retire_all(None)? {
+            return Ok(Asking::Later);
+        }
+        let commit = match self
+            .tracker
+            .default_branch(&self.project.repo)
+            .and_then(|branch| self.tracker.branch_tip(&self.project.repo, &branch))
+        {
+            Ok(commit) => commit,
+            Err(error) => {
+                self.warn("the default branch's tip was not read", &error.to_string());
+                return Ok(Asking::Later);
+            }
+        };
+        if !self.room.take() {
+            return Ok(Asking::NoSlot);
+        }
+        let started = self.start(commit, waiting, testing);
+        if !matches!(started, Ok(Asking::Started)) {
+            self.room.give();
+        }
+        started
+    }
+
+    fn start(
+        &self,
+        commit: String,
+        waiting: Vec<Candidate>,
+        testing: Vec<Candidate>,
+    ) -> Result<Asking, LeaseLost> {
+        let name = release_manager_name();
+        let login = &self.project.fleet_login;
+        let machine = match self.room.place(self.view, self.shared, login, &name) {
+            Ok(machine) => machine,
+            Err(refused) => return Ok(Asking::NoMachine(refused.reasons.join("; "))),
+        };
+        let target = Target::Machine(machine);
+        let request = CreateWorkspace {
+            project: self.project.id,
+            name,
+            checkout: Checkout::Commit {
+                sha: commit.clone(),
+            },
+            setup: Setup::None,
+            tag: FactoryTag {
+                project: self.project.id,
+                run: TAG.to_owned(),
+            },
+            turn_mode: Default::default(),
+            login: self
+                .view
+                .protocol(target)
+                .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
+                .then(|| login.clone()),
+        };
+        self.guard.check()?;
+        let workspace = match self.worker.create(target, request) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                self.warn("no Release Manager workspace was made", &error.to_string());
+                return Ok(Asking::Later);
+            }
+        };
+        let numbers = waiting.iter().map(|candidate| candidate.number).collect();
+        let start = ReleaseManagerStart {
+            project: self.project.id,
+            effort: self.effort.clone(),
+            head: commit.clone(),
+            waiting,
+            testing,
+        };
+        self.guard.check()?;
+        match self.worker.start_release_manager(workspace, start) {
+            Ok(()) | Err(WorkerError::Unreachable(_)) => {}
+            Err(error) => {
+                self.warn("a Release Manager was not started", &error.to_string());
+                self.retire(workspace)?;
+                return Ok(Asking::Later);
+            }
+        }
+        *self.lock() = Some(Asked {
+            machine,
+            workspace,
+            commit,
+            waiting: numbers,
+            since: self.clock.now(),
+            unread: 0,
+        });
+        Ok(Asking::Started)
     }
 
     pub fn follow(&self) -> Result<Answer, LeaseLost> {
-        Ok(Answer::Nothing)
+        let Some(asked) = self.asked() else {
+            return Ok(Answer::Nothing);
+        };
+        if self.gone(asked.machine) {
+            return self.no_answer(&asked, GONE);
+        }
+        self.guard.check()?;
+        let reading = match self
+            .worker
+            .release_manager_state(asked.workspace, &asked.commit)
+        {
+            Ok(read) => self.reading(&asked, read),
+            Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => Reading::Running,
+            Err(error) => {
+                self.warn("the Release Manager was not read", &error.to_string());
+                Reading::Unseen
+            }
+        };
+        let unread = match reading {
+            Reading::Ended(answer) => {
+                self.end(&asked)?;
+                return Ok(answer);
+            }
+            Reading::Running => 0,
+            Reading::Unseen => asked.unread + 1,
+        };
+        if unread >= UNSEEN_PASSES {
+            return self.no_answer(&asked, UNREAD);
+        }
+        if self.clock.now().saturating_sub(asked.since) > release_manager::TIME_LIMIT + GRACE {
+            return self.no_answer(&asked, LATE);
+        }
+        *self.lock() = Some(Asked { unread, ..asked });
+        Ok(Answer::Running)
+    }
+
+    fn reading(&self, asked: &Asked, read: ReleaseManagerRead) -> Reading {
+        let result = match read.state {
+            ReleaseManagerState::Running => return Reading::Running,
+            ReleaseManagerState::Unknown => return Reading::Unseen,
+            ReleaseManagerState::Lost => return Reading::Ended(Answer::NoAnswer(LOST.to_owned())),
+            ReleaseManagerState::Done { result } => result,
+        };
+        if receipt::worker_read_wrote(&asked.commit, &read.head, &read.status) {
+            return Reading::Ended(Answer::NoAnswer(WROTE.to_owned()));
+        }
+        Reading::Ended(match result {
+            ReleaseManagerResult::Order { order } => {
+                match release_manager::check(&order, &asked.waiting) {
+                    Ok(()) => Answer::Order(
+                        order
+                            .into_iter()
+                            .map(|placed| Placed {
+                                why: self.tracker.hide(&placed.why),
+                                ..placed
+                            })
+                            .collect(),
+                    ),
+                    Err(why) => Answer::NoAnswer(why.to_owned()),
+                }
+            }
+            ReleaseManagerResult::NoAnswer { why } => Answer::NoAnswer(self.tracker.hide(&why)),
+            ReleaseManagerResult::Unknown => Answer::NoAnswer(LOST.to_owned()),
+        })
     }
 
     pub fn stop(&self) -> Result<(), LeaseLost> {
-        Ok(())
+        match self.asked() {
+            Some(asked) => self.end(&asked),
+            None => Ok(()),
+        }
     }
 
     pub fn sweep(&self) -> Result<(), LeaseLost> {
+        let keep = self.asked().map(|asked| asked.workspace);
+        self.retire_all(keep).map(|_| ())
+    }
+
+    fn no_answer(&self, asked: &Asked, why: &str) -> Result<Answer, LeaseLost> {
+        self.end(asked)?;
+        Ok(Answer::NoAnswer(why.to_owned()))
+    }
+
+    fn end(&self, asked: &Asked) -> Result<(), LeaseLost> {
+        self.guard.check()?;
+        if !self.gone(asked.machine) {
+            if let Err(error) = self.worker.stop_release_manager(asked.workspace) {
+                self.warn("a Release Manager was not stopped", &error.to_string());
+            }
+            self.retire(asked.workspace)?;
+        }
+        *self.lock() = None;
+        self.room.give();
         Ok(())
+    }
+
+    fn retire_all(&self, keep: Option<WorkspaceId>) -> Result<bool, LeaseLost> {
+        let left: Vec<(WorkspaceId, MachineId)> = self
+            .view
+            .workspaces_named(self.project.id, &release_manager_name())
+            .into_iter()
+            .map(|record| (record.body.id, record.owner))
+            .filter(|(workspace, _)| Some(*workspace) != keep)
+            .collect();
+        let mut all = true;
+        for (workspace, machine) in left {
+            if !self.gone(machine) {
+                all &= self.retire(workspace)?;
+            }
+        }
+        Ok(all)
+    }
+
+    fn retire(&self, workspace: WorkspaceId) -> Result<bool, LeaseLost> {
+        self.guard.check()?;
+        if let Err(error) = self.worker.end_sessions(workspace) {
+            self.warn("a Release Manager was not ended", &error.to_string());
+        }
+        let archived = self.worker.archive(workspace);
+        if let Err(error) = &archived {
+            self.warn(
+                "a Release Manager workspace was not archived",
+                &error.to_string(),
+            );
+        }
+        Ok(matches!(archived, Ok(()) | Err(WorkerError::Gone(_))))
+    }
+
+    fn gone(&self, machine: MachineId) -> bool {
+        self.view.unreachable_for(Target::Machine(machine)) >= gate::MACHINE_GONE_AFTER
+    }
+
+    fn asked(&self) -> Option<Asked> {
+        self.lock().clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Asked>> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn warn(&self, what: &str, error: &str) {
+        tracing::warn!(project = %self.project.id, "factory: {what}: {error}");
     }
 }
 
@@ -292,7 +530,10 @@ mod tests {
 
         fn retired(&self, workspace: WorkspaceId) {
             let calls = self.worker.calls();
-            assert!(calls.contains(&Call::EndSessions { workspace }), "{calls:?}");
+            assert!(
+                calls.contains(&Call::EndSessions { workspace }),
+                "{calls:?}"
+            );
             assert!(calls.contains(&Call::Archive { workspace }), "{calls:?}");
         }
     }
@@ -397,7 +638,10 @@ mod tests {
             gates: 0,
             all_gates: false,
         });
-        assert_eq!(desk.ask(), Asking::NoMachine("mac: old; vps: paused".into()));
+        assert_eq!(
+            desk.ask(),
+            Asking::NoMachine("mac: old; vps: paused".into())
+        );
         assert_eq!(desk.worker.calls(), []);
         assert_eq!(desk.free(), 1);
     }
@@ -455,11 +699,7 @@ mod tests {
             guard: Box::new(HeldFor::new(1)),
             ..Desk::new()
         };
-        assert!(
-            desk.asker()
-                .ask(vec![candidate(12)], Vec::new())
-                .is_err()
-        );
+        assert!(desk.asker().ask(vec![candidate(12)], Vec::new()).is_err());
         assert!(desk.worker.release_manager_starts().is_empty());
         assert_eq!(desk.free(), 1);
         assert_eq!(super::holding(&desk.asked), 0);
