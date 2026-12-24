@@ -139,7 +139,7 @@ The factory merges a run at **Ready for merge** only when all of these hold:
 11. The factory is not paused (**Claim new issues** in Settings → Factory), the project's **Factory** switch is on, and the coordinating machine is not paused.
 12. The gate results for this commit list no acceptance criterion under **Needs a person before merge**. When they do, the card says how many, and a person who merges the pull request is confirming them. A new commit is judged on its own gate results.
 
-**Pause Director** does not stop a merge. Evidence the factory cannot read counts as a condition that fails, with two exceptions: when it cannot read what the instructors wrote, or the message for the squash commit, it merges nothing, the card gives no reason, and it tries again on a later pass.
+Turning **Run the Director** off does not stop a merge. Evidence the factory cannot read counts as a condition that fails, with two exceptions: when it cannot read what the instructors wrote, or the message for the squash commit, it merges nothing, the card gives no reason, and it tries again on a later pass.
 
 The factory merges only a pull request no instructor has written on, for an issue no instructor has written on since it was first set to `factory:ready`. Whether a build session was given the words does not matter: once an instructor has written, a person merges. The card says "Not merged by the factory: an instructor has written on this pull request, or on its issue since it was first set to factory:ready." What counts:
 
