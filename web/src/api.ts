@@ -553,6 +553,11 @@ export async function queueRun(run: string, act: QueueAct): Promise<void> {
   if (status !== 200) throw refused(status, json);
 }
 
+export async function tryMergeQueueAgain(project: string): Promise<void> {
+  const { status, json } = await post(`/api/projects/${encodeURIComponent(project)}/merge-queue/try-again`);
+  if (status !== 200) throw refused(status, json);
+}
+
 export async function setIssueLabels(project: string, issue: number, change: { priority?: "high" | "normal"; postponed?: boolean }): Promise<void> {
   const { status, json } = await post(`/api/projects/${encodeURIComponent(project)}/issues/${issue}/labels`, change);
   if (status !== 200) throw refused(status, json);
