@@ -396,9 +396,13 @@ impl Room for DraftRoom<'_> {
     }
 }
 
+pub type IssuesRead = Arc<Mutex<Option<Arc<IssueSnapshot>>>>;
+
 /// What one project's passes keep from one to the next.
 #[derive(Debug, Default)]
 pub struct Memo {
+    issues: IssuesRead,
+    refreshed: bool,
     /// The config read, and the commit of the default branch it was read at.
     config: Option<(String, Result<ProjectConfig, String>)>,
     /// Passes that failed in a row, and why the last one did.
@@ -464,6 +468,17 @@ impl BlockerRead {
 }
 
 impl Memo {
+    pub fn telling(issues: IssuesRead) -> Self {
+        Self {
+            issues,
+            ..Self::default()
+        }
+    }
+
+    fn tell(&self, issues: Option<Arc<IssueSnapshot>>) {
+        *self.issues.lock().unwrap_or_else(PoisonError::into_inner) = issues;
+    }
+
     fn kept_blocked(&self, repo: &str, issue: u64, now: Duration) -> Option<String> {
         let snapped = self.snapshot.as_ref()?.issue(issue)?;
         let kept = self.blockers.get(&issue)?;
@@ -611,9 +626,13 @@ fn ending(error: RunError) -> Result<String, Ended> {
 pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
     let pass = next_pass(world, memo);
     let ticket = world.book.ticket(world.project.id);
+    memo.refreshed = false;
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_pass(world, memo, pass, ticket)
     }));
+    if !memo.refreshed {
+        memo.tell(None);
+    }
     match ran {
         Ok(report) => report,
         Err(_) => {
@@ -638,6 +657,7 @@ pub fn run(world: &World<'_>, memo: &mut Memo) -> PassReport {
 /// a pass that fails inside it. It changes nothing on GitHub and asks nothing of a worker.
 pub fn fail(world: &World<'_>, memo: &mut Memo, error: String) -> PassReport {
     let pass = next_pass(world, memo);
+    memo.tell(None);
     failed(world, memo, PassReport::default(), pass, error.into())
 }
 
@@ -1831,6 +1851,8 @@ impl<'a, 'w> Pass<'a, 'w> {
         if due {
             self.memo.snapshot = Some(Arc::new(world.tracker.snapshot(repo, now)?));
         }
+        self.memo.refreshed = true;
+        self.memo.tell(self.memo.snapshot.clone());
         Ok(())
     }
 
@@ -2817,6 +2839,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                             })
                             .flatten(),
                         run,
+                        queue: None,
                     });
                 }
             }

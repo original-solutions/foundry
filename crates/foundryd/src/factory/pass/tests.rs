@@ -15739,6 +15739,7 @@ mod director {
                             guard: at.guard,
                         }),
                         state: Arc::new(Mutex::new(Some(LeaseState::Held { generation: 1 }))),
+                        issues: IssuesRead::default(),
                     },
                 );
                 let reach = Reaching {
@@ -20180,6 +20181,87 @@ mod the_snapshot {
         let report = rig.pass();
         assert_eq!(report.failed, None, "{report:?}");
         assert_eq!(rig.claimed_issues(), vec![6]);
+    }
+
+    mod told_to_the_director {
+        use super::*;
+
+        fn told(rig: &Rig) -> Option<Vec<u64>> {
+            let told = rig.memo.issues.lock().unwrap().clone()?;
+            Some(told.issues.iter().map(|issue| issue.number).collect())
+        }
+
+        fn read_once() -> Rig {
+            let mut rig = Rig::new();
+            rig.hub.issue(5, &["factory:stuck"]);
+            assert_eq!(told(&rig), None);
+            rig.pass();
+            assert_eq!(told(&rig), Some(vec![5]));
+            rig
+        }
+
+        #[test]
+        fn a_pass_that_uses_the_kept_snapshot_leaves_it_told_and_a_new_read_replaces_it() {
+            let mut rig = read_once();
+            rig.hub.issue(6, &["factory:needs-info"]);
+            rig.pass();
+            assert_eq!(searches(&rig), 1);
+            assert_eq!(told(&rig), Some(vec![5]));
+            rig.clock.advance(SNAPSHOT_EVERY);
+            rig.pass();
+            assert_eq!(told(&rig), Some(vec![5, 6]));
+        }
+
+        #[test]
+        fn a_pass_that_does_not_reach_a_good_read_tells_none_until_one_does() {
+            type Step = fn(&mut Rig);
+            let ends: [(&str, Step, Step); 3] = [
+                (
+                    "the search failed",
+                    |rig| {
+                        rig.clock.advance(SNAPSHOT_EVERY);
+                        rig.hub.fail("search(type: ISSUE", 1);
+                    },
+                    |_| {},
+                ),
+                (
+                    "the config could not be read",
+                    |rig| rig.hub.fail("git/ref/heads/main", 1),
+                    |_| {},
+                ),
+                (
+                    "there is no token",
+                    |rig| rig.lease = LeaseState::NoToken,
+                    |rig| rig.lease = LeaseState::Held { generation: 1 },
+                ),
+            ];
+            for (why, end, mend) in ends {
+                let mut rig = read_once();
+                end(&mut rig);
+                rig.pass();
+                assert_eq!(told(&rig), None, "{why}");
+                mend(&mut rig);
+                rig.pass();
+                assert_eq!(told(&rig), Some(vec![5]), "{why}");
+            }
+        }
+
+        #[test]
+        fn a_pass_that_could_not_begin_tells_none() {
+            let mut rig = read_once();
+            rig.with_world(|world, memo| fail(world, memo, "no settings".into()));
+            assert_eq!(told(&rig), None);
+        }
+
+        #[test]
+        fn a_pass_that_ends_early_after_a_good_read_still_tells_it() {
+            let mut rig = Rig::new();
+            rig.hub.ready(5);
+            rig.guard_for(1);
+            let report = rig.pass();
+            assert!(report.lease_lost, "{report:?}");
+            assert_eq!(told(&rig), Some(vec![5]));
+        }
     }
 
     struct Jumps {

@@ -5879,6 +5879,7 @@ mod view_tests {
                     repo: repo.into(),
                     lease,
                     state: Arc::new(Mutex::new(Some(state))),
+                    issues: crate::factory::pass::IssuesRead::default(),
                 },
             );
         }
@@ -5918,6 +5919,7 @@ mod view_tests {
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
+            queue: None,
         }
     }
 

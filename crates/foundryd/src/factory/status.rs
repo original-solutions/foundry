@@ -184,6 +184,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         unreadable,
         gate_infra_detail,
         director_token_missing,
+        queue: None,
     }
 }
 
@@ -221,6 +222,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         unreadable: Vec::new(),
         gate_infra_detail: Vec::new(),
         director_token_missing: Vec::new(),
+        queue: None,
     }
 }
 
@@ -747,6 +749,7 @@ mod tests {
             merge_blocked: None,
             gate_attempt: None,
             decision: None,
+            queue: None,
         }];
         let held_up = vec![HeldUp {
             draft: None,
@@ -819,6 +822,7 @@ mod tests {
                 unreadable: vec![run(11)],
                 gate_infra_detail: vec![detail(9)],
                 director_token_missing: vec![run(12)],
+                queue: None,
             }
         );
     }
@@ -897,6 +901,7 @@ mod tests {
                 unreadable: vec![],
                 gate_infra_detail: vec![],
                 director_token_missing: vec![],
+                queue: None,
             }
         );
     }

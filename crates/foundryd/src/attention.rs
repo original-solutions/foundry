@@ -5995,6 +5995,7 @@ mod tests {
             merge_blocked: None,
             gate_attempt: None,
             decision: None,
+            queue: None,
         });
         status
     }
@@ -6709,6 +6710,7 @@ mod tests {
             merge_blocked: None,
             gate_attempt: None,
             decision: None,
+            queue: None,
         });
         let record = FactoryRecord {
             owner: served.me,

@@ -3055,6 +3055,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
             merge_blocked: None,
             gate_attempt: None,
             decision: None,
+            queue: None,
         }],
         held_up: vec![],
         gate_infra: vec![],
@@ -3075,6 +3076,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
         unreadable: vec![],
         gate_infra_detail: vec![],
         director_token_missing: vec![],
+        queue: None,
     }
 }
 

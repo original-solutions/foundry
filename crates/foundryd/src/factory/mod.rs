@@ -76,6 +76,7 @@ pub mod messages;
 pub mod pass;
 pub mod placing;
 pub mod pressure;
+pub mod queue;
 pub mod resume_asks;
 pub mod runs;
 pub mod status;
@@ -374,6 +375,7 @@ pub struct Leased {
     pub lease: Arc<dyn Leasing>,
     /// What the lease's newest tick said; `None` before its first.
     pub state: Arc<Mutex<Option<LeaseState>>>,
+    pub issues: pass::IssuesRead,
 }
 
 impl Leased {
@@ -417,6 +419,11 @@ impl Leases {
             .iter()
             .find(|(_, leased)| leased.repo.eq_ignore_ascii_case(repo))
             .map(|(project, leased)| (*project, leased.clone()))
+    }
+
+    pub fn issues(&self, repo: &str) -> Option<Arc<github::IssueSnapshot>> {
+        let (_, leased) = self.of_repo(repo)?;
+        lock(&leased.issues).clone()
     }
 
     /// The projects held.
@@ -820,6 +827,7 @@ impl<H: Host> Factory<H> {
         alone: Arc<Mutex<()>>,
     ) -> Running {
         let state: Arc<Mutex<Option<LeaseState>>> = Arc::default();
+        let issues = pass::IssuesRead::default();
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(lease_task(
             self.store.clone(),
@@ -847,6 +855,7 @@ impl<H: Host> Factory<H> {
             watched.clone(),
             lease.clone(),
             state.clone(),
+            issues.clone(),
             alone,
         ));
         self.leases.put(
@@ -855,6 +864,7 @@ impl<H: Host> Factory<H> {
                 repo: watched.repo.clone(),
                 lease: lease.clone(),
                 state: state.clone(),
+                issues,
             },
         );
         Running {
@@ -1077,6 +1087,7 @@ async fn pass_task<H: Host>(
     watched: Watched,
     lease: Arc<dyn Leasing>,
     state: Arc<Mutex<Option<LeaseState>>>,
+    issues: pass::IssuesRead,
     alone: Arc<Mutex<()>>,
 ) {
     let shared = Arc::new(shared);
@@ -1086,7 +1097,7 @@ async fn pass_task<H: Host>(
     let ledger = ledger::Ledger::new(shared.store.clone(), shared.me, 0, shared.host.hide());
     // Shared with the blocking thread, so that a pass that dies outside `pass::run` (which
     // counts its own panics) still leaves the memo, and the failures it counts, as it was.
-    let memo = Arc::new(Mutex::new(pass::Memo::default()));
+    let memo = Arc::new(Mutex::new(pass::Memo::telling(issues)));
     let said = Arc::new(Mutex::new(BTreeMap::new()));
     loop {
         let looked = shared.clock.now();
@@ -2939,6 +2950,150 @@ mod tests {
         .await
         .unwrap();
         running.abort();
+    }
+
+    mod the_issues_the_director_is_told {
+        use foundry_proto::director_thread::DirectorMessageId;
+        use foundry_proto::factory::{
+            DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord,
+        };
+        use foundry_proto::settings::NeedsInfoMode;
+
+        use super::*;
+        use crate::factory::director_thread::DirectorThread;
+        use crate::factory::director_thread::conversation::{Conversation, Issues};
+        use crate::factory::director_thread::sessions::{FakeThreads, ThreadCall};
+
+        const REPO: &str = "rawphp/softfac";
+
+        async fn until(what: &'static str, done: impl FnMut() -> bool + Send + 'static) {
+            tokio::task::spawn_blocking(move || wait_for(what, done))
+                .await
+                .unwrap();
+        }
+
+        fn left_for_a_person(version: u64, issue: u64) -> FactoryRecord {
+            FactoryRecord {
+                owner: MachineId::random(),
+                version,
+                body: FactoryBody::Director(DirectorRecord {
+                    run: foundry_proto::factory::RunId::new(REPO, issue, 1).unwrap(),
+                    generation: 1,
+                    stop: DirectorStop::NeedsInfo {
+                        mode: NeedsInfoMode::Draft,
+                    },
+                    title_digest: "a".repeat(64),
+                    body_digest: "b".repeat(64),
+                    approved_at: ledger::format_ts(0),
+                    approved_by: "tom".into(),
+                    state: DirectorState::LeftForPerson,
+                    reason: None,
+                    draft: None,
+                    comment: None,
+                    decision: None,
+                    decided: None,
+                    posted_by: None,
+                    apps: vec![],
+                    refused_label: None,
+                }),
+            }
+        }
+
+        fn turn(store: &Arc<Mutex<Store>>, issues: Issues) -> String {
+            let wall: ledger::WallClock = Arc::new(|| 1_000);
+            DirectorThread::new(store.clone(), me(), shown(), wall.clone())
+                .message(DirectorMessageId(uuid::Uuid::from_u128(1)), "What waits?")
+                .unwrap();
+            let sessions = FakeThreads::default();
+            Conversation::new(store.clone(), me(), shown(), wall, issues).tick(&sessions);
+            sessions
+                .calls()
+                .into_iter()
+                .find_map(|call| match call {
+                    ThreadCall::Start(_, start) => start
+                        .files
+                        .into_iter()
+                        .find(|file| file.name == "projects.md"),
+                    _ => None,
+                })
+                .expect("a conversation that started")
+                .text
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_turn_reads_the_last_passs_snapshot_and_calls_gh_no_more_than_before() {
+            let (_dir, store) = open_store();
+            {
+                let mut store = store.lock().unwrap();
+                store.apply_settings(settings_with(&[(1, LOGIN)])).unwrap();
+                for issue in [4, 5] {
+                    let record = left_for_a_person(1, issue);
+                    store.apply_factory(&record, record.owner).unwrap();
+                }
+            }
+            let host = fake_host();
+            let hub = Hub::new();
+            hub.issue(4, &["factory:needs-info"]);
+            hub.issue(5, &["postponed"]);
+            host.trackers
+                .lock()
+                .unwrap()
+                .insert(LOGIN.into(), Arc::new(Hiding::new(hub.clone(), shown())));
+            let clock = Arc::new(FakeClock::new());
+            let freshness = Arc::new(Freshness::new(clock.clone()));
+            let leases = Arc::new(Leases::default());
+            let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone())
+                .with_leases(leases.clone());
+            assert_eq!(leases.issues(REPO), None);
+            let running = tokio::spawn(service.serve());
+            let (told, passed) = (leases.clone(), store.clone());
+            until("a first pass that ended", move || {
+                told.issues(REPO).is_some()
+                    && status_of(&passed, project(1)).is_some_and(|status| status.pass >= 1)
+            })
+            .await;
+
+            let before = hub.calls().len();
+            assert!(before > 0);
+            let told = leases.clone();
+            let read = store.clone();
+            let projects = tokio::task::spawn_blocking(move || {
+                turn(&read, Arc::new(move |repo| told.issues(repo)))
+            })
+            .await
+            .unwrap();
+            assert_eq!(hub.calls().len(), before);
+            assert!(projects.contains("#4, attempt 1"), "{projects}");
+            assert!(!projects.contains("#5, attempt 1"), "{projects}");
+            assert!(!projects.contains("could not be checked"), "{projects}");
+
+            host.acting.store(false, Ordering::SeqCst);
+            clock.advance(SCAN);
+            let told = leases.clone();
+            until("a machine that stops acting tells none", move || {
+                told.issues(REPO).is_none()
+            })
+            .await;
+            running.abort();
+        }
+
+        #[test]
+        fn are_found_by_the_repo_in_any_case_and_none_before_a_read() {
+            let leases = Leases::default();
+            let held = leased(None, Arc::new(AlwaysHeld(1)));
+            let issues = held.issues.clone();
+            leases.put(project(1), held);
+            assert_eq!(leases.issues(REPO), None);
+            let read = Arc::new(github::IssueSnapshot {
+                read_at: Duration::ZERO,
+                label_writes: 0,
+                issues: vec![],
+                cut: false,
+            });
+            *issues.lock().unwrap() = Some(read.clone());
+            assert_eq!(leases.issues("RawPHP/SoftFac"), Some(read));
+            assert_eq!(leases.issues("rawphp/other"), None);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6618,6 +6773,7 @@ mod tests {
             repo: "rawphp/softfac".into(),
             lease,
             state: Arc::new(Mutex::new(state)),
+            issues: pass::IssuesRead::default(),
         }
     }
 
