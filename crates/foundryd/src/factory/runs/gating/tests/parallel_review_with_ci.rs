@@ -812,7 +812,7 @@ mod review_facts {
         let steps = dropped_while_running(Some(result(10, "open", 1, (1, 0))));
         let at = |prefix: &str| steps.iter().position(|step| step.starts_with(prefix));
         let facts = at(&format!(
-            r#"review-facts 2 {HEAD} {{"diff_facts_failed":"the worker sent no diff facts"}}"#
+            r#"review-facts 2 {HEAD} {{"diff_facts":null,"diff_facts_failed":"the worker sent no diff facts"}}"#
         ));
         assert!(facts.is_some(), "{steps:#?}");
         assert!(facts < at("review-saved 2 "), "{steps:#?}");

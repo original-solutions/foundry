@@ -1291,8 +1291,8 @@ impl Gate<'_, '_> {
         };
         let workspace = workspace_id(created)?;
         let Ok(
-            done @ ReviewRead {
-                state: ReviewState::Done,
+            posted @ ReviewRead {
+                state: ReviewState::Done | ReviewState::Running,
                 ..
             },
         ) = self.ctx.worker()?.review_state(workspace, &req.sha)
@@ -1313,7 +1313,7 @@ impl Gate<'_, '_> {
             return Ok(());
         };
         if let Some(saved) = verdict_on(&file, req) {
-            self.save_facts(log, req, done)?;
+            self.save_facts(log, req, posted)?;
             self.save_round(log, req, saved)?;
         }
         Ok(())
