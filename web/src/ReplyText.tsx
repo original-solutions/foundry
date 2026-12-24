@@ -246,7 +246,7 @@ function pairBold(found: Token[]) {
     if (token.kind !== "bold") return;
     const opener = open.at(-1);
     const match = opener === undefined ? undefined : found[opener];
-    if (token.closes && opener !== undefined && match?.kind === "bold" && (!match.wordBefore || !token.wordAfter)) {
+    if (token.closes && opener !== undefined && match?.kind === "bold" && !(match.closes && match.wordBefore && token.opens && token.wordAfter)) {
       open.pop();
       token.pair = opener;
       match.pair = index;
