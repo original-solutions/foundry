@@ -102,6 +102,13 @@ describe("ReplyText", () => {
     expect(all(root, ":scope > div > p")).toEqual(["Done"]);
   });
 
+  it("ends an unclosed fence on an item's own line before a later fence on the margin", () => {
+    const root = shown("- ```sh\n  x\n\nDone\n\n```\ncode\n```");
+    expect(all(root, "pre")).toEqual(["```sh\nx", "```\ncode\n```"]);
+    expect(all(root, ":scope > div > ul > li")).toEqual(["```sh\nx"]);
+    expect(all(root, ":scope > div > p")).toEqual(["Done"]);
+  });
+
   it("keeps a three-backtick fence inside an item's four-backtick fence as code", () => {
     const root = shown("- a\n  ````\n  ```\n  x\n  ```\n  ````\n- b");
     expect(all(root, "pre")).toEqual(["````\n```\nx\n```\n````"]);
@@ -342,7 +349,7 @@ describe("ReplyText", () => {
     expect(root.querySelector("strong strong")?.textContent).toBe("b");
   });
 
-  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
+  it.each(["src/**/*.ts and test/**/*.ts", "2**10 and 2**20", "Pass f(**opts) and then g(**kw) here", "Changed crates/**, web/** only", "See crates/**; then web/**.", 'Set paths to "crates/**", "web/**" only', "Paths [crates/**] or {web/**} or docs/**? or “ops/**”", "Paths “src/**” and web/** too", "Ignore src/**. Then web/** too", "Match src/**: then web/** too"])("leaves stars in a path, a number or a call as typed: %s", (text) => {
     const root = shown(text);
     expect(root.querySelectorAll("strong")).toHaveLength(0);
     expect(root.textContent).toBe(text);
