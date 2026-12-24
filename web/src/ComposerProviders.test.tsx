@@ -41,13 +41,13 @@ const machines = [
 ];
 const choices = { machine_settings: true, hosts: true, start_choices: true };
 
-function Box({ here = codex, schedulable = false, vims = false }: { here?: AgentHeld; schedulable?: boolean; vims?: boolean }) {
+function Box({ here = codex, schedulable = false, vims = false, attachable = false }: { here?: AgentHeld; schedulable?: boolean; vims?: boolean; attachable?: boolean }) {
   const launch = useCreateWorkspace();
   const given = settings({
     accounts: { defaults: { provider: "claude", model: "opus", effort: "medium" } },
     project_host: vims ? { p1: { kind: "vims", on: false, paused: false, login: "", template: "tpl", gate_template: "" } } : {},
   });
-  return withFleet(<Composer id="task" projects={[vims ? shop : demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={given} held={{ ...machine([here], hub), vims }} schedulable={schedulable} />, {
+  return withFleet(<Composer id="task" projects={[vims ? shop : demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={given} held={{ ...machine([here], hub), vims }} schedulable={schedulable} attachable={attachable} />, {
     state: {
       ...emptyState,
       synced: true,
@@ -93,7 +93,19 @@ async function pickCodex(model?: string) {
 const sessions = (calls: { url: string; body?: unknown }[]) => calls.filter((c) => c.url.endsWith("/sessions")).map((c) => c.body);
 const created = (calls: { url: string; body?: unknown }[]) => calls.find((c) => c.url === "/api/workspaces" && c.body !== undefined)?.body;
 
+const attachNotes = () => fireEvent.change(document.querySelector('input[type="file"]') as HTMLElement, { target: { files: [new File(["x"], "notes.txt")] } });
+const startButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Start" });
+
 describe("the Composer before Codex opens", () => {
+  it("asks what Claude should do with the files", async () => {
+    codexOpen.sessions = false;
+    daemon();
+    await renderApp(<Box attachable />);
+    attachNotes();
+    expect(await screen.findByText("Say what Claude should do with the files")).toBeDefined();
+    expect(startButton().title).toBe("Say what Claude should do with the files");
+  });
+
   it("names Claude alone and says nothing of Codex", async () => {
     codexOpen.sessions = false;
     daemon();
@@ -248,6 +260,22 @@ describe("a Codex start from the Composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start 2" }));
     await waitFor(() => expect(sessions(calls)).toHaveLength(2));
     for (const body of sessions(calls)) expect(body).toMatchObject({ model: "gpt-5-codex", provider: "codex" });
+  });
+});
+
+describe("files attached for Codex in the Composer", () => {
+  it("asks what the chosen agent should do with them, on screen and on Start", async () => {
+    daemon();
+    await renderApp(<Box attachable />);
+    attachNotes();
+    expect(await screen.findByText("Say what Claude should do with the files")).toBeDefined();
+    await pickCodex();
+    expect(screen.getByText("Say what Codex should do with the files")).toBeDefined();
+    expect(startButton().title).toBe("Say what Codex should do with the files");
+    expect(screen.queryByText("Say what Claude should do with the files")).toBeNull();
+    type("Look");
+    expect(startButton().disabled).toBe(false);
+    expect(screen.queryByText("Say what Codex should do with the files")).toBeNull();
   });
 });
 

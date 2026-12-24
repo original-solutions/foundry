@@ -167,9 +167,10 @@ export function Composer({
     project,
     workspaces,
     launch: { pending: create.isPending, name: launch.name },
+    agent: providerLabel(provider),
     skills: codex ? { all: [], there: undefined } : { all: allSkills, there: machineSkills && { name: machineName, hub: machineSkills } },
   });
-  const filesHint = startOff === filesNeedTask || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
+  const filesHint = startOff === filesNeedTask(providerLabel(provider)) || startOff === filesNeedMachine || (tooBig && startOff === filesTooBig(tooBig.name)) ? startOff : undefined;
   const ended = each.run.data;
   const trouble = ended && (ended.missed.length > 0 || ended.warned.length > 0) ? ended : undefined;
   const outcome = useRef<HTMLDivElement>(null);
