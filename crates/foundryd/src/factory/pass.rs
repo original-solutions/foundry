@@ -2739,6 +2739,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         held_since: held_since(kind, &k.seen),
                         title: Some(self.title(run.issue())).filter(|title| !title.is_empty()),
                         resume: None,
+                        decision: super::runs::activity::decision_now(&k.events),
                         run,
                     });
                 }
@@ -2776,6 +2777,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     });
                     let (activity, activity_since) = super::runs::activity::activity_now(&k.events);
                     let ruling = super::runs::activity::ruling_now(&k.events);
+                    let decision = super::runs::activity::decision_now(&k.events);
                     let used = gating::gate_retries_used(
                         &k.events,
                         super::runs::progress::next_gate_attempt(&k.seen),
@@ -2819,6 +2821,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                         activity,
                         activity_since,
                         ruling,
+                        decision,
                         note,
                         limits_minutes: Some(self.config.limits.minutes).filter(|m| *m > 0),
                         stop_requested: k.seen.stop_requested,
@@ -3093,6 +3096,9 @@ impl<'a, 'w> Pass<'a, 'w> {
                         kind,
                         reason,
                         resume,
+                        decision: events
+                            .as_deref()
+                            .and_then(super::runs::activity::decision_now),
                         code: progress.as_ref().and_then(|seen| held_code(kind, seen)),
                         workspaces: progress.as_ref().map(workspaces_of).unwrap_or_default(),
                         pr_url: progress

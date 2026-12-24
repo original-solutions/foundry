@@ -681,27 +681,40 @@ impl Store {
         &self,
         owner: MachineId,
     ) -> Result<Vec<Record<Session>>, StoreError> {
+        Ok(self.sessions_and_unreadable_of(owner)?.0)
+    }
+
+    pub(crate) fn sessions_and_unreadable_of(
+        &self,
+        owner: MachineId,
+    ) -> Result<(Vec<Record<Session>>, Vec<SessionId>), StoreError> {
         #[cfg(test)]
         self.fault(Op::SessionsOf)?;
         let mut query = self.db.read(
-            "SELECT version, record FROM records WHERE owner = ?1 AND kind = 'session' \
+            "SELECT id, version, record FROM records WHERE owner = ?1 AND kind = 'session' \
              ORDER BY version",
         )?;
         let rows = query.query_map(params![owner.to_string()], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         let mut records = Vec::new();
+        let mut unreadable = Vec::new();
         for row in rows {
-            let (version, json) = row?;
+            let (id, version, json) = row?;
             match serde_json::from_str(&json) {
                 Ok(AnyRecord::Session(record)) => records.push(record),
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%owner, version, %error, "a session record this build cannot read is left out");
+                    unreadable.extend(uuid::Uuid::parse_str(&id).map(SessionId));
                 }
             }
         }
-        Ok(records)
+        Ok((records, unreadable))
     }
 
     /// The session record with `id`, deleted or not, with its owner, read by its key without the
