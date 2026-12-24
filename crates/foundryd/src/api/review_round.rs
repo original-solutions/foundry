@@ -499,8 +499,8 @@ impl Job {
     }
 
     async fn reviewed(&self, folder: &Folder, worktree: &Path) {
-        if has_verdict(plain_file(worktree, REVIEW_RESULT).as_ref()) {
-            let (base, head) = (&self.review.base_sha, &self.review.head);
+        let (base, head) = (&self.review.base_sha, &self.review.head);
+        if !base.is_empty() && has_verdict(plain_file(worktree, REVIEW_RESULT).as_ref()) {
             let copy = folder.facts();
             let facts = diff_facts::of(&copy, worktree, base, head, self.facts_limit).await;
             lock(&self.progress).facts = Some(facts);

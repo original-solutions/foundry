@@ -103,9 +103,6 @@ pub(super) async fn of(
     head: &str,
     limit: usize,
 ) -> Result<String, String> {
-    if base.is_empty() {
-        return Err("the round has no base commit".to_owned());
-    }
     tokio::fs::create_dir(copy)
         .await
         .map_err(|_| "the private copy could not be made".to_owned())?;
