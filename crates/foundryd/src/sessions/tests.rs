@@ -9027,6 +9027,18 @@ mod scheduled {
         }
         assert_eq!(f.state(id), Some(SessionState::Stuck));
         tokio::time::resume();
+        until_trail(&f, "the stall", |t| {
+            t.iter().any(|e| {
+                matches!(
+                    e,
+                    TrailEvent::State {
+                        to: TrailState::Stuck,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
 
         let since = f.record(id).unwrap().body.since.unwrap();
         assert!(since < stalled + RETRIED_FOR_MS, "{since} {stalled}");
