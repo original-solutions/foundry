@@ -1,0 +1,245 @@
+import type { ReactNode } from "react";
+
+interface Item {
+  lines: string[];
+  lists: List[];
+}
+
+interface List {
+  ordered: boolean;
+  start: number;
+  indent: number;
+  items: Item[];
+}
+
+type Block = { kind: "paragraph"; text: string } | { kind: "heading"; level: number; text: string } | { kind: "fence"; text: string } | { kind: "list"; list: List };
+
+const FENCE_OPEN = /^ {0,3}```/;
+const FENCE_CLOSE = /^ {0,3}```\s*$/;
+const HEADING = /^ {0,3}(#{1,6}) +(\S.*)$/;
+const ITEM = /^( *)(?:(-)|(\d{1,9})\.) +(\S.*)$/;
+const HEADINGS = ["h3", "h4", "h5", "h6"] as const;
+
+const blank = (line: string) => line.trim() === "";
+
+interface Marker {
+  indent: number;
+  ordered: boolean;
+  start: number;
+  text: string;
+}
+
+function marker(line: string): Marker | null {
+  const found = ITEM.exec(line);
+  if (!found) return null;
+  return { indent: found[1].length, ordered: found[2] === undefined, start: found[3] === undefined ? 1 : Number(found[3]), text: found[4] };
+}
+
+function startsBlock(line: string, inParagraph: boolean): boolean {
+  if (FENCE_OPEN.test(line) || HEADING.test(line)) return true;
+  const item = marker(line);
+  return item !== null && (!inParagraph || !item.ordered || item.start === 1);
+}
+
+function parseList(lines: string[], from: number, first: Marker): [List, number] {
+  const list: List = { ordered: first.ordered, start: first.start, indent: first.indent, items: [] };
+  let at = from;
+  while (at < lines.length) {
+    const line = lines[at];
+    if (blank(line)) {
+      let next = at;
+      while (next < lines.length && blank(lines[next])) next += 1;
+      const item = next < lines.length ? marker(lines[next]) : null;
+      if (!item || item.indent < list.indent || (item.indent <= list.indent + 1 && item.ordered !== list.ordered)) return [list, at];
+      at = next;
+      continue;
+    }
+    const item = marker(line);
+    const last = list.items.at(-1);
+    if (item) {
+      if (item.indent < list.indent) return [list, at];
+      if (item.indent <= list.indent + 1 || !last) {
+        if (item.ordered !== list.ordered) return [list, at];
+        list.items.push({ lines: [item.text], lists: [] });
+        at += 1;
+        continue;
+      }
+      const [nested, next] = parseList(lines, at, item);
+      last.lists.push(nested);
+      at = next;
+      continue;
+    }
+    if (FENCE_OPEN.test(line) || HEADING.test(line) || !last) return [list, at];
+    last.lines.push(line.trim());
+    at += 1;
+  }
+  return [list, at];
+}
+
+function parseBlocks(text: string): Block[] {
+  const lines = text.split(/\r?\n/);
+  const blocks: Block[] = [];
+  let at = 0;
+  while (at < lines.length) {
+    const line = lines[at];
+    if (blank(line)) {
+      at += 1;
+      continue;
+    }
+    if (FENCE_OPEN.test(line)) {
+      let end = at + 1;
+      while (end < lines.length && !FENCE_CLOSE.test(lines[end])) end += 1;
+      blocks.push({ kind: "fence", text: lines.slice(at, end + 1).join("\n") });
+      at = end + 1;
+      continue;
+    }
+    const heading = HEADING.exec(line);
+    if (heading) {
+      blocks.push({ kind: "heading", level: heading[1].length, text: heading[2] });
+      at += 1;
+      continue;
+    }
+    const item = marker(line);
+    if (item) {
+      const [list, next] = parseList(lines, at, item);
+      blocks.push({ kind: "list", list });
+      at = next;
+      continue;
+    }
+    const paragraph = [line];
+    at += 1;
+    while (at < lines.length && !blank(lines[at]) && !startsBlock(lines[at], true)) {
+      paragraph.push(lines[at]);
+      at += 1;
+    }
+    blocks.push({ kind: "paragraph", text: paragraph.join("\n") });
+  }
+  return blocks;
+}
+
+function ticks(text: string, from: number): number {
+  let end = from;
+  while (text[end] === "`") end += 1;
+  return end - from;
+}
+
+function closingTicks(text: string, from: number, count: number): number {
+  let at = from;
+  while (at < text.length) {
+    if (text[at] !== "`") {
+      at += 1;
+      continue;
+    }
+    const run = ticks(text, at);
+    if (run === count) return at;
+    at += run;
+  }
+  return -1;
+}
+
+function closingBold(text: string, from: number): number {
+  let at = from;
+  while (at < text.length) {
+    if (text[at] === "`") {
+      const run = ticks(text, at);
+      const close = closingTicks(text, at + run, run);
+      at = close < 0 ? at + run : close + run;
+      continue;
+    }
+    if (at > from && text.startsWith("**", at) && !/\s/.test(text[at - 1])) return at;
+    at += 1;
+  }
+  return -1;
+}
+
+function inline(text: string): ReactNode[] {
+  const shown: ReactNode[] = [];
+  let plain = "";
+  const flush = () => {
+    if (plain) shown.push(plain);
+    plain = "";
+  };
+  let at = 0;
+  while (at < text.length) {
+    if (text[at] === "`") {
+      const run = ticks(text, at);
+      const close = closingTicks(text, at + run, run);
+      if (close < 0) {
+        plain += text.slice(at, at + run);
+        at += run;
+        continue;
+      }
+      flush();
+      shown.push(
+        <code key={shown.length} className="rounded bg-neutral-800 px-1 py-0.5 font-mono text-[0.85em] wrap-anywhere text-neutral-100">
+          {text.slice(at + run, close)}
+        </code>,
+      );
+      at = close + run;
+      continue;
+    }
+    if (text.startsWith("**", at) && at + 2 < text.length && !/\s/.test(text[at + 2])) {
+      const close = closingBold(text, at + 2);
+      if (close < 0) {
+        plain += "**";
+        at += 2;
+        continue;
+      }
+      flush();
+      shown.push(
+        <strong key={shown.length} className="font-semibold text-neutral-100">
+          {inline(text.slice(at + 2, close))}
+        </strong>,
+      );
+      at = close + 2;
+      continue;
+    }
+    plain += text[at];
+    at += 1;
+  }
+  flush();
+  return shown;
+}
+
+function ListShown({ list }: { list: List }) {
+  const items = list.items.map((item, index) => (
+    <li key={index} className="whitespace-pre-line">
+      {inline(item.lines.join("\n"))}
+      {item.lists.map((nested, at) => (
+        <ListShown key={at} list={nested} />
+      ))}
+    </li>
+  ));
+  const look = "flex flex-col gap-1 pl-5 marker:text-neutral-500";
+  if (!list.ordered) return <ul className={`list-disc ${look}`}>{items}</ul>;
+  return (
+    <ol className={`list-decimal ${look}`} start={list.start === 1 ? undefined : list.start}>
+      {items}
+    </ol>
+  );
+}
+
+function BlockShown({ block }: { block: Block }) {
+  switch (block.kind) {
+    case "paragraph":
+      return <p className="whitespace-pre-line">{inline(block.text)}</p>;
+    case "heading": {
+      const Heading = HEADINGS[Math.min(block.level, HEADINGS.length) - 1];
+      return <Heading className="font-semibold text-neutral-100">{inline(block.text)}</Heading>;
+    }
+    case "fence":
+      return <pre className="rounded bg-neutral-900 p-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere text-neutral-200">{block.text}</pre>;
+    case "list":
+      return <ListShown list={block.list} />;
+  }
+}
+
+export function ReplyText({ text }: { text: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2 text-sm break-words text-neutral-200">
+      {parseBlocks(text).map((block, index) => (
+        <BlockShown key={index} block={block} />
+      ))}
+    </div>
+  );
+}
