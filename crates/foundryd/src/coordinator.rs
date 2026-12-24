@@ -11124,6 +11124,86 @@ mod tests {
             }
         }
 
+        fn among(copies: [&SharedSettings; 3]) -> Vec<SharedSettings> {
+            let mut merged = Vec::new();
+            for [x, y, z] in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ]
+            .map(|order| order.map(|at| copies[at]))
+            {
+                let meet = |a: &SharedSettings, b: &SharedSettings| once_updated(a, b.clone());
+                merged.push(meet(&meet(x, y), z));
+                merged.push(meet(z, &meet(x, y)));
+                merged.push(meet(&meet(x, z), &meet(y, z)));
+            }
+            merged
+        }
+
+        #[test]
+        fn a_queue_choice_lost_to_a_machine_that_saw_a_later_save_shows_on_the_overwritten_item() {
+            const C: u128 = 3;
+            let start = numbered(&base(), &edit_of(queued(MergeQueue::Auto)), id(A));
+            let at_a = numbered(&start, &edit_of(queued(MergeQueue::Off)), id(A));
+            let mut at_b = start.clone();
+            for save in [paused(queued(MergeQueue::Auto)), queued(MergeQueue::Auto)] {
+                at_b = numbered(&at_b, &edit_of(save), id(B));
+            }
+            let first = once_updated(&at_a, at_b.clone());
+            assert_eq!(queue_of(at(&first)), (MergeQueue::Off, false));
+            assert_eq!(first.overwritten, BTreeMap::new());
+            let at_c = numbered(
+                &once_updated(&start, at_b.clone()),
+                &edit_of(queued(MergeQueue::Press)),
+                id(C),
+            );
+            let shown = [(MergeQueue::Press, false), (MergeQueue::Off, false)];
+            let mut outs = among([&at_a, &at_b, &at_c]);
+            for (a, b) in [(&first, &at_c), (&at_c, &first)] {
+                outs.push(once_updated(a, b.clone()));
+            }
+            for out in &outs {
+                assert_eq!(queue_of(at(out)), shown[0]);
+                assert_eq!(item_queues(out), shown);
+                assert!(same_settings(out, &outs[0]), "{out:?}\n{:?}", outs[0]);
+            }
+        }
+
+        #[test]
+        fn a_queue_split_three_ways_shows_the_replaced_choice_in_whatever_order_the_machines_meet()
+        {
+            const C: u128 = 3;
+            let start = in_queue();
+            let save = |factories: &[ProjectFactory], by| {
+                factories.iter().fold(start.clone(), |held, factory| {
+                    numbered(&held, &edit_of(factory.clone()), id(by))
+                })
+            };
+            let press = queued(MergeQueue::Press);
+            let at_a = save(&[queued(MergeQueue::Auto)], A);
+            let at_b = save(&[paused(press.clone()), queued(MergeQueue::Off)], B);
+            let at_c = save(
+                &[paused(press.clone()), press.clone(), paused(press.clone())],
+                C,
+            );
+            assert!(stamp_of(&at_a) < stamp_of(&at_b));
+            assert!(stamp_of(&at_b) < stamp_of(&at_c));
+            let outs = among([&at_a, &at_b, &at_c]);
+            for out in &outs {
+                assert!(at(out).paused);
+                assert_eq!(queue_of(at(out)), (MergeQueue::Off, false));
+                assert_eq!(
+                    item_queues(out),
+                    [(MergeQueue::Off, false), (MergeQueue::Auto, false)]
+                );
+                assert!(same_settings(out, &outs[0]), "{out:?}\n{:?}", outs[0]);
+            }
+        }
+
         #[test]
         fn the_same_queue_set_on_each_side_of_a_split_overwrites_nothing() {
             let start = in_queue();

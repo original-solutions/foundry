@@ -2788,6 +2788,37 @@ mod tests {
     }
 
     #[test]
+    fn an_overwritten_merge_queue_shows_what_was_kept_and_what_was_replaced() {
+        use foundry_proto::factory::{MergeQueue, ProjectFactory};
+
+        let world = World::new();
+        let fleet = Fleet {
+            me: world.me,
+            records: Vec::new(),
+            settings: world.settings.clone(),
+            online: BTreeSet::new(),
+        };
+        let queued = |merge_queue, release_manager| {
+            value_text(
+                &fleet,
+                Some(&SettingValue::ProjectFactory(ProjectFactory {
+                    on: true,
+                    merge_queue,
+                    release_manager,
+                    ..Default::default()
+                })),
+            )
+        };
+        assert_eq!(queued(MergeQueue::Off, true), "on");
+        assert_eq!(queued(MergeQueue::Press, true), "on, merge queue on press");
+        assert_eq!(
+            queued(MergeQueue::Auto, false),
+            "on, merge queue automatic, Release Manager off"
+        );
+        assert_eq!(queued(MergeQueue::Off, false), "on, Release Manager off");
+    }
+
+    #[test]
     fn an_overwritten_factory_setting_reads_plainly() {
         use foundry_proto::factory::{FactorySettings, ProjectFactory};
 
