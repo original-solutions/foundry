@@ -6753,7 +6753,7 @@ mod key_accounts {
         }
     }
 
-    const KEPT_OUT: &str = "kept-out-4f81c27be95a43d0";
+    const KEPT_OUT: &str = "kept-out-4f81c27b";
 
     fn repeating(marker: &str) -> String {
         let turn = |which: &str| {
@@ -6779,7 +6779,7 @@ mod key_accounts {
         })
         .await;
         let trail = f.sessions.trail(id).unwrap();
-        for told in ["use ***", "curl ***"] {
+        for told in ["use •••", "curl •••"] {
             assert!(
                 trail.iter().any(|mark| mark.text.contains(told)),
                 "{which} {told} {trail:?}"
