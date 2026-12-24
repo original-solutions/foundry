@@ -716,3 +716,20 @@ fn an_answer_is_sent_though_an_unrecorded_pull_request_of_the_run_has_merged() {
 
     is_sent(&gh, &rig, &run, "a questions stop");
 }
+
+#[test]
+fn a_branch_that_cannot_be_looked_up_keeps_the_retry_a_draft() {
+    let mut rig = Rig::new();
+    let gh = github(&mut rig, State::Stuck);
+    unrecorded(&gh, Ended::Closed);
+    say(&gh, LOGIN, &stuck_text());
+    let run = drafted(&rig, Kind::Stuck, 1, vec![launched("fac/5-1")]);
+    gh.fail(Op::BranchMerged, 1);
+
+    let (state, reason) = sent(&rig, &run).unwrap();
+
+    assert_eq!(state, "drafted");
+    assert!(reason.is_some());
+    assert_eq!(gh.labels(REPO, 5), ["factory:stuck"]);
+    is_sent(&gh, &rig, &run, "looked up again");
+}

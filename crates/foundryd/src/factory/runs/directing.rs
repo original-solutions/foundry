@@ -14,7 +14,7 @@ use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, S
 
 use super::gating::UNSEEN_PASSES;
 use super::gating::read_required_checks;
-use super::progress::Seen;
+use super::progress::{Seen, read_progress, run_names};
 use super::{RunProject, StuckCode, StuckStop};
 use crate::factory::director;
 use crate::factory::director_records::{
@@ -1846,6 +1846,17 @@ fn pulls_of(events: &[RunEvent]) -> BTreeSet<u64> {
         .collect()
 }
 
+fn branches_of(events: &[RunEvent]) -> BTreeSet<String> {
+    let mut by_run: BTreeMap<&RunId, Vec<RunEvent>> = BTreeMap::new();
+    for event in events {
+        by_run.entry(&event.run).or_default().push(event.clone());
+    }
+    by_run
+        .values()
+        .flat_map(|events| run_names(events, &read_progress(events)).branches)
+        .collect()
+}
+
 pub fn stop_above(events: &[RunEvent], stop: &DirectorStop) -> u64 {
     let mut above = None;
     for event in events
@@ -2463,6 +2474,15 @@ impl Desk<'_> {
             for pr in pulls_of(&of_issue) {
                 let pull = self.tracker.pull_request(self.repo, pr).map_err(hidden)?;
                 if pull.is_some_and(|pull| pull.merged) {
+                    return Ok(Read::Dead(MERGED));
+                }
+            }
+            for branch in branches_of(&of_issue) {
+                if self
+                    .tracker
+                    .branch_merged(self.repo, &branch)
+                    .map_err(hidden)?
+                {
                     return Ok(Read::Dead(MERGED));
                 }
             }
