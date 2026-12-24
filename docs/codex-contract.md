@@ -389,41 +389,41 @@ not run yet
 | Failure | Profile | System | `error` |
 |---|---|---|---|
 | A refused key (401) | manual | macOS | not run yet |
-| A refused key (401) | manual | Linux | not produced: no model call was made |
+| A refused key (401) | manual | Linux | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
 | A refused key (401) | build | macOS | not run yet |
-| A refused key (401) | build | Linux | not produced: no model call was made |
+| A refused key (401) | build | Linux | `unexpected status 401 Unauthorized: Incorrect API key provided., url: <base_url>/responses` |
 | A 402 | manual | macOS | not run yet |
-| A 402 | manual | Linux | not produced: no model call was made |
+| A 402 | manual | Linux | The shape of the 401's text, with `402 Payment Required`. The whole text is not copied here yet |
 | A 402 | build | macOS | not run yet |
-| A 402 | build | Linux | not produced: no model call was made |
+| A 402 | build | Linux | The shape of the 401's text, with `402 Payment Required`. The whole text is not copied here yet |
 | A 429 | manual | macOS | not run yet |
-| A 429 | manual | Linux | not produced: no model call was made |
+| A 429 | manual | Linux | `exceeded retry limit, last status: 429 Too Many Requests` |
 | A 429 | build | macOS | not run yet |
-| A 429 | build | Linux | not produced: no model call was made |
+| A 429 | build | Linux | `exceeded retry limit, last status: 429 Too Many Requests` |
 | A 5xx | manual | macOS | not run yet |
-| A 5xx | manual | Linux | not produced: no model call was made |
+| A 5xx | manual | Linux | `We’re currently experiencing high demand, which may cause temporary errors.` |
 | A 5xx | build | macOS | not run yet |
-| A 5xx | build | Linux | not produced: no model call was made |
+| A 5xx | build | Linux | `We’re currently experiencing high demand, which may cause temporary errors.` |
 | A too-long conversation, as an event in the answer | manual | macOS | not run yet |
-| A too-long conversation, as an event in the answer | manual | Linux | not produced: no model call was made |
+| A too-long conversation, as an event in the answer | manual | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as an event in the answer | build | macOS | not run yet |
-| A too-long conversation, as an event in the answer | build | Linux | not produced: no model call was made |
+| A too-long conversation, as an event in the answer | build | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as a 400 | manual | macOS | not run yet |
-| A too-long conversation, as a 400 | manual | Linux | not produced: no model call was made |
+| A too-long conversation, as a 400 | manual | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A too-long conversation, as a 400 | build | macOS | not run yet |
-| A too-long conversation, as a 400 | build | Linux | not produced: no model call was made |
+| A too-long conversation, as a 400 | build | Linux | `Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.` |
 | A timeout | manual | macOS | not run yet |
-| A timeout | manual | Linux | not produced: no model call was made |
+| A timeout | manual | Linux | `stream disconnected before completion: idle timeout waiting for SSE` |
 | A timeout | build | macOS | not run yet |
-| A timeout | build | Linux | not produced: no model call was made |
+| A timeout | build | Linux | `stream disconnected before completion: idle timeout waiting for SSE` |
 | A refused connection | manual | macOS | not run yet |
-| A refused connection | manual | Linux | not produced: no model call was made |
+| A refused connection | manual | Linux | `Connection failed: error sending request` |
 | A refused connection | build | macOS | not run yet |
-| A refused connection | build | Linux | not produced: no model call was made |
+| A refused connection | build | Linux | `Connection failed: error sending request` |
 | A failed name lookup | manual | macOS | not run yet |
-| A failed name lookup | manual | Linux | not produced: no model call was made |
+| A failed name lookup | manual | Linux | `Connection failed: error sending request` |
 | A failed name lookup | build | macOS | not run yet |
-| A failed name lookup | build | Linux | not produced: no model call was made |
+| A failed name lookup | build | Linux | `Connection failed: error sending request` |
 | A spent quota | manual | macOS | not run yet |
 | A spent quota | manual | Linux | not run yet |
 | A spent quota | build | macOS | not run yet |
@@ -431,7 +431,7 @@ not run yet
 | A plan's limit | manual | macOS | not run yet |
 | A plan's limit | manual | Linux | not run yet |
 
-The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's.
+The bodies the stand-in server sends for a 401, a 402, a 429, a 5xx and a too-long conversation are written in the test. They follow OpenAI's documented error shape, so the text around them is Codex's and the message inside is the test's. The 5xx is a 500. Its text is Codex's own: it shows neither the status nor the test's message. The text of a 429 shows the status and drops the test's message. The Linux texts are from the runs below, "The C4 runs of 2026-12-23, in a trusted folder".
 
 ## What the other rows found
 
@@ -474,6 +474,23 @@ Error: Failed to start a fresh session through the app server: thread/start fail
 ```
 
 **`codex login status` exits 1 for a fault that is not a missing sign-in** (C8), on both systems. Only its text tells the three apart.
+
+### The C4 runs of 2026-12-23, in a trusted folder
+
+Codex 0.179.0 on foundry-w4 (Linux), against the stand-in server, a closed port and a name that does not exist, with the worktree marked `trusted` so that the session starts. Nine manual and nine build runs, one for each failure. In every one `PostModelRequest` said `failed`, and then no hook arrived for 240 seconds: no `Stop`. The screen was back at its prompt. The rows of C4 stay `failed`, because the tests wait for a `Stop`.
+
+A retry is a new `PreModelRequest` with the same `request_id` and the next `attempt_number`. With `request_max_retries = 1` and `stream_max_retries = 1`, manual and build alike:
+
+| Failure | Attempts |
+|---|---|
+| A 429 | 1 |
+| A too-long conversation, as a 400 or as an event in the answer | 1 |
+| A refused key (401), a 402, a 5xx, a timeout | 2 |
+| A refused connection, a failed name lookup | 7 |
+
+Why the last row is 7 and not 2 is not known. The log has no times, so the gap between two attempts is not known either.
+
+Not run: both settings at 0, which "A failed turn" in the spec depends on (its row "C4, one attempt"); a seat; a spent quota; a plan's limit; macOS. Whether the idle screen stops sending output to the terminal was not checked.
 
 ### The probes of 2026-12-23 behind AP14 and SP4's Linux row
 
