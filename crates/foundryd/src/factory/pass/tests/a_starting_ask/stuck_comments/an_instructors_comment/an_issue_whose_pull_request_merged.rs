@@ -87,9 +87,11 @@ mod set_ready {
         assert_eq!(said(&rig), Vec::<String>::new());
     }
 
+    type Change = fn(&Rig);
+
     #[test]
     fn stays_held_unless_an_instructor_edits_the_body_after_the_merge() {
-        let cases: [(&str, fn(&Rig)); 6] = [
+        let cases: [(&str, Change); 6] = [
             ("a comment", |rig| {
                 tom(rig, "This is out of the factory now.", AFTER);
             }),
