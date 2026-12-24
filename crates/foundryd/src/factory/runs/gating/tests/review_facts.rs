@@ -279,7 +279,7 @@ mod written {
                         && step.contains("the review was not posted: post wrote no result")),
                 "{steps:?}"
             );
-            for never in ["review-facts ", "review-ended ", "review-saved "] {
+            for never in ["review-facts ", "gate-ended 2 ", "review-saved "] {
                 assert!(
                     !steps.iter().any(|step| step.starts_with(never)),
                     "{steps:?}"
