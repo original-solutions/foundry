@@ -667,9 +667,7 @@ fn resume_answer(id: SessionId, resumed: FactoryResumed) -> Result<Response, Api
             StatusCode::GONE,
             "The conversation is gone".into(),
         )),
-        FactoryResumed::Unrestored(reason) => {
-            Err(ApiError::Rejected(StatusCode::CONFLICT, redact(&reason)))
-        }
+        FactoryResumed::Unrestored(reason) => Err(conflict(redact(&reason))),
         FactoryResumed::NotTakenUp(reason) => Ok((
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": redact(&reason), "reason": UNANSWERED })),
@@ -704,10 +702,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
         .workspaces
         .start_in(id, move |worktree| async move {
             if arbiters.busy(id) {
-                return Err(ApiError::Rejected(
-                    StatusCode::CONFLICT,
-                    "a ruling runs in this workspace".to_owned(),
-                ));
+                return Err(conflict("a ruling runs in this workspace".to_owned()));
             }
             // Only the project's factory sessions that run here are read, each by its id, and
             // the one with the lowest version answers.
@@ -730,8 +725,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             if let Some(session) = found {
                 let gated = sessions.is_gate_session(session);
                 if gated != matches!(factory, Begin::Gate(_)) {
-                    return Err(ApiError::Rejected(
-                        StatusCode::CONFLICT,
+                    return Err(conflict(
                         "a factory session of another kind already runs in this workspace"
                             .to_owned(),
                     ));
@@ -918,10 +912,7 @@ async fn arbiter(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, A
     api.rounds.stop(id);
     api.sessions.end_factory(id).await?;
     if !api.arbiters.begin(id, ask) {
-        return Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            crate::factory::arbiter::RULING_STOPPED.to_owned(),
-        ));
+        return Err(conflict(crate::factory::arbiter::RULING_STOPPED.to_owned()));
     }
     Ok(StatusCode::ACCEPTED.into_response())
 }

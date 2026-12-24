@@ -1,5 +1,5 @@
 use super::arbiter::for_github;
-use super::text::sanitize;
+use super::text::{digits, sanitize};
 use std::path::{Component, Path};
 use std::time::Duration;
 
@@ -335,11 +335,7 @@ fn citation(line: &str) -> Option<Citation> {
         return Some(Citation::Issue);
     }
     if let Some(number) = line.strip_prefix("learning ") {
-        let number = number.trim();
-        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        return number.parse().ok().map(Citation::Learning);
+        return digits(number.trim()).map(Citation::Learning);
     }
     let path = line.strip_prefix("read ")?.trim();
     (!path.is_empty()).then(|| Citation::Read(path.to_string()))

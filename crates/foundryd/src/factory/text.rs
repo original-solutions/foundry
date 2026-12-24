@@ -298,10 +298,7 @@ pub fn sanitize(text: &str, keep_layout: bool) -> String {
 }
 
 pub(crate) fn digits<T: std::str::FromStr>(text: &str) -> Option<T> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
+    is_number(text).then(|| text.parse().ok()).flatten()
 }
 
 /// A command as one short line: sanitised, newlines and tabs turned into spaces, cut at 300
@@ -929,6 +926,16 @@ mod tests {
     }
 
     // The rest of the runner's text.ts.
+
+    #[test]
+    fn digits_reads_only_a_whole_number_that_fits_with_no_sign_or_space() {
+        assert_eq!(digits::<u64>("12"), Some(12));
+        assert_eq!(digits::<u32>("4294967295"), Some(u32::MAX));
+        assert_eq!(digits::<u32>("4294967296"), None);
+        for bad in ["", "+1", "-1", " 1", "1 ", "1a", "\u{0661}"] {
+            assert_eq!(digits::<u64>(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn sanitize_replaces_control_and_invisible_characters_with_a_space() {

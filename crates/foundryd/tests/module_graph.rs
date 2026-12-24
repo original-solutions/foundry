@@ -2283,6 +2283,20 @@ mod shared_rules {
         };
         assert_eq!(in_api("conflict"), once_in("api/actions.rs"));
         assert_eq!(in_api("unprocessable"), once_in("api/actions.rs"));
+        let inline: BTreeSet<String> = production_files()
+            .into_keys()
+            .filter(|path| {
+                let source = fs::read_to_string(src().join(path)).unwrap();
+                tokens(&strip_test_items(&code_only(&source)))
+                    .windows(5)
+                    .any(|t| t.concat() == "Rejected(StatusCode::CONFLICT")
+            })
+            .collect();
+        assert_eq!(
+            inline,
+            set(&["api/actions.rs"]),
+            "build a conflict with actions::conflict"
+        );
     }
 
     #[test]
@@ -2303,10 +2317,15 @@ mod shared_rules {
             "read a ruling's word with arbiter::Verdict::from_word"
         );
         assert_eq!(definers("digits"), once_in("factory/text.rs"));
-        for path in ["api/arbiter.rs", "api/director.rs", "factory/arbiter.rs"] {
+        for path in [
+            "api/arbiter.rs",
+            "api/director.rs",
+            "factory/arbiter.rs",
+            "factory/director.rs",
+        ] {
             assert!(
                 !names(path, "is_ascii_digit"),
-                "{path}: read a number of a run's name with factory::text::digits"
+                "{path}: read a whole number with factory::text::digits"
             );
         }
     }

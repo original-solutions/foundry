@@ -13,7 +13,7 @@ use super::gh::{invalid_argument, one_line, parse_error};
 use super::{Gh, OtherKind, TrackerError};
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
-use crate::factory::text::is_commit_id;
+use crate::factory::text::{digits, is_commit_id};
 
 // ---------------------------------------------------------------------------------------------
 // Shared: running a read and decoding its answer.
@@ -2632,12 +2632,7 @@ fn database_id(id: Option<&DatabaseId>) -> Option<String> {
             .as_u64()
             .filter(|id| *id < (1 << 53))
             .map(|id| id.to_string()),
-        DatabaseId::Text(text) => {
-            if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            text.parse::<u64>().ok().map(|id| id.to_string())
-        }
+        DatabaseId::Text(text) => digits::<u64>(text).map(|id| id.to_string()),
     }
 }
 

@@ -235,13 +235,10 @@ async fn create_on_pull_request(
         .create_on_pull_request(project, name, branch.clone())
         .await
     {
-        Err(only_here @ WorkspaceError::CommitsOnlyHere { .. }) => Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            format!(
-                "pull request #{pr} opens on branch {branch}, and {only_here}. Push them or \
+        Err(only_here @ WorkspaceError::CommitsOnlyHere { .. }) => Err(conflict(format!(
+            "pull request #{pr} opens on branch {branch}, and {only_here}. Push them or \
                  delete the branch, then open the pull request again"
-            ),
-        )),
+        ))),
         created => made(created),
     }
 }
@@ -941,9 +938,8 @@ pub(super) async fn unsettle_session(
             StatusCode::GONE,
             "The conversation is gone".into(),
         )),
-        Unsettled::Unrestored(reason) => Err(ApiError::Rejected(StatusCode::CONFLICT, reason)),
-        Unsettled::Factory => Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
+        Unsettled::Unrestored(reason) => Err(conflict(reason)),
+        Unsettled::Factory => Err(conflict(
             "This is a factory session. It resumes through its run.".into(),
         )),
     }
@@ -963,10 +959,7 @@ pub(super) async fn forget_session(
         Forgot::Unknown => Err(ApiError::NotFound(format!(
             "no resumable session {id} on this machine"
         ))),
-        Forgot::Factory => Err(ApiError::Rejected(
-            StatusCode::CONFLICT,
-            "This is a factory session.".into(),
-        )),
+        Forgot::Factory => Err(conflict("This is a factory session.".into())),
     }
 }
 
