@@ -47,6 +47,7 @@ struct Change {
     clashes: Vec<String>,
     fixes: Option<String>,
     lands_otherwise: bool,
+    breaks_there: Option<&'static str>,
 }
 
 enum Joined {
@@ -64,6 +65,8 @@ struct World {
     ends: BTreeMap<String, Vec<Check>>,
     flaked: BTreeSet<(u64, String)>,
     away: Vec<Pull>,
+    silent: bool,
+    asked: BTreeMap<(u64, u32, String), BTreeSet<u64>>,
     commits: u64,
     numbers: u64,
     seen: BTreeSet<&'static str>,
@@ -99,6 +102,8 @@ impl World {
             ends: BTreeMap::new(),
             flaked: BTreeSet::new(),
             away: Vec::new(),
+            silent: false,
+            asked: BTreeMap::new(),
             commits: 0,
             numbers: 0,
             seen: BTreeSet::new(),
@@ -141,6 +146,9 @@ impl World {
                 continue;
             };
             failing.extend(change.breaks);
+            if tree.contains(&format!("~{id}")) {
+                failing.extend(change.breaks_there);
+            }
             failing.extend(
                 change
                     .breaks_with
@@ -155,11 +163,6 @@ impl World {
     fn outcome(&mut self, pull: u64, commit: &str) -> Vec<Check> {
         let tree = self.trees[commit].clone();
         let failing = self.failing(&tree);
-        let plain: Tree = tree
-            .iter()
-            .filter(|id| !id.starts_with('~'))
-            .cloned()
-            .collect();
         let flakes = !self.calm && self.random.percent(12);
         let flaky = flakes.then(|| NAMES[self.random.below(2)]);
         let lost = (!self.calm && self.random.percent(12)).then(|| {
@@ -174,7 +177,7 @@ impl World {
             .iter()
             .map(|check| {
                 let state = if failing.contains(check)
-                    || flaky == Some(*check) && self.flaked.insert((pull, name(&plain)))
+                    || flaky == Some(*check) && self.flaked.insert((pull, name(&tree)))
                 {
                     CheckState::Failed
                 } else {
@@ -248,6 +251,9 @@ impl World {
             lands_otherwise: self.random.percent(20),
             ..Change::default()
         };
+        if change.lands_otherwise && self.random.percent(50) {
+            change.breaks_there = Some(NAMES[self.random.below(2)]);
+        }
         if self.random.percent(12) {
             change.breaks = Some(NAMES[self.random.below(2)]);
         }
@@ -363,6 +369,8 @@ impl World {
                 let minutes = self.random.below(30) as u64;
                 self.snapshot.now_ms += minutes * MINUTE_MS;
             }
+            70..=72 => self.run_a_candidate_again(),
+            73..=75 => self.github_is_silent(),
             _ => self.checks_go_on(35),
         }
     }
@@ -435,6 +443,44 @@ impl World {
         self.snapshot.tip.checks = each(CheckState::Pending);
     }
 
+    fn run_a_candidate_again(&mut self) {
+        let failed = |check: &Check| check.state == CheckState::Failed;
+        let found = self.snapshot.pulls.iter().find_map(|pull| {
+            let candidate = pull.candidate.as_ref()?;
+            let Built::Made(content) = &candidate.result else {
+                return None;
+            };
+            let run = candidate.checks.iter().any(failed);
+            run.then(|| (pull.number, content.commit.clone()))
+        });
+        let Some((number, commit)) = found else {
+            return;
+        };
+        self.seen.insert("a person runs a failed check again");
+        let again = self.outcome(number, &commit);
+        let pull = self.snapshot.pulls.iter_mut();
+        let candidate = pull
+            .filter(|pull| pull.number == number)
+            .find_map(|pull| pull.candidate.as_mut())
+            .unwrap();
+        let ends = self.ends.get_mut(&commit).unwrap().iter_mut();
+        for ((check, end), next) in candidate.checks.iter_mut().zip(ends).zip(again) {
+            if failed(check) {
+                check.state = CheckState::Pending;
+                *end = next;
+            }
+        }
+    }
+
+    fn github_is_silent(&mut self) {
+        self.silent = true;
+        for _ in 0..self.random.below(20) {
+            self.pass();
+            self.snapshot.now_ms += MINUTE_MS;
+        }
+        self.silent = false;
+    }
+
     fn try_again(&mut self) {
         for stop in &mut self.snapshot.stops {
             stop.tried_again = true;
@@ -469,11 +515,16 @@ impl World {
             if decision.actions.is_empty() {
                 return;
             }
-            let merges = decision
-                .actions
-                .iter()
-                .filter(|action| matches!(action, Action::Merge { .. }))
-                .count();
+            let count = |wanted: fn(&Action) -> bool| {
+                let wanted = |action: &&Action| wanted(action);
+                decision.actions.iter().filter(wanted).count()
+            };
+            let failed = |check: &Check| check.state == CheckState::Failed;
+            if !self.snapshot.tip.checks.iter().any(failed) {
+                let builds = count(|action| matches!(action, Action::Build { .. }));
+                assert!(builds <= 1, "two builds in one answer");
+            }
+            let merges = count(|action| matches!(action, Action::Merge { .. }));
             assert!(merges <= 1, "two merges in one answer");
             let only_asks = decision
                 .actions
@@ -515,10 +566,11 @@ impl World {
                 head,
                 build,
                 tip,
+                waited_ms,
             } => {
                 self.seen.insert("ask for the landing");
                 assert_eq!(tip, self.snapshot.tip.commit);
-                let answer = if !self.calm && self.random.percent(25) {
+                let answer = if self.silent || !self.calm && self.random.percent(25) {
                     None
                 } else {
                     Some(match self.join(&self.trees[&tip], &head, false) {
@@ -530,15 +582,14 @@ impl World {
                 let now = self.snapshot.now_ms;
                 let candidate = self.pull(pull).candidate.as_mut().unwrap();
                 assert_eq!((&candidate.head, candidate.build), (&head, build));
-                let asked_ms = match &candidate.landing {
-                    Some(landing) if landing.tip == tip => landing.asked_ms,
-                    _ => now,
-                };
                 candidate.landing = Some(Landing {
-                    tip,
-                    asked_ms,
+                    tip: tip.clone(),
+                    asked_ms: now,
+                    waited_ms,
                     answer,
                 });
+                let asked = self.asked.entry((pull, build, tip)).or_default();
+                asked.insert(now);
             }
             Action::Merge {
                 pull,
@@ -587,8 +638,13 @@ impl World {
                     Hold::BuildRefused(_) => "held for a refused build",
                     Hold::MergeRefused(_) => "held for a refused merge",
                     Hold::AnswerLost => "held for a lost answer",
-                    Hold::NoLanding => "held with no landing",
-                    Hold::LandsAnother { .. } => panic!("a candidate on the tip is its landing"),
+                    Hold::NoLanding => {
+                        let build = self.pull(pull).built;
+                        let tip = self.snapshot.tip.commit.clone();
+                        let asked = self.asked[&(pull, build, tip)].len();
+                        assert!(asked > 5, "{head} was held after {asked} asks");
+                        "held with no landing"
+                    }
                 };
                 self.seen.insert(kind);
                 self.pull(pull).place = Place::Held;
@@ -811,6 +867,7 @@ fn every_history_merges_only_what_passed_blames_only_the_guilty_and_comes_to_res
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
         vec![
+            "a person runs a failed check again",
             "ask for the landing",
             "build",
             "held after two send-backs",

@@ -66,11 +66,18 @@ fn candidate(number: u64, on: &str, checks: Vec<Check>) -> Candidate {
         result: Built::Made(content(&format!("c{number}"), &format!("t{number}"))),
         built_ms: NOW,
         checks,
-        failed: Vec::new(),
+        failed: None,
         misses: 0,
         landing: None,
         sent: None,
     }
+}
+
+fn failure(number: u64, checks: &[&str]) -> Option<Failure> {
+    (!checks.is_empty()).then(|| Failure {
+        tree: format!("t{number}"),
+        checks: checks.iter().map(ToString::to_string).collect(),
+    })
 }
 
 fn testing(number: u64, on: &str, checks: Vec<Check>) -> Pull {
@@ -95,7 +102,7 @@ fn out(mut pull: Pull, why: StepOut) -> Pull {
 fn parked(number: u64, on: &str) -> Pull {
     out(
         with(testing(number, on, lint(CheckState::Failed)), |c| {
-            c.failed = vec!["lint".into()];
+            c.failed = failure(number, &["lint"]);
         }),
         StepOut::Failed {
             checks: vec!["lint".into()],
@@ -107,6 +114,7 @@ fn landing(tip: &str, answer: Option<Landed>) -> Option<Landing> {
     Some(Landing {
         tip: tip.into(),
         asked_ms: NOW,
+        waited_ms: 0,
         answer,
     })
 }
@@ -146,7 +154,7 @@ fn rebuild(number: u64, entered: u64, k: u32, on: &str, failed: &[&str], misses:
         head: format!("h{number}"),
         build: k,
         on: on.into(),
-        failed: failed.iter().map(ToString::to_string).collect(),
+        failed: failure(number, failed),
         misses,
     }
 }
@@ -162,11 +170,16 @@ fn merge(number: u64) -> Action {
 }
 
 fn ask(number: u64) -> Action {
+    ask_after(number, 0)
+}
+
+fn ask_after(number: u64, waited_ms: u64) -> Action {
     Action::AskLanding {
         pull: number,
         head: format!("h{number}"),
         build: 1,
         tip: "tip".into(),
+        waited_ms,
     }
 }
 
@@ -269,7 +282,7 @@ mod shape {
     fn a_build_that_was_interrupted_is_built_again_under_the_next_number() {
         let interrupted = with(testing(1, "tip", vec![]), |c| {
             c.result = Built::Building;
-            c.failed = vec!["lint".into()];
+            c.failed = failure(1, &["lint"]);
         });
         assert_eq!(
             actions(&snapshot(vec![interrupted])),
@@ -545,7 +558,7 @@ mod stale {
     fn one_built_on_a_commit_that_is_no_longer_the_tip_is_built_again() {
         for state in [CheckState::Passed, CheckState::Failed, CheckState::Missing] {
             let moved = with(testing(1, "old", all(state)), |c| {
-                c.failed = vec!["lint".into()];
+                c.failed = failure(1, &["lint"]);
                 c.misses = 1;
             });
             assert_eq!(
@@ -650,7 +663,7 @@ mod stale {
         let pulls = vec![
             testing(1, "old", all(CheckState::Passed)),
             with(testing(2, "c1", lint(CheckState::Failed)), |c| {
-                c.failed = vec!["lint".into()];
+                c.failed = failure(2, &["lint"]);
             }),
             testing(3, "c2", lint(CheckState::Missing)),
             waiting(4),
@@ -717,17 +730,42 @@ mod landing_tree {
         );
     }
 
+    fn unanswered(waited_ms: u64, since_ms: u64) -> Snapshot {
+        let mut snapshot = front(landing("tip", None).map(|landing| Landing {
+            waited_ms,
+            ..landing
+        }));
+        snapshot.now_ms = NOW + since_ms;
+        snapshot
+    }
+
     #[test]
     fn a_landing_with_no_answer_is_asked_for_ten_minutes_and_then_held() {
-        let mut unanswered = front(landing("tip", None));
-        unanswered.now_ms = NOW + 10 * MINUTE_MS;
-        assert_eq!(actions(&unanswered), vec![ask(2)]);
+        let asking = unanswered(9 * MINUTE_MS, MINUTE_MS);
+        assert_eq!(actions(&asking), vec![ask_after(2, 10 * MINUTE_MS)]);
         assert_eq!(
-            decide(&unanswered).notices,
+            decide(&asking).notices,
             vec![Notice::WaitingForLanding { pull: 2 }]
         );
-        unanswered.now_ms += 1;
-        assert_eq!(actions(&unanswered), vec![hold(2, Hold::NoLanding)]);
+        assert_eq!(
+            actions(&unanswered(10 * MINUTE_MS, 1)),
+            vec![hold(2, Hold::NoLanding)]
+        );
+    }
+
+    #[test]
+    fn the_time_the_queue_was_paused_is_no_time_github_was_asked() {
+        for (since, counted) in [(1, 1), (2, 2), (3, 2), (300, 2)] {
+            let mut resumed = unanswered(7 * MINUTE_MS, since * MINUTE_MS);
+            resumed.pauses.project = true;
+            assert_eq!(actions(&resumed), vec![]);
+            resumed.pauses.project = false;
+            assert_eq!(
+                actions(&resumed),
+                vec![ask_after(2, (7 + counted) * MINUTE_MS)],
+                "{since}"
+            );
+        }
     }
 
     #[test]
@@ -741,23 +779,6 @@ mod landing_tree {
             vec![send(2, Fault::Conflict), build(3, 3, 2, "tip")]
         );
     }
-
-    #[test]
-    fn one_built_on_the_tip_that_lands_as_another_tree_there_is_held() {
-        let differs = with(testing(1, "tip", all(CheckState::Passed)), |c| {
-            c.landing = landing("tip", Some(Landed::Tree("other".into())));
-        });
-        assert_eq!(
-            actions(&snapshot(vec![differs])),
-            vec![hold(
-                1,
-                Hold::LandsAnother {
-                    candidate: "t1".into(),
-                    landing: "other".into()
-                }
-            )]
-        );
-    }
 }
 
 mod blame {
@@ -765,7 +786,7 @@ mod blame {
 
     fn failing(number: u64, on: &str, failed: &[&str]) -> Pull {
         with(testing(number, on, lint(CheckState::Failed)), |c| {
-            c.failed = failed.iter().map(ToString::to_string).collect();
+            c.failed = failure(number, failed);
         })
     }
 
@@ -786,6 +807,60 @@ mod blame {
     }
 
     #[test]
+    fn of_two_failures_on_a_green_tip_one_is_built_and_the_other_keeps_its_place() {
+        let mut both = snapshot(vec![failing(1, "tip", &[]), failing(2, "tip", &[])]);
+        assert_eq!(actions(&both), vec![rebuild(1, 1, 2, "tip", &["lint"], 0)]);
+        both.pulls.push(testing(3, "tip", all(CheckState::Pending)));
+        both.pulls.push(waiting(4));
+        assert_eq!(actions(&both), vec![rebuild(1, 1, 2, "tip", &["lint"], 0)]);
+    }
+
+    #[test]
+    fn a_first_failure_of_other_content_does_not_count() {
+        let other = |pull: Pull| {
+            with(pull, |c| {
+                c.failed.as_mut().expect("it failed before").tree = "other".into();
+            })
+        };
+        let again = vec![rebuild(1, 1, 2, "tip", &["lint"], 0)];
+        assert_eq!(
+            actions(&snapshot(vec![other(failing(1, "tip", &["lint"]))])),
+            again
+        );
+        assert_eq!(
+            actions(&snapshot(vec![other(parked(1, "tip"))])),
+            vec![build(1, 1, 2, "tip")]
+        );
+        assert_eq!(
+            actions(&after_merge_of(2, vec![other(failing(1, "c2", &["lint"]))])),
+            again
+        );
+    }
+
+    #[test]
+    fn one_whose_failure_is_gone_after_a_new_run_is_built_again() {
+        for state in [CheckState::Passed, CheckState::Pending] {
+            let run_again = |on: &str| with(parked(2, on), |c| c.checks = lint(state));
+            assert_eq!(
+                actions(&snapshot(vec![run_again("tip")])),
+                vec![build(2, 1, 2, "tip")],
+                "{state:?}"
+            );
+            assert_eq!(
+                actions(&after_merge_of(1, vec![run_again("c1")])),
+                vec![build(2, 1, 2, "tip")],
+                "{state:?}"
+            );
+            let ahead = testing(1, "tip", all(CheckState::Pending));
+            assert_eq!(
+                actions(&snapshot(vec![ahead, run_again("c1")])),
+                vec![build(2, 2, 2, "c1")],
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_failure_counts_while_another_check_is_pending_and_before_a_missing_one() {
         for other in [CheckState::Pending, CheckState::Missing] {
             let failed = testing(1, "tip", checks(CheckState::Failed, other));
@@ -801,7 +876,7 @@ mod blame {
     fn only_a_completed_failure_counts() {
         for state in [CheckState::Pending, CheckState::NoRun] {
             let pull = with(testing(1, "tip", lint(state)), |c| {
-                c.failed = vec!["lint".into()]
+                c.failed = failure(1, &["lint"])
             });
             assert_eq!(actions(&snapshot(vec![pull])), vec![], "{state:?}");
         }
@@ -854,7 +929,7 @@ mod blame {
     #[test]
     fn the_words_name_only_the_checks_the_tip_is_known_to_pass() {
         let both = with(testing(1, "tip", all(CheckState::Failed)), |c| {
-            c.failed = vec!["lint".into()];
+            c.failed = failure(1, &["lint"]);
         });
         let mut snapshot = snapshot(vec![both]);
         snapshot.tip.checks = checks(CheckState::Passed, CheckState::Pending);
@@ -865,7 +940,7 @@ mod blame {
     fn a_first_failure_of_what_turns_out_red_on_the_tip_does_not_count() {
         let failed_test = with(
             testing(1, "tip", checks(CheckState::Passed, CheckState::Failed)),
-            |c| c.failed = vec!["lint".into()],
+            |c| c.failed = failure(1, &["lint"]),
         );
         let test_out = StepOut::Failed {
             checks: vec!["test".into()],
@@ -947,22 +1022,6 @@ mod blame {
     }
 
     #[test]
-    fn one_built_on_the_tip_that_lands_as_another_tree_there_is_not_blamed() {
-        let differs = with(testing(1, "tip", lint(CheckState::Failed)), |c| {
-            c.failed = vec!["lint".into()];
-            c.landing = landing("tip", Some(Landed::Tree("other".into())));
-        });
-        let held = hold(
-            1,
-            Hold::LandsAnother {
-                candidate: "t1".into(),
-                landing: "other".into(),
-            },
-        );
-        assert_eq!(actions(&snapshot(vec![differs])), vec![held]);
-    }
-
-    #[test]
     fn a_tip_the_queue_made_passes_until_its_own_run_fails() {
         let mut own_run = after_merge_of(1, vec![parked(2, "c1")]);
         for state in [CheckState::Pending, CheckState::NoRun, CheckState::Missing] {
@@ -1025,7 +1084,7 @@ mod sending_back {
             for (mut pull, why) in [
                 (
                     with(testing(1, "tip", lint(CheckState::Failed)), |c| {
-                        c.failed = vec!["lint".into()];
+                        c.failed = failure(1, &["lint"]);
                     }),
                     lint_fault(),
                 ),
@@ -1170,7 +1229,18 @@ mod unfinished {
     #[test]
     fn building_again_for_a_missing_check_keeps_the_failure_before_it() {
         let pull = with(unanswered(1, "tip", CheckState::Missing, 0), |c| {
-            c.failed = vec!["lint".into()];
+            c.failed = failure(1, &["lint"]);
+        });
+        assert_eq!(
+            actions(&snapshot(vec![pull])),
+            vec![rebuild(1, 1, 2, "tip", &["lint"], 1)]
+        );
+    }
+
+    #[test]
+    fn building_again_for_a_failure_keeps_the_missing_check_before_it() {
+        let pull = with(testing(1, "tip", lint(CheckState::Failed)), |c| {
+            c.misses = 1;
         });
         assert_eq!(
             actions(&snapshot(vec![pull])),
@@ -1321,7 +1391,7 @@ mod red_tip {
             actions(&red(vec![failing.clone()])),
             vec![rebuild(1, 1, 2, "tip", &["test"], 0)]
         );
-        let again = with(failing, |c| c.failed = vec!["test".into()]);
+        let again = with(failing, |c| c.failed = failure(1, &["test"]));
         assert_eq!(
             actions(&red(vec![again])),
             vec![send(1, Fault::Checks(vec!["test".into()]))]
@@ -1346,10 +1416,35 @@ mod red_tip {
     }
 
     #[test]
+    fn one_is_tried_again_when_a_check_it_failed_is_no_longer_red() {
+        use CheckState::{Failed, Passed};
+        let again = vec![build(1, 1, 2, "tip")];
+        for (own, tip, expected) in [
+            (checks(Failed, Failed), checks(Failed, Failed), vec![]),
+            (
+                checks(Failed, Failed),
+                checks(Passed, Failed),
+                again.clone(),
+            ),
+            (
+                checks(Failed, Passed),
+                checks(Passed, Failed),
+                again.clone(),
+            ),
+            (checks(Passed, Failed), checks(Passed, Failed), vec![]),
+            (checks(Passed, Passed), checks(Failed, Failed), again),
+        ] {
+            let mut snapshot = snapshot(vec![with(tried(1), |c| c.checks = own.clone())]);
+            snapshot.tip.checks = tip.clone();
+            assert_eq!(actions(&snapshot), expected, "{own:?} on {tip:?}");
+        }
+    }
+
+    #[test]
     fn a_tip_with_no_answer_does_not_stop_the_queue_while_it_is_red() {
         let failed_other = with(parked(1, "tip"), |c| {
             c.checks = checks(CheckState::Passed, CheckState::Failed);
-            c.failed = vec!["test".into()];
+            c.failed = failure(1, &["test"]);
         });
         let mut snapshot = red(vec![failed_other]);
         snapshot.tip.checks = checks(CheckState::Failed, CheckState::Cancelled);
