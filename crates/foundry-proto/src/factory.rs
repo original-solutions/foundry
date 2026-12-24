@@ -2398,6 +2398,7 @@ pub struct ProjectFactory {
     pub priority: Priority,
     pub arbiter: String,
     pub director: String,
+    pub machines: BTreeSet<MachineId>,
     pub legacy_login: bool,
 }
 
@@ -2410,6 +2411,7 @@ impl PartialEq for ProjectFactory {
             priority,
             arbiter,
             director,
+            machines,
             legacy_login: _,
         } = self;
         *on == other.on
@@ -2418,6 +2420,7 @@ impl PartialEq for ProjectFactory {
             && *priority == other.priority
             && *arbiter == other.arbiter
             && *director == other.director
+            && *machines == other.machines
     }
 }
 
@@ -2437,6 +2440,7 @@ struct ProjectFactoryRead {
     priority: Priority,
     arbiter: String,
     director: String,
+    machines: BTreeSet<MachineId>,
 }
 
 #[derive(Serialize)]
@@ -2459,6 +2463,13 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     director: &'a str,
+    #[serde(skip_serializing_if = "is_any_machine")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<MachineId>>"))]
+    machines: &'a BTreeSet<MachineId>,
+}
+
+fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
+    machines.is_empty()
 }
 
 impl<'de> Deserialize<'de> for ProjectFactory {
@@ -2476,6 +2487,7 @@ impl<'de> Deserialize<'de> for ProjectFactory {
             priority: read.priority,
             arbiter: read.arbiter,
             director: read.director,
+            machines: read.machines,
             legacy_login: false,
         })
     }
@@ -2500,6 +2512,7 @@ impl Serialize for ProjectFactory {
             priority: self.priority,
             arbiter: &self.arbiter,
             director: &self.director,
+            machines: &self.machines,
         }
         .serialize(serializer)
     }
@@ -4885,6 +4898,7 @@ pub(crate) mod tests {
             priority: Priority::High,
             arbiter: String::new(),
             director: String::new(),
+            machines: BTreeSet::new(),
             legacy_login: false,
         };
         assert_eq!(setting.with_legacy_login(), setting);
@@ -4900,6 +4914,7 @@ pub(crate) mod tests {
             priority: Priority::Normal,
             arbiter: String::new(),
             director: String::new(),
+            machines: BTreeSet::new(),
             legacy_login: false,
         };
         let changed = [

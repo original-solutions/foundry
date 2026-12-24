@@ -341,6 +341,7 @@ fn build_heavy_fleet(
                     priority: Priority::Normal,
                     arbiter: String::new(),
                     director: String::new(),
+                    machines: Default::default(),
                     legacy_login: false,
                 },
             );
@@ -1333,6 +1334,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             priority: Priority::Normal,
             arbiter: String::new(),
             director: String::new(),
+            machines: Default::default(),
             legacy_login: false,
         },
     );
