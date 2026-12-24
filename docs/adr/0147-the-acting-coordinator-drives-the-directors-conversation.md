@@ -18,6 +18,7 @@ Status: accepted, 2026-12-23
 - **A size that cannot be read has 30 seconds to appear.** The transcript is written after the hook that ends the turn, so for that long a missing size and a read that failed are the same. Past that the session counts as past Compact at and is ended.
 - **Why a session was rebuilt is written only once its replacement has started.** A rebuild that never happened then leaves no entry. An entry that could not be stored is owed and written at the next look.
 - **The record files are cut to 256 KB each, newest kept.** Director records keep the order the store returns them in: by the lease generation they were last written under, then by version. The generation rises each time another machine takes the lease, so the order holds across machines. A record's approval time plays no part: a run can stop long after its approval, or with none. Each project has a share of the records file, so a busy project does not push out another. A file that was cut says so on its first line, with how many lines were left out. The body file is what the session must read. The files are for looking things up.
+- **What is open is judged against the last pass's issue snapshot.** A director record's state does not change when its issue moves on, so it cannot say alone that a draft still waits on a person. The conversation asks the project's lease for the snapshot its last pass read, and makes no GitHub call of its own. A pass that did not reach a good read hands over none. With none the lines are kept and marked as not checked, because a finished draft listed with a warning costs less than a waiting one left out.
 - **The page finds the terminal from the session records.** A Director thread session's record names its newest transcript for this. It names no conversation id and no folder, so nobody can resume the session from it. The thread route names the conversation that is working, else the one whose transcript the newest reply names, else the newest record. No wall clock is read.
 
 ## Consequences
@@ -28,10 +29,12 @@ Status: accepted, 2026-12-23
 
 ## Code
 
-- `crates/foundryd/src/factory/director_thread/conversation.rs`: `Conversation`, `Driver`, `run`, `while_acting`, `waiting`, `running`, `fit`, `followed`
+- `crates/foundryd/src/factory/director_thread/conversation.rs`: `Conversation`, `Driver`, `run`, `while_acting`, `waiting`, `running`, `fit`, `followed`, `waits`, `last_attempts`
 - `crates/foundryd/src/factory/director_thread.rs`: `settled`, `settles_before`
 - `crates/foundryd/src/store/db.rs`: `Touched`, `thread_revision`
 - `crates/foundryd/src/factory/director_thread/hand_off.rs`: `HandOff`
 - `crates/foundryd/src/api/director_thread.rs`: `messages`
+- `crates/foundryd/src/factory/pass.rs`: `Memo`, `IssuesRead`
+- `crates/foundryd/src/factory/mod.rs`: `Leases`
 - `crates/foundryd/src/schedule.rs`: `Hold`
 - `crates/foundryd/tests/claude_contract.rs`: `a_transcripts_usage_has_the_four_counts_a_directors_size_is_read_from`, `disable_auto_compact_stops_claude_codes_own_summary_and_not_a_typed_one`
